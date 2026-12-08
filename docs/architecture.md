@@ -1,45 +1,47 @@
 # API / Agent 架构
 
-M1 已建立两个独立 Rust 进程的最小边界；真实 Agent、CAD 工具、Docker 启动管理和 Web 仍属后续实现。接口见 [M1 API 契约](api-contract.md)，转换见[状态机](state-machines.md)。边界变化时一起更新这三份文档。
+M1 使用两个独立 Rust 进程：API 拥有持久状态，假 Agent 通过 HTTP 提交固定 CAD 快照。真实 Agent、Docker 启动管理与正式 Web 仍属后续实现。接口见 [API 契约](api-contract.md)，快照校验边界见[完整快照](snapshot-validation.md)，转换见[状态机](state-machines.md)；边界变化时一起更新。
 
 ```mermaid
 flowchart LR
-    Client["HTTP 客户端 · 验收脚本"] <--> API["marker-api · Rust 进程"]
-    API <--> State["API 独占 SQLite · 会话、执行、检查点、标注、事件"]
-    API --> Snapshots["同一 SQLite · 不可变预览元数据、模型 BLOB、SHA-256"]
-    Agent["fake-agent · 独立 Rust 进程"] -->|"HTTP · 执行标识与输入修订号"| API
-    API -->|"输入、基准预览、执行目录"| Agent
-    Agent --> Scratch["workspaces / 会话 / 执行 · 可写暂存"]
-    Scratch -->|"读取字节并提交，不交宿主机路径"| Agent
-    Web["后续 · 浏览器工作台"] -.-> API
+    Producer["可信本地 CAD producer · manifest 与完整资产包"] --> Agent["fake-agent · 独立 Rust 进程，当前重放归档样件"]
+    Agent --> Scratch["每次执行可写暂存目录"]
+    Scratch -->|"读取原始字节"| Agent
+    Agent -->|"HTTP · 完整快照、执行 ID、输入修订号"| API["marker-api · Rust 进程"]
+    API --> Validate["profile、摘要、索引、GLB 绑定校验"]
+    Validate -->|"同一事务检查当前执行与 CAD 基准"| Store["API 独占 SQLite"]
+    Store --> State["会话、执行、检查点、标注、事件"]
+    Store --> Snapshots["不可变资产字节 + 原始 CAD 身份 + API 预览关联"]
+    Client["HTTP 客户端 · 未来浏览器"] <-->|"下载、标注、resolve"| API
     Docker["后续 · 每会话 Docker 与真实 Agent"] -.-> API
-    Docker -.-> Tools["后续 · CAD / 切片 worker"]
+    Docker -.-> Tools["CAD / 切片 worker"]
 ```
 
 ## 所有权与边界
 
-- **API** 是持久状态的唯一写入方。SQLite 同时保存预览元数据和模型字节；校验当前执行、插入预览、更新当前候选指针、追加事件在同一事务完成。下载按预览 ID 从数据库读取独立字节，不读 Agent 的可变文件。
-- **Agent** 通过 HTTP 读取指定执行的输入并提交检查点、预览和消息，不读取或写入数据库。当前假 Agent 为一次验收运行启动一个进程；以后真实 Agent 应按会话复用，不因每条消息重建。真实 Agent 恢复策略、进程监控、取消和调度尚未实现。
-- **执行目录** 由 API 分配，每次尝试使用新 ID 和目录。假 Agent 只在自己的目录写合成测试数据。提交接口接受模型字节，不接受任意宿主机文件路径；目录内容不构成对外快照。重写暂存文件不会改变已接受的模型 BLOB。
-- **浏览器** 将经同一版本化 HTTP 契约读取预览与标注。标注包含明确的预览 ID 和局部几何引用；当前只验证该预览的引用清单，不实现跨版本面/边映射。浏览器选择、关键尺寸与 CAD 剖面仍需各自真实几何验证。
-- **Docker 与工具** 仍按每会话隔离规划。API/宿主机拥有 Docker 管理接口，Agent 只获得当前执行目录的写挂载和输入的只读访问；不得挂载 SQLite、其他会话目录或 Docker socket。M1 的两个本机进程不构成操作系统权限隔离，也没有验证容器资源配额。
+- **API** 是持久状态的唯一写入方。它接收完整快照，从清单、源码包和索引派生参数、`source_python` 和几何引用；不再接受这些字段与模型分别写入。资产字节、原始 CAD 身份、API 预览关联、当前指针及事件在同一事务提交。下载只读数据库中的归档字节。
+- **CAD producer** 负责正确生成并冻结同一构建的 manifest、模型、索引、源代码与派生证据。当前 API 假设 producer 可信，检查清单一致性与受支持的文件结构；不会证明 producer 身份、重新执行源代码或核验 CAD 几何语义。
+- **Agent** 通过 HTTP 读取输入、提交检查点、完整快照和文字，不访问数据库。当前假 Agent 为一次验收启动一个进程，使用 PR #6 固定资产；未来真实 Agent 应按会话复用。进程监控、取消、恢复和调度未实现。
+- **执行目录** 由 API 按会话/尝试分配。请求传入原始文件字节和包内相对名称，不接受宿主机文件路径。目录内容是可变暂存；接受后重写暂存模型、索引或源码不会改变已归档结果。
+- **浏览器** 从某个 API 预览读取 GLB/STL 和索引。面/边标注显式绑定预览 UUID 与 `part_id/element_id`；`resolve` 从同一快照取出完整 CAD reference 和索引定位信息。无需外部 sidecar，也不猜测跨版本面/边映射。真实浏览器点击和 CAD 内核复核仍需各自验证。
+- **Docker 与工具** 仍按每会话隔离规划。API/宿主机拥有 Docker 管理接口，Agent 只获得当前执行目录写访问和输入只读访问，不挂载 SQLite、其他会话目录或 Docker socket。当前本机进程边界不代表操作系统权限或容器资源配额隔离已验证。
 
-## 数据目录
+## 数据目录与升级
 
-`marker-api --data-dir ./data` 创建并使用以下布局：
+`marker-api --data-dir ./data` 使用：
 
 ```text
 data/
-  state.sqlite3                API 独占：状态与不可变模型字节
+  state.sqlite3                API 独占：状态、完整资产和身份关联
   workspaces/
     <session_id>/
-      <attempt_id>/            本次 Agent 的可写暂存
+      <attempt_id>/            本次 Agent 可写暂存
 ```
 
-SQLite 的日志等伴随文件由数据库管理。不要只复制正在写入的数据库文件来当备份；本阶段验证的是保留同一数据目录后重启 API。目录清理、备份工具和大产物迁移策略尚未实现。
+schema 2 加性新增快照关联与资产表；保留 schema 1 的原预览行、STL 和标注。旧预览显示 `legacy_unverified`，新完整快照显示 `bound`。旧数据没有原生 CAD 身份与索引，不会在升级时自动获得绑定；新导入也不原地改写历史预览。详见[升级语义](snapshot-validation.md#原子接受与旧数据)。SQLite 日志、目录清理、大文件存储和备份策略仍需在部署阶段处理。
 
-## 预览与正式交付
+## 候选预览与正式交付
 
-预览是候选快照，拥有模型 UID、预览 ID、基准预览 ID、源代码、参数、引用清单和下载摘要，可以回看和作为下一次编辑的基准；它不自动分配正式发布版本。当前接受 STL，增量文字通过事件追加，不改写模型。GLB、图片、带参数 CAD 剖面、变化高亮留给后续阶段。
+预览保存 API UUID、原始 CAD 身份、明确基准、完整来源及资产摘要，可以回看和作为编辑基准，不自动分配正式发布版本。API 同时保存 STL、GLB、索引与包内 CAD/剖面文件；文字通过事件追加。新增剖面或图片的动态上传接口、变化审查和正式 Web 尚未实现。
 
-正式发布必须绑定用户明确确认的预览快照，切片确认须绑定具体配置和结果；发布与入队分别触发。M1 没有确认、发布或入队接口，不能将预览下载等同于正式打印交付。
+正式发布必须绑定用户明确确认的快照；切片确认须绑定具体配置和结果，发布与入队分别触发。M1 没有确认、发布或入队端点，预览下载不等于正式打印交付。

@@ -61,6 +61,13 @@ pub fn router(store: Arc<Store>) -> Router {
         .route("/v1/attempts/{id}/events", post(append_event))
         .route("/v1/previews/{id}", get(read_preview))
         .route("/v1/previews/{id}/model.stl", get(download_model))
+        .route("/v1/previews/{id}/model.glb", get(download_glb))
+        .route("/v1/previews/{id}/geometry-index.json", get(download_index))
+        .route(
+            "/v1/previews/{id}/artifacts/{*name}",
+            get(download_artifact),
+        )
+        .route("/v1/previews/{id}/resolve", post(resolve_reference))
         .route(
             "/v1/previews/{id}/annotations",
             get(list_annotations).post(annotate),
@@ -71,7 +78,7 @@ pub fn router(store: Arc<Store>) -> Router {
                 Json(json!({"error":{"code":"not_found","message":"Route not found"}})),
             )
         })
-        .layer(DefaultBodyLimit::max(4 * 1024 * 1024))
+        .layer(DefaultBodyLimit::max(12 * 1024 * 1024))
         .with_state(store)
 }
 
@@ -162,6 +169,48 @@ async fn download_model(
             (header::ETAG, format!("\"{digest}\"")),
         ],
         bytes,
+    ))
+}
+fn artifact_response((bytes, digest, media_type): (Vec<u8>, String, String)) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, media_type),
+            (header::ETAG, format!("\"{digest}\"")),
+            (
+                header::CACHE_CONTROL,
+                "private, max-age=31536000, immutable".to_owned(),
+            ),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+async fn download_glb(State(s): State<Arc<Store>>, Path(id): Path<String>) -> Result<Response> {
+    Ok(artifact_response(
+        run(s, move |s| s.artifact(&id, "model.glb")).await?,
+    ))
+}
+async fn download_index(State(s): State<Arc<Store>>, Path(id): Path<String>) -> Result<Response> {
+    Ok(artifact_response(
+        run(s, move |s| s.artifact(&id, "geometry-index.json")).await?,
+    ))
+}
+async fn download_artifact(
+    State(s): State<Arc<Store>>,
+    Path((id, name)): Path<(String, String)>,
+) -> Result<Response> {
+    Ok(artifact_response(
+        run(s, move |s| s.artifact(&id, &name)).await?,
+    ))
+}
+async fn resolve_reference(
+    State(s): State<Arc<Store>>,
+    Path(id): Path<String>,
+    Body(reference): Body<GeometryReference>,
+) -> Result<Json<Value>> {
+    Ok(Json(
+        run(s, move |s| s.resolve_reference(&id, reference)).await?,
     ))
 }
 async fn annotate(

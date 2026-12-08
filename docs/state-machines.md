@@ -28,7 +28,7 @@ stateDiagram-v2
     failed --> [*]
 ```
 
-新尝试提交 `expected_input_revision`；它必须与会话一致，防止两个客户端同时把同一旧输入当成最新输入。基准预览必须属于该会话，且由调用方明确选择；API 不用“最新”替代指定基准。
+新尝试提交 `expected_input_revision`；它必须与会话一致，防止两个客户端同时把同一旧输入当成最新输入。基准预览必须属于该会话，且由调用方明确选择；API 不用“最新”替代指定基准。导入完整 CAD 快照时，还需核对 manifest 的 CAD 基准与该 API 基准保存的原始 CAD preview ID 相同；没有 CAD 绑定的旧预览不能作为新完整快照的 CAD 基准。
 
 所有 Agent 写入在 SQLite 事务内同时检查：尝试属于目标会话、`current_attempt_id` 仍匹配、请求 `input_revision` 与会话及执行一致。预览、检查点和结束操作还要求执行处于 `running`。不满足时返回 `409 stale_attempt`，不更新当前指针、检查点或事件。文字消息可以在当前尝试完成后继续追加；更换执行后仍会拒绝旧尝试。
 
@@ -40,21 +40,27 @@ M1 只保存检查点并在 API 重启后读回。它不检测 Agent 退出，�
 
 ```mermaid
 flowchart LR
-    Scratch["尝试内暂存 STL"] --> Check["解析模型并校验当前执行"]
-    Check -->|"同一 SQLite 事务"| Snapshot["候选预览 · 元数据与模型 BLOB"]
-    Check -->|"无效或旧尝试"| Reject["拒绝 · 不移动当前指针"]
+    Scratch["暂存 manifest、资产与完整源码包"] --> Check["校验文件集合、摘要、索引与 GLB 绑定"]
+    Check --> Fence["事务内核对执行、输入修订号、CAD 模型与基准"]
+    Fence -->|"同一 SQLite 事务"| Snapshot["bound 预览 · 全部字节与 CAD/API 身份关联"]
+    Check -->|"无效或混装"| Reject["拒绝 · 无部分写入，不移动指针"]
+    Fence -->|"旧执行或基准错配"| Reject
     Snapshot --> Current["更新会话当前预览"]
     Snapshot --> Events["追加 preview 事件"]
-    Snapshot --> Annotation["标注 · preview_id + 局部几何引用"]
-    Snapshot --> Download["按固定预览 ID 下载"]
+    Snapshot --> Annotation["标注 · API preview_id + 命名空间引用"]
+    Snapshot --> Resolve["resolve · 原始完整 CAD reference 与 locator"]
+    Snapshot --> Download["按固定预览 ID 下载完整资产"]
 ```
 
-- API 保存收到的模型字节副本并计算 SHA-256，不把工作目录路径或硬链接当快照。返回成功前已提交事务；后续暂存文件变化不影响下载。
-- 标注的 `reference.preview_id` 必须与请求路径一致，`kind + entity_id` 必须出现在该版的引用清单。新版复用同名局部引用时，也不能把旧版引用传过去；历史标注保持原绑定。
-- 不提供覆盖或改写预览、模型字节、标注的接口。补充文字追加事件，可以绑定具体预览，不修改快照。
-- STL 解析与引用清单验证只证明接口载荷可用，不证明源代码、几何拓扑和 CAD 模型相符。几何映射、关键尺寸和真实剖面仍需 CAD 验证。
+- API 保存 manifest、模型、索引、源码等全部原始字节，核对清单的字节数和 SHA-256，不把暂存路径或硬链接当快照。返回成功前已提交事务；后续暂存变化不影响下载。
+- 标注的 `reference.preview_id` 必须与请求路径一致，`kind + entity_id` 必须出现在该版派生清单中；面/边 ID 使用 `part_id/element_id`。新版复用相同局部编号也不能接收旧版 API 引用，历史标注保持原绑定。
+- `resolve` 从已归档索引返回原始完整 CAD reference 和 locator，不需要本地 sidecar，不改写 CAD preview ID；它不调用 CAD 内核或执行跨版拓扑映射。
+- 不提供覆盖预览、资产或身份关联的接口。补充文字追加事件，可绑定具体预览，但不修改快照。
+- 文件/索引/GLB 的绑定校验依赖可信 producer 的 manifest，不能代替 CAD 几何语义、尺寸或可打印性验证。完整信任边界见[快照校验](snapshot-validation.md)。
 
-HTTP 验收使用同步屏障让旧假 Agent 明确晚于新版提交，检查旧预览与检查点被拒绝，并通过实际下载验证模型摘要不变；另外覆盖另一会话继续运行以及 API 重启读回。详细步骤见[契约验收](api-contract.md#可复现验收)。
+schema 1 历史快照在升级后保留 `legacy_unverified` 状态；模型、元数据和标注仍可读，`resolve` 返回 `409 unbound_preview`。升级不把旧预览转成 `bound`；需要新执行提交完整包来创建新的绑定预览。
+
+HTTP 验收覆盖 A+A、B+B 完整包、混装拒绝、原生引用解析与升级保留；同步屏障让旧假 Agent 明确晚于新版提交，检查旧预览与检查点被拒绝，通过实际下载核对资产字节；另外覆盖另一会话和 API 重启读回。详细步骤见[契约验收](api-contract.md#可复现验收)。
 
 ## 后续：确认、发布与入队
 

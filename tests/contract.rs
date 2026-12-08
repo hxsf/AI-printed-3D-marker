@@ -15,3 +15,21 @@ fn http_contract_with_separate_processes() {
         .expect("HTTP integration checks require Python 3 (standard library only)");
     assert!(result.success(), "HTTP contract acceptance failed");
 }
+
+#[test]
+fn legacy_sqlite_migration_through_http() {
+    let bin = std::path::Path::new(env!("CARGO_BIN_EXE_marker-api"));
+    let result = std::process::Command::new("python3")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/migration_contract.py"
+        ))
+        .arg("--bin-dir")
+        .arg(bin.parent().unwrap())
+        .status()
+        .expect("Migration check requires Python 3 (standard library only)");
+    assert!(
+        result.success(),
+        "Legacy SQLite migration acceptance failed"
+    );
+}

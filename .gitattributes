@@ -1,0 +1,6 @@
+# Preserve exact CAD exporter bytes, including native whitespace and line endings.
+*.brep -text -diff
+*.step -text -diff
+*.glb binary
+*.stl binary
+fixtures/cad-snapshots/** -text linguist-generated=true

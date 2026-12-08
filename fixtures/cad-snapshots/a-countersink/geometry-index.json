@@ -1,0 +1,2006 @@
+{
+  "coordinate_system": "right-handed CAD XYZ; plate bottom Z=0; top Z=6",
+  "edges": [
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            -24.0,
+            -24.0,
+            6.0
+          ],
+          "min": [
+            -24.0,
+            -24.0,
+            0.0
+          ]
+        },
+        "centre_mm": [
+          -24.0,
+          -24.0,
+          3.0
+        ],
+        "geometry_type": "LINE",
+        "length_mm": 6.0,
+        "midpoint_mm": [
+          -24.0,
+          -24.0,
+          3.0
+        ]
+      },
+      "element_id": "edge-0001",
+      "glb_node": 15,
+      "ordinal": 1,
+      "reference": {
+        "element_id": "edge-0001",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 1
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            -24.0,
+            24.0,
+            6.0
+          ],
+          "min": [
+            -24.0,
+            -24.0,
+            6.0
+          ]
+        },
+        "centre_mm": [
+          -24.0,
+          -1.7763568394002505e-15,
+          6.0
+        ],
+        "geometry_type": "LINE",
+        "length_mm": 48.0,
+        "midpoint_mm": [
+          -24.0,
+          0.0,
+          6.0
+        ]
+      },
+      "element_id": "edge-0002",
+      "glb_node": 16,
+      "ordinal": 2,
+      "reference": {
+        "element_id": "edge-0002",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 1
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            -24.0,
+            24.0,
+            6.0
+          ],
+          "min": [
+            -24.0,
+            24.0,
+            0.0
+          ]
+        },
+        "centre_mm": [
+          -24.0,
+          24.0,
+          3.0
+        ],
+        "geometry_type": "LINE",
+        "length_mm": 6.0,
+        "midpoint_mm": [
+          -24.0,
+          24.0,
+          3.0
+        ]
+      },
+      "element_id": "edge-0003",
+      "glb_node": 17,
+      "ordinal": 3,
+      "reference": {
+        "element_id": "edge-0003",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 1
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            -24.0,
+            24.0,
+            0.0
+          ],
+          "min": [
+            -24.0,
+            -24.0,
+            0.0
+          ]
+        },
+        "centre_mm": [
+          -24.0,
+          -1.7763568394002505e-15,
+          0.0
+        ],
+        "geometry_type": "LINE",
+        "length_mm": 48.0,
+        "midpoint_mm": [
+          -24.0,
+          0.0,
+          0.0
+        ]
+      },
+      "element_id": "edge-0004",
+      "glb_node": 18,
+      "ordinal": 4,
+      "reference": {
+        "element_id": "edge-0004",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 1
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            24.0,
+            -24.0,
+            0.0
+          ],
+          "min": [
+            -24.0,
+            -24.0,
+            0.0
+          ]
+        },
+        "centre_mm": [
+          -1.7763568394002505e-15,
+          -24.0,
+          0.0
+        ],
+        "geometry_type": "LINE",
+        "length_mm": 48.0,
+        "midpoint_mm": [
+          0.0,
+          -24.0,
+          0.0
+        ]
+      },
+      "element_id": "edge-0005",
+      "glb_node": 19,
+      "ordinal": 5,
+      "reference": {
+        "element_id": "edge-0005",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 1
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            24.0,
+            -24.0,
+            6.0
+          ],
+          "min": [
+            24.0,
+            -24.0,
+            0.0
+          ]
+        },
+        "centre_mm": [
+          24.0,
+          -24.0,
+          3.0
+        ],
+        "geometry_type": "LINE",
+        "length_mm": 6.0,
+        "midpoint_mm": [
+          24.0,
+          -24.0,
+          3.0
+        ]
+      },
+      "element_id": "edge-0006",
+      "glb_node": 20,
+      "ordinal": 6,
+      "reference": {
+        "element_id": "edge-0006",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 1
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            24.0,
+            -24.0,
+            6.0
+          ],
+          "min": [
+            -24.0,
+            -24.0,
+            6.0
+          ]
+        },
+        "centre_mm": [
+          -1.7763568394002505e-15,
+          -24.0,
+          6.0
+        ],
+        "geometry_type": "LINE",
+        "length_mm": 48.0,
+        "midpoint_mm": [
+          0.0,
+          -24.0,
+          6.0
+        ]
+      },
+      "element_id": "edge-0007",
+      "glb_node": 21,
+      "ordinal": 7,
+      "reference": {
+        "element_id": "edge-0007",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 1
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            24.0,
+            24.0,
+            6.0
+          ],
+          "min": [
+            -24.0,
+            24.0,
+            6.0
+          ]
+        },
+        "centre_mm": [
+          -1.7763568394002505e-15,
+          24.0,
+          6.0
+        ],
+        "geometry_type": "LINE",
+        "length_mm": 48.0,
+        "midpoint_mm": [
+          0.0,
+          24.0,
+          6.0
+        ]
+      },
+      "element_id": "edge-0008",
+      "glb_node": 22,
+      "ordinal": 8,
+      "reference": {
+        "element_id": "edge-0008",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 1
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            24.0,
+            24.0,
+            6.0
+          ],
+          "min": [
+            24.0,
+            -24.0,
+            6.0
+          ]
+        },
+        "centre_mm": [
+          24.0,
+          -1.7763568394002505e-15,
+          6.0
+        ],
+        "geometry_type": "LINE",
+        "length_mm": 48.0,
+        "midpoint_mm": [
+          24.0,
+          0.0,
+          6.0
+        ]
+      },
+      "element_id": "edge-0009",
+      "glb_node": 23,
+      "ordinal": 9,
+      "reference": {
+        "element_id": "edge-0009",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 1
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            -14.5,
+            -14.5,
+            6.0
+          ],
+          "min": [
+            -21.5,
+            -21.5,
+            6.0
+          ]
+        },
+        "centre_mm": [
+          -17.999999999999986,
+          -18.000000000000007,
+          6.000000000000001
+        ],
+        "geometry_type": "CIRCLE",
+        "length_mm": 21.991148575128562,
+        "midpoint_mm": [
+          -21.5,
+          -18.000000000000004,
+          6.0
+        ]
+      },
+      "element_id": "edge-0010",
+      "glb_node": 24,
+      "ordinal": 10,
+      "reference": {
+        "element_id": "edge-0010",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 53
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            21.5,
+            -14.5,
+            6.0
+          ],
+          "min": [
+            14.5,
+            -21.5,
+            6.0
+          ]
+        },
+        "centre_mm": [
+          18.00000000000002,
+          -18.000000000000007,
+          6.000000000000001
+        ],
+        "geometry_type": "CIRCLE",
+        "length_mm": 21.991148575128562,
+        "midpoint_mm": [
+          14.5,
+          -18.000000000000004,
+          6.0
+        ]
+      },
+      "element_id": "edge-0011",
+      "glb_node": 25,
+      "ordinal": 11,
+      "reference": {
+        "element_id": "edge-0011",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 53
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            -14.5,
+            21.5,
+            6.0
+          ],
+          "min": [
+            -21.5,
+            14.5,
+            6.0
+          ]
+        },
+        "centre_mm": [
+          -17.999999999999986,
+          18.0,
+          6.000000000000001
+        ],
+        "geometry_type": "CIRCLE",
+        "length_mm": 21.991148575128562,
+        "midpoint_mm": [
+          -21.5,
+          17.999999999999996,
+          6.0
+        ]
+      },
+      "element_id": "edge-0012",
+      "glb_node": 26,
+      "ordinal": 12,
+      "reference": {
+        "element_id": "edge-0012",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 53
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            13.0,
+            13.0,
+            6.0
+          ],
+          "min": [
+            -13.0,
+            -13.0,
+            6.0
+          ]
+        },
+        "centre_mm": [
+          6.941455957040978e-14,
+          4.0992850140005777e-16,
+          6.0
+        ],
+        "geometry_type": "CIRCLE",
+        "length_mm": 81.68140899333467,
+        "midpoint_mm": [
+          -13.0,
+          -2.1500598073311696e-14,
+          6.0
+        ]
+      },
+      "element_id": "edge-0013",
+      "glb_node": 27,
+      "ordinal": 13,
+      "reference": {
+        "element_id": "edge-0013",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 53
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            21.5,
+            21.5,
+            6.0
+          ],
+          "min": [
+            14.5,
+            14.5,
+            6.0
+          ]
+        },
+        "centre_mm": [
+          18.00000000000002,
+          18.0,
+          6.000000000000001
+        ],
+        "geometry_type": "CIRCLE",
+        "length_mm": 21.991148575128562,
+        "midpoint_mm": [
+          14.5,
+          17.999999999999996,
+          6.0
+        ]
+      },
+      "element_id": "edge-0014",
+      "glb_node": 28,
+      "ordinal": 14,
+      "reference": {
+        "element_id": "edge-0014",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 53
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            24.0,
+            24.0,
+            0.0
+          ],
+          "min": [
+            -24.0,
+            24.0,
+            0.0
+          ]
+        },
+        "centre_mm": [
+          -1.7763568394002505e-15,
+          24.0,
+          0.0
+        ],
+        "geometry_type": "LINE",
+        "length_mm": 48.0,
+        "midpoint_mm": [
+          0.0,
+          24.0,
+          0.0
+        ]
+      },
+      "element_id": "edge-0015",
+      "glb_node": 29,
+      "ordinal": 15,
+      "reference": {
+        "element_id": "edge-0015",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 1
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            24.0,
+            24.0,
+            6.0
+          ],
+          "min": [
+            24.0,
+            24.0,
+            0.0
+          ]
+        },
+        "centre_mm": [
+          24.0,
+          24.0,
+          3.0
+        ],
+        "geometry_type": "LINE",
+        "length_mm": 6.0,
+        "midpoint_mm": [
+          24.0,
+          24.0,
+          3.0
+        ]
+      },
+      "element_id": "edge-0016",
+      "glb_node": 30,
+      "ordinal": 16,
+      "reference": {
+        "element_id": "edge-0016",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 1
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            24.0,
+            24.0,
+            0.0
+          ],
+          "min": [
+            24.0,
+            -24.0,
+            0.0
+          ]
+        },
+        "centre_mm": [
+          24.0,
+          -1.7763568394002505e-15,
+          0.0
+        ],
+        "geometry_type": "LINE",
+        "length_mm": 48.0,
+        "midpoint_mm": [
+          24.0,
+          0.0,
+          0.0
+        ]
+      },
+      "element_id": "edge-0017",
+      "glb_node": 31,
+      "ordinal": 17,
+      "reference": {
+        "element_id": "edge-0017",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 1
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            -16.3,
+            -16.3,
+            0.0
+          ],
+          "min": [
+            -19.7,
+            -19.7,
+            0.0
+          ]
+        },
+        "centre_mm": [
+          -17.99999999999999,
+          -18.000000000000004,
+          0.0
+        ],
+        "geometry_type": "CIRCLE",
+        "length_mm": 10.681415022205302,
+        "midpoint_mm": [
+          -19.7,
+          -18.000000000000004,
+          0.0
+        ]
+      },
+      "element_id": "edge-0018",
+      "glb_node": 32,
+      "ordinal": 18,
+      "reference": {
+        "element_id": "edge-0018",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 53
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            13.0,
+            13.0,
+            0.0
+          ],
+          "min": [
+            -13.0,
+            -13.0,
+            0.0
+          ]
+        },
+        "centre_mm": [
+          6.941455957040978e-14,
+          4.0992850140005777e-16,
+          0.0
+        ],
+        "geometry_type": "CIRCLE",
+        "length_mm": 81.68140899333467,
+        "midpoint_mm": [
+          -13.0,
+          -2.1500598073311696e-14,
+          0.0
+        ]
+      },
+      "element_id": "edge-0019",
+      "glb_node": 33,
+      "ordinal": 19,
+      "reference": {
+        "element_id": "edge-0019",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 53
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            19.7,
+            -16.3,
+            0.0
+          ],
+          "min": [
+            16.3,
+            -19.7,
+            0.0
+          ]
+        },
+        "centre_mm": [
+          18.00000000000001,
+          -18.000000000000004,
+          0.0
+        ],
+        "geometry_type": "CIRCLE",
+        "length_mm": 10.681415022205302,
+        "midpoint_mm": [
+          16.3,
+          -18.000000000000004,
+          0.0
+        ]
+      },
+      "element_id": "edge-0020",
+      "glb_node": 34,
+      "ordinal": 20,
+      "reference": {
+        "element_id": "edge-0020",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 53
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            -16.3,
+            19.7,
+            0.0
+          ],
+          "min": [
+            -19.7,
+            16.3,
+            0.0
+          ]
+        },
+        "centre_mm": [
+          -17.99999999999999,
+          18.000000000000004,
+          0.0
+        ],
+        "geometry_type": "CIRCLE",
+        "length_mm": 10.681415022205302,
+        "midpoint_mm": [
+          -19.7,
+          17.999999999999996,
+          0.0
+        ]
+      },
+      "element_id": "edge-0021",
+      "glb_node": 35,
+      "ordinal": 21,
+      "reference": {
+        "element_id": "edge-0021",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 53
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            19.7,
+            19.7,
+            0.0
+          ],
+          "min": [
+            16.3,
+            16.3,
+            0.0
+          ]
+        },
+        "centre_mm": [
+          18.00000000000001,
+          18.000000000000004,
+          0.0
+        ],
+        "geometry_type": "CIRCLE",
+        "length_mm": 10.681415022205302,
+        "midpoint_mm": [
+          16.3,
+          17.999999999999996,
+          0.0
+        ]
+      },
+      "element_id": "edge-0022",
+      "glb_node": 36,
+      "ordinal": 22,
+      "reference": {
+        "element_id": "edge-0022",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 53
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            -14.500000000000002,
+            -18.0,
+            5.999999999999998
+          ],
+          "min": [
+            -16.3,
+            -18.0,
+            4.199999999999999
+          ]
+        },
+        "centre_mm": [
+          -15.400000000000002,
+          -18.0,
+          5.099999999999999
+        ],
+        "geometry_type": "LINE",
+        "length_mm": 2.54558441227157,
+        "midpoint_mm": [
+          -15.4,
+          -18.0,
+          5.099999999999999
+        ]
+      },
+      "element_id": "edge-0023",
+      "glb_node": 37,
+      "ordinal": 23,
+      "reference": {
+        "element_id": "edge-0023",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 1
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            -16.3,
+            -16.3,
+            4.2
+          ],
+          "min": [
+            -19.7,
+            -19.7,
+            4.2
+          ]
+        },
+        "centre_mm": [
+          -17.99999999999999,
+          -18.000000000000004,
+          4.200000000000001
+        ],
+        "geometry_type": "CIRCLE",
+        "length_mm": 10.681415022205302,
+        "midpoint_mm": [
+          -19.7,
+          -18.000000000000004,
+          4.2
+        ]
+      },
+      "element_id": "edge-0024",
+      "glb_node": 38,
+      "ordinal": 24,
+      "reference": {
+        "element_id": "edge-0024",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 53
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            21.5,
+            -18.0,
+            5.999999999999998
+          ],
+          "min": [
+            19.7,
+            -18.0,
+            4.199999999999999
+          ]
+        },
+        "centre_mm": [
+          20.6,
+          -18.0,
+          5.099999999999999
+        ],
+        "geometry_type": "LINE",
+        "length_mm": 2.54558441227157,
+        "midpoint_mm": [
+          20.599999999999998,
+          -18.0,
+          5.099999999999999
+        ]
+      },
+      "element_id": "edge-0025",
+      "glb_node": 39,
+      "ordinal": 25,
+      "reference": {
+        "element_id": "edge-0025",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 1
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            19.7,
+            -16.3,
+            4.2
+          ],
+          "min": [
+            16.3,
+            -19.7,
+            4.2
+          ]
+        },
+        "centre_mm": [
+          18.00000000000001,
+          -18.000000000000004,
+          4.200000000000001
+        ],
+        "geometry_type": "CIRCLE",
+        "length_mm": 10.681415022205302,
+        "midpoint_mm": [
+          16.3,
+          -18.000000000000004,
+          4.2
+        ]
+      },
+      "element_id": "edge-0026",
+      "glb_node": 40,
+      "ordinal": 26,
+      "reference": {
+        "element_id": "edge-0026",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 53
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            -14.500000000000002,
+            18.0,
+            5.999999999999998
+          ],
+          "min": [
+            -16.3,
+            18.0,
+            4.199999999999999
+          ]
+        },
+        "centre_mm": [
+          -15.400000000000002,
+          18.0,
+          5.099999999999999
+        ],
+        "geometry_type": "LINE",
+        "length_mm": 2.54558441227157,
+        "midpoint_mm": [
+          -15.4,
+          18.0,
+          5.099999999999999
+        ]
+      },
+      "element_id": "edge-0027",
+      "glb_node": 41,
+      "ordinal": 27,
+      "reference": {
+        "element_id": "edge-0027",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 1
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            -16.3,
+            19.7,
+            4.2
+          ],
+          "min": [
+            -19.7,
+            16.3,
+            4.2
+          ]
+        },
+        "centre_mm": [
+          -17.99999999999999,
+          18.000000000000004,
+          4.200000000000001
+        ],
+        "geometry_type": "CIRCLE",
+        "length_mm": 10.681415022205302,
+        "midpoint_mm": [
+          -19.7,
+          17.999999999999996,
+          4.2
+        ]
+      },
+      "element_id": "edge-0028",
+      "glb_node": 42,
+      "ordinal": 28,
+      "reference": {
+        "element_id": "edge-0028",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 53
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            13.0,
+            -3.184081677783118e-15,
+            6.0
+          ],
+          "min": [
+            13.0,
+            -3.184081677783118e-15,
+            0.0
+          ]
+        },
+        "centre_mm": [
+          13.0,
+          -3.184081677783118e-15,
+          3.0
+        ],
+        "geometry_type": "LINE",
+        "length_mm": 6.0,
+        "midpoint_mm": [
+          13.0,
+          -3.184081677783118e-15,
+          3.0
+        ]
+      },
+      "element_id": "edge-0029",
+      "glb_node": 43,
+      "ordinal": 29,
+      "reference": {
+        "element_id": "edge-0029",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 1
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            21.5,
+            18.0,
+            5.999999999999998
+          ],
+          "min": [
+            19.7,
+            18.0,
+            4.199999999999999
+          ]
+        },
+        "centre_mm": [
+          20.6,
+          18.0,
+          5.099999999999999
+        ],
+        "geometry_type": "LINE",
+        "length_mm": 2.54558441227157,
+        "midpoint_mm": [
+          20.599999999999998,
+          18.0,
+          5.099999999999999
+        ]
+      },
+      "element_id": "edge-0030",
+      "glb_node": 44,
+      "ordinal": 30,
+      "reference": {
+        "element_id": "edge-0030",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 1
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            19.7,
+            19.7,
+            4.2
+          ],
+          "min": [
+            16.3,
+            16.3,
+            4.2
+          ]
+        },
+        "centre_mm": [
+          18.00000000000001,
+          18.000000000000004,
+          4.200000000000001
+        ],
+        "geometry_type": "CIRCLE",
+        "length_mm": 10.681415022205302,
+        "midpoint_mm": [
+          16.3,
+          17.999999999999996,
+          4.2
+        ]
+      },
+      "element_id": "edge-0031",
+      "glb_node": 45,
+      "ordinal": 31,
+      "reference": {
+        "element_id": "edge-0031",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 53
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            -16.3,
+            -18.0,
+            4.2
+          ],
+          "min": [
+            -16.3,
+            -18.0,
+            0.0
+          ]
+        },
+        "centre_mm": [
+          -16.3,
+          -18.0,
+          2.1
+        ],
+        "geometry_type": "LINE",
+        "length_mm": 4.2,
+        "midpoint_mm": [
+          -16.3,
+          -18.0,
+          2.1
+        ]
+      },
+      "element_id": "edge-0032",
+      "glb_node": 46,
+      "ordinal": 32,
+      "reference": {
+        "element_id": "edge-0032",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 1
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            19.7,
+            -18.0,
+            4.2
+          ],
+          "min": [
+            19.7,
+            -18.0,
+            0.0
+          ]
+        },
+        "centre_mm": [
+          19.7,
+          -18.0,
+          2.1
+        ],
+        "geometry_type": "LINE",
+        "length_mm": 4.2,
+        "midpoint_mm": [
+          19.7,
+          -18.0,
+          2.1
+        ]
+      },
+      "element_id": "edge-0033",
+      "glb_node": 47,
+      "ordinal": 33,
+      "reference": {
+        "element_id": "edge-0033",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 1
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            -16.3,
+            18.0,
+            4.2
+          ],
+          "min": [
+            -16.3,
+            18.0,
+            0.0
+          ]
+        },
+        "centre_mm": [
+          -16.3,
+          18.0,
+          2.1
+        ],
+        "geometry_type": "LINE",
+        "length_mm": 4.2,
+        "midpoint_mm": [
+          -16.3,
+          18.0,
+          2.1
+        ]
+      },
+      "element_id": "edge-0034",
+      "glb_node": 48,
+      "ordinal": 34,
+      "reference": {
+        "element_id": "edge-0034",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 1
+    },
+    {
+      "description": {
+        "bbox_mm": {
+          "max": [
+            19.7,
+            18.0,
+            4.2
+          ],
+          "min": [
+            19.7,
+            18.0,
+            0.0
+          ]
+        },
+        "centre_mm": [
+          19.7,
+          18.0,
+          2.1
+        ],
+        "geometry_type": "LINE",
+        "length_mm": 4.2,
+        "midpoint_mm": [
+          19.7,
+          18.0,
+          2.1
+        ]
+      },
+      "element_id": "edge-0035",
+      "glb_node": 49,
+      "ordinal": 35,
+      "reference": {
+        "element_id": "edge-0035",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "segment_count": 1
+    }
+  ],
+  "faces": [
+    {
+      "description": {
+        "area_mm2": 288.0,
+        "bbox_mm": {
+          "max": [
+            -24.0,
+            24.0,
+            6.0
+          ],
+          "min": [
+            -24.0,
+            -24.0,
+            0.0
+          ]
+        },
+        "centre_mm": [
+          -24.0,
+          0.0,
+          3.0
+        ],
+        "geometry_type": "PLANE"
+      },
+      "element_id": "face-0001",
+      "glb_node": 0,
+      "ordinal": 1,
+      "reference": {
+        "element_id": "face-0001",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "face",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "stl_triangle_start": 0,
+      "triangle_count": 2
+    },
+    {
+      "description": {
+        "area_mm2": 288.0,
+        "bbox_mm": {
+          "max": [
+            24.0,
+            -24.0,
+            6.0
+          ],
+          "min": [
+            -24.0,
+            -24.0,
+            0.0
+          ]
+        },
+        "centre_mm": [
+          2.9605947323337506e-16,
+          -24.0,
+          3.0
+        ],
+        "geometry_type": "PLANE"
+      },
+      "element_id": "face-0002",
+      "glb_node": 1,
+      "ordinal": 2,
+      "reference": {
+        "element_id": "face-0002",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "face",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "stl_triangle_start": 2,
+      "triangle_count": 2
+    },
+    {
+      "description": {
+        "area_mm2": 1619.1328015174224,
+        "bbox_mm": {
+          "max": [
+            24.0,
+            24.0,
+            6.0
+          ],
+          "min": [
+            -24.0,
+            -24.0,
+            6.0
+          ]
+        },
+        "centre_mm": [
+          1.021405182655144e-14,
+          2.808585870536889e-16,
+          6.0
+        ],
+        "geometry_type": "PLANE"
+      },
+      "element_id": "face-0003",
+      "glb_node": 2,
+      "ordinal": 3,
+      "reference": {
+        "element_id": "face-0003",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "face",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "stl_triangle_start": 4,
+      "triangle_count": 537
+    },
+    {
+      "description": {
+        "area_mm2": 288.0,
+        "bbox_mm": {
+          "max": [
+            24.0,
+            24.0,
+            6.0
+          ],
+          "min": [
+            -24.0,
+            24.0,
+            0.0
+          ]
+        },
+        "centre_mm": [
+          2.9605947323337506e-16,
+          24.0,
+          3.0
+        ],
+        "geometry_type": "PLANE"
+      },
+      "element_id": "face-0004",
+      "glb_node": 3,
+      "ordinal": 4,
+      "reference": {
+        "element_id": "face-0004",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "face",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "stl_triangle_start": 541,
+      "triangle_count": 2
+    },
+    {
+      "description": {
+        "area_mm2": 1736.754030467825,
+        "bbox_mm": {
+          "max": [
+            24.0,
+            24.0,
+            0.0
+          ],
+          "min": [
+            -24.0,
+            -24.0,
+            0.0
+          ]
+        },
+        "centre_mm": [
+          8.43769498715119e-15,
+          -3.7639142067987995e-16,
+          0.0
+        ],
+        "geometry_type": "PLANE"
+      },
+      "element_id": "face-0005",
+      "glb_node": 4,
+      "ordinal": 5,
+      "reference": {
+        "element_id": "face-0005",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "face",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "stl_triangle_start": 543,
+      "triangle_count": 537
+    },
+    {
+      "description": {
+        "area_mm2": 288.0,
+        "bbox_mm": {
+          "max": [
+            24.0,
+            24.0,
+            6.0
+          ],
+          "min": [
+            24.0,
+            -24.0,
+            0.0
+          ]
+        },
+        "centre_mm": [
+          24.0,
+          0.0,
+          3.0
+        ],
+        "geometry_type": "PLANE"
+      },
+      "element_id": "face-0006",
+      "glb_node": 5,
+      "ordinal": 6,
+      "reference": {
+        "element_id": "face-0006",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "face",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "stl_triangle_start": 1080,
+      "triangle_count": 2
+    },
+    {
+      "description": {
+        "area_mm2": 41.58538430116229,
+        "bbox_mm": {
+          "max": [
+            -14.5,
+            -14.5,
+            6.0
+          ],
+          "min": [
+            -21.5,
+            -21.5,
+            4.199999999999999
+          ]
+        },
+        "centre_mm": [
+          -18.0,
+          -18.0,
+          5.203846153846154
+        ],
+        "geometry_type": "CONE"
+      },
+      "element_id": "face-0007",
+      "glb_node": 6,
+      "ordinal": 7,
+      "reference": {
+        "element_id": "face-0007",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "face",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "stl_triangle_start": 1082,
+      "triangle_count": 528
+    },
+    {
+      "description": {
+        "area_mm2": 41.58538430116229,
+        "bbox_mm": {
+          "max": [
+            21.5,
+            -14.5,
+            6.0
+          ],
+          "min": [
+            14.5,
+            -21.5,
+            4.199999999999999
+          ]
+        },
+        "centre_mm": [
+          18.0,
+          -18.0,
+          5.203846153846154
+        ],
+        "geometry_type": "CONE"
+      },
+      "element_id": "face-0008",
+      "glb_node": 7,
+      "ordinal": 8,
+      "reference": {
+        "element_id": "face-0008",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "face",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "stl_triangle_start": 1610,
+      "triangle_count": 528
+    },
+    {
+      "description": {
+        "area_mm2": 41.58538430116229,
+        "bbox_mm": {
+          "max": [
+            -14.5,
+            21.5,
+            6.0
+          ],
+          "min": [
+            -21.5,
+            14.5,
+            4.199999999999999
+          ]
+        },
+        "centre_mm": [
+          -18.0,
+          18.0,
+          5.203846153846154
+        ],
+        "geometry_type": "CONE"
+      },
+      "element_id": "face-0009",
+      "glb_node": 8,
+      "ordinal": 9,
+      "reference": {
+        "element_id": "face-0009",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "face",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "stl_triangle_start": 2138,
+      "triangle_count": 528
+    },
+    {
+      "description": {
+        "area_mm2": 490.08845396000766,
+        "bbox_mm": {
+          "max": [
+            13.0,
+            13.0,
+            6.0
+          ],
+          "min": [
+            -13.0,
+            -13.0,
+            0.0
+          ]
+        },
+        "centre_mm": [
+          -3.552713678800501e-15,
+          3.0671571695174795e-16,
+          3.0
+        ],
+        "geometry_type": "CYLINDER"
+      },
+      "element_id": "face-0010",
+      "glb_node": 9,
+      "ordinal": 10,
+      "reference": {
+        "element_id": "face-0010",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "face",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "stl_triangle_start": 2666,
+      "triangle_count": 210
+    },
+    {
+      "description": {
+        "area_mm2": 41.58538430116229,
+        "bbox_mm": {
+          "max": [
+            21.5,
+            21.5,
+            6.0
+          ],
+          "min": [
+            14.5,
+            14.5,
+            4.199999999999999
+          ]
+        },
+        "centre_mm": [
+          18.0,
+          18.0,
+          5.203846153846154
+        ],
+        "geometry_type": "CONE"
+      },
+      "element_id": "face-0011",
+      "glb_node": 10,
+      "ordinal": 11,
+      "reference": {
+        "element_id": "face-0011",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "face",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "stl_triangle_start": 2876,
+      "triangle_count": 528
+    },
+    {
+      "description": {
+        "area_mm2": 44.86194309326225,
+        "bbox_mm": {
+          "max": [
+            -16.3,
+            -16.3,
+            4.2
+          ],
+          "min": [
+            -19.7,
+            -19.7,
+            0.0
+          ]
+        },
+        "centre_mm": [
+          -18.0,
+          -18.0,
+          2.1
+        ],
+        "geometry_type": "CYLINDER"
+      },
+      "element_id": "face-0012",
+      "glb_node": 11,
+      "ordinal": 12,
+      "reference": {
+        "element_id": "face-0012",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "face",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "stl_triangle_start": 3404,
+      "triangle_count": 210
+    },
+    {
+      "description": {
+        "area_mm2": 44.86194309326225,
+        "bbox_mm": {
+          "max": [
+            19.7,
+            -16.3,
+            4.2
+          ],
+          "min": [
+            16.3,
+            -19.7,
+            0.0
+          ]
+        },
+        "centre_mm": [
+          18.0,
+          -18.0,
+          2.1
+        ],
+        "geometry_type": "CYLINDER"
+      },
+      "element_id": "face-0013",
+      "glb_node": 12,
+      "ordinal": 13,
+      "reference": {
+        "element_id": "face-0013",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "face",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "stl_triangle_start": 3614,
+      "triangle_count": 210
+    },
+    {
+      "description": {
+        "area_mm2": 44.86194309326225,
+        "bbox_mm": {
+          "max": [
+            -16.3,
+            19.7,
+            4.2
+          ],
+          "min": [
+            -19.7,
+            16.3,
+            0.0
+          ]
+        },
+        "centre_mm": [
+          -18.0,
+          18.0,
+          2.1
+        ],
+        "geometry_type": "CYLINDER"
+      },
+      "element_id": "face-0014",
+      "glb_node": 13,
+      "ordinal": 14,
+      "reference": {
+        "element_id": "face-0014",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "face",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "stl_triangle_start": 3824,
+      "triangle_count": 210
+    },
+    {
+      "description": {
+        "area_mm2": 44.86194309326225,
+        "bbox_mm": {
+          "max": [
+            19.7,
+            19.7,
+            4.2
+          ],
+          "min": [
+            16.3,
+            16.3,
+            0.0
+          ]
+        },
+        "centre_mm": [
+          18.0,
+          18.0,
+          2.1
+        ],
+        "geometry_type": "CYLINDER"
+      },
+      "element_id": "face-0015",
+      "glb_node": 14,
+      "ordinal": 15,
+      "reference": {
+        "element_id": "face-0015",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "face",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "stl_triangle_start": 4034,
+      "triangle_count": 210
+    }
+  ],
+  "identity": {
+    "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+    "model_uid": "fan-seat-sample",
+    "part_id": "fan-seat",
+    "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+    "version": "a-countersink"
+  },
+  "schema": "cad-geometry-index/v1",
+  "units": "mm"
+}

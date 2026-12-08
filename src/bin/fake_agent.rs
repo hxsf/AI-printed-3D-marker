@@ -11,9 +11,137 @@ use std::{
     time::Duration,
 };
 
-const SOURCE: &str = include_str!("../../fixtures/contract/tetrahedron.py");
-const V1: &str = include_str!("../../fixtures/contract/tetrahedron-v1.stl");
-const V2: &str = include_str!("../../fixtures/contract/tetrahedron-v2.stl");
+macro_rules! snapshot_files {
+    ($variant:literal) => {
+        &[
+            (
+                "manifest.json",
+                include_bytes!(concat!(
+                    "../../fixtures/cad-snapshots/",
+                    $variant,
+                    "/manifest.json"
+                )) as &[u8],
+            ),
+            (
+                "geometry-index.json",
+                include_bytes!(concat!(
+                    "../../fixtures/cad-snapshots/",
+                    $variant,
+                    "/geometry-index.json"
+                )) as &[u8],
+            ),
+            (
+                "model.brep",
+                include_bytes!(concat!(
+                    "../../fixtures/cad-snapshots/",
+                    $variant,
+                    "/model.brep"
+                )) as &[u8],
+            ),
+            (
+                "model.glb",
+                include_bytes!(concat!(
+                    "../../fixtures/cad-snapshots/",
+                    $variant,
+                    "/model.glb"
+                )) as &[u8],
+            ),
+            (
+                "model.step",
+                include_bytes!(concat!(
+                    "../../fixtures/cad-snapshots/",
+                    $variant,
+                    "/model.step"
+                )) as &[u8],
+            ),
+            (
+                "model.stl",
+                include_bytes!(concat!(
+                    "../../fixtures/cad-snapshots/",
+                    $variant,
+                    "/model.stl"
+                )) as &[u8],
+            ),
+            (
+                "references/edge.json",
+                include_bytes!(concat!(
+                    "../../fixtures/cad-snapshots/",
+                    $variant,
+                    "/references/edge.json"
+                )) as &[u8],
+            ),
+            (
+                "references/face.json",
+                include_bytes!(concat!(
+                    "../../fixtures/cad-snapshots/",
+                    $variant,
+                    "/references/face.json"
+                )) as &[u8],
+            ),
+            (
+                "section.brep",
+                include_bytes!(concat!(
+                    "../../fixtures/cad-snapshots/",
+                    $variant,
+                    "/section.brep"
+                )) as &[u8],
+            ),
+            (
+                "section.json",
+                include_bytes!(concat!(
+                    "../../fixtures/cad-snapshots/",
+                    $variant,
+                    "/section.json"
+                )) as &[u8],
+            ),
+            (
+                "section.svg",
+                include_bytes!(concat!(
+                    "../../fixtures/cad-snapshots/",
+                    $variant,
+                    "/section.svg"
+                )) as &[u8],
+            ),
+        ]
+    };
+}
+
+const V1: &[(&str, &[u8])] = snapshot_files!("a-countersink");
+const V2: &[(&str, &[u8])] = snapshot_files!("b-counterbore");
+const SOURCE_FILES: &[(&str, &[u8])] = &[
+    (
+        "__init__.py",
+        include_bytes!("../../fixtures/cad-snapshots/source/__init__.py"),
+    ),
+    (
+        "__main__.py",
+        include_bytes!("../../fixtures/cad-snapshots/source/__main__.py"),
+    ),
+    (
+        "generate.py",
+        include_bytes!("../../fixtures/cad-snapshots/source/generate.py"),
+    ),
+    (
+        "inventory.json",
+        include_bytes!("../../fixtures/cad-snapshots/source/inventory.json"),
+    ),
+    (
+        "mesh.py",
+        include_bytes!("../../fixtures/cad-snapshots/source/mesh.py"),
+    ),
+    (
+        "model.py",
+        include_bytes!("../../fixtures/cad-snapshots/source/model.py"),
+    ),
+    (
+        "requirements.txt",
+        include_bytes!("../../fixtures/cad-snapshots/source/requirements.txt"),
+    ),
+    (
+        "snapshot.py",
+        include_bytes!("../../fixtures/cad-snapshots/source/snapshot.py"),
+    ),
+];
 
 fn main() {
     match run() {
@@ -41,7 +169,9 @@ fn run() -> Result<bool, Box<dyn Error>> {
             "--help" | "-h" => {
                 println!(
                     "fake-agent --api URL --attempt ID [--variant v1|v2] [--wait-stdin]\n\
-                    Submit a synthetic, test-only STL over HTTP. --wait-stdin prints READY,\n\
+                    Replay a pinned CAD snapshot bundle over HTTP; no CAD execution.\n\
+                    v1 is A (no base); v2 is B (requires an API base preview for A).\n\
+                    --wait-stdin prints READY,\n\
                     then waits for a newline before submitting. Output: {{status, body}}.\n\
                     Exit codes: 0 accepted, 2 HTTP rejection, 1 driver error."
                 );
@@ -53,9 +183,9 @@ fn run() -> Result<bool, Box<dyn Error>> {
     let api = api.ok_or("--api is required")?;
     let api = api.trim_end_matches('/');
     let attempt_id = attempt_id.ok_or("--attempt is required")?;
-    let (stl, edge_mm) = match variant.as_str() {
-        "v1" => (V1, 10),
-        "v2" => (V2, 20),
+    let files = match variant.as_str() {
+        "v1" => V1,
+        "v2" => V2,
         _ => return Err("--variant must be v1 or v2".into()),
     };
     let client = Client::builder().timeout(Duration::from_secs(15)).build()?;
@@ -73,8 +203,16 @@ fn run() -> Result<bool, Box<dyn Error>> {
             .ok_or("missing workspace_path")?,
     );
     // The API allocates this directory. Only the per-attempt scratch files are written.
-    fs::write(workspace.join("model.stl"), stl)?;
-    fs::write(workspace.join("source.py"), SOURCE)?;
+    for (name, bytes) in files {
+        let path = workspace.join(name);
+        fs::create_dir_all(path.parent().ok_or("missing artifact parent")?)?;
+        fs::write(path, bytes)?;
+    }
+    for (name, bytes) in SOURCE_FILES {
+        let path = workspace.join("source").join(name);
+        fs::create_dir_all(path.parent().ok_or("missing source parent")?)?;
+        fs::write(path, bytes)?;
+    }
     if wait_stdin {
         println!("READY");
         io::stdout().flush()?;
@@ -82,18 +220,29 @@ fn run() -> Result<bool, Box<dyn Error>> {
             return Err("stdin closed before release; no preview submitted".into());
         }
     }
+    let mut artifacts = serde_json::Map::new();
+    for (name, _) in files.iter().filter(|(name, _)| *name != "manifest.json") {
+        artifacts.insert(
+            (*name).to_owned(),
+            json!(STANDARD.encode(fs::read(workspace.join(name))?)),
+        );
+    }
+    let mut source_files = serde_json::Map::new();
+    for (name, _) in SOURCE_FILES {
+        source_files.insert(
+            (*name).to_owned(),
+            json!(STANDARD.encode(fs::read(workspace.join("source").join(name))?)),
+        );
+    }
     let response = client
         .post(format!("{api}/v1/attempts/{attempt_id}/previews"))
         .json(&json!({
             "input_revision": revision,
-            "source_python": SOURCE,
-            "parameters": {"fixture_only": true, "edge_mm": edge_mm},
-            "geometry_refs": [
-                {"kind": "part", "entity_id": "tetrahedron"},
-                {"kind": "face", "entity_id": "base"},
-                {"kind": "edge", "entity_id": "x_axis"}
-            ],
-            "stl_base64": STANDARD.encode(fs::read(workspace.join("model.stl"))?)
+            "snapshot": {
+                "manifest_base64": STANDARD.encode(fs::read(workspace.join("manifest.json"))?),
+                "artifacts": artifacts,
+                "source_files": source_files
+            }
         }))
         .send()?;
     let status = response.status();

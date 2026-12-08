@@ -2,10 +2,10 @@
 """Black-box HTTP contract checks using the real API and separate fake Agent.
 
 Run after `cargo build --bins`: python3 tests/http_contract.py
-Only the Python standard library is required. No paid services or CAD sample.
+Only the Python standard library is required; archived CAD bundles are included.
+These tests check identity and structure, not CAD geometric semantics.
 """
 import argparse
-import base64
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
@@ -19,10 +19,11 @@ import unittest
 import urllib.error
 import urllib.request
 
+from cad_snapshot_contract import bundle, decode, encode, fixture_dir, modify_glb, replace_artifact
+
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 BIN_DIR = ROOT / "target" / "debug"
-FIXTURES = ROOT / "fixtures" / "contract"
 
 
 def read_line(process, timeout=15):
@@ -73,7 +74,7 @@ class HttpContract(unittest.TestCase):
         self.assertTrue(line.startswith("LISTENING http://"), line)
         self.url = line.removeprefix("LISTENING ")
 
-    def request(self, method, path, body=None, expected=200, raw=False):
+    def request(self, method, path, body=None, expected=200, raw=False, media_type=None):
         data = None if body is None else json.dumps(body).encode()
         request = urllib.request.Request(
             self.url + path, data=data, method=method,
@@ -85,6 +86,8 @@ class HttpContract(unittest.TestCase):
             response = error
         with response:
             content = response.read()
+            if media_type is not None:
+                self.assertEqual(response.headers.get_content_type(), media_type)
             self.assertEqual(response.status, expected, content.decode(errors="replace"))
             return content if raw else json.loads(content)
 
@@ -100,7 +103,7 @@ class HttpContract(unittest.TestCase):
         return self.request("POST", f"/v1/sessions/{session['id']}/attempts", {
             "expected_input_revision": revision,
             "base_preview_id": base,
-            "goal": "synthetic API contract check; no CAD validation",
+            "goal": "archived CAD bundle contract check; no kernel execution",
         }, expected=201)
 
     def fake(self, attempt, variant="v1", gated=False):
@@ -123,16 +126,11 @@ class HttpContract(unittest.TestCase):
         self.assertEqual(result["status"], expected, result)
         return result
 
-    def preview_body(self, attempt, model=None):
-        if model is None:
-            model = (FIXTURES / "tetrahedron-v1.stl").read_bytes()
-        return {
-            "input_revision": attempt["input_revision"],
-            "source_python": (FIXTURES / "tetrahedron.py").read_text(),
-            "parameters": {"fixture_only": True, "edge_mm": 10},
-            "geometry_refs": [{"kind": "face", "entity_id": "base"}],
-            "stl_base64": base64.b64encode(model).decode(),
-        }
+    def preview_body(self, attempt, model=None, variant="v1"):
+        snapshot = bundle(variant)
+        if model is not None:
+            replace_artifact(snapshot, "model.stl", model)
+        return {"input_revision": attempt["input_revision"], "snapshot": snapshot}
 
     def download(self, preview):
         content = self.request("GET", preview["artifact"]["download_url"], raw=True)
@@ -142,9 +140,63 @@ class HttpContract(unittest.TestCase):
 
     def annotate(self, preview, reference=None):
         return self.request("POST", f"/v1/previews/{preview['id']}/annotations", {
-            "reference": reference or {"preview_id": preview["id"], "kind": "face", "entity_id": "base"},
-            "text": "Keep this comment on this exact synthetic version.",
+            "reference": reference or {"preview_id": preview["id"], "kind": "face", "entity_id": "fan-seat/face-0011"},
+            "text": "Keep this comment on this exact archived CAD version.",
         }, expected=201)
+
+    def assert_snapshot_assets(self, preview, variant):
+        directory = fixture_dir(variant)
+        snapshot = bundle(variant)
+        manifest = json.loads(decode(snapshot["manifest_base64"]))
+        self.assertEqual(preview["binding_status"], "bound")
+        self.assertEqual(preview["cad_identity"], manifest["identity"])
+        self.assertEqual(preview["parameters"], manifest["parameters"])
+        self.assertEqual(preview["snapshot"]["manifest_sha256"],
+                         hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest())
+        originals = {name: decode(content) for name, content in snapshot["artifacts"].items()}
+        originals["manifest.json"] = decode(snapshot["manifest_base64"])
+        originals.update({f"source/{name}": decode(content) for name, content in snapshot["source_files"].items()})
+        descriptors = {item["name"]: item for item in preview["snapshot"]["artifacts"]}
+        self.assertEqual(set(descriptors), set(originals))
+        for name, original in originals.items():
+            with self.subTest(variant=variant, artifact=name):
+                descriptor = descriptors[name]
+                self.assertEqual(descriptor["sha256"], hashlib.sha256(original).hexdigest())
+                self.assertEqual(descriptor["byte_length"], len(original))
+                self.assertEqual(self.request("GET", descriptor["download_url"], raw=True), original)
+                self.assertEqual(self.request("GET", f"/v1/previews/{preview['id']}/artifacts/{name}", raw=True), original)
+        for name, content_type in (("model.stl", "model/stl"), ("model.glb", "model/gltf-binary"),
+                                   ("geometry-index.json", "application/json")):
+            self.assertEqual(self.request("GET", f"/v1/previews/{preview['id']}/{name}",
+                                          raw=True, media_type=content_type), originals[name])
+        index = json.loads(originals["geometry-index.json"])
+        expected_refs = {("part", manifest["identity"]["part_id"])}
+        expected_refs.update((kind, f"{entry['reference']['part_id']}/{entry['element_id']}")
+                             for kind, entries in (("face", index["faces"]), ("edge", index["edges"]))
+                             for entry in entries)
+        self.assertEqual({(entry["kind"], entry["entity_id"]) for entry in preview["geometry_refs"]}, expected_refs)
+
+    def assert_native_resolve(self, preview, variant, kind):
+        directory = fixture_dir(variant)
+        cad_reference = json.loads((directory / "references" / f"{kind}.json").read_bytes())
+        index = json.loads((directory / "geometry-index.json").read_bytes())
+        expected_entry = next(entry for entry in index["faces" if kind == "face" else "edges"]
+                              if entry["reference"] == cad_reference)
+        api_reference = {"preview_id": preview["id"], "kind": kind,
+                         "entity_id": f"{cad_reference['part_id']}/{cad_reference['element_id']}"}
+        resolved = self.request("POST", f"/v1/previews/{preview['id']}/resolve", api_reference)
+        self.assertEqual(resolved, {"api_reference": api_reference, "cad_reference": cad_reference,
+                                    "locator": expected_entry})
+        return api_reference
+
+    def reject_snapshot_without_effects(self, attempt, payload, codes):
+        session_path = f"/v1/sessions/{attempt['session_id']}"
+        before = {suffix: self.request("GET", session_path + suffix)
+                  for suffix in ("", "/previews", "/events?after=0")}
+        error = self.request("POST", f"/v1/attempts/{attempt['id']}/previews", payload, expected=422)
+        self.assertIn(error["error"]["code"], [codes] if isinstance(codes, str) else codes)
+        for suffix, expected in before.items():
+            self.assertEqual(self.request("GET", session_path + suffix), expected)
 
     def test_late_agent_cannot_replace_preview_or_checkpoint_and_restart_preserves_data(self):
         session = self.session()
@@ -154,7 +206,7 @@ class HttpContract(unittest.TestCase):
         first = self.fake(first_attempt)
         annotation = self.annotate(first)
         old = self.start(session, 1, first["id"])
-        waiting = self.fake(old, gated=True)
+        waiting = self.fake(old, variant="v2", gated=True)
         winner = self.start(session, 2, first["id"])
         preview = self.fake(winner, variant="v2")
         checkpoint = {"step": "winner-only", "fixture_only": True}
@@ -180,9 +232,13 @@ class HttpContract(unittest.TestCase):
         initial_bytes, winner_bytes = self.download(first), self.download(preview)
         self.assertNotEqual(initial_bytes, winner_bytes)
         for attempt in (first_attempt, old, winner):
-            pathlib.Path(attempt["workspace_path"], "model.stl").write_bytes(b"agent changed scratch")
+            for scratch_file in pathlib.Path(attempt["workspace_path"]).rglob("*"):
+                if scratch_file.is_file():
+                    scratch_file.write_bytes(b"agent changed scratch after archive")
         self.assertEqual(self.download(first), initial_bytes)
         self.assertEqual(self.download(preview), winner_bytes)
+        self.assert_snapshot_assets(first, "v1")
+        self.assert_snapshot_assets(preview, "v2")
         # Session B's already-running attempt survives session A's replacement.
         other_preview = self.fake(other_attempt)
         self.assertEqual(self.request("GET", f"/v1/sessions/{other_session['id']}")["current_preview_id"], other_preview["id"])
@@ -193,6 +249,11 @@ class HttpContract(unittest.TestCase):
         self.assertEqual(self.request("GET", f"/v1/sessions/{session['id']}/events?after=0"), events_before)
         self.assertEqual(self.download(first), initial_bytes)
         self.assertEqual(self.download(preview), winner_bytes)
+        self.assert_snapshot_assets(first, "v1")
+        self.assert_snapshot_assets(preview, "v2")
+        for candidate, variant in ((first, "v1"), (preview, "v2")):
+            for kind in ("face", "edge"):
+                self.assert_native_resolve(candidate, variant, kind)
         versions = self.request("GET", f"/v1/sessions/{session['id']}/previews")
         self.assertEqual([item["id"] for item in versions], [first["id"], preview["id"]])
         self.assertEqual(preview["base_preview_id"], first["id"])
@@ -206,9 +267,9 @@ class HttpContract(unittest.TestCase):
         # Identical entity names are intentionally valid in both versions.
         self.assertEqual(first_annotation["reference"]["entity_id"], second_annotation["reference"]["entity_id"])
         for reference in [
-            {"preview_id": first["id"], "kind": "face", "entity_id": "base"},
-            {"preview_id": second["id"], "kind": "face", "entity_id": "unknown"},
-            {"preview_id": second["id"], "kind": "edge", "entity_id": "base"},
+            {"preview_id": first["id"], "kind": "face", "entity_id": "fan-seat/face-0011"},
+            {"preview_id": second["id"], "kind": "face", "entity_id": "fan-seat/unknown"},
+            {"preview_id": second["id"], "kind": "edge", "entity_id": "fan-seat/face-0011"},
         ]:
             self.reject("POST", f"/v1/previews/{second['id']}/annotations",
                         {"reference": reference, "text": "must not be rebound"}, "invalid_reference", 422)
@@ -221,59 +282,171 @@ class HttpContract(unittest.TestCase):
             }, "invalid_reference", 422)
         self.assertEqual(self.request("GET", f"/v1/sessions/{other['id']}"), other)
 
-    def test_missing_or_invalid_model_never_creates_successful_preview(self):
+    def test_snapshot_identity_artifacts_and_native_face_edge_resolution(self):
+        session = self.session()
+        first = self.fake(self.start(session, 0))
+        second = self.fake(self.start(session, 1, first["id"]), variant="v2")
+        stored_annotations = {}
+        for preview, variant in ((first, "v1"), (second, "v2")):
+            self.assert_snapshot_assets(preview, variant)
+            annotations = []
+            for kind in ("face", "edge"):
+                reference = self.assert_native_resolve(preview, variant, kind)
+                annotations.append(self.annotate(preview, reference))
+            stored_annotations[preview["id"]] = annotations
+        self.assertEqual(second["base_preview_id"], first["id"])
+        for kind in ("face", "edge"):
+            wrong_reference = self.assert_native_resolve(first, "v1", kind)
+            self.reject("POST", f"/v1/previews/{second['id']}/resolve", wrong_reference,
+                        "invalid_reference", 422)
+        raw_cad_ref = json.loads((fixture_dir("v1") / "references" / "face.json").read_bytes())
+        self.reject("POST", f"/v1/previews/{first['id']}/resolve", raw_cad_ref, "bad_input", 422)
+        self.stop(self.api)
+        self.start_api()
+        for preview, variant in ((first, "v1"), (second, "v2")):
+            restored = self.request("GET", f"/v1/previews/{preview['id']}")
+            self.assertEqual(restored, preview)
+            self.assert_snapshot_assets(restored, variant)
+            self.assertEqual(self.request("GET", f"/v1/previews/{preview['id']}/annotations"),
+                             stored_annotations[preview["id"]])
+            for kind in ("face", "edge"):
+                self.assert_native_resolve(restored, variant, kind)
+
+    def test_mixed_assets_and_source_hashes_are_rejected_without_publishing(self):
         session = self.session()
         attempt = self.start(session, 0)
-        for invalid in (b"", b"only a description, not a model", b"solid empty\nendsolid empty\n"):
-            self.reject("POST", f"/v1/attempts/{attempt['id']}/previews",
-                        self.preview_body(attempt, invalid), "invalid_model", 422)
-        self.assertEqual(self.request("GET", f"/v1/sessions/{session['id']}/previews"), [])
-        self.assertIsNone(self.request("GET", f"/v1/sessions/{session['id']}")["current_preview_id"])
+        self.fake(attempt)
+        for name in ("model.stl", "model.glb", "geometry-index.json"):
+            with self.subTest(mixed_artifact=name):
+                payload = self.preview_body(attempt)
+                payload["snapshot"]["artifacts"][name] = encode((fixture_dir("v2") / name).read_bytes())
+                self.reject_snapshot_without_effects(attempt, payload, "snapshot_mismatch")
+        payload = self.preview_body(attempt)
+        payload["snapshot"]["source_files"]["model.py"] = encode(b"# different source\n")
+        self.reject_snapshot_without_effects(attempt, payload, "snapshot_mismatch")
+        payload = self.preview_body(attempt)
+        manifest = json.loads(decode(payload["snapshot"]["manifest_base64"]))
+        manifest["source"]["sha256"] = "0" * 64
+        payload["snapshot"]["manifest_base64"] = encode(json.dumps(manifest).encode())
+        self.reject_snapshot_without_effects(attempt, payload, "snapshot_mismatch")
+        payload = self.preview_body(attempt)
+        manifest = json.loads(decode(payload["snapshot"]["manifest_base64"]))
+        manifest["artifacts"]["model.glb"]["bytes"] += 1
+        payload["snapshot"]["manifest_base64"] = encode(json.dumps(manifest).encode())
+        self.reject_snapshot_without_effects(attempt, payload, "snapshot_mismatch")
+
+    def test_required_bundle_members_and_legacy_loose_payload(self):
+        session = self.session()
+        attempt = self.start(session, 0)
+        legacy = {"input_revision": 1, "source_python": "# loose source",
+                  "parameters": {}, "geometry_refs": [], "stl_base64": ""}
+        self.reject_snapshot_without_effects(attempt, legacy, "bad_input")
+        for name in ("manifest_base64", "artifacts", "source_files"):
+            payload = self.preview_body(attempt)
+            del payload["snapshot"][name]
+            self.reject_snapshot_without_effects(attempt, payload, "bad_input")
+        for name in ("model.glb", "model.brep", "geometry-index.json", "references/face.json"):
+            with self.subTest(missing_artifact=name):
+                payload = self.preview_body(attempt)
+                del payload["snapshot"]["artifacts"][name]
+                self.reject_snapshot_without_effects(attempt, payload, ("invalid_snapshot", "snapshot_mismatch"))
+        for name in ("inventory.json", "model.py", "requirements.txt"):
+            with self.subTest(missing_source=name):
+                payload = self.preview_body(attempt)
+                del payload["snapshot"]["source_files"][name]
+                self.reject_snapshot_without_effects(attempt, payload, ("invalid_snapshot", "snapshot_mismatch"))
+        payload = self.preview_body(attempt)
+        payload["snapshot"]["artifacts"]["../escape.stl"] = encode(b"must not become a path")
+        self.reject_snapshot_without_effects(attempt, payload, ("invalid_snapshot", "snapshot_mismatch"))
+        payload = self.preview_body(attempt)
+        payload["snapshot"]["source_files"]["../outside.py"] = encode(b"pass")
+        self.reject_snapshot_without_effects(attempt, payload, ("invalid_snapshot", "snapshot_mismatch"))
         preview = self.fake(attempt)
-        self.assertEqual(self.download(preview), (FIXTURES / "tetrahedron-v1.stl").read_bytes())
-        self.assertEqual(preview["source_python"], (FIXTURES / "tetrahedron.py").read_text())
-        self.assertEqual(preview["parameters"], {"fixture_only": True, "edge_mm": 10})
+        self.assert_snapshot_assets(preview, "v1")
+
+    def test_glb_external_dependencies_and_structural_mismatch_are_rejected(self):
+        session = self.session()
+        attempt = self.start(session, 0)
+        mutations = {
+            "external buffer": lambda doc: doc["buffers"][0].update(uri="https://invalid.example/model.bin"),
+            "external image": lambda doc: doc.update(images=[{"uri": "texture.png"}]),
+            "buffer view overrun": lambda doc: doc["bufferViews"][0].update(byteOffset=10**9),
+            "accessor overrun": lambda doc: doc["accessors"][0].update(count=10**9),
+        }
+        for name, mutate in mutations.items():
+            with self.subTest(glb=name):
+                payload = self.preview_body(attempt)
+                modify_glb(payload["snapshot"], mutate)
+                self.reject_snapshot_without_effects(attempt, payload, "invalid_snapshot")
+        for name, mutate in {
+            "triangle range": lambda index: index["faces"][0].update(stl_triangle_start=10**9),
+            "invalid GLB node": lambda index: index["faces"][0].update(glb_node=10**9),
+            "cross-version index identity": lambda index: index["identity"].update(preview_id="other-preview"),
+        }.items():
+            with self.subTest(index=name):
+                payload = self.preview_body(attempt)
+                index = json.loads(decode(payload["snapshot"]["artifacts"]["geometry-index.json"]))
+                mutate(index)
+                replace_artifact(payload["snapshot"], "geometry-index.json", json.dumps(index).encode())
+                self.reject_snapshot_without_effects(attempt, payload, ("invalid_snapshot", "snapshot_mismatch"))
+
+    def test_manifest_base_must_match_selected_api_preview(self):
+        session = self.session()
+        no_base = self.start(session, 0)
+        self.reject_snapshot_without_effects(no_base, self.preview_body(no_base, variant="v2"), "snapshot_mismatch")
+        first = self.fake(no_base)
+        with_base = self.start(session, 1, first["id"])
+        self.reject_snapshot_without_effects(with_base, self.preview_body(with_base), "snapshot_mismatch")
+        second = self.fake(with_base, variant="v2")
+        wrong_base = self.start(session, 2, second["id"])
+        self.reject_snapshot_without_effects(wrong_base, self.preview_body(wrong_base, variant="v2"), "snapshot_mismatch")
 
     def test_binary_stl_preserves_arbitrary_header_and_rejects_invalid_triangles(self):
         session = self.session()
         attempt = self.start(session, 0)
-
-        def binary_stl(header=b"binary contract fixture", normal=(0.0, 0.0, 1.0),
-                       vertices=(0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0)):
-            return header.ljust(80, b"\0") + struct.pack("<I12fH", 1, *normal, *vertices, 0)
-
-        originals = []
-        for header in (b"binary contract fixture", b"solid binary\n"):
-            original = binary_stl(header)
-            payload = self.preview_body(attempt, original)
-            payload["source_python"] = (
-                "# Test-only single triangle, no CAD evidence.\n"
-                "import struct\n"
-                f"model = {header!r}.ljust(80, b'\\0') + "
-                "struct.pack('<I12fH', 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0)\n"
-            )
-            payload["parameters"] = {"fixture_only": True, "format": "binary_stl"}
-            preview = self.request("POST", f"/v1/attempts/{attempt['id']}/previews",
-                                   payload, expected=201)
-            self.assertEqual(self.download(preview), original)
-            self.assertEqual(preview["artifact"]["sha256"], hashlib.sha256(original).hexdigest())
-            originals.append((preview, original))
-        before = self.request("GET", f"/v1/sessions/{session['id']}")
+        original = (fixture_dir("v1") / "model.stl").read_bytes()
+        # Fresh database: a CAD identity cannot subsequently bind another manifest.
+        # Normal binary headers are covered by the unmodified A/B fixture uploads.
+        changed = b"solid binary\n".ljust(80, b"\0") + original[80:]
+        preview = self.request("POST", f"/v1/attempts/{attempt['id']}/previews",
+                               self.preview_body(attempt, changed), expected=201)
+        self.assertEqual(self.download(preview), changed)
+        # Rehash altered bytes in the manifest to exercise validation past digest binding.
+        def edit_floats(offset, values):
+            changed = bytearray(original)
+            struct.pack_into("<" + "f" * len(values), changed, offset, *values)
+            return bytes(changed)
         invalid_models = {
-            "degenerate": binary_stl(vertices=(0, 0, 0, 1, 0, 0, 2, 0, 0)),
-            "nonfinite vertex": binary_stl(vertices=(0, 0, 0, float("nan"), 0, 0, 0, 1, 0)),
-            "nonfinite normal": binary_stl(normal=(0, float("inf"), 1)),
-            "truncated": binary_stl()[:-1],
-            "absurd triangle count": binary_stl()[:80] + struct.pack("<I", 0xFFFFFFFF) + binary_stl()[84:],
+            "degenerate": edit_floats(96, [0.0] * 9),
+            "nonfinite vertex": edit_floats(96, [float("nan")]),
+            "nonfinite normal": edit_floats(84, [float("inf")]),
+            "truncated": original[:-1],
+            "absurd triangle count": original[:80] + struct.pack("<I", 0xFFFFFFFF) + original[84:],
+            "empty": b"",
         }
         for name, model in invalid_models.items():
             with self.subTest(model=name):
-                self.reject("POST", f"/v1/attempts/{attempt['id']}/previews",
-                            self.preview_body(attempt, model), "invalid_model", 422)
-        self.assertEqual(self.request("GET", f"/v1/sessions/{session['id']}"), before)
-        self.assertEqual(len(self.request("GET", f"/v1/sessions/{session['id']}/previews")), 2)
-        for preview, original in originals:
-            self.assertEqual(self.download(preview), original)
+                self.reject_snapshot_without_effects(attempt, self.preview_body(attempt, model),
+                                                     ("invalid_snapshot", "invalid_model"))
+        self.assertEqual(self.download(preview), changed)
+
+    def test_cad_identity_cannot_silently_bind_different_manifest_in_any_session(self):
+        session = self.session()
+        attempt = self.start(session, 0)
+        first = self.fake(attempt)
+        repeat = self.request("POST", f"/v1/attempts/{attempt['id']}/previews",
+                              self.preview_body(attempt), expected=201)
+        self.assertNotEqual(first["id"], repeat["id"])
+        self.assertEqual(first["cad_identity"], repeat["cad_identity"])
+        self.assertEqual(first["snapshot"]["manifest_sha256"], repeat["snapshot"]["manifest_sha256"])
+        self.assert_snapshot_assets(repeat, "v1")
+        original = (fixture_dir("v1") / "model.stl").read_bytes()
+        changed = b"different valid binary header".ljust(80, b"\0") + original[80:]
+        self.reject_snapshot_without_effects(attempt, self.preview_body(attempt, changed), "snapshot_mismatch")
+        other_attempt = self.start(self.session(), 0)
+        self.reject_snapshot_without_effects(other_attempt, self.preview_body(other_attempt, changed), "snapshot_mismatch")
+        self.assertEqual(self.download(first), original)
+        self.assertEqual(self.download(repeat), original)
 
     def test_concurrent_edits_only_start_one_attempt_at_expected_revision(self):
         session = self.session()

@@ -49,10 +49,15 @@ pub struct Entity {
 #[serde(deny_unknown_fields)]
 pub struct PreviewInput {
     pub input_revision: i64,
-    pub source_python: String,
-    pub parameters: Value,
-    pub geometry_refs: Vec<Entity>,
-    pub stl_base64: String,
+    pub snapshot: SnapshotInput,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SnapshotInput {
+    pub manifest_base64: String,
+    pub artifacts: std::collections::BTreeMap<String, String>,
+    pub source_files: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]

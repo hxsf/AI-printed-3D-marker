@@ -1,157 +1,221 @@
 # M1 API 契约与验证
 
-本契约对应 [issue #3](https://github.com/hxsf/AI-printed-3D-marker/issues/3)，遵循 [PR #5 的预览约束](https://github.com/hxsf/AI-printed-3D-marker/pull/5)：可见预览是固定模型快照，标注和增量材料绑定具体预览，正式发布另行触发。当前实现 Rust API、独立假 Agent 和 SQLite 持久化；不依赖并行推进的 CAD 样件，也没有正式 Web 页面。
+本契约覆盖 [issue #3](https://github.com/hxsf/AI-printed-3D-marker/issues/3) 的 API/Agent 边界和 [issue #8](https://github.com/hxsf/AI-printed-3D-marker/issues/8) 的真实预览与索引绑定，遵循 [PR #5](https://github.com/hxsf/AI-printed-3D-marker/pull/5) 的候选预览约束。API 和假 Agent 是独立 Rust 进程；SQLite 保存完整候选快照、CAD/API 身份关联、标注与事件。正式 Web、发布、切片和入队尚未实现。
 
-## 运行与一次完整读写
+## 运行与 A/B 两版读写
 
-从仓库根目录运行，需要 Rust stable、C 编译器、Python 3；以下手动示例还使用 `curl`。
+从仓库根目录运行，需要 Rust stable、C 编译器、Python 3；手动示例另用 `curl`。固定 CAD 快照已包含在仓库内，运行 API 与假 Agent 不需要 CadQuery 或 LLM 密钥。
 
 ```sh
 cargo build --locked --bins
 ./target/debug/marker-api --data-dir ./data --bind 127.0.0.1:3000
 ```
 
-API 默认监听 `127.0.0.1:3000`，`--bind 127.0.0.1:0` 可分配动态端口，启动后打印 `LISTENING http://...`。当前端点用于可信本机调用，没有用户认证或跨用户权限控制。
+API 默认监听 `127.0.0.1:3000`，使用端口 `0` 时打印实际 `LISTENING http://...`。当前端点用于可信本机调用，没有用户认证或跨用户权限控制。
 
-在另一终端创建会话和执行，再启动假 Agent：
+在另一终端导入 A（圆锥沉头），保存面标注并解析回原始 CAD reference：
 
 ```sh
 API=http://127.0.0.1:3000
 SESSION_ID=$(curl -fsS -X POST "$API/v1/sessions" \
   -H 'Content-Type: application/json' -d '{}' \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
-ATTEMPT_ID=$(curl -fsS -X POST "$API/v1/sessions/$SESSION_ID/attempts" \
+ATTEMPT_A=$(curl -fsS -X POST "$API/v1/sessions/$SESSION_ID/attempts" \
   -H 'Content-Type: application/json' \
-  -d '{"expected_input_revision":0,"base_preview_id":null,"goal":"验证 M1 合成模型契约"}' \
+  -d '{"expected_input_revision":0,"base_preview_id":null,"goal":"导入 A 圆锥沉头快照"}' \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
-./target/debug/fake-agent --api "$API" --attempt "$ATTEMPT_ID" --variant v1
-PREVIEW_ID=$(curl -fsS "$API/v1/sessions/$SESSION_ID" \
+./target/debug/fake-agent --api "$API" --attempt "$ATTEMPT_A" --variant v1
+PREVIEW_A=$(curl -fsS "$API/v1/sessions/$SESSION_ID" \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["current_preview_id"])')
-curl -fsS "$API/v1/previews/$PREVIEW_ID"
-curl -fsS "$API/v1/previews/$PREVIEW_ID/model.stl" -o /tmp/marker-preview.stl
-curl -fsS -X POST "$API/v1/previews/$PREVIEW_ID/annotations" \
+curl -fsS -X POST "$API/v1/previews/$PREVIEW_A/annotations" \
   -H 'Content-Type: application/json' \
-  -d "{\"reference\":{\"preview_id\":\"$PREVIEW_ID\",\"kind\":\"face\",\"entity_id\":\"base\"},\"text\":\"检查这一面\"}"
-curl -fsS "$API/v1/previews/$PREVIEW_ID/annotations"
+  -d "{\"reference\":{\"preview_id\":\"$PREVIEW_A\",\"kind\":\"face\",\"entity_id\":\"fan-seat/face-0011\"},\"text\":\"检查圆锥沉头面\"}"
+curl -fsS -X POST "$API/v1/previews/$PREVIEW_A/resolve" \
+  -H 'Content-Type: application/json' \
+  -d "{\"preview_id\":\"$PREVIEW_A\",\"kind\":\"face\",\"entity_id\":\"fan-seat/face-0011\"}"
 ```
 
-停止 API，再用相同 `--data-dir` 启动后，原 `SESSION_ID` 和 `PREVIEW_ID` 仍可查询。假 Agent 只读取指定执行的输入，写入该执行的暂存目录，并经 HTTP 提交模型字节；它不访问 SQLite。`--variant v2` 使用另一份合成模型，`--wait-stdin` 在提交前打印 `READY` 并等待一行输入，供验收精确控制旧请求晚到。
+再以 API 返回的 A UUID 为基准导入 B（平底沉孔）。B manifest 自带 CAD A 的基准身份；API 核对两套身份的关联，不能省略此基准或直接填 CAD 字符串 ID。
 
-测试数据在 [`fixtures/contract/`](../fixtures/contract/README.md)，包含 Python 源和两份 STL。它们是接口测试用合成网格；没有运行 CAD 内核、尺寸或打印验证，不能作为正式样件验收证据。
+```sh
+ATTEMPT_B=$(curl -fsS -X POST "$API/v1/sessions/$SESSION_ID/attempts" \
+  -H 'Content-Type: application/json' \
+  -d "{\"expected_input_revision\":1,\"base_preview_id\":\"$PREVIEW_A\",\"goal\":\"导入 B 平底沉孔快照\"}" \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+./target/debug/fake-agent --api "$API" --attempt "$ATTEMPT_B" --variant v2
+PREVIEW_B=$(curl -fsS "$API/v1/sessions/$SESSION_ID" \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["current_preview_id"])')
+DOWNLOAD_DIR=$(mktemp -d)
+curl -fsS "$API/v1/previews/$PREVIEW_B/model.stl" -o "$DOWNLOAD_DIR/model.stl"
+curl -fsS "$API/v1/previews/$PREVIEW_B/model.glb" -o "$DOWNLOAD_DIR/model.glb"
+curl -fsS "$API/v1/previews/$PREVIEW_B/geometry-index.json" -o "$DOWNLOAD_DIR/geometry-index.json"
+curl -fsS "$API/v1/previews/$PREVIEW_B/artifacts/manifest.json" -o "$DOWNLOAD_DIR/manifest.json"
+curl -fsS "$API/v1/previews/$PREVIEW_B/artifacts/source/model.py" -o "$DOWNLOAD_DIR/model.py"
+curl -fsS "$API/v1/previews/$PREVIEW_B"
+curl -fsS "$API/v1/previews/$PREVIEW_A/annotations"
+curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/resolve" \
+  -H 'Content-Type: application/json' \
+  -d "{\"preview_id\":\"$PREVIEW_B\",\"kind\":\"edge\",\"entity_id\":\"fan-seat/edge-0014\"}"
+```
 
-## 身份与不可变记录
+停止 API 后用同一 `--data-dir` 启动，A/B 预览、标注、下载和 `resolve` 继续可用，不需要本地身份映射表。`resolve` 返回归档的索引定位信息，并不调用 CAD 内核。
 
-| 字段 | 含义 |
-| --- | --- |
-| `session_id` | 持久会话，独立于 Agent 进程生命周期。 |
-| `model_uid` | API 创建会话时分配的模型身份；该会话的预览沿用它。 |
-| `input_revision` | 会话内单调递增的输入修订号，每次接受新尝试加一。 |
-| `attempt_id` | API 分配的执行尝试 ID；重试或修正必须创建新尝试。 |
-| `preview_id` | 不可变候选快照的 ID，不是正式发布版本号。 |
-| `base_preview_id` | 创建尝试时明确选择的同会话基准，可以为空；不会被“最新”隐式替换。 |
-| `reference` | `preview_id + kind + entity_id`，只在指定预览的引用清单中解析。 |
+假 Agent 使用 [`fixtures/cad-snapshots/`](../fixtures/cad-snapshots/README.md) 中 PR #6 的原始真实 CAD 快照，`v1` 为 A、`v2` 为 B。它在 API 分配的本次执行目录写入资产，再经 HTTP 提交完整字节包，不访问 SQLite。`--wait-stdin` 在提交前打印 `READY` 并等待一行输入，供验收控制旧执行晚到。它不会生成新的 CAD，也没有恢复逻辑。
 
-SQLite 保存会话、尝试、检查点、预览元数据、模型字节、标注和事件。模型 BLOB、源代码、参数、基准与几何引用一并冻结，下载摘要由 API 计算。Agent 后续改写暂存文件或提交新预览，都不会改变已有预览。
+## 从分离字段改为完整快照
 
-新尝试不会删除历史预览或标注；当前预览指针在新快照提交成功后才移动。新目标运行期间，客户端应检查预览的 `input_revision`，明确它是否仍来自上一轮输入。
-
-## HTTP 端点
-
-业务路径带 `/v1` 前缀，另有 `GET /health` 返回 `{"status":"ok"}`。JSON 请求使用 `Content-Type: application/json`；下表端点除模型下载外，成功响应均为 JSON。请求结构见 [`src/contract.rs`](../src/contract.rs)，未知字段会被拒绝。
-
-| 方法与路径 | 请求 / 返回 |
-| --- | --- |
-| `POST /v1/sessions` | `{}`；`201` 返回新会话，初始修订号为 `0`。 |
-| `GET /v1/sessions/{session_id}` | 返回会话状态、当前执行、当前预览与当前检查点。 |
-| `POST /v1/sessions/{session_id}/attempts` | `expected_input_revision`、`base_preview_id`、`goal`；`201` 返回执行及 `workspace_path`。 |
-| `GET /v1/attempts/{attempt_id}` | 返回该执行的输入、状态和已提交检查点。 |
-| `POST /v1/attempts/{attempt_id}/checkpoint` | `input_revision`、`checkpoint`；返回更新后的执行。 |
-| `POST /v1/attempts/{attempt_id}/previews` | 预览载荷，见下例；`201` 返回冻结的预览元数据。 |
-| `GET /v1/sessions/{session_id}/previews` | 返回该会话的预览数组，可回看旧版及基准。 |
-| `GET /v1/previews/{preview_id}` | 返回一个预览的冻结元数据与下载引用。 |
-| `GET /v1/previews/{preview_id}/model.stl` | 返回模型字节，内容类型 `model/stl`。 |
-| `POST /v1/previews/{preview_id}/annotations` | `reference`、`text`；`201` 返回带 ID 的标注。 |
-| `GET /v1/previews/{preview_id}/annotations` | 返回该预览的标注数组。 |
-| `POST /v1/attempts/{attempt_id}/events` | `input_revision`、可空的 `preview_id`、`message`；`201` 返回追加的文字事件。 |
-| `GET /v1/sessions/{session_id}/events?after=0` | 返回 `id` 大于游标的事件数组，按递增 `id` 回放，每次最多 1000 条。 |
-| `POST /v1/attempts/{attempt_id}/finish` | `input_revision`、`outcome: "completed"` 或 `"failed"`；返回已结束的执行。 |
-
-### 提交预览
+旧写入载荷可以分别声明 `source_python`、`parameters`、`geometry_refs`、`stl_base64`，API 无法证明它们来自同一构建。现在这些字段不能独立写入；旧格式返回 `422 bad_input`。新请求只包含 `input_revision` 和 `snapshot`：
 
 ```json
 {
   "input_revision": 1,
-  "source_python": "# 与此候选对应的建模源代码",
-  "parameters": {"edge_length_mm": 10},
-  "geometry_refs": [
-    {"kind": "part", "entity_id": "tetrahedron"},
-    {"kind": "face", "entity_id": "base"},
-    {"kind": "edge", "entity_id": "x_axis"}
-  ],
-  "stl_base64": "<完整 STL 字节的标准 base64 编码>"
-}
-```
-
-`parameters` 必须是 JSON 对象；`source_python` 保存该版源代码。API 从执行记录取得会话、模型 UID 和基准，不允许 Agent 自报另一个归属。当前支持可解析的非空 ASCII 或二进制 STL，检查顶点与法向量为有限数、三角形不退化；这不保证封闭流形、尺寸正确或可打印。不接受图片、文字或缺失模型的“成功预览”。GLB 支持留给后续扩展。
-
-本阶段请求体上限 4 MiB，解码后的 STL 上限 2 MiB，源代码上限 262144 字节；引用清单最多 10000 项，允许为空，但不能重复。`entity_id` 最多 256 字节，目标、标注和文字消息最多 32768 字节，均不能只有空白。这些是小模型契约验证的边界，大模型上传留待后续扩展。
-
-成功响应包含 `id`、`session_id`、`model_uid`、`attempt_id`、`input_revision`、`base_preview_id`、`source_python`、`parameters`、`geometry_refs`，以及：
-
-```json
-{
-  "artifact": {
-    "sha256": "<API 计算的十六进制摘要>",
-    "byte_length": 1234,
-    "media_type": "model/stl",
-    "download_url": "/v1/previews/<preview_id>/model.stl"
+  "snapshot": {
+    "manifest_base64": "<原始 manifest.json 字节的标准 base64>",
+    "artifacts": {"<manifest 中的每个产物名称>": "<对应原始字节的标准 base64>"},
+    "source_files": {"<完整源码包中的每个相对名称，包括 inventory.json>": "<原始字节的标准 base64>"}
   }
 }
 ```
 
-一个执行可提交多份候选，每次成功产生新的预览 ID。当前 POST 没有幂等键；遇到不确定的网络结果时，先读取预览列表和事件确认是否已接受，不能假定重试会复用原 ID。源代码与 STL 的对应、局部引用与真实 CAD 拓扑的对应是生产者契约，API 的格式校验不能证明这些几何事实。
+上面是字段形状；实际必须提交 manifest 列出的全部资产与完整源码包，不能只交模型。以下作为假 Agent 的替代入口，从新会话开始生成并提交完整 A 请求体，避免复用已失效执行：
 
-### 标注与补充文字
+```sh
+API=http://127.0.0.1:3000
+IMPORT_SESSION=$(curl -fsS -X POST "$API/v1/sessions" \
+  -H 'Content-Type: application/json' -d '{}' \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+IMPORT_ATTEMPT=$(curl -fsS -X POST "$API/v1/sessions/$IMPORT_SESSION/attempts" \
+  -H 'Content-Type: application/json' \
+  -d '{"expected_input_revision":0,"base_preview_id":null,"goal":"直接导入完整 A 快照"}' \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+PAYLOAD_FILE=$(mktemp)
+python3 - "$API" "$IMPORT_ATTEMPT" <<'PY' > "$PAYLOAD_FILE"
+import base64, json, pathlib, sys, urllib.request
+api, attempt_id = sys.argv[1:]
+with urllib.request.urlopen(f"{api}/v1/attempts/{attempt_id}") as response:
+    attempt = json.load(response)
+root = pathlib.Path("fixtures/cad-snapshots")
+snapshot = root / "a-countersink"
+manifest_bytes = (snapshot / "manifest.json").read_bytes()
+manifest = json.loads(manifest_bytes)
+source = root / "source"
+inventory = json.loads((source / "inventory.json").read_bytes())
+encode = lambda data: base64.b64encode(data).decode("ascii")
+json.dump({"input_revision": attempt["input_revision"], "snapshot": {
+    "manifest_base64": encode(manifest_bytes),
+    "artifacts": {name: encode((snapshot / name).read_bytes()) for name in manifest["artifacts"]},
+    "source_files": {name: encode((source / name).read_bytes()) for name in [*inventory, "inventory.json"]}
+}}, sys.stdout)
+PY
+curl -fsS -X POST "$API/v1/attempts/$IMPORT_ATTEMPT/previews" \
+  -H 'Content-Type: application/json' --data-binary "@$PAYLOAD_FILE"
+```
 
-标注显式携带引用所属的预览，即使两版都存在 `face/base`，下面的 `preview_id` 也必须与 URL 中的预览一致：
+API 从 manifest 派生参数，从已校验的 `source/model.py` 派生 `source_python`，从完整索引派生引用清单。A manifest 配 B STL、B GLB 或 B 索引会返回 `422 snapshot_mismatch`，不归档半包、不移动当前指针。当前接受的精确 profile、大小限制背后的范围和信任边界见[快照校验](snapshot-validation.md)；摘要一致不等于 CAD 语义已获证明。
+
+## 身份与响应
+
+| 字段 | 含义 |
+| --- | --- |
+| `session_id` / API `model_uid` | API 分配的会话与模型身份，独立于 Agent 生命周期。 |
+| `input_revision` / `attempt_id` | 每次接受新尝试递增输入修订号，并分配独立执行 ID。 |
+| API `id` / `base_preview_id` | 候选预览 UUID 与明确选择的同会话基准；不是正式发布版本号。 |
+| `cad_identity` | producer 原始完整身份：`model_uid`、`preview_id`、`part_id`、`version`、BREP `geometry_sha256`。不会被 API UUID 替换。 |
+| `reference` | API `preview_id + kind + entity_id`。新快照面/边 ID 使用 `part_id/element_id` 命名空间。 |
+| `binding_status` | 新完整快照为 `bound`；schema 1 历史预览为 `legacy_unverified`。 |
+
+预览保留 `session_id`、`model_uid`、`attempt_id`、`input_revision`、`base_preview_id`、`source_python`、`parameters`、`geometry_refs` 和原 `artifact` STL 下载字段，新增：
 
 ```json
 {
-  "reference": {
-    "preview_id": "<与路径一致的 preview_id>",
-    "kind": "face",
-    "entity_id": "base"
+  "binding_status": "bound",
+  "cad_identity": {
+    "model_uid": "fan-seat-sample",
+    "preview_id": "<producer 原始 preview ID>",
+    "part_id": "fan-seat",
+    "version": "a-countersink",
+    "geometry_sha256": "<BREP 摘要>"
   },
-  "text": "检查这一面"
+  "snapshot": {
+    "manifest_sha256": "<原始 manifest.json 摘要>",
+    "manifest_url": "/v1/previews/<API preview ID>/artifacts/manifest.json",
+    "artifacts": [{
+      "name": "model.glb",
+      "sha256": "<该文件摘要>",
+      "byte_length": 377804,
+      "media_type": "model/gltf-binary",
+      "download_url": "/v1/previews/<API preview ID>/artifacts/model.glb"
+    }]
+  }
 }
 ```
 
-局部引用只接受 `part`、`face`、`edge` 三种类型，且必须存在于该快照的 `geometry_refs`。跨版本、跨会话或未知引用返回错误，不尝试猜测或重绑；旧版标注可以继续查询。
+`artifacts` 实际返回完整归档清单，包括 manifest、STL/GLB、索引、BREP/STEP、随包剖面和 `source/` 文件；上例仅展示一个条目的形状。下载使用原字节，响应 ETag 为该文件摘要。STL 摘要与 BREP `geometry_sha256`、manifest 摘要是不同值。
 
-文字事件可在模型到达前发送进度，模型到达后可带 `preview_id` 追加说明。所绑定预览必须属于这个执行；无需等待一个固定附件槽，也不会改写模型快照。事件响应携带 `id`、`session_id`、`attempt_id`、可空的 `preview_id`、`kind`、`payload`。文字事件类型为 `progress` 或 `supplement`；API 还产生 `attempt_started`、`checkpoint`、`preview` 和 `attempt_finished` 事件。客户端保存最后收到的 `id`，重新连接后以 `after` 回放，每次最多 1000 条，继续使用最后一条的 ID 读取，直至空数组。事件 ID 在数据库中全局递增，同一会话的 ID 不保证连续。图片和带坐标系、方向、位置、单位的真实 CAD 剖面尚未实现。
+同一 CAD `model_uid + part_id + preview_id` 在整个数据库中不能绑定不同的完整身份或原始 manifest 摘要。重复导入相同包可生成新 API UUID；修改包后复用原 CAD preview ID 返回 `422 snapshot_mismatch`，即使换到另一个会话也一样。
 
-## 旧执行拒绝与错误
+数据库 schema 1 加性升级到 2，旧行不改写。旧预览返回 `binding_status: "legacy_unverified"`、`cad_identity: null`、`snapshot: null`；原 STL、元数据和标注保持可读，`resolve` 返回 `409 unbound_preview`。新绑定预览不能使用未绑定历史预览作 CAD 基准，不会将旧数据冒认为已验证的完整快照。
 
-开始新尝试先比较 `expected_input_revision`，冲突返回 `409 revision_conflict`。通过后 API 增加修订号，使之前仍在运行的执行变为 `superseded`，分配新执行 ID 和目录。旧检查点仍保存在旧执行记录中，新执行不自动沿用它；真实恢复策略由 M2 实现。
+## HTTP 端点
 
-每次 Agent 写入都在事务中核对当前执行 ID 和输入修订号。预览、检查点、结束还要求执行为 `running`；文字消息允许在仍为当前的已完成执行上追加。旧执行无论是否晚到成功，都不能更新预览、检查点或事件。SQLite 在同一事务内提交模型字节、元数据、当前指针和预览事件，避免校验后被新执行抢先替换的竞态。
+业务路径带 `/v1` 前缀，`GET /health` 返回 `{"status":"ok"}`。JSON 请求使用 `Content-Type: application/json`；请求结构见 [`src/contract.rs`](../src/contract.rs)，未知字段会被拒绝。
 
-错误体形如：
-
-```json
-{"error":{"code":"stale_attempt","message":"..."}}
-```
-
-| 状态 / 错误码 | 调用方处理 |
+| 方法与路径 | 请求 / 返回 |
 | --- | --- |
-| `409 revision_conflict` | 重新读取会话输入修订号，核对目标后显式提交新尝试。 |
-| `409 stale_attempt` | 此执行已失去写入资格；不要继续重试旧结果。 |
-| `422 invalid_reference` | 核对预览归属、引用预览 ID 和局部几何引用。 |
-| `422 invalid_model` | 修正缺失、不可解析或无有效几何的模型载荷。 |
-| `422 bad_input` | 修正空值、无效参数等输入。 |
-| `400` / `413` / `415 bad_input` | 分别修正 JSON 语法或游标格式、超过 HTTP 上限的载荷、错误内容类型。 |
+| `POST /v1/sessions` | `{}`；`201` 新会话，修订号为 `0`。 |
+| `GET /v1/sessions/{id}` | 会话状态、当前执行、当前预览与当前检查点。 |
+| `POST /v1/sessions/{id}/attempts` | `expected_input_revision`、`base_preview_id`、`goal`；`201` 执行及 `workspace_path`。 |
+| `GET /v1/attempts/{id}` | 执行输入、状态与检查点。 |
+| `POST /v1/attempts/{id}/checkpoint` | `input_revision`、`checkpoint`；返回更新后的执行。 |
+| `POST /v1/attempts/{id}/previews` | `input_revision` 与完整 `snapshot`；`201` 冻结的预览。 |
+| `GET /v1/sessions/{id}/previews` | 按创建顺序返回历史预览数组。 |
+| `GET /v1/previews/{id}` | 一个预览的元数据、绑定身份与资产清单。 |
+| `GET /v1/previews/{id}/model.stl` | 原始 STL，`model/stl`；保留旧路径。 |
+| `GET /v1/previews/{id}/model.glb` | 原始 GLB，`model/gltf-binary`。 |
+| `GET /v1/previews/{id}/geometry-index.json` | 原始索引，`application/json`。 |
+| `GET /v1/previews/{id}/artifacts/{name}` | 按完整名称下载归档字节；支持 `references/face.json`、`source/model.py` 等路径。 |
+| `POST /v1/previews/{id}/resolve` | API `{preview_id,kind,entity_id}`；返回 `{api_reference,cad_reference,locator}`。只接受面或边。 |
+| `POST /v1/previews/{id}/annotations` | `{reference:{preview_id,kind,entity_id},text}`；`201` 带 ID 的标注。 |
+| `GET /v1/previews/{id}/annotations` | 该预览的标注数组。 |
+| `POST /v1/attempts/{id}/events` | `input_revision`、可空 `preview_id`、`message`；`201` 追加文字事件。 |
+| `GET /v1/sessions/{id}/events?after=0` | 按递增 `id` 回放大于游标的事件，每次最多 1000 条。 |
+| `POST /v1/attempts/{id}/finish` | `input_revision`、`outcome: "completed"` 或 `"failed"`；返回结束的执行。 |
 
-不存在的资源返回 `404`。格式错误或不符合 JSON 请求结构的载荷同样被拒绝；不返回成功预览或移动当前候选。
+标注支持 `part`、`face`、`edge`，必须在该版派生清单中存在。`resolve` 支持 `face`、`edge`，返回的 `cad_reference` 是原始完整引用，`locator` 是原始索引条目；不把同名面/边自动跨版重绑。请求的 API `preview_id` 必须与路径一致。
+
+文字进度可在预览前发送，补充说明可在预览后绑定该执行的某份预览。事件类型为 `progress`、`supplement`，以及 API 产生的 `attempt_started`、`checkpoint`、`preview`、`attempt_finished`。保存最后收到的 ID 后，以 `after` 继续读取直至空数组；同一会话的事件 ID 不保证连续。随完整快照导入的剖面可以下载；动态追加图片或新 CAD 剖面的接口尚未实现。
+
+## 事务、限制与错误
+
+开始新尝试先比较 `expected_input_revision`。每次 Agent 写入在 SQLite 事务内核对当前执行 ID 和输入修订号；预览、检查点、结束还要求 `running`，文字允许在仍为当前的 `completed` 执行上追加。新快照校验后，CAD 基准关联、所有字节、预览、当前指针和事件在同一事务提交。旧执行晚到不能覆盖新版或已归档资产。
+
+新尝试保留旧预览，直到新快照提交才移动当前指针；客户端应检查预览的 `input_revision`。新尝试不自动沿用旧检查点，真实恢复策略仍属 M2。POST 没有幂等键；网络结果不确定时先读取预览列表和事件，不要假定重试会复用 ID。
+
+| 限制 | 上限 |
+| --- | --- |
+| HTTP 请求体 | 12 MiB |
+| 全部解码文件（含 manifest、源码） | 8 MiB、128 个文件 |
+| 一般资产文件 | 4 MiB；STL 另限 2 MiB |
+| manifest / geometry-index | 128 KiB / 1 MiB |
+| 源码文件 | 512 KiB/文件；`model.py` 另限 262144 字节 |
+| goal / 标注 text / message | 各 32768 字节，不能只有空白 |
+
+资产名称为安全的 ASCII 相对路径，不接受绝对路径、`..` 或 URL。文件直接以 base64 字节传入，API 不读取调用方指定的宿主机路径。
+
+错误体为 `{"error":{"code":"...","message":"..."}}`：
+
+| 状态 / 错误码 | 含义 |
+| --- | --- |
+| `409 revision_conflict` | 创建执行时输入修订号过期。 |
+| `409 stale_attempt` | 执行不再有资格写入。 |
+| `409 unbound_preview` | 历史预览没有 CAD 快照绑定，不能解析。 |
+| `422 snapshot_mismatch` | 文件摘要/集合、索引身份、GLB 映射或 CAD 基准不一致。 |
+| `422 invalid_snapshot` | 不支持的 profile、结构、路径、格式或快照大小。 |
+| `422 invalid_model` | STL 几何载荷无效。 |
+| `422 invalid_reference` | 预览归属、API 引用 ID 或局部引用无效。 |
+| `422 bad_input` | 旧的分离载荷、未知字段、空值或不符合请求结构。 |
+| `400` / `413` / `415 bad_input` | JSON/游标语法、HTTP 大小上限、内容类型错误。 |
+| `404 not_found` | 资源或该预览中的资产不存在。 |
 
 ## 可复现验收
 
@@ -161,14 +225,8 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 ```
 
-`cargo test` 通过 [`tests/contract.rs`](../tests/contract.rs) 自动调用 Python HTTP 验收，使用编译后的 `marker-api` 和 `fake-agent`，以临时数据目录和动态端口启动真实进程；Python 只使用标准库。CI 在 Rust 1.96.0 上执行上述检查。需要单独调试 HTTP 脚本时可运行 `cargo build --locked --bins && python3 tests/http_contract.py`，也可用脚本的 `--bin-dir` 指向其他构建目录。
+`cargo test` 调用 Python 标准库 HTTP 验收，启动编译后的 API 与独立假 Agent，使用临时目录和动态端口。CI 使用 Rust 1.96.0。独立调试脚本可先 `cargo build --locked --bins`，再运行 `python3 tests/http_contract.py`，或使用 `--bin-dir` 指定构建目录。
 
-1. 创建会话、执行、预览和版本绑定标注，通过 API 下载模型并验证 SHA-256。
-2. 旧假 Agent 在 `READY` 屏障暂停，启动新尝试并接受新版，再释放旧 Agent；旧预览与检查点必须被拒绝，当前候选和下载字节保持新版。
-3. 接受预览后重写执行目录中的暂存文件；重新下载，摘要必须保持原值。另一会话仍能独立接受预览。
-4. 两版使用相同局部引用名称，提交跨版引用、未知引用和跨会话基准，必须拒绝；旧版标注保持原绑定。
-5. 无效模型、错误输入修订号不能留下可见成功预览。停止并重启 API 后，读回原预览、标注、检查点、事件和模型字节。
-6. 二进制 STL 即使头部以 `solid` 开头也可接受，下载保留原始字节；退化、非有限坐标、截断和虚假三角形计数会被拒绝。
-7. 两个客户端同时以同一输入修订号创建新尝试，只有一个成功；另一个返回修订冲突，不留下重复的执行事件。
+覆盖完整 A+A、B+B 快照及基准、原始资产下载、面/边解析和重启读回；混装 STL/GLB/索引、无效源码包及旧载荷拒绝且不部分写入；schema 1 数据迁移保留；旧执行晚到、跨版标注、事件回放和并发输入修订冲突。范围与边界见[快照校验](snapshot-validation.md#验证范围)。
 
-这些检查通过 HTTP 入口执行，不靠直接查库代替下载验证。它们不验证真实 Agent 恢复、Docker 权限与资源隔离、CAD 生成/剖面/拓扑映射、GLB 浏览器交互、付费 LLM、正式发布、切片或入队；这些仍是后续阶段工作。
+通过这些检查不表示重新执行过 CAD 内核、浏览器模型加载/点选、真实 Agent 恢复、Docker 权限隔离、付费 LLM、正式发布、切片或打印。

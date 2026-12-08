@@ -11,7 +11,7 @@
 
 ## 运行 M1 API
 
-当前代码提供独立的 Rust API 和假 Agent，以 SQLite 保存会话、执行、候选预览及标注。假 Agent 使用仓库内的合成 STL 测试数据；正式 Web、CAD 生成、付费 LLM 和真实 Agent 恢复尚未实现。
+当前代码提供独立的 Rust API 和假 Agent，以 SQLite 保存会话、执行、完整 CAD 候选快照及标注。假 Agent 提交仓库内从 [PR #6](https://github.com/hxsf/AI-printed-3D-marker/pull/6) 固定的真实 CAD A/B 快照；API 绑定 GLB/STL、几何索引、完整源码包与原始 CAD 身份，校验后统一归档。它不执行 CAD 或付费 LLM；正式 Web 和真实 Agent 恢复尚未实现。
 
 需要 Rust stable、C 编译器；`cargo test` 内的 HTTP 验收另需 Python 3。SQLite 随 Rust 依赖编译，不需要单独启动数据库服务。
 
@@ -20,7 +20,7 @@ cargo build --locked --bins
 cargo run --bin marker-api -- --data-dir ./data --bind 127.0.0.1:3000
 ```
 
-API 默认只监听本机，当前没有用户认证。保留 `data/` 即可在重启后读取同一批预览与标注。创建会话、运行假 Agent、下载预览的步骤见[API 契约](docs/api-contract.md)。
+API 默认只监听本机，当前没有用户认证。保留 `data/` 即可在重启后读取同一批预览、资产、标注和 CAD 身份关联。A/B 导入、模型下载、标注与面/边解析步骤见 [API 契约](docs/api-contract.md)。快照依赖可信的本地 CAD producer；摘要校验的能力与限制见[快照校验](docs/snapshot-validation.md)。
 
 ```sh
 cargo fmt --all -- --check
@@ -28,6 +28,6 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 ```
 
-`cargo test` 自动调用 HTTP 验收脚本，启动真实 API 与假 Agent 进程，使用临时目录和动态端口，覆盖旧执行晚到、快照下载、跨版本引用拒绝和重启读回。它不需要 CAD 样件或任何 LLM 密钥，也不验证 CAD 几何正确性。CI 使用 Rust 1.96.0 运行上述检查。
+`cargo test` 自动调用 HTTP 验收脚本，启动真实 API 与假 Agent 进程，使用临时目录和动态端口，覆盖 A/B 完整快照、混装拒绝、资产下载、面/边解析、旧执行晚到、数据库升级及重启读回。所需固定 CAD 数据已在仓库中；测试不需要 CadQuery 或 LLM 密钥，也不重新验证 CAD 几何语义或浏览器交互。CI 使用 Rust 1.96.0 运行上述检查。
 
 长期方向：项目级隔离和受控的全局记忆、可复用零件库、独立上下文的多 Agent 复核、农场管理员维护机型/材料/工艺和模型配置、用户可选自带 API Key，以及按打印时间和耗材计费。它们不是首版交付承诺。

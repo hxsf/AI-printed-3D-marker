@@ -50,4 +50,25 @@ CREATE TRIGGER IF NOT EXISTS immutable_preview_update BEFORE UPDATE ON previews
 BEGIN SELECT RAISE(ABORT,'Previews are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS immutable_preview_delete BEFORE DELETE ON previews
 BEGIN SELECT RAISE(ABORT,'Previews are immutable'); END;
-PRAGMA user_version=1;
+CREATE TABLE IF NOT EXISTS preview_snapshots (
+    preview_id TEXT PRIMARY KEY REFERENCES previews(id),
+    cad_identity TEXT NOT NULL,
+    manifest_sha256 TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS snapshot_artifacts (
+    preview_id TEXT NOT NULL REFERENCES preview_snapshots(preview_id),
+    name TEXT NOT NULL,
+    content BLOB NOT NULL,
+    sha256 TEXT NOT NULL,
+    media_type TEXT NOT NULL,
+    PRIMARY KEY(preview_id,name)
+);
+CREATE TRIGGER IF NOT EXISTS immutable_snapshot_update BEFORE UPDATE ON preview_snapshots
+BEGIN SELECT RAISE(ABORT,'Snapshot bindings are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_snapshot_delete BEFORE DELETE ON preview_snapshots
+BEGIN SELECT RAISE(ABORT,'Snapshot bindings are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_artifact_update BEFORE UPDATE ON snapshot_artifacts
+BEGIN SELECT RAISE(ABORT,'Snapshot artifacts are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_artifact_delete BEFORE DELETE ON snapshot_artifacts
+BEGIN SELECT RAISE(ABORT,'Snapshot artifacts are immutable'); END;
+PRAGMA user_version=2;

@@ -1,9 +1,7 @@
 use crate::contract::*;
-use base64::{Engine, engine::general_purpose::STANDARD};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use std::{collections::HashSet, io::Cursor, path::PathBuf, sync::Mutex};
+use std::{io::Cursor, path::PathBuf, sync::Mutex};
 use uuid::Uuid;
 
 pub struct Store {
@@ -88,7 +86,7 @@ impl Store {
         )?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version > 1 {
+        if version > 2 {
             return Err(Error::internal("Database schema is newer than this API"));
         }
         tx.execute_batch(include_str!("schema.sql"))?;
@@ -225,33 +223,44 @@ impl Store {
     }
 
     pub fn add_preview(&self, aid: &str, input: PreviewInput) -> Result<Value> {
-        text(&input.source_python, "source_python", 262_144)?;
-        if !input.parameters.is_object() {
-            return Err(Error::invalid("parameters must be an object"));
-        }
-        if input.geometry_refs.len() > 10_000 {
-            return Err(Error::invalid("Too many geometry references"));
-        }
-        let mut refs = HashSet::new();
-        for entity in &input.geometry_refs {
-            text(&entity.entity_id, "entity_id", 256)?;
-            if !refs.insert(entity) {
-                return Err(Error::invalid("Duplicate geometry reference"));
-            }
-        }
-        let bytes = STANDARD
-            .decode(&input.stl_base64)
-            .map_err(|_| Error::new(422, "invalid_model", "stl_base64 must encode STL bytes"))?;
-        validate_stl(&bytes)?;
-        let digest = format!("{:x}", Sha256::digest(&bytes));
+        let snapshot = crate::snapshot::validate(input.snapshot)?;
+        let model = snapshot
+            .artifacts
+            .iter()
+            .find(|a| a.name == "model.stl")
+            .ok_or_else(|| Error::internal("Validated snapshot omitted STL"))?;
+        let manifest = snapshot
+            .artifacts
+            .iter()
+            .find(|a| a.name == "manifest.json")
+            .ok_or_else(|| Error::internal("Validated snapshot omitted manifest"))?;
+        validate_stl(&model.bytes)?;
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // Validation can run before locking; eligibility must be checked here, inside the write transaction.
+        // No expensive decoding or parsing inside the transaction. Eligibility and
+        // CAD/base association are still checked under the same write lock as commit.
         let a = fence(&tx, aid, input.input_revision, true)?;
         let sid = a["session_id"].as_str().unwrap();
+        validate_cad_base(
+            &tx,
+            sid,
+            a["base_preview_id"].as_str(),
+            &snapshot,
+            &manifest.sha256,
+        )?;
         let pid = id();
         tx.execute("INSERT INTO previews(id,session_id,attempt_id,input_revision,base_preview_id,source_python,parameters,geometry_refs,stl,sha256) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-            params![pid,sid,aid,input.input_revision,a["base_preview_id"].as_str(),input.source_python,input.parameters.to_string(),serde_json::to_string(&input.geometry_refs)?,bytes,digest])?;
+            params![pid,sid,aid,input.input_revision,a["base_preview_id"].as_str(),snapshot.source_python,snapshot.parameters.to_string(),serde_json::to_string(&snapshot.geometry_refs)?,model.bytes,model.sha256])?;
+        tx.execute("INSERT INTO preview_snapshots(preview_id,cad_identity,manifest_sha256) VALUES (?1,?2,?3)",
+            params![pid,snapshot.identity.to_string(),manifest.sha256])?;
+        for artifact in &snapshot.artifacts {
+            // Keep STL in the original immutable previews column so a v1 row stays
+            // readable without copying or rewriting its historical bytes.
+            if artifact.name != "model.stl" {
+                tx.execute("INSERT INTO snapshot_artifacts(preview_id,name,content,sha256,media_type) VALUES (?1,?2,?3,?4,?5)",
+                    params![pid,artifact.name,artifact.bytes,artifact.sha256,artifact.media_type])?;
+            }
+        }
         tx.execute(
             "UPDATE sessions SET current_preview_id=?1 WHERE id=?2",
             params![pid, sid],
@@ -291,6 +300,65 @@ impl Store {
             })
             .optional()?
             .ok_or_else(Error::missing)
+    }
+
+    pub fn artifact(&self, pid: &str, name: &str) -> Result<(Vec<u8>, String, String)> {
+        if name == "model.stl" {
+            let (bytes, digest) = self.model(pid)?;
+            return Ok((bytes, digest, "model/stl".to_owned()));
+        }
+        self.connection()?.query_row(
+            "SELECT content,sha256,media_type FROM snapshot_artifacts WHERE preview_id=?1 AND name=?2",
+            params![pid,name], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .optional()?.ok_or_else(Error::missing)
+    }
+
+    pub fn resolve_reference(&self, pid: &str, reference: GeometryReference) -> Result<Value> {
+        let conn = self.connection()?;
+        let p = preview(&conn, pid)?;
+        if reference.preview_id != pid {
+            return Err(Error::reference(
+                "Reference must belong to the requested API preview",
+            ));
+        }
+        if p["binding_status"] != "bound" {
+            return Err(Error::new(
+                409,
+                "unbound_preview",
+                "Legacy preview has no verified CAD snapshot binding",
+            ));
+        }
+        let bytes: Vec<u8> = conn.query_row("SELECT content FROM snapshot_artifacts WHERE preview_id=?1 AND name='geometry-index.json'", [pid], |r| r.get(0))?;
+        let index: Value = serde_json::from_slice(&bytes)?;
+        let collection = match reference.kind {
+            EntityKind::Face => "faces",
+            EntityKind::Edge => "edges",
+            EntityKind::Part => {
+                return Err(Error::reference(
+                    "Resolve requires a face or edge reference",
+                ));
+            }
+        };
+        let locator = index[collection]
+            .as_array()
+            .and_then(|items| {
+                items.iter().find(|item| {
+                    let r = &item["reference"];
+                    match (r["part_id"].as_str(), r["element_id"].as_str()) {
+                        (Some(part), Some(element)) => {
+                            format!("{part}/{element}") == reference.entity_id
+                        }
+                        _ => false,
+                    }
+                })
+            })
+            .ok_or_else(|| {
+                Error::reference("Geometry reference is not present in this snapshot")
+            })?;
+        Ok(
+            json!({"api_reference":{"preview_id":pid,"kind":reference.kind,"entity_id":reference.entity_id},
+            "cad_reference":locator["reference"],"locator":locator}),
+        )
     }
 
     pub fn annotate(&self, pid: &str, input: AnnotationInput) -> Result<Value> {
@@ -396,9 +464,95 @@ fn attempt(conn: &Connection, aid: &str) -> Result<Value> {
 }
 
 fn preview(conn: &Connection, pid: &str) -> Result<Value> {
-    conn.query_row("SELECT p.session_id,s.model_uid,p.attempt_id,p.input_revision,p.base_preview_id,p.source_python,p.parameters,p.geometry_refs,p.sha256,length(p.stl) FROM previews p JOIN sessions s ON s.id=p.session_id WHERE p.id=?1", [pid], |r| {
+    let mut result = conn.query_row("SELECT p.session_id,s.model_uid,p.attempt_id,p.input_revision,p.base_preview_id,p.source_python,p.parameters,p.geometry_refs,p.sha256,length(p.stl) FROM previews p JOIN sessions s ON s.id=p.session_id WHERE p.id=?1", [pid], |r| {
         Ok(json!({"id":pid,"session_id":r.get::<_,String>(0)?,"model_uid":r.get::<_,String>(1)?,"attempt_id":r.get::<_,String>(2)?,"input_revision":r.get::<_,i64>(3)?,"base_preview_id":r.get::<_,Option<String>>(4)?,"source_python":r.get::<_,String>(5)?,"parameters":parse(r.get(6)?)?,"geometry_refs":parse(r.get(7)?)?,"artifact":{"sha256":r.get::<_,String>(8)?,"byte_length":r.get::<_,i64>(9)?,"media_type":"model/stl","download_url":format!("/v1/previews/{pid}/model.stl")}}))
-    }).optional()?.ok_or_else(Error::missing)
+    }).optional()?.ok_or_else(Error::missing)?;
+    if let Some((identity, digest)) = snapshot_binding(conn, pid)? {
+        let mut stmt = conn.prepare("SELECT name,sha256,length(content),media_type FROM snapshot_artifacts WHERE preview_id=?1 ORDER BY name")?;
+        let mut artifacts = stmt.query_map([pid], |row| {
+            let name: String = row.get(0)?;
+            Ok(json!({"name":name,"sha256":row.get::<_,String>(1)?,"byte_length":row.get::<_,i64>(2)?,"media_type":row.get::<_,String>(3)?,"download_url":format!("/v1/previews/{pid}/artifacts/{name}")}))
+        })?.collect::<std::result::Result<Vec<_>,_>>()?;
+        let mut model = result["artifact"].clone();
+        model["name"] = json!("model.stl");
+        artifacts.push(model);
+        result["binding_status"] = json!("bound");
+        result["cad_identity"] = identity;
+        result["snapshot"] = json!({"manifest_sha256":digest,"artifacts":artifacts,
+            "manifest_url":format!("/v1/previews/{pid}/artifacts/manifest.json")});
+    } else {
+        result["binding_status"] = json!("legacy_unverified");
+        result["cad_identity"] = Value::Null;
+        result["snapshot"] = Value::Null;
+    }
+    Ok(result)
+}
+
+fn snapshot_binding(conn: &Connection, pid: &str) -> Result<Option<(Value, String)>> {
+    Ok(conn
+        .query_row(
+            "SELECT cad_identity,manifest_sha256 FROM preview_snapshots WHERE preview_id=?1",
+            [pid],
+            |r| Ok((parse(r.get(0)?)?, r.get(1)?)),
+        )
+        .optional()?)
+}
+
+fn validate_cad_base(
+    conn: &Connection,
+    sid: &str,
+    base: Option<&str>,
+    snapshot: &crate::snapshot::ValidatedSnapshot,
+    manifest_sha256: &str,
+) -> Result<()> {
+    let mismatch = |message| Error::new(422, "snapshot_mismatch", message);
+    // A producer preview ID may be imported again, but cannot acquire different
+    // bytes/identity in another API preview or another session.
+    let known: Option<(Value,String)> = conn.query_row(
+        "SELECT cad_identity,manifest_sha256 FROM preview_snapshots WHERE json_extract(cad_identity,'$.model_uid')=?1 AND json_extract(cad_identity,'$.part_id')=?2 AND json_extract(cad_identity,'$.preview_id')=?3 LIMIT 1",
+        params![snapshot.identity["model_uid"].as_str(),snapshot.identity["part_id"].as_str(),snapshot.identity["preview_id"].as_str()],
+        |r| Ok((parse(r.get(0)?)?,r.get(1)?))).optional()?;
+    if let Some((identity, digest)) = known
+        && (identity != snapshot.identity || digest != manifest_sha256)
+    {
+        return Err(mismatch(
+            "CAD preview identity is already bound to a different immutable manifest",
+        ));
+    }
+    // A session's CAD model/part cannot silently switch while its API model UID remains stable.
+    let first: Option<Value> = conn.query_row(
+        "SELECT s.cad_identity FROM preview_snapshots s JOIN previews p ON p.id=s.preview_id WHERE p.session_id=?1 ORDER BY p.rowid LIMIT 1",
+        [sid], |r| parse(r.get(0)?)).optional()?;
+    if let Some(identity) = first
+        && (identity["model_uid"] != snapshot.identity["model_uid"]
+            || identity["part_id"] != snapshot.identity["part_id"])
+    {
+        return Err(mismatch(
+            "CAD model and part identity must remain consistent within a session",
+        ));
+    }
+    match (base, snapshot.manifest["base_preview_id"].as_str()) {
+        (None, None) => Ok(()),
+        (Some(pid), Some(cad_base)) => {
+            let Some((identity, _)) = snapshot_binding(conn, pid)? else {
+                return Err(mismatch(
+                    "A CAD base must reference a bound API preview, not legacy data",
+                ));
+            };
+            if identity["preview_id"].as_str() != Some(cad_base)
+                || identity["model_uid"] != snapshot.identity["model_uid"]
+                || identity["part_id"] != snapshot.identity["part_id"]
+            {
+                return Err(mismatch(
+                    "CAD base identity does not match the attempt's API base snapshot",
+                ));
+            }
+            Ok(())
+        }
+        _ => Err(mismatch(
+            "CAD base_preview_id and the attempt's API base must identify the same snapshot",
+        )),
+    }
 }
 
 fn fence(conn: &Connection, aid: &str, revision: i64, running_only: bool) -> Result<Value> {
