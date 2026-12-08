@@ -3,4 +3,4 @@
 *.step -text -diff
 *.glb binary
 *.stl binary
-artifacts/** linguist-generated=true
+artifacts/** -text linguist-generated=true
