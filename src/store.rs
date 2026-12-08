@@ -1,0 +1,491 @@
+use crate::contract::*;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{collections::HashSet, io::Cursor, path::PathBuf, sync::Mutex};
+use uuid::Uuid;
+
+pub struct Store {
+    connection: Mutex<Connection>,
+    root: PathBuf,
+}
+
+#[derive(Debug)]
+pub struct Error {
+    pub status: u16,
+    pub code: &'static str,
+    pub message: String,
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+impl Error {
+    fn new(status: u16, code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            code,
+            message: message.into(),
+        }
+    }
+    pub fn internal(message: impl Into<String>) -> Self {
+        // Log diagnostic details locally; do not expose filesystem or SQL details over HTTP.
+        eprintln!("API error: {}", message.into());
+        Self::new(500, "internal_error", "Internal storage error")
+    }
+    fn missing() -> Self {
+        Self::new(404, "not_found", "Resource not found")
+    }
+    fn invalid(message: impl Into<String>) -> Self {
+        Self::new(422, "bad_input", message)
+    }
+    fn reference(message: impl Into<String>) -> Self {
+        Self::new(422, "invalid_reference", message)
+    }
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(value: rusqlite::Error) -> Self {
+        Self::internal(value.to_string())
+    }
+}
+impl From<std::io::Error> for Error {
+    fn from(value: std::io::Error) -> Self {
+        Self::internal(value.to_string())
+    }
+}
+impl From<serde_json::Error> for Error {
+    fn from(value: serde_json::Error) -> Self {
+        Self::internal(value.to_string())
+    }
+}
+
+fn id() -> String {
+    Uuid::new_v4().to_string()
+}
+fn text(value: &str, name: &str, max: usize) -> Result<()> {
+    if value.trim().is_empty() || value.len() > max {
+        return Err(Error::invalid(format!(
+            "{name} must contain 1..={max} bytes of nonblank text"
+        )));
+    }
+    Ok(())
+}
+fn parse(value: String) -> rusqlite::Result<Value> {
+    serde_json::from_str(&value).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+    })
+}
+
+impl Store {
+    pub fn open(root: PathBuf) -> Result<Self> {
+        std::fs::create_dir_all(&root)?;
+        let root = root.canonicalize()?;
+        let mut connection = Connection::open(root.join("state.sqlite3"))?;
+        connection.busy_timeout(std::time::Duration::from_secs(5))?;
+        connection.execute_batch(
+            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;",
+        )?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version > 1 {
+            return Err(Error::internal("Database schema is newer than this API"));
+        }
+        tx.execute_batch(include_str!("schema.sql"))?;
+        tx.commit()?;
+        Ok(Self {
+            connection: Mutex::new(connection),
+            root,
+        })
+    }
+
+    fn connection(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
+        self.connection
+            .lock()
+            .map_err(|_| Error::internal("Database lock poisoned"))
+    }
+
+    pub fn create_session(&self) -> Result<Value> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let sid = id();
+        tx.execute(
+            "INSERT INTO sessions(id,model_uid) VALUES (?1,?2)",
+            params![sid, id()],
+        )?;
+        let result = session(&tx, &sid)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    pub fn session(&self, sid: &str) -> Result<Value> {
+        session(&*self.connection()?, sid)
+    }
+    pub fn attempt(&self, aid: &str) -> Result<Value> {
+        attempt(&*self.connection()?, aid)
+    }
+
+    pub fn start_attempt(&self, sid: &str, input: StartAttempt) -> Result<Value> {
+        text(&input.goal, "goal", 32_768)?;
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = session(&tx, sid)?;
+        if current["input_revision"].as_i64() != Some(input.expected_input_revision) {
+            return Err(Error::new(
+                409,
+                "revision_conflict",
+                "Read the session again before starting another attempt",
+            ));
+        }
+        if let Some(base) = &input.base_preview_id {
+            let belongs = tx
+                .query_row("SELECT session_id FROM previews WHERE id=?1", [base], |r| {
+                    r.get::<_, String>(0)
+                })
+                .optional()?;
+            if belongs.as_deref() != Some(sid) {
+                return Err(Error::reference(
+                    "base_preview_id must belong to this session",
+                ));
+            }
+        }
+        let revision = input
+            .expected_input_revision
+            .checked_add(1)
+            .ok_or_else(|| Error::invalid("Input revision exhausted"))?;
+        let aid = id();
+        let workspace = self.root.join("workspaces").join(sid).join(&aid);
+        std::fs::create_dir_all(&workspace)?;
+        tx.execute(
+            "UPDATE attempts SET state='superseded' WHERE session_id=?1 AND state='running'",
+            [sid],
+        )?;
+        tx.execute("INSERT INTO attempts(id,session_id,input_revision,base_preview_id,goal,workspace_path) VALUES (?1,?2,?3,?4,?5,?6)",
+            params![aid,sid,revision,input.base_preview_id,input.goal,workspace.to_string_lossy()])?;
+        tx.execute("UPDATE sessions SET current_attempt_id=?1,input_revision=?2,state='running' WHERE id=?3", params![aid,revision,sid])?;
+        event(
+            &tx,
+            sid,
+            &aid,
+            None,
+            "attempt_started",
+            json!({"input_revision":revision}),
+        )?;
+        let result = attempt(&tx, &aid)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    pub fn checkpoint(&self, aid: &str, input: Checkpoint) -> Result<Value> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let a = fence(&tx, aid, input.input_revision, true)?;
+        tx.execute(
+            "UPDATE attempts SET checkpoint=?1 WHERE id=?2",
+            params![input.checkpoint.to_string(), aid],
+        )?;
+        event(
+            &tx,
+            a["session_id"].as_str().unwrap(),
+            aid,
+            None,
+            "checkpoint",
+            json!({"input_revision":input.input_revision}),
+        )?;
+        let result = attempt(&tx, aid)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    pub fn finish(&self, aid: &str, input: FinishAttempt) -> Result<Value> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let a = fence(&tx, aid, input.input_revision, true)?;
+        let state = match input.outcome {
+            Outcome::Completed => "completed",
+            Outcome::Failed => "failed",
+        };
+        tx.execute(
+            "UPDATE attempts SET state=?1 WHERE id=?2",
+            params![state, aid],
+        )?;
+        let sid = a["session_id"].as_str().unwrap();
+        tx.execute("UPDATE sessions SET state='idle' WHERE id=?1", [sid])?;
+        event(
+            &tx,
+            sid,
+            aid,
+            None,
+            "attempt_finished",
+            json!({"outcome":state}),
+        )?;
+        let result = attempt(&tx, aid)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    pub fn add_preview(&self, aid: &str, input: PreviewInput) -> Result<Value> {
+        text(&input.source_python, "source_python", 262_144)?;
+        if !input.parameters.is_object() {
+            return Err(Error::invalid("parameters must be an object"));
+        }
+        if input.geometry_refs.len() > 10_000 {
+            return Err(Error::invalid("Too many geometry references"));
+        }
+        let mut refs = HashSet::new();
+        for entity in &input.geometry_refs {
+            text(&entity.entity_id, "entity_id", 256)?;
+            if !refs.insert(entity) {
+                return Err(Error::invalid("Duplicate geometry reference"));
+            }
+        }
+        let bytes = STANDARD
+            .decode(&input.stl_base64)
+            .map_err(|_| Error::new(422, "invalid_model", "stl_base64 must encode STL bytes"))?;
+        validate_stl(&bytes)?;
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Validation can run before locking; eligibility must be checked here, inside the write transaction.
+        let a = fence(&tx, aid, input.input_revision, true)?;
+        let sid = a["session_id"].as_str().unwrap();
+        let pid = id();
+        tx.execute("INSERT INTO previews(id,session_id,attempt_id,input_revision,base_preview_id,source_python,parameters,geometry_refs,stl,sha256) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+            params![pid,sid,aid,input.input_revision,a["base_preview_id"].as_str(),input.source_python,input.parameters.to_string(),serde_json::to_string(&input.geometry_refs)?,bytes,digest])?;
+        tx.execute(
+            "UPDATE sessions SET current_preview_id=?1 WHERE id=?2",
+            params![pid, sid],
+        )?;
+        event(
+            &tx,
+            sid,
+            aid,
+            Some(&pid),
+            "preview",
+            json!({"preview_id":pid}),
+        )?;
+        let result = preview(&tx, &pid)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    pub fn preview(&self, pid: &str) -> Result<Value> {
+        preview(&*self.connection()?, pid)
+    }
+
+    pub fn previews(&self, sid: &str) -> Result<Vec<Value>> {
+        let conn = self.connection()?;
+        session(&conn, sid)?;
+        let mut stmt =
+            conn.prepare("SELECT id FROM previews WHERE session_id=?1 ORDER BY rowid")?;
+        let ids = stmt
+            .query_map([sid], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        ids.iter().map(|id| preview(&conn, id)).collect()
+    }
+
+    pub fn model(&self, pid: &str) -> Result<(Vec<u8>, String)> {
+        self.connection()?
+            .query_row("SELECT stl,sha256 FROM previews WHERE id=?1", [pid], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?
+            .ok_or_else(Error::missing)
+    }
+
+    pub fn annotate(&self, pid: &str, input: AnnotationInput) -> Result<Value> {
+        text(&input.text, "text", 32_768)?;
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let p = preview(&tx, pid)?;
+        if input.reference.preview_id != pid {
+            return Err(Error::reference(
+                "reference.preview_id must equal the annotation's preview; references are never rebound",
+            ));
+        }
+        let entity = Entity {
+            kind: input.reference.kind,
+            entity_id: input.reference.entity_id,
+        };
+        let entities: Vec<Entity> = serde_json::from_value(p["geometry_refs"].clone())?;
+        if !entities.contains(&entity) {
+            return Err(Error::reference(
+                "Geometry reference is not present in this preview",
+            ));
+        }
+        let annotation_id = id();
+        let reference = json!({"preview_id":pid,"kind":entity.kind,"entity_id":entity.entity_id});
+        tx.execute(
+            "INSERT INTO annotations(id,preview_id,reference,text) VALUES (?1,?2,?3,?4)",
+            params![annotation_id, pid, reference.to_string(), input.text],
+        )?;
+        let result =
+            json!({"id":annotation_id,"preview_id":pid,"reference":reference,"text":input.text});
+        tx.commit()?;
+        Ok(result)
+    }
+
+    pub fn annotations(&self, pid: &str) -> Result<Vec<Value>> {
+        let conn = self.connection()?;
+        preview(&conn, pid)?;
+        let mut stmt = conn.prepare(
+            "SELECT id,reference,text FROM annotations WHERE preview_id=?1 ORDER BY rowid",
+        )?;
+        Ok(stmt.query_map([pid], |r| Ok(json!({"id":r.get::<_,String>(0)?,"preview_id":pid,"reference":parse(r.get(1)?)?,"text":r.get::<_,String>(2)?})))?
+            .collect::<std::result::Result<Vec<_>,_>>()?)
+    }
+
+    pub fn append_event(&self, aid: &str, input: EventInput) -> Result<Value> {
+        text(&input.message, "message", 32_768)?;
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let a = fence(&tx, aid, input.input_revision, false)?;
+        if let Some(pid) = &input.preview_id {
+            let owner = tx
+                .query_row("SELECT attempt_id FROM previews WHERE id=?1", [pid], |r| {
+                    r.get::<_, String>(0)
+                })
+                .optional()?;
+            if owner.as_deref() != Some(aid) {
+                return Err(Error::reference(
+                    "Supplement must refer to a preview from this attempt",
+                ));
+            }
+        }
+        let kind = if input.preview_id.is_some() {
+            "supplement"
+        } else {
+            "progress"
+        };
+        let result = event(
+            &tx,
+            a["session_id"].as_str().unwrap(),
+            aid,
+            input.preview_id.as_deref(),
+            kind,
+            json!({"message":input.message}),
+        )?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    pub fn events(&self, sid: &str, after: i64) -> Result<Vec<Value>> {
+        if after < 0 {
+            return Err(Error::invalid("after must be nonnegative"));
+        }
+        let conn = self.connection()?;
+        session(&conn, sid)?;
+        let mut stmt = conn.prepare("SELECT id,attempt_id,preview_id,kind,payload FROM events WHERE session_id=?1 AND id>?2 ORDER BY id LIMIT 1000")?;
+        Ok(stmt.query_map(params![sid,after], |r| Ok(json!({"id":r.get::<_,i64>(0)?,"session_id":sid,"attempt_id":r.get::<_,String>(1)?,"preview_id":r.get::<_,Option<String>>(2)?,"kind":r.get::<_,String>(3)?,"payload":parse(r.get(4)?)?})))?
+            .collect::<std::result::Result<Vec<_>,_>>()?)
+    }
+}
+
+fn session(conn: &Connection, sid: &str) -> Result<Value> {
+    conn.query_row("SELECT s.model_uid,s.input_revision,s.current_attempt_id,s.current_preview_id,s.state,a.checkpoint FROM sessions s LEFT JOIN attempts a ON a.id=s.current_attempt_id WHERE s.id=?1", [sid], |r| {
+        let checkpoint = r.get::<_,Option<String>>(5)?.map(parse).transpose()?;
+        Ok(json!({"id":sid,"model_uid":r.get::<_,String>(0)?,"input_revision":r.get::<_,i64>(1)?,"current_attempt_id":r.get::<_,Option<String>>(2)?,"current_preview_id":r.get::<_,Option<String>>(3)?,"state":r.get::<_,String>(4)?,"checkpoint":checkpoint}))
+    }).optional()?.ok_or_else(Error::missing)
+}
+
+fn attempt(conn: &Connection, aid: &str) -> Result<Value> {
+    conn.query_row("SELECT a.session_id,s.model_uid,a.input_revision,a.base_preview_id,a.goal,a.workspace_path,a.state,a.checkpoint FROM attempts a JOIN sessions s ON s.id=a.session_id WHERE a.id=?1", [aid], |r| {
+        let checkpoint = r.get::<_,Option<String>>(7)?.map(parse).transpose()?;
+        Ok(json!({"id":aid,"session_id":r.get::<_,String>(0)?,"model_uid":r.get::<_,String>(1)?,"input_revision":r.get::<_,i64>(2)?,"base_preview_id":r.get::<_,Option<String>>(3)?,"goal":r.get::<_,String>(4)?,"workspace_path":r.get::<_,String>(5)?,"state":r.get::<_,String>(6)?,"checkpoint":checkpoint}))
+    }).optional()?.ok_or_else(Error::missing)
+}
+
+fn preview(conn: &Connection, pid: &str) -> Result<Value> {
+    conn.query_row("SELECT p.session_id,s.model_uid,p.attempt_id,p.input_revision,p.base_preview_id,p.source_python,p.parameters,p.geometry_refs,p.sha256,length(p.stl) FROM previews p JOIN sessions s ON s.id=p.session_id WHERE p.id=?1", [pid], |r| {
+        Ok(json!({"id":pid,"session_id":r.get::<_,String>(0)?,"model_uid":r.get::<_,String>(1)?,"attempt_id":r.get::<_,String>(2)?,"input_revision":r.get::<_,i64>(3)?,"base_preview_id":r.get::<_,Option<String>>(4)?,"source_python":r.get::<_,String>(5)?,"parameters":parse(r.get(6)?)?,"geometry_refs":parse(r.get(7)?)?,"artifact":{"sha256":r.get::<_,String>(8)?,"byte_length":r.get::<_,i64>(9)?,"media_type":"model/stl","download_url":format!("/v1/previews/{pid}/model.stl")}}))
+    }).optional()?.ok_or_else(Error::missing)
+}
+
+fn fence(conn: &Connection, aid: &str, revision: i64, running_only: bool) -> Result<Value> {
+    let a = attempt(conn, aid)?;
+    let s = session(conn, a["session_id"].as_str().unwrap())?;
+    let eligible_state = a["state"] == "running" || (!running_only && a["state"] == "completed");
+    if s["current_attempt_id"].as_str() != Some(aid)
+        || s["input_revision"].as_i64() != Some(revision)
+        || a["input_revision"].as_i64() != Some(revision)
+        || !eligible_state
+    {
+        return Err(Error::new(
+            409,
+            "stale_attempt",
+            "Attempt is no longer eligible for this write",
+        ));
+    }
+    Ok(a)
+}
+
+fn event(
+    conn: &Connection,
+    sid: &str,
+    aid: &str,
+    pid: Option<&str>,
+    kind: &str,
+    payload: Value,
+) -> Result<Value> {
+    conn.execute(
+        "INSERT INTO events(session_id,attempt_id,preview_id,kind,payload) VALUES (?1,?2,?3,?4,?5)",
+        params![sid, aid, pid, kind, payload.to_string()],
+    )?;
+    Ok(
+        json!({"id":conn.last_insert_rowid(),"session_id":sid,"attempt_id":aid,"preview_id":pid,"kind":kind,"payload":payload}),
+    )
+}
+
+fn validate_stl(bytes: &[u8]) -> Result<()> {
+    let invalid = || {
+        Error::new(
+            422,
+            "invalid_model",
+            "Expected a nonempty STL with finite, nondegenerate triangles",
+        )
+    };
+    if bytes.is_empty() || bytes.len() > 2 * 1024 * 1024 {
+        return Err(invalid());
+    }
+    // Binary STL has an arbitrary 80-byte header, which may also start with
+    // `solid `. stl_io otherwise misclassifies that header as ASCII. Identify
+    // the exact binary layout first and normalize only the parser's copy;
+    // snapshots and their digests always retain the producer's original bytes.
+    let mut parser_bytes;
+    let parse_bytes = if bytes.len() >= 84
+        && 84 + 50 * u64::from(u32::from_le_bytes(bytes[80..84].try_into().unwrap()))
+            == bytes.len() as u64
+    {
+        parser_bytes = bytes.to_vec();
+        parser_bytes[..80].fill(0);
+        &parser_bytes[..]
+    } else {
+        bytes
+    };
+    let mesh = stl_io::read_stl(&mut Cursor::new(parse_bytes)).map_err(|_| invalid())?;
+    if mesh.faces.is_empty() {
+        return Err(invalid());
+    }
+    for v in &mesh.vertices {
+        if !v.0.iter().all(|x| x.is_finite()) {
+            return Err(invalid());
+        }
+    }
+    for face in &mesh.faces {
+        if !face.normal.0.iter().all(|x| x.is_finite()) {
+            return Err(invalid());
+        }
+        let [a, b, c] = face.vertices.map(|i| mesh.vertices[i].0.map(f64::from));
+        let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let cross = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        if cross.iter().all(|x| *x == 0.0) {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}

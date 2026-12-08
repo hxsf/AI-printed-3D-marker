@@ -1,0 +1,210 @@
+use crate::{
+    contract::*,
+    store::{Error, Result, Store},
+};
+use axum::{
+    Json, Router,
+    extract::{
+        DefaultBodyLimit, FromRequest, Path, Query, Request, State, rejection::JsonRejection,
+    },
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        (
+            StatusCode::from_u16(self.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            Json(json!({"error":{"code":self.code,"message":self.message}})),
+        )
+            .into_response()
+    }
+}
+
+// Keep malformed JSON/type errors in the same documented envelope as domain errors.
+pub struct Body<T>(T);
+impl<S, T> FromRequest<S> for Body<T>
+where
+    S: Send + Sync,
+    T: DeserializeOwned,
+{
+    type Rejection = Response;
+    async fn from_request(req: Request, state: &S) -> std::result::Result<Self, Self::Rejection> {
+        let result: std::result::Result<Json<T>, JsonRejection> =
+            Json::from_request(req, state).await;
+        result.map(|Json(body)| Self(body)).map_err(|error| {
+            (
+                error.status(),
+                Json(json!({"error":{"code":"bad_input","message":error.body_text()}})),
+            )
+                .into_response()
+        })
+    }
+}
+
+pub fn router(store: Arc<Store>) -> Router {
+    Router::new()
+        .route("/health", get(|| async { Json(json!({"status":"ok"})) }))
+        .route("/v1/sessions", post(create_session))
+        .route("/v1/sessions/{id}", get(read_session))
+        .route("/v1/sessions/{id}/attempts", post(start_attempt))
+        .route("/v1/sessions/{id}/previews", get(list_previews))
+        .route("/v1/sessions/{id}/events", get(list_events))
+        .route("/v1/attempts/{id}", get(read_attempt))
+        .route("/v1/attempts/{id}/checkpoint", post(checkpoint))
+        .route("/v1/attempts/{id}/finish", post(finish))
+        .route("/v1/attempts/{id}/previews", post(add_preview))
+        .route("/v1/attempts/{id}/events", post(append_event))
+        .route("/v1/previews/{id}", get(read_preview))
+        .route("/v1/previews/{id}/model.stl", get(download_model))
+        .route(
+            "/v1/previews/{id}/annotations",
+            get(list_annotations).post(annotate),
+        )
+        .fallback(|| async {
+            (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error":{"code":"not_found","message":"Route not found"}})),
+            )
+        })
+        .layer(DefaultBodyLimit::max(4 * 1024 * 1024))
+        .with_state(store)
+}
+
+async fn run<T, F>(store: Arc<Store>, operation: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&Store) -> Result<T> + Send + 'static,
+{
+    tokio::task::spawn_blocking(move || operation(&store))
+        .await
+        .map_err(|e| Error::internal(e.to_string()))?
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Empty {}
+
+async fn create_session(
+    State(s): State<Arc<Store>>,
+    Body(_): Body<Empty>,
+) -> Result<impl IntoResponse> {
+    Ok((
+        StatusCode::CREATED,
+        Json(run(s, Store::create_session).await?),
+    ))
+}
+async fn read_session(State(s): State<Arc<Store>>, Path(id): Path<String>) -> Result<Json<Value>> {
+    Ok(Json(run(s, move |s| s.session(&id)).await?))
+}
+async fn read_attempt(State(s): State<Arc<Store>>, Path(id): Path<String>) -> Result<Json<Value>> {
+    Ok(Json(run(s, move |s| s.attempt(&id)).await?))
+}
+async fn start_attempt(
+    State(s): State<Arc<Store>>,
+    Path(id): Path<String>,
+    Body(input): Body<StartAttempt>,
+) -> Result<impl IntoResponse> {
+    Ok((
+        StatusCode::CREATED,
+        Json(run(s, move |s| s.start_attempt(&id, input)).await?),
+    ))
+}
+async fn checkpoint(
+    State(s): State<Arc<Store>>,
+    Path(id): Path<String>,
+    Body(input): Body<Checkpoint>,
+) -> Result<Json<Value>> {
+    Ok(Json(run(s, move |s| s.checkpoint(&id, input)).await?))
+}
+async fn finish(
+    State(s): State<Arc<Store>>,
+    Path(id): Path<String>,
+    Body(input): Body<FinishAttempt>,
+) -> Result<Json<Value>> {
+    Ok(Json(run(s, move |s| s.finish(&id, input)).await?))
+}
+async fn add_preview(
+    State(s): State<Arc<Store>>,
+    Path(id): Path<String>,
+    Body(input): Body<PreviewInput>,
+) -> Result<impl IntoResponse> {
+    Ok((
+        StatusCode::CREATED,
+        Json(run(s, move |s| s.add_preview(&id, input)).await?),
+    ))
+}
+async fn read_preview(State(s): State<Arc<Store>>, Path(id): Path<String>) -> Result<Json<Value>> {
+    Ok(Json(run(s, move |s| s.preview(&id)).await?))
+}
+async fn list_previews(
+    State(s): State<Arc<Store>>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<Value>>> {
+    Ok(Json(run(s, move |s| s.previews(&id)).await?))
+}
+async fn download_model(
+    State(s): State<Arc<Store>>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse> {
+    let (bytes, digest) = run(s, move |s| s.model(&id)).await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "model/stl".to_owned()),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"model.stl\"".to_owned(),
+            ),
+            (header::ETAG, format!("\"{digest}\"")),
+        ],
+        bytes,
+    ))
+}
+async fn annotate(
+    State(s): State<Arc<Store>>,
+    Path(id): Path<String>,
+    Body(input): Body<AnnotationInput>,
+) -> Result<impl IntoResponse> {
+    Ok((
+        StatusCode::CREATED,
+        Json(run(s, move |s| s.annotate(&id, input)).await?),
+    ))
+}
+async fn list_annotations(
+    State(s): State<Arc<Store>>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<Value>>> {
+    Ok(Json(run(s, move |s| s.annotations(&id)).await?))
+}
+async fn append_event(
+    State(s): State<Arc<Store>>,
+    Path(id): Path<String>,
+    Body(input): Body<EventInput>,
+) -> Result<impl IntoResponse> {
+    Ok((
+        StatusCode::CREATED,
+        Json(run(s, move |s| s.append_event(&id, input)).await?),
+    ))
+}
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Cursor {
+    #[serde(default)]
+    after: i64,
+}
+async fn list_events(
+    State(s): State<Arc<Store>>,
+    Path(id): Path<String>,
+    query: std::result::Result<Query<Cursor>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<Vec<Value>>> {
+    let Query(cursor) = query.map_err(|e| Error {
+        status: 400,
+        code: "bad_input",
+        message: e.body_text(),
+    })?;
+    Ok(Json(run(s, move |s| s.events(&id, cursor.after)).await?))
+}

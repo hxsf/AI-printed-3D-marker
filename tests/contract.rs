@@ -1,0 +1,17 @@
+//! Exercise the public HTTP/CLI entry points rather than the storage implementation.
+#[test]
+fn http_contract_with_separate_processes() {
+    let bin = std::path::Path::new(env!("CARGO_BIN_EXE_marker-api"));
+    // Both binaries must be built by Cargo, even though Python orchestrates them.
+    assert!(std::path::Path::new(env!("CARGO_BIN_EXE_fake-agent")).is_file());
+    let result = std::process::Command::new("python3")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/http_contract.py"
+        ))
+        .arg("--bin-dir")
+        .arg(bin.parent().unwrap())
+        .status()
+        .expect("HTTP integration checks require Python 3 (standard library only)");
+    assert!(result.success(), "HTTP contract acceptance failed");
+}

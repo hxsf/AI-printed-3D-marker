@@ -7,3 +7,4 @@
 
 - [API / Agent 架构图](architecture.md)：状态所有权、进程和目录边界。
 - [状态机](state-machines.md)：会话、执行、发布与入队的转换和不变量。
+- [M1 API 契约与验证](api-contract.md)：SQLite 持久化、预览读取、标注引用和假 Agent 的 HTTP 验收。
