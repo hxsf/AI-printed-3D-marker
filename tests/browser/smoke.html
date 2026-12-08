@@ -1,0 +1,164 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>CAD artifact browser smoke test</title>
+<style>
+  body { margin: 0; background: #f3f5f7; color: #183044; font: 16px system-ui; }
+  header { padding: 22px 30px 0; }
+  h1 { font-size: 24px; margin: 0 0 8px; }
+  p { margin: 0; }
+  #labels { display: flex; justify-content: space-around; padding: 16px; }
+  canvas { display: block; width: 100%; height: 520px; }
+  .sections { display: flex; gap: 20px; padding: 0 30px 24px; }
+  .sections img { width: calc(50% - 10px); height: 150px; background: white; }
+</style>
+<header>
+  <h1>Actual CAD samples · GLB loader and geometry picking</h1>
+  <p>Orange: exact removed CAD region on A. Cyan: picked hole face. Units: mm.</p>
+</header>
+<div id="labels"><b>A · conical countersink</b><b>B · flat counterbore</b></div>
+<canvas></canvas>
+<div class="sections">
+  <img src="/samples/a-countersink/section.svg" alt="A actual CAD section">
+  <img src="/samples/b-counterbore/section.svg" alt="B actual CAD section">
+</div>
+<script type="importmap">
+{"imports":{"three":"/node_modules/three/build/three.module.js","three/addons/":"/node_modules/three/examples/jsm/"}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+
+const check = (condition, message) => { if (!condition) throw new Error(message); };
+const equal = (a, b) => JSON.stringify(a, Object.keys(a).sort()) === JSON.stringify(b, Object.keys(b).sort());
+const fromCAD = (p) => new THREE.Vector3(p[0] / 1000, p[2] / 1000, -p[1] / 1000);
+const toCAD = (p) => [p.x * 1000, -p.z * 1000, p.y * 1000];
+const fetchJSON = path => fetch(path).then(response => {
+  if (!response.ok) throw new Error(`Failed ${path}: ${response.status}`);
+  return response.json();
+});
+
+try {
+  const canvas = document.querySelector('canvas');
+  const renderer = new THREE.WebGLRenderer({canvas, antialias: true, preserveDrawingBuffer: true});
+  renderer.setSize(1400, 520, false);
+  renderer.setPixelRatio(1);
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color('#f3f5f7');
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x58728b, 3));
+  const sun = new THREE.DirectionalLight(0xffffff, 3);
+  sun.position.set(-0.05, 0.1, 0.05);
+  scene.add(sun);
+  const camera = new THREE.PerspectiveCamera(38, 1400 / 520, 0.001, 5);
+  camera.position.set(0.015, 0.115, 0.075);
+  const controls = new OrbitControls(camera, canvas);
+  controls.target.set(0, 0.002, 0);
+  controls.enableDamping = false;
+  controls.update();
+  window.cameraPosition = () => camera.position.toArray();
+  const loader = new GLTFLoader();
+  const evidence = {models: [], picks: [], overlay: null,
+    renderer: renderer.getContext() instanceof WebGL2RenderingContext ? 'WebGL2' : 'WebGL'};
+  const models = [];
+
+  for (const [path, offset] of [['a-countersink', -0.033], ['b-counterbore', 0.033]]) {
+    const [gltf, faceRef, edgeRef, index] = await Promise.all([
+      loader.loadAsync(`/samples/${path}/model.glb`),
+      fetchJSON(`/samples/${path}/references/face.json`),
+      fetchJSON(`/samples/${path}/references/edge.json`),
+      fetchJSON(`/samples/${path}/geometry-index.json`),
+    ]);
+    const root = gltf.scene;
+    root.position.x = offset;
+    scene.add(root);
+    scene.updateMatrixWorld(true);
+    const solidMeshes = [];
+    root.traverse(node => { if (node.isMesh) solidMeshes.push(node); });
+    check(solidMeshes.length === index.faces.length, `${path}: missing face meshes`);
+    const edgeRoot = gltf.scenes[1];
+    edgeRoot.updateMatrixWorld(true);
+    const edges = [];
+    edgeRoot.traverse(node => { if (node.isLineSegments) edges.push(node); });
+    check(edges.length === index.edges.length, `${path}: missing edge primitives`);
+    for (const mesh of solidMeshes) {
+      const ref = mesh.userData.cad_reference;
+      check(ref && equal(ref, index.faces.find(face => face.element_id === ref.element_id)?.reference), `${path}: bad mesh reference`);
+    }
+    for (const edge of edges) {
+      const ref = edge.userData.cad_reference;
+      check(ref && equal(ref, index.edges.find(entry => entry.element_id === ref.element_id)?.reference), `${path}: bad edge reference`);
+    }
+    evidence.models.push({path, face_meshes: solidMeshes.length, edge_primitives: edges.length});
+    models.push({path, root, edgeRoot, solidMeshes, edges, faceRef, edgeRef, offset});
+  }
+
+  // Actual mesh intersections, using rays positioned in the shared CAD frame.
+  const ray = new THREE.Raycaster();
+  const a = models[0], b = models[1];
+  ray.set(fromCAD([20.6, 18, 20]).add(new THREE.Vector3(a.offset, 0, 0)), new THREE.Vector3(0, -1, 0));
+  const coneHit = ray.intersectObjects(a.solidMeshes, false)[0];
+  check(coneHit && equal(coneHit.object.userData.cad_reference, a.faceRef), 'Ray did not select the actual countersink face');
+  evidence.picks.push({action: 'raycast-countersink', reference: coneHit.object.userData.cad_reference,
+    point_cad_mm: toCAD(coneHit.point.clone().sub(new THREE.Vector3(a.offset, 0, 0)))});
+  coneHit.object.material = coneHit.object.material.clone();
+  coneHit.object.material.color.set('#24bfd1');
+
+  ray.set(fromCAD([18, 18, 5.1]).add(new THREE.Vector3(b.offset, 0, 0)), new THREE.Vector3(1, 0, 0));
+  const boreHit = ray.intersectObjects(b.solidMeshes, false)[0];
+  check(boreHit && equal(boreHit.object.userData.cad_reference, b.faceRef), 'Ray did not select the actual counterbore face');
+  evidence.picks.push({action: 'raycast-counterbore', reference: boreHit.object.userData.cad_reference,
+    point_cad_mm: toCAD(boreHit.point.clone().sub(new THREE.Vector3(b.offset, 0, 0)))});
+  boreHit.object.material = boreHit.object.material.clone();
+  boreHit.object.material.color.set('#24bfd1');
+  check(!equal(a.faceRef, b.faceRef), 'Changed versions must not share a full face reference');
+
+  ray.params.Line.threshold = 0.00003;
+  ray.set(fromCAD([21.5, 18, 20]), new THREE.Vector3(0, -1, 0));
+  const edgeHit = ray.intersectObjects(a.edges, false)[0];
+  check(edgeHit && equal(edgeHit.object.userData.cad_reference, a.edgeRef), 'Ray did not select the actual hole rim edge');
+  evidence.picks.push({action: 'raycast-hole-rim', reference: edgeHit.object.userData.cad_reference,
+    point_cad_mm: toCAD(edgeHit.point)});
+
+  const diff = await fetchJSON('/samples/diff/diff.json');
+  const removed = diff.changes[0].regions.removed;
+  const overlay = (await loader.loadAsync(`/samples/diff/${removed.glb}`)).scene;
+  overlay.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(overlay);
+  const cadMin = [box.min.x * 1000, -box.max.z * 1000, box.min.y * 1000];
+  const cadMax = [box.max.x * 1000, -box.min.z * 1000, box.max.y * 1000];
+  for (let axis = 0; axis < 3; axis++) {
+    check(Math.abs(cadMin[axis] - removed.bbox_mm.min[axis]) < 0.003, 'Diff GLB minimum not aligned to kernel bounds');
+    check(Math.abs(cadMax[axis] - removed.bbox_mm.max[axis]) < 0.003, 'Diff GLB maximum not aligned to kernel bounds');
+  }
+  overlay.traverse(node => {
+    if (node.isMesh) node.material = new THREE.MeshBasicMaterial({color: '#ff8a20',
+      transparent: true, opacity: 0.82, depthTest: false, side: THREE.DoubleSide});
+  });
+  overlay.position.x = a.offset;
+  overlay.renderOrder = 2;
+  scene.add(overlay);
+  evidence.overlay = {change_id: diff.changes[0].change_id, before_version: diff.before.version,
+    bbox_mm: {min: cadMin, max: cadMax}, source: removed.glb, volume_mm3: removed.volume_mm3};
+
+  // Screen-space pointer events use the same Raycaster path as a consumer.
+  canvas.addEventListener('click', event => {
+    const rect = canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(2 * (event.clientX - rect.left) / rect.width - 1,
+      1 - 2 * (event.clientY - rect.top) / rect.height);
+    ray.setFromCamera(ndc, camera);
+    const hit = ray.intersectObjects(a.solidMeshes, false)[0];
+    window.pointerReference = hit?.object.userData.cad_reference ?? null;
+  });
+  window.coneScreenPoint = () => {
+    const p = fromCAD([20.6, 18, 5.1]).add(new THREE.Vector3(a.offset, 0, 0)).project(camera);
+    const rect = canvas.getBoundingClientRect();
+    return {x: rect.left + (p.x + 1) * rect.width / 2, y: rect.top + (1 - p.y) * rect.height / 2};
+  };
+  window.evidence = evidence;
+  renderer.setAnimationLoop(() => renderer.render(scene, camera));
+  window.smokeReady = true;
+} catch (error) {
+  window.smokeFailure = error.stack || String(error);
+  console.error(error);
+}
+</script>

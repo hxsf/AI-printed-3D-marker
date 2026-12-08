@@ -1,0 +1,28 @@
+name: CAD samples
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - 'cad_samples/**'
+      - 'tests/**'
+      - 'artifacts/cad-sample/**'
+      - '.github/workflows/cad-samples.yml'
+
+jobs:
+  geometry:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: cad_samples/requirements.txt
+      - run: python -m pip install -r cad_samples/requirements.txt
+      - run: python -m unittest discover -s tests -v
+      - name: Verify archived sample inventories and references
+        run: |
+          python -m cad_samples resolve --snapshot artifacts/cad-sample/a-countersink --reference artifacts/cad-sample/a-countersink/references/face.json
+          python -m cad_samples resolve --snapshot artifacts/cad-sample/b-counterbore --reference artifacts/cad-sample/b-counterbore/references/edge.json

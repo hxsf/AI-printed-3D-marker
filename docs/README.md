@@ -7,3 +7,4 @@
 
 - [API / Agent 架构图](architecture.md)：状态所有权、进程和目录边界。
 - [状态机](state-machines.md)：会话、执行、发布与入队的转换和不变量。
+- [CAD 样件与预览](cad-samples.md)：可复跑的真实模型、同位置剖面、版本化引用与内核差异定位。
