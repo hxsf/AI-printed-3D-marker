@@ -7,3 +7,4 @@
 
 - [API / Agent 架构图](architecture.md)：状态所有权、进程和目录边界。
 - [状态机](state-machines.md)：会话、执行、发布与入队的转换和不变量。
+- [模型预览与审查](model-review.md)：必备 3D 产物、增量补充、版本对比和正式交付。
