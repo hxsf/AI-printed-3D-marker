@@ -408,7 +408,7 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 | `GET /v1/slices/{id}/artifacts/{name}` | 读取 API 原始归档字节和 SHA-256 ETag。成功作业的 `receipt.json` 提供文件清单。文件缺失返回 `404 not_found`，归档文件字节与摘要不符返回 `409 slice_mismatch`。 |
 | `POST /v1/slices/{id}/confirm` | 传查看该结果时保留的 `confirm_with`。成功返回 `200` 和 `id`、`slice_id`、`receipt_sha256`。相同请求可重复，返回原确认。未就绪返回 `409 slice_not_ready`，身份、排序、摘要或归档不符返回 `409 slice_mismatch`。 |
 
-切片请求示例。每个盘放一个已确认的同一零件，最多两盘，顺序即 3MF 盘号。中心坐标以各盘的局部毫米 XY 表示，默认 `upright`，也可绕 X 翻转 180°，实例最低点贴床。API 关闭切片器自动摆放和定向，并检查导出的摆放。超出矩形边界的实际模型由作业拒绝，诊断写入日志。机型、材料、层高及床板固定为 H2C 0.4 mm、Bambu PETG Basic、0.20 mm Standard 和 Textured PEI Plate。每次明确给出支撑开关。
+切片请求示例。每个盘摆放一个同版已审批模型实例，包含归档中的全部工件，最多两盘，顺序即 3MF 盘号。中心坐标以各盘的局部毫米 XY 表示，默认 `upright`，也可绕 X 翻转 180°，实例最低点贴床。API 关闭切片器自动摆放和定向，逐盘比对导出 3MF 中的模型网格、变换及盘身份，单独校验实际首层足迹。实际模型或足迹越界、工件错配或刀路错盘时拒绝归档，诊断写入日志。机型、材料、层高及床板固定为 H2C 0.4 mm、Bambu PETG Basic、0.20 mm Standard 和 Textured PEI Plate。每次明确给出支撑开关。
 
 ```json
 {
@@ -420,7 +420,7 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 }
 ```
 
-`result` 是 API 的同次作业凭证，`receipt.sha256` 基于下载的 `receipt.json` 原字节。凭证绑定作业 ID、审批、源 STL/manifest 和摆放计划，并给出文件名到 `{sha256,byte_length}` 的映射。实际输出含 `sliced.3mf`、每盘独立 G-code、摆放、导出的实际配置、切片器报告、版本与日志。输入含每盘清单 `plate_N-input.json`、本次纯模型 `input.3mf`、解析继承后的三份 JSON 和预设源文件摘要。原 STL 和 manifest 通过审批的 `preview_id` 从预览资产入口下载。
+`result` 是 API 的同次作业凭证，`receipt.sha256` 基于下载的 `receipt.json` 原字节。凭证绑定作业 ID、审批、源 STL/manifest 和摆放计划，并给出文件名到 `{sha256,byte_length}` 的映射。每盘 `observed_model_bbox_mm` 为从导出模型网格和摆放变换核对的盘内 XY 边界。`observed_bbox_mm` 保留原字段含义，记录盘回执中该对象的首层足迹。实际输出含 `sliced.3mf`、每盘独立 G-code、摆放、导出的实际配置、切片器报告、版本与日志。输入含每盘清单 `plate_N-input.json`、本次纯模型 `input.3mf`、解析继承后的三份 JSON 和预设源文件摘要。原 STL 和 manifest 通过审批的 `preview_id` 从预览资产入口下载。
 
 `result.slicer_observations.plates` 中，每盘给出估时（秒）、总用料（克）、支撑使用情况、能核实的支撑用料（克）和切片器警告。指标含 `value`、`status`、`source`，缺少可靠数据时使用 `{"value":null,"status":"unavailable","source":"…"}`。本版切片器报告使用支撑，但不提供经核实的支撑专用质量。报告明确无支撑时，支撑质量记录为 0。时间和质量是切片估算。
 

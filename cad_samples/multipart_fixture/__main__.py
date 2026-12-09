@@ -15,7 +15,7 @@ from ..snapshot import digest, part_ids_for_shape, write_json
 from .model import model
 
 
-def build(root: Path):
+def build(root: Path, base_height=6):
     empty_directory(root)
     source = root / "source"
     source.mkdir()
@@ -30,7 +30,7 @@ def build(root: Path):
     for version, radius in (("fixture-v1", 3), ("fixture-v2", 4)):
         out = root / version
         out.mkdir()
-        model(radius).exportBrep(str(out / "model.brep"))
+        model(radius, base_height).exportBrep(str(out / "model.brep"))
         solid = cq.Shape.importBrep(str(out / "model.brep"))
         owners = part_ids_for_shape(solid, parts)
         # Match the declared ordering to the part containing its design-space centre.
@@ -54,7 +54,7 @@ def build(root: Path):
         write_json(out / "geometry-index.json", index)
         write_json(out / "manifest.json", {
             "schema": "cad-sample-snapshot/v1", "base_preview_id": base, "identity": identity,
-            "units": {"CAD": "mm", "STL": "mm", "GLB": "m"}, "parameters": {"units": "mm", "pin_radius_mm": radius},
+            "units": {"CAD": "mm", "STL": "mm", "GLB": "m"}, "parameters": {"units": "mm", "pin_radius_mm": radius, "base_height_mm": base_height},
             "source": {"path": "../source", "sha256": source_digest}, "kernel": {"cadquery": cq.__version__},
             "meshing": {"linear_deflection_mm": 0.05, "angular_deflection_radians": 0.12},
             "bbox_mm": bbox(solid), "volume_mm3": sum(part.Volume() for part in solid.Solids()),
@@ -66,4 +66,6 @@ def build(root: Path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    build(parser.parse_args().output)
+    parser.add_argument("--base-height", type=int, choices=(4, 6), default=6)
+    args = parser.parse_args()
+    build(args.output, args.base_height)

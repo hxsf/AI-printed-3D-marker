@@ -1,8 +1,11 @@
 """Trusted, one-shot Bambu Studio adapter. The API supplies an empty private cwd."""
+from collections import Counter, defaultdict
 import hashlib
+from itertools import product
 import json
 import math
 import os
+import re
 from pathlib import Path
 import struct
 import subprocess
@@ -22,6 +25,11 @@ BED = "Textured PEI Plate"
 PLATE_PITCH = 396
 CORE = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
 REL = "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"
+PRODUCTION = "http://schemas.microsoft.com/3dmanufacturing/production/2015/06"
+IDENTITY = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]
+MESH_TOLERANCE_MM = 0.0001
+PLACEMENT_TOLERANCE_MM = 0.03
+NEIGHBORS = tuple(product((-1, 0, 1), repeat=3))
 
 
 def sha(data):
@@ -80,8 +88,8 @@ def stl_mesh(data):
     return vertices, indices, bounds
 
 
-def input_project(job, stl):
-    vertices, indices, (lo, hi) = stl_mesh(stl)
+def input_project(job, mesh):
+    vertices, indices, (lo, hi) = mesh
     model = ET.Element("model", unit="millimeter", xmlns=CORE, attrib={"xmlns:BambuStudio": "http://schemas.bambulab.com/package/2021"})
     ET.SubElement(model, "metadata", name="BambuStudio:3mfVersion").text = "1"
     resources = ET.SubElement(model, "resources")
@@ -178,10 +186,119 @@ def estimates(number, reported, packed):
     }
 
 
-def capture(job, expected, marker):
+def indexed(records, key):
+    result = {key(record): record for record in records}
+    verify(len(result) == len(records), "Duplicate plate, object or build item")
+    return result
+
+
+def contains_footprint(bbox):
+    return (isinstance(bbox, list) and len(bbox) == 4
+            and all(type(value) in (int, float) and math.isfinite(value) for value in bbox)
+            and -MESH_TOLERANCE_MM <= bbox[0] < bbox[2] <= 330 + MESH_TOLERANCE_MM
+            and -MESH_TOLERANCE_MM <= bbox[1] < bbox[3] <= 320 + MESH_TOLERANCE_MM)
+
+
+def transform_point(point, transform):
+    return tuple(sum(point[axis] * transform[3 * axis + output] for axis in range(3))
+                 + transform[9 + output] for output in range(3))
+
+
+def mesh_cell(point):
+    return tuple(math.floor(value / MESH_TOLERANCE_MM) for value in point)
+
+
+def oriented_triangle(indices):
+    a, b, c = indices
+    return min((a, b, c), (b, c, a), (c, a, b))
+
+
+def check_exported_mesh(archive, wrapper, item, plan, mesh):
+    number = plan["plate"]
+    verify(item.attrib.get("printable") == "1", f"Plate {number} object is not printable")
+    transform = list(map(float, item.attrib["transform"].split()))
+    verify(len(transform) == 12 and all(map(math.isfinite, transform))
+           and all(abs(a - b) < 1e-5 for a, b in zip(transform[:9], plan["transform"][:9])),
+           f"Plate {number} effective orientation differs from the requested placement")
+
+    components = wrapper.findall(f"./{{{CORE}}}components/{{{CORE}}}component")
+    verify(len(components) == 1 and wrapper.find(f"{{{CORE}}}mesh") is None,
+           f"Plate {number} must have exactly one exported mesh component")
+    component = components[0]
+    path = component.attrib[f"{{{PRODUCTION}}}path"]
+    verify(re.fullmatch(r"/3D/Objects/object_[0-9]+\.model", path)
+           and list(map(float, component.get("transform", "").split())) == IDENTITY,
+           f"Plate {number} has an unsupported exported component transform or path")
+    document = ET.fromstring(archive.read(path[1:]))
+    objects = document.findall(f"./{{{CORE}}}resources/{{{CORE}}}object")
+    verify(document.get("unit") == "millimeter" and len(objects) == 1
+           and objects[0].get("id") == component.get("objectid")
+           and objects[0].find(f"{{{CORE}}}components") is None,
+           f"Plate {number} exported mesh object differs from the frozen plan")
+    surface = objects[0].find(f"{{{CORE}}}mesh")
+    verify(surface is not None, f"Plate {number} exported mesh is missing")
+
+    source_vertices, source_indices, _ = mesh
+    expected_points = [transform_point(point, plan["transform"]) for point in source_vertices]
+    cells = defaultdict(list)
+    for index, point in enumerate(expected_points):
+        cells[mesh_cell(point)].append(index)
+    vertices = surface.findall(f"./{{{CORE}}}vertices/{{{CORE}}}vertex")
+    verify(len(vertices) == len(source_vertices), f"Plate {number} exported mesh vertex count differs")
+    observed_points = []
+    vertex_map = []
+    for vertex in vertices:
+        point = transform_point(tuple(float(vertex.attrib[axis]) for axis in "xyz"), transform)
+        verify(all(map(math.isfinite, point)), f"Plate {number} exported mesh coordinates are invalid")
+        observed_points.append(point)
+        cell = mesh_cell(point)
+        # Match by transformed position to allow a different XML vertex order.
+        candidates = (index for offset in NEIGHBORS
+                      for index in cells.get(tuple(a + b for a, b in zip(cell, offset)), ()))
+        index = min(candidates, key=lambda i: math.dist(point, expected_points[i]), default=None)
+        verify(index is not None and math.dist(point, expected_points[index]) <= MESH_TOLERANCE_MM,
+               f"Plate {number} exported mesh vertices or placement differ from the frozen plan")
+        vertex_map.append(index)
+    verify(len(set(vertex_map)) == len(expected_points),
+           f"Plate {number} exported mesh does not cover the frozen vertices")
+
+    facets = surface.findall(f"./{{{CORE}}}triangles/{{{CORE}}}triangle")
+    verify(len(facets) == plan["triangle_count"], f"Plate {number} exported triangle count differs")
+    actual = Counter()
+    for facet in facets:
+        corners = [int(facet.attrib[name]) for name in ("v1", "v2", "v3")]
+        verify(all(0 <= index < len(vertex_map) for index in corners),
+               f"Plate {number} exported triangle indexes are invalid")
+        actual[oriented_triangle(vertex_map[index] for index in corners)] += 1
+    expected = Counter(oriented_triangle(corners) for corners in zip(
+        source_indices[0::3], source_indices[1::3], source_indices[2::3], strict=True))
+    verify(actual == expected, f"Plate {number} exported mesh triangles differ from the frozen plan")
+
+    x, y, z = zip(*observed_points)
+    pitch = (number - 1) * PLATE_PITCH
+    bounds = [min(x) - pitch, min(y), max(x) - pitch, max(y)]
+    verify(contains_footprint(bounds) and abs(min(z)) <= MESH_TOLERANCE_MM,
+           f"Plate {number} exported model is outside the H2C bed")
+    return transform, bounds
+
+
+def check_report_bounds(reported, plan, model_bbox):
+    bbox = reported["bbox"]
+    x, y, z, width, depth, height = (bbox[key] for key in ("x", "y", "z", "width", "depth", "height"))
+    verify(all(type(value) in (int, float) and math.isfinite(value)
+               for value in (x, y, z, width, depth, height)),
+           f"Plate {plan['plate']} report model bounds are invalid")
+    x -= (plan["plate"] - 1) * PLATE_PITCH
+    actual = [x, y, x + width, y + depth, z, height]
+    expected = [*model_bbox, 0, plan["height_mm"]]
+    verify(all(abs(a - b) < PLACEMENT_TOLERANCE_MM for a, b in zip(actual, expected)),
+           f"Plate {plan['plate']} report model bounds differ from the verified export")
+
+
+def capture(job, expected, marker, mesh):
     report = json.loads(Path("result.json").read_bytes())
     verify(report.get("return_code") == 0, "Slicer report does not attest success")
-    reports = {entry["id"]: entry for entry in report["sliced_plates"]}
+    reports = indexed(report["sliced_plates"], lambda entry: entry["id"])
     plate_numbers = set(range(1, len(expected) + 1))
     verify(len(report["sliced_plates"]) == len(expected) and reports.keys() == plate_numbers,
            "Report does not contain exactly the requested plates")
@@ -209,39 +326,61 @@ def capture(job, expected, marker):
         version = root.find("./header/header_item[@key='X-BBL-Client-Version']").attrib["value"]
         verify(bool(version), "Missing Bambu Studio version")
         xml_plates = root.findall("plate")
-        packed_plates = {int(read_metadata(plate)["index"]): plate for plate in xml_plates}
+        packed_plates = indexed(xml_plates, lambda plate: int(read_metadata(plate)["index"]))
         verify(len(xml_plates) == len(expected) and packed_plates.keys() == plate_numbers,
                "3MF slice metadata does not contain the requested plates")
         layout = ET.fromstring(model_settings)
-        layout_plates = {int(read_metadata(item)["plater_id"]): item for item in layout.findall("plate")}
-        layout_names = {item.attrib["id"]: read_metadata(item)["name"] for item in layout.findall("object")}
+        layout_plates = indexed(layout.findall("plate"), lambda plate: int(read_metadata(plate)["plater_id"]))
+        layout_objects = indexed(layout.findall("object"), lambda obj: obj.attrib["id"])
         verify(len(layout.findall("plate")) == len(expected) and layout_plates.keys() == plate_numbers,
                "3MF model metadata does not contain the requested plates")
         model = ET.fromstring(archive.read("3D/3dmodel.model"))
-        items = {item.attrib["objectid"]: item for item in model.findall(f"./{{{CORE}}}build/{{{CORE}}}item")}
+        items = indexed(model.findall(f"./{{{CORE}}}build/{{{CORE}}}item"), lambda item: item.attrib["objectid"])
+        objects = indexed(model.findall(f"./{{{CORE}}}resources/{{{CORE}}}object"), lambda obj: obj.attrib["id"])
+        verify(model.get("unit") == "millimeter" and items.keys() == objects.keys() == layout_objects.keys()
+               and len(items) == len(expected), "Unexpected exported 3MF object inventory")
         plates = []
+        used = set()
         for plan in expected:
             number, object_name = plan["plate"], plan["object_name"]
             reported, xml_plate, layout_plate = reports[number], packed_plates[number], layout_plates[number]
-            object_keys = [read_metadata(item)["object_id"] for item in layout_plate.findall("model_instance")]
+            instances = [read_metadata(item) for item in layout_plate.findall("model_instance")]
+            identify_id = str(20 + number)
+            verify(len(instances) == 1 and instances[0]["instance_id"] == "0"
+                   and instances[0]["identify_id"] == identify_id,
+                   f"Plate {number} does not contain its expected build instance")
+            key = instances[0]["object_id"]
+            verify(key not in used, f"Plate {number} repeats an exported object assigned to another plate")
+            used.add(key)
+            packed_meta = read_metadata(xml_plate)
             observed = [(obj["name"], obj["triangle_count"]) for obj in reported["objects"]]
             verify(observed == [(object_name, plan["triangle_count"])]
-                   and [layout_names[key] for key in object_keys] == [object_name]
-                   and [(obj.attrib["name"], obj.attrib.get("skipped")) for obj in xml_plate.findall("object")] ==
-                   [(object_name, "false")] and read_metadata(xml_plate).get("outside") == "false",
+                   and read_metadata(layout_objects[key])["name"] == object_name
+                   and [(obj.get("identify_id"), obj.get("name"), obj.get("skipped"))
+                        for obj in xml_plate.findall("object")] == [(identify_id, object_name, "false")]
+                   and packed_meta.get("outside") == "false",
                    f"Plate {number} geometry does not match the frozen plan")
-            item = items[object_keys[0]]
-            transform = [float(value) for value in item.attrib["transform"].split()]
-            verify(len(transform) == 12 and item.attrib["printable"] == "1"
-                   and all(abs(a - b) < 1e-5 for a, b in zip(transform[:9], plan["transform"][:9])),
-                   f"Plate {number} effective orientation differs from the requested placement")
+            transform, model_bbox = check_exported_mesh(archive, objects[key], items[key], plan, mesh)
+            check_report_bounds(reported["objects"][0], plan, model_bbox)
             plate_path = f"Metadata/plate_{number}.json"
             placement = archive.read(plate_path)
-            placed = json.loads(placement)["bbox_objects"]
+            first_layer = json.loads(placement)
+            placed = first_layer["bbox_objects"]
             observed_bbox = placed[0]["bbox"] if len(placed) == 1 else []
-            verify(len(observed_bbox) == 4 and placed[0]["name"] == object_name and
-                   all(abs(a - b) < 0.03 for a, b in zip(observed_bbox, plan["bbox_mm"])),
-                   f"Plate {number} effective XY differs from the requested placement")
+            # This is a first-layer footprint, which can include support beyond the
+            # model or omit a suspended part. The exported mesh proves placement.
+            verify(len(placed) == 1 and placed[0]["name"] == object_name,
+                   f"Plate {number} first-layer footprint belongs to an unexpected object")
+            whole_footprint = first_layer["bbox_all"]
+            verify(contains_footprint(observed_bbox) and contains_footprint(whole_footprint)
+                   and all(abs(a - b) <= MESH_TOLERANCE_MM for a, b in zip(whole_footprint, observed_bbox)),
+                   f"Plate {number} first-layer footprint is outside the H2C bed or inconsistent")
+            # Keep rejecting incomplete first-layer geometry when Studio reports
+            # an unsupported feature and actually emitted no support.
+            warning = (reported.get("warning_message") or "").lower()
+            if packed_meta.get("support_used") != "true" and "enable support generation" in warning:
+                verify(all(abs(a - b) < PLACEMENT_TOLERANCE_MM for a, b in zip(observed_bbox, model_bbox)),
+                       f"Plate {number} has floating geometry without support. Enable support or use upright placement.")
             Path(f"plate_{number}.json").write_bytes(placement)
 
             name = f"plate_{number}.gcode"
@@ -251,16 +390,19 @@ def capture(job, expected, marker):
                    and hashlib.md5(gcode, usedforsecurity=False).hexdigest().lower() ==
                    archive.read(f"Metadata/{name}.md5").decode().strip().lower(),
                    f"Plate {number} loose, packaged or MD5 G-code differs")
+            object_ids = set(re.findall(rb"^; OBJECT_ID: (\d+)\r?$", gcode, re.MULTILINE))
+            verify(object_ids == {identify_id.encode()}, f"Plate {number} G-code belongs to a different plate")
             # Require the marker emitted by the actual start template, outside
             # the slicer's commented configuration dump.
             verify(("\n" + marker + "\n").encode() in gcode
                    and f"; BambuStudio {version}".encode() in gcode[:256],
                    f"Plate {number} G-code is missing this invocation's marker or version")
-            plates.append({**plan, "observed_bbox_mm": observed_bbox, "observed_build_transform": transform,
+            plates.append({**plan, "observed_bbox_mm": observed_bbox, "observed_model_bbox_mm": model_bbox,
+                           "observed_build_transform": transform,
                            "gcode_artifact": name,
                            "input_artifact": f"plate_{number}-input.json",
                            "placement_artifact": f"plate_{number}.json",
-                           **estimates(number, reported, read_metadata(xml_plate))})
+                           **estimates(number, reported, packed_meta)})
         return {"slicer": {"name": "Bambu Studio", "version": version}, "plates": plates}
 
 
@@ -297,7 +439,8 @@ def main(studio, profiles):
     for kind, profile in prepared.items():
         write_json(f"{kind}.json", profile)
     write_json("preset-sources.json", {"resolved_presets": PRESETS, "source_file_sha256": sources})
-    expected = input_project(job, stl)
+    mesh = stl_mesh(stl)
+    expected = input_project(job, mesh)
     inputs = {name: sha(Path(name).read_bytes()) for name in
               ("machine.json", "process.json", "filament.json", "input.3mf", "preset-sources.json")}
     for plate in expected:
@@ -318,7 +461,7 @@ def main(studio, profiles):
                    check=True, timeout=150, env=env)
     verify(all(sha(Path(name).read_bytes()) == digest for name, digest in inputs.items()),
            "A prepared project or preset changed during slicing")
-    write_json("observations.json", capture(job, expected, marker))
+    write_json("observations.json", capture(job, expected, marker, mesh))
 
 
 if __name__ == "__main__":

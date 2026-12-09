@@ -186,6 +186,11 @@ def scenario(browser, deploy, output, fixture_dir):
     button(parts, "隐藏 pin").click()
     visibility(model_b, b["id"], ["base"])
     sliced, queued = workbench.freeze_slice(page, api, preview=b, require_support=False)
+    placement = sliced["result"]["slicer_observations"]["plates"][1]
+    assert all(abs(a - b) < 0.001 for a, b in zip(placement["observed_model_bbox_mm"], placement["bbox_mm"]))
+    if b["parameters"]["base_height_mm"] == 4:
+        assert placement["support_used"] is True
+        assert placement["observed_bbox_mm"][0] < placement["bbox_mm"][0] - 2
     plate_bounds = both_parts_on_each_plate(api, queued, stl.body())
     archives = workbench.archive_digests(api, queued)
     assert sha256(api.get(artifact).body()).hexdigest() == stl_digest
@@ -219,6 +224,7 @@ def scenario(browser, deploy, output, fixture_dir):
     fresh.close()
     return {
         "browser": browser.version, "public_fixture": "base and pin", "session": sid,
+        "base_height_mm": b["parameters"]["base_height_mm"], "flipped_placement": placement,
         "preview_ids": [a["id"], b["id"]], "selected_face": native_id, "native_circle": result["reference"],
         "diameter_mm": result["diameter_mm"], "section_x_coordinates_mm": sorted(set(section_xs)),
         "section_sha256": section["brep"]["sha256"], "independent_viewers": True, "navigator_read_only": True,
@@ -231,6 +237,7 @@ def scenario(browser, deploy, output, fixture_dir):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--base-height", type=int, choices=(4, 6), default=6)
     parser.add_argument("--chromium", default="/usr/bin/chromium")
     args = parser.parse_args()
     expect.set_options(timeout=20_000)
@@ -238,7 +245,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="marker-multipart-") as directory, sync_playwright() as pw:
         workspace = Path(directory)
         fixture_dir = workspace / "fixture"
-        subprocess.run([sys.executable, "-m", "cad_samples.multipart_fixture", "--output", fixture_dir],
+        subprocess.run([sys.executable, "-m", "cad_samples.multipart_fixture", "--output", fixture_dir,
+                        "--base-height", str(args.base_height)],
                        cwd=ROOT, check=True)
         deploy = Deployment(workspace / "data", args.output)
         browser = pw.chromium.launch(executable_path=args.chromium, args=[

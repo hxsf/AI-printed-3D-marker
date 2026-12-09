@@ -207,7 +207,7 @@ stateDiagram-v2
 flowchart LR
     Preview["冻结的 bound CAD 预览"] -->|"核对所选 UUID 和 manifest 摘要"| Approved["不可变模型审批"]
     Approved -->|"固定预设、摆放与支撑选项"| Running["切片作业 running"]
-    Running -->|"同次 CLI 输出校验及原子归档"| Ready["作业 ready · 凭证与资产"]
+    Running -->|"同次 CLI 输出核对模型摆放、首层足迹及盘绑定后原子归档"| Ready["作业 ready · 凭证与资产"]
     Running -->|"执行或归档失败、服务重启发现中断"| Failed["作业 failed · 可读诊断"]
     Ready -->|"核对凭证、3MF、各盘 G-code 及归档字节"| Confirmed["不可变切片确认"]
     Confirmed -->|"客户端独立提交 M4 入队请求"| Queued["本机待打印"]
