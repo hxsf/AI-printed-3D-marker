@@ -121,4 +121,20 @@ CREATE TRIGGER IF NOT EXISTS immutable_slice_confirmation_update BEFORE UPDATE O
 BEGIN SELECT RAISE(ABORT,'Slice confirmations are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS immutable_slice_confirmation_delete BEFORE DELETE ON slice_confirmations
 BEGIN SELECT RAISE(ABORT,'Slice confirmations are immutable'); END;
-PRAGMA user_version=3;
+CREATE TABLE IF NOT EXISTS print_queue (
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    confirmation_id TEXT NOT NULL UNIQUE REFERENCES slice_confirmations(id),
+    binding TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    cancelled_at TEXT
+);
+CREATE TRIGGER IF NOT EXISTS freeze_print_queue BEFORE UPDATE ON print_queue
+WHEN OLD.cancelled_at IS NOT NULL OR NEW.cancelled_at IS NULL
+  OR NEW.sequence <> OLD.sequence OR NEW.id <> OLD.id
+  OR NEW.confirmation_id <> OLD.confirmation_id OR NEW.binding <> OLD.binding
+  OR NEW.created_at <> OLD.created_at
+BEGIN SELECT RAISE(ABORT,'Only the first cancellation can change a queue item'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_print_queue_delete BEFORE DELETE ON print_queue
+BEGIN SELECT RAISE(ABORT,'Queue history is immutable'); END;
+PRAGMA user_version=4;

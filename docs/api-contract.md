@@ -1,6 +1,6 @@
 # API 契约与验证
 
-本契约覆盖 [issue #3](https://github.com/hxsf/AI-printed-3D-marker/issues/3) 的 API/Agent 边界和 [issue #8](https://github.com/hxsf/AI-printed-3D-marker/issues/8) 的真实预览与索引绑定，遵循 [PR #5](https://github.com/hxsf/AI-printed-3D-marker/pull/5) 的候选预览约束。API 和假 Agent 是独立 Rust 进程；SQLite 保存完整候选快照、CAD/API 身份关联、标注与事件。M3 增加不可变模型审批、真实切片归档与结果确认。
+本契约覆盖 [issue #3](https://github.com/hxsf/AI-printed-3D-marker/issues/3) 的 API/Agent 边界和 [issue #8](https://github.com/hxsf/AI-printed-3D-marker/issues/8) 的真实预览与索引绑定，遵循 [PR #5](https://github.com/hxsf/AI-printed-3D-marker/pull/5) 的候选预览约束。API 和假 Agent 是独立 Rust 进程。SQLite 保存完整候选快照、CAD/API 身份关联、标注与事件。M3 增加不可变模型审批、真实切片归档与结果确认，M4 增加本机持久待打印队列。
 
 ## 运行与 A/B 两版读写
 
@@ -273,6 +273,37 @@ API 从 manifest 派生参数，从已校验的 `source/model.py` 派生 `source
 
 切片进程或归档验证失败时进入 `failed / slice_worker_failed`。启用切片的 API 重启时把仍处于 `running` 的旧作业标记为 `failed / slice_interrupted`。可从同一个审批创建新作业。旧作业没有可确认输出。这里的确认操作只记录切片对应的审查决定。真实入口、逐盘结果和重打包回归见 [M3 切片验收](m3-slice-validation.md)。
 
+## M4 · 本机待打印队列
+
+队列是单机可信客户端接口。浏览或操作已有切片归档无需启用 Bambu Studio。入队是切片确认之后的独立请求。客户端只提交这三个字段，产物、配置、宿主机路径和文件 URL 不能由请求指定。
+
+```json
+{
+  "slice_id":"<已审查的切片 UUID>",
+  "confirmation_id":"<确认端点返回的 id>",
+  "receipt_sha256":"<该确认的 receipt_sha256>"
+}
+```
+
+| 方法和路径 | 成功结果 |
+| --- | --- |
+| `POST /v1/print-queue` | 核对该切片、明确确认和凭证，校验完整归档，首次返回 `201` 和队列对象。相同确认的并发请求和后续重试返回 `200` 与原项，包括已取消项。 |
+| `GET /v1/print-queue?after=0&limit=10` | 返回 `{"items":[…],"next_after":null}`。按入队 `sequence` 升序，包含历史。若还有下一页，`next_after` 给出当前页末尾的 `sequence`。默认从 0 开始，每页 10 条，可设 1–20 条。 |
+| `GET /v1/print-queue/{id}` | 返回指定队列对象，读取时重新核对归档完整性。 |
+| `POST /v1/print-queue/{id}/cancel` | 发送空对象 `{}`。返回原项及首次取消时间。重复取消返回同一历史，已阻塞的条目也可取消。 |
+| `GET /v1/print-queue/{id}/artifacts/{name}` | 从同一切片归档下载凭证清单中的原始文件，包括 3MF、逐盘 G-code、有效配置、输入和诊断。响应含 SHA-256 ETag。队列端点使用 `Cache-Control: no-store`，每次下载都重新核对完整归档。已取消项的健康归档仍可下载。 |
+
+队列对象返回 `id`、`sequence`、`created_at`、`cancelled_at`、`state`、`printable`、`archive`、`binding` 和 `artifact_base_url`。时间为 UTC。 `binding` 含：
+
+- `selection` 的切片、明确确认 ID 和凭证 SHA-256。
+- 本机模型的 `model_uid`、`session_id` 和 CAD 版本身份 `cad_identity`。
+- `approval` 的审批和预览 ID、源 manifest 及 STL 摘要。
+- `effective_config_sha256` 和 `artifacts` 清单。清单记录凭证与每个原始归档文件的 `sha256` 和 `byte_length`，由客户端把名称接到 `artifact_base_url` 下载。
+
+`archive` 给出 `status` 和 `error`。归档一致时为 `verified` 和 null，未取消项显示 `pending`、`printable:true`。发现缺失、内容损坏或错配后，列表及单项仍返回记录，未取消项显示 `blocked`、`printable:false` 和 `archive.status:"unavailable"`。其中 `error` 含 `code:"queue_archive_unavailable"` 和原因。恢复原始归档字节并通过校验后，未取消项可重新显示 `pending`。取消状态始终为 `cancelled`、`printable:false`，仍反映归档错误。对异常归档发起下载或提交入队重试时返回 `409 queue_archive_unavailable`，HTTP 不会从其他作业补文件。一次确认最多一条队列项，取消后要再排队需新切片和新确认。
+
+其他错误包括已知切片未经明确确认（`409 queue_slice_unconfirmed`），确认 ID 或凭证摘要和指定切片不符（`409 queue_confirmation_mismatch`），未知切片、队列项或清单外文件（`404 not_found`）。无效分页范围、未知请求字段返回 `bad_input`。此处 `printable` 仅为本机待打印归档就绪状态。用真实 H2C 双盘从 HTTP 复现见 [M4 队列验收](m4-queue-validation.md)。
+
 ## 可复现验收
 
 ```sh
@@ -285,4 +316,4 @@ cargo test --locked --all-targets
 
 覆盖完整 A+A、B+B 快照及基准、原始资产下载、面/边解析和重启读回；混装 STL/GLB/索引、无效源码包及旧载荷拒绝且不部分写入；schema 1 数据迁移保留；旧执行晚到、跨版标注、事件回放和并发输入修订冲突。范围与边界见[快照校验](snapshot-validation.md#验证范围)。
 
-上述默认回归使用固定快照。真实切片、CAD 内核和受管 Agent 的验证分别见 [M3 切片验收](m3-slice-validation.md)、[CAD 样件验证](cad-samples-validation.md)和 [M2 容器接替](managed-agent-validation.md)。
+上述默认回归使用固定快照。专用云的真实验证见 [M4 队列验收](m4-queue-validation.md)、[M3 切片验收](m3-slice-validation.md)、[CAD 样件验证](cad-samples-validation.md)和 [M2 容器接替](managed-agent-validation.md)。

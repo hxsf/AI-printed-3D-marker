@@ -1,0 +1,93 @@
+{
+  "slicer": {
+    "name": "Bambu Studio",
+    "version": "02.09.02.62"
+  },
+  "two_plate_queue_items": {
+    "A": {
+      "slice_id": "4f43d247-a5e9-4813-8a0e-fdec088b6512",
+      "confirmation_id": "d0577d27-e5f4-4b45-ae3b-bfe0d6e7d25c",
+      "queue_id": "b4e7da6d-685b-479c-8463-10201da1935d",
+      "manifest_sha256": "118626c88fef7d7f412e8360cb1d9ea15a2d334ad22c0cd8086d7fac2795f587",
+      "effective_config_sha256": "d8a4ba68b726a35cbb04a956d8c99cdc273ed688c1cfc6677bf1b57ff6912578",
+      "artifacts": {
+        "receipt.json": {
+          "byte_length": 4667,
+          "sha256": "d3ecc3d2f9c57a6f0e9bb23dcaa09e6e5194ae986b9be0911561b61e4bcacbfa"
+        },
+        "sliced.3mf": {
+          "byte_length": 498073,
+          "sha256": "7aee4da4945fabdd35751131ad48f509f8e969d9a189a173044d9d3fc2e3e607"
+        },
+        "plate_1.gcode": {
+          "byte_length": 960031,
+          "sha256": "22f82dfb52715db02ecfea9622d4bf3aef52ecdd149ede9a73376965d29118a9"
+        },
+        "plate_2.gcode": {
+          "byte_length": 955040,
+          "sha256": "b6a8f5605731db422b6426ae41343f98d6abd4bc451aa36f35c98cf19ad28abc"
+        }
+      },
+      "downloaded_artifacts_byte_equal_after_restart": 19
+    },
+    "B": {
+      "slice_id": "a82dc1f4-47af-475d-88ea-99ddbe8eb1cc",
+      "confirmation_id": "a1033d0c-bfe4-4900-b603-083d2b2d5a6c",
+      "queue_id": "1cee875e-5b4c-4a9c-8aeb-711d125f9fc1",
+      "manifest_sha256": "bd2ef810de1b5242bd7cbea29db082dd5e3e903e2be1b0ed50b54d22c168cc69",
+      "effective_config_sha256": "29b951b76b96cc6d04fe076bf63a39f5df5550247e6d8ff200852c5eace0fc51",
+      "artifacts": {
+        "receipt.json": {
+          "byte_length": 4667,
+          "sha256": "40478e0f96a29f93dfd452a68b3d125b869f856eb4cf0c802b2b3e9e4f3e015d"
+        },
+        "sliced.3mf": {
+          "byte_length": 531820,
+          "sha256": "f1d940f47d9e40e6cf2ed977deb7b1db9d06960349e672f0857113249046be9b"
+        },
+        "plate_1.gcode": {
+          "byte_length": 1000517,
+          "sha256": "c0990d7dd59d8b18e78ee22710da72cc452be5d95e76f7043393e75b5737d005"
+        },
+        "plate_2.gcode": {
+          "byte_length": 965767,
+          "sha256": "14d6f80b791c8ba55bcf7ff1258b06bfa22987705a3df78a0474e22175910bca"
+        }
+      },
+      "downloaded_artifacts_byte_equal_after_restart": 19
+    }
+  },
+  "concurrent_submit": {
+    "requests": 12,
+    "status_counts": {
+      "200": 11,
+      "201": 1
+    },
+    "unique_queue_items": 1
+  },
+  "cancelled_retry_returns_original": true,
+  "archive_reads_when_slicer_disabled": true,
+  "negative_cases": {
+    "unconfirmed": 409,
+    "cross_preview_or_config": 409,
+    "artifact_override": 422,
+    "missing_second_plate_before_enqueue": 409,
+    "valid_cross_result_package_before_enqueue": 409,
+    "post_enqueue_substitution": {
+      "state": "blocked",
+      "printable": false,
+      "archive_error": {
+        "code": "queue_archive_unavailable",
+        "message": "Archived sliced.3mf is missing or differs from its slice receipt"
+      },
+      "download": 409
+    },
+    "cancelled_damaged_item_retains_error_across_restart": true,
+    "exact_original_bytes_restore_pending": true,
+    "post_enqueue_truncated_plate": {
+      "state": "blocked",
+      "printable": false,
+      "download": 409
+    }
+  }
+}

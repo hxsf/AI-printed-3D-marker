@@ -19,11 +19,11 @@ const MAX_ARCHIVE: u64 = 64 * 1024 * 1024;
 const LOG: &str = "slice.log";
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-struct Approval {
-    id: String,
-    preview_id: String,
-    manifest_sha256: String,
-    model_stl_sha256: String,
+pub(crate) struct Approval {
+    pub(crate) id: String,
+    pub(crate) preview_id: String,
+    pub(crate) manifest_sha256: String,
+    pub(crate) model_stl_sha256: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -82,10 +82,10 @@ pub(crate) struct ConfirmationInput {
     plate_gcode_sha256: Vec<String>,
 }
 
-#[derive(Deserialize, Serialize)]
-struct ArtifactRecord {
-    byte_length: usize,
-    sha256: String,
+#[derive(Debug, Deserialize, PartialEq, Serialize)]
+pub(crate) struct ArtifactRecord {
+    pub(crate) byte_length: usize,
+    pub(crate) sha256: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -148,7 +148,7 @@ fn verified_receipt(conn: &Connection, job: &SliceJob) -> Result<(Receipt, Strin
     Ok((receipt, expected))
 }
 
-fn sha(bytes: &[u8]) -> String {
+pub(crate) fn sha(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -218,6 +218,111 @@ fn get_artifact(conn: &Connection, id: &str, name: &str) -> Result<(Vec<u8>, Str
     .ok_or_else(missing)
 }
 
+pub(crate) fn read_slice_artifact(
+    conn: &Connection,
+    id: &str,
+    name: &str,
+) -> Result<(Vec<u8>, String, String)> {
+    let (content, digest) = get_artifact(conn, id, name)?;
+    if sha(&content) != digest {
+        return Err(slice_mismatch());
+    }
+    let media_type = match name.rsplit_once('.').map(|(_, extension)| extension) {
+        Some("3mf") => "model/3mf",
+        Some("json") => "application/json",
+        Some("xml") => "application/xml",
+        Some("log" | "gcode") => "text/plain",
+        _ => "application/octet-stream",
+    };
+    Ok((content, digest, media_type.to_owned()))
+}
+
+fn verify_artifacts(conn: &Connection, receipt: &Receipt) -> Result<()> {
+    let id = &receipt.job.slice_id;
+    for (name, recorded) in &receipt.artifacts {
+        let inconsistent = || {
+            Error::new(
+                409,
+                "slice_mismatch",
+                format!("Archived {name} is missing or differs from its slice receipt"),
+            )
+        };
+        let (content, digest) = get_artifact(conn, id, name).map_err(|error| {
+            if error.status == 404 {
+                inconsistent()
+            } else {
+                error
+            }
+        })?;
+        if content.len() != recorded.byte_length
+            || digest != recorded.sha256
+            || sha(&content) != digest
+        {
+            return Err(inconsistent());
+        }
+    }
+    let total: usize = conn.query_row(
+        "SELECT count(*) FROM slice_artifacts WHERE slice_id=?1",
+        [id],
+        |row| row.get(0),
+    )?;
+    if total != receipt.artifacts.len() + 1 {
+        return Err(slice_mismatch());
+    }
+    Ok(())
+}
+
+pub(crate) struct ConfirmedArchive {
+    pub(crate) approval: Approval,
+    pub(crate) artifacts: BTreeMap<String, ArtifactRecord>,
+}
+
+pub(crate) fn confirmed_archive(
+    conn: &Connection,
+    slice_id: &str,
+    confirmation_id: &str,
+    receipt_sha256: &str,
+) -> Result<ConfirmedArchive> {
+    let (job, state, _) = slice_job(conn, slice_id)?;
+    let confirmation = confirmation_record(conn, slice_id)?
+        .filter(|_| state == "ready")
+        .ok_or_else(|| {
+            Error::new(
+                409,
+                "queue_slice_unconfirmed",
+                "Slice has no explicit result confirmation",
+            )
+        })?;
+    if confirmation["id"] != confirmation_id || confirmation["receipt_sha256"] != receipt_sha256 {
+        return Err(Error::new(
+            409,
+            "queue_confirmation_mismatch",
+            "Confirmation ID and receipt SHA-256 must identify this exact slice",
+        ));
+    }
+    let (mut receipt, digest) = verified_receipt(conn, &job)?;
+    if digest != receipt_sha256 {
+        return Err(slice_mismatch());
+    }
+    verify_artifacts(conn, &receipt)?;
+    let length = conn.query_row(
+        "SELECT length(content) FROM slice_artifacts WHERE slice_id=?1 AND name='receipt.json'",
+        [slice_id],
+        |row| row.get(0),
+    )?;
+    receipt.artifacts.insert(
+        "receipt.json".to_owned(),
+        ArtifactRecord {
+            byte_length: length,
+            sha256: digest,
+        },
+    );
+    Ok(ConfirmedArchive {
+        approval: job.approval,
+        artifacts: receipt.artifacts,
+    })
+}
+
 impl Store {
     pub(crate) fn approve_model(&self, preview_id: &str, manifest: &str) -> Result<Value> {
         let preview = self.preview(preview_id)?;
@@ -283,22 +388,7 @@ impl Store {
     }
 
     pub(crate) fn slice_artifact(&self, id: &str, name: &str) -> Result<(Vec<u8>, String, String)> {
-        let (content, digest) = get_artifact(&*self.connection()?, id, name)?;
-        let media_type = match name.rsplit_once('.').map(|(_, extension)| extension) {
-            Some("3mf") => "model/3mf",
-            Some("json") => "application/json",
-            Some("xml") => "application/xml",
-            Some("log" | "gcode") => "text/plain",
-            _ => "application/octet-stream",
-        };
-        if sha(&content) != digest {
-            return Err(Error::new(
-                409,
-                "slice_mismatch",
-                "Archived bytes differ from their digest",
-            ));
-        }
-        Ok((content, digest, media_type.to_owned()))
+        read_slice_artifact(&*self.connection()?, id, name)
     }
 
     fn finish_slice(
@@ -346,23 +436,7 @@ impl Store {
         if input != receipt.confirmation(expected_hash.clone())? {
             return Err(slice_mismatch());
         }
-        let total: usize = tx.query_row(
-            "SELECT count(*) FROM slice_artifacts WHERE slice_id=?1",
-            [id],
-            |r| r.get(0),
-        )?;
-        if total != receipt.artifacts.len() + 1 {
-            return Err(slice_mismatch());
-        }
-        for (name, recorded) in receipt.artifacts {
-            let (content, digest) = get_artifact(&tx, id, &name).map_err(archive_error)?;
-            if content.len() != recorded.byte_length
-                || digest != recorded.sha256
-                || sha(&content) != digest
-            {
-                return Err(slice_mismatch());
-            }
-        }
+        verify_artifacts(&tx, &receipt)?;
         tx.execute(
             "INSERT INTO slice_confirmations(id,slice_id,receipt_sha256) VALUES (?1,?2,?3) ON CONFLICT(slice_id) DO NOTHING",
             params![Uuid::new_v4().to_string(),id,expected_hash],

@@ -1,6 +1,7 @@
 use crate::{
     agent_supervisor::AgentSupervisor,
     contract::*,
+    print_queue::{QueuePage, QueueSelection},
     slicing::{ConfirmationInput, SlicePlan, Slicer},
     store::{Error, Result, Store},
 };
@@ -63,6 +64,7 @@ pub fn router_with_slicing(
     slicer: Option<Arc<Slicer>>,
 ) -> Router {
     Router::new()
+        .merge(print_queue_routes())
         .route("/v1/previews/{id}/approve", post(approve_model))
         .route("/v1/model-approvals/{id}/slices", post(start_slice))
         .route("/v1/slices/{id}", get(read_slice))
@@ -415,4 +417,73 @@ async fn download_slice_artifact(
     Ok(artifact_response(
         run(store, move |s| s.slice_artifact(&id, &name)).await?,
     ))
+}
+
+fn print_queue_routes() -> Router<Arc<Store>> {
+    Router::new()
+        .route("/v1/print-queue", get(list_print_queue).post(enqueue_print))
+        .route("/v1/print-queue/{id}", get(read_print_queue_item))
+        .route("/v1/print-queue/{id}/cancel", post(cancel_print_queue_item))
+        .route(
+            "/v1/print-queue/{id}/artifacts/{name}",
+            get(download_queued_artifact),
+        )
+        .route_layer(middleware::from_fn(queue_no_store))
+}
+
+async fn queue_no_store(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
+async fn enqueue_print(
+    State(store): State<Arc<Store>>,
+    Body(selection): Body<QueueSelection>,
+) -> Result<impl IntoResponse> {
+    let (created, record) = run(store, move |s| s.enqueue_print(selection)).await?;
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(record)))
+}
+
+async fn list_print_queue(
+    State(store): State<Arc<Store>>,
+    query: std::result::Result<Query<QueuePage>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<Value>> {
+    let Query(page) = query.map_err(|e| Error::new(400, "bad_input", e.body_text()))?;
+    Ok(Json(run(store, move |s| s.list_queue(page)).await?))
+}
+
+async fn read_print_queue_item(
+    State(store): State<Arc<Store>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    Ok(Json(run(store, move |s| s.get_queue_item(&id)).await?))
+}
+
+async fn cancel_print_queue_item(
+    State(store): State<Arc<Store>>,
+    Path(id): Path<String>,
+    Body(_): Body<Empty>,
+) -> Result<Json<Value>> {
+    Ok(Json(run(store, move |s| s.cancel_queue_item(&id)).await?))
+}
+
+async fn download_queued_artifact(
+    State(store): State<Arc<Store>>,
+    Path((id, name)): Path<(String, String)>,
+) -> Result<Response> {
+    let mut response = artifact_response(run(store, move |s| s.queue_artifact(&id, &name)).await?);
+    response.headers_mut().insert(
+        header::CONTENT_DISPOSITION,
+        header::HeaderValue::from_static("attachment"),
+    );
+    Ok(response)
 }

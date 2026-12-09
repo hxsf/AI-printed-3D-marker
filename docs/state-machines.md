@@ -89,9 +89,30 @@ flowchart LR
     Running -->|"同次 CLI 输出校验及原子归档"| Ready["作业 ready · 凭证与资产"]
     Running -->|"执行或归档失败、服务重启发现中断"| Failed["作业 failed · 可读诊断"]
     Ready -->|"核对凭证、3MF、各盘 G-code 及归档字节"| Confirmed["不可变切片确认"]
-    Confirmed -.->|"后续独立的 M4 操作"| Queued["本机待打印"]
+    Confirmed -->|"客户端独立提交 M4 入队请求"| Queued["本机待打印"]
 ```
 
-审批一直指向用户选定的预览。当前候选转为 B 后，已有 A 审批仍只提供 A 的归档输入。作业身份包含审批、逐盘计划和实际配置。重新切片创建独立作业，失败后从原审批重试也使用新 ID。旧包或摘要只允许匹配其自身的成功作业。确认记录是单独的不可变行，作业保持 `ready`，相同确认请求重复返回原确认。发布和入队是后续独立操作。
+审批一直指向用户选定的预览。当前候选转为 B 后，已有 A 审批仍只提供 A 的归档输入。作业身份包含审批、逐盘计划和实际配置。重新切片创建独立作业，失败后从原审批重试也使用新 ID。旧包或摘要只允许匹配其自身的成功作业。确认记录是单独的不可变行，作业保持 `ready`，相同确认请求重复返回原确认。切片确认之后由客户端独立提交入队请求。
 
 `running` 和 `failed` 无可确认结果。完成凭证和所有正式归档资产同时可见。失败可单独保留日志，进程被强制中断时下一次持有切片锁的 API 将旧作业记为 `slice_interrupted`，放弃其暂存输出。HTTP 转换见[切片契约](api-contract.md#m3--模型审批切片作业与确认)，实测见 [M3 复现](m3-slice-validation.md)。
+
+
+## M4 · 本机待打印队列
+
+```mermaid
+stateDiagram-v2
+    state "待打印 · pending" as Pending
+    state "归档不可用 · blocked" as Blocked
+    state "已取消 · cancelled" as Cancelled
+    [*] --> Pending : 切片确认和完整归档通过核对，首次入队
+    Pending --> Pending : 重复入队返回原项
+    Pending --> Blocked : 读取时发现源或归档缺失、损坏或错配
+    Blocked --> Pending : 恢复同一份原始字节，重新核对通过
+    Pending --> Cancelled : 记录首次取消时间
+    Blocked --> Cancelled : 允许取消，仍显示归档错误
+    Cancelled --> Cancelled : 保留原记录和首次取消时间
+```
+
+持久化的是不可变队列绑定和可一次写入的取消时间。API 对未取消项按当次完整性核对派生 `pending` 或 `blocked`，不把旧的可用状态缓存成结果。取消优先显示 `cancelled`，归档状态仍独立核对。对同一次确认的重试会保留原队列项及取消时间，归档异常时返回错误。若要再次加入队列，可创建并确认新的切片作业。
+
+`printable` 只表示未取消且归档完整的本机待打印项。状态机止于等待、阻塞或取消。 [HTTP 契约](api-contract.md#m4--本机待打印队列)
