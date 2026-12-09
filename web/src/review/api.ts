@@ -81,7 +81,7 @@ export interface SessionReview extends SessionSource {
 export interface ReviewProject { project: string; sessions: SessionReview[] }
 
 export class RequestError extends Error {
-  constructor(readonly code: string, message: string) {
+  constructor(readonly code: string, message: string, readonly status?: number) {
     super(message)
   }
 }
@@ -96,12 +96,12 @@ async function request(path: string, signal?: AbortSignal, body?: unknown) {
   if (!response.ok) {
     const error = await response.json().catch(() => null)
     throw new RequestError(error?.error?.code ?? 'http_error',
-      error?.error?.message ?? `请求失败（HTTP ${response.status}）`)
+      error?.error?.message ?? `请求失败（HTTP ${response.status}）`, response.status)
   }
   return response
 }
 
-async function json<T>(path: string, signal?: AbortSignal, body?: unknown): Promise<T> {
+export async function json<T>(path: string, signal?: AbortSignal, body?: unknown): Promise<T> {
   return (await request(path, signal, body)).json()
 }
 

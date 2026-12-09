@@ -1,6 +1,7 @@
 use crate::{
     cad_review::CadWorker,
     contract::*,
+    conversation::{self, MessageInput},
     store::{Error, Result, Store},
 };
 use axum::{
@@ -59,6 +60,10 @@ pub fn router_with_cad(store: Arc<Store>, python: Option<PathBuf>) -> Router {
         .route("/v1/sessions/{id}/attempts", post(start_attempt))
         .route("/v1/sessions/{id}/previews", get(list_previews))
         .route("/v1/sessions/{id}/events", get(list_events))
+        .route(
+            "/v1/sessions/{id}/messages",
+            get(list_messages).post(send_message),
+        )
         .route("/v1/attempts/{id}", get(read_attempt))
         .route("/v1/attempts/{id}/checkpoint", post(checkpoint))
         .route("/v1/attempts/{id}/finish", post(finish))
@@ -89,7 +94,7 @@ pub fn router_with_cad(store: Arc<Store>, python: Option<PathBuf>) -> Router {
         .with_state(store)
 }
 
-async fn run<T, F>(store: Arc<Store>, operation: F) -> Result<T>
+pub(crate) async fn run<T, F>(store: Arc<Store>, operation: F) -> Result<T>
 where
     T: Send + 'static,
     F: FnOnce(&Store) -> Result<T> + Send + 'static,
@@ -297,4 +302,33 @@ async fn list_events(
         message: e.body_text(),
     })?;
     Ok(Json(run(s, move |s| s.events(&id, cursor.after)).await?))
+}
+
+async fn send_message(
+    State(store): State<Arc<Store>>,
+    Extension(worker): Extension<Option<Arc<CadWorker>>>,
+    Path(id): Path<String>,
+    Body(input): Body<MessageInput>,
+) -> Result<impl IntoResponse> {
+    let (created, message) = conversation::send(store, worker, id, input).await?;
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(message)))
+}
+
+async fn list_messages(
+    State(store): State<Arc<Store>>,
+    Path(id): Path<String>,
+    query: std::result::Result<Query<Cursor>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<Vec<Value>>> {
+    let Query(cursor) = query.map_err(|error| Error::new(400, "bad_input", error.body_text()))?;
+    Ok(Json(
+        run(store, move |store| {
+            conversation::list(store, &id, cursor.after)
+        })
+        .await?,
+    ))
 }

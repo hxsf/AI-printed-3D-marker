@@ -148,3 +148,15 @@
 .loop-options { display: grid; gap: 6px; padding: 10px; }
 .loop-options button { padding: 6px 8px; text-align: left; }
 .loop-options button[aria-pressed="true"] { background: var(--accent-surface); border-color: var(--accent-outline); }
+
+.sent-attachments { justify-content: flex-end; max-height: none; margin-bottom: 0; }
+.sent-attachments .attachment-chip { padding: 3px 6px; }
+.attachment-chip button:not(.icon-button) { max-width: 206px; }
+.conversation-user { white-space: pre-wrap; }
+.section-edge[data-selected] { stroke: var(--selection-edge); stroke-width: 3px; }
+.section-edge-hit { fill: none; stroke: transparent; stroke-width: 12px; vector-effect: non-scaling-stroke; pointer-events: stroke; cursor: crosshair; }
+.section-edge-hit:focus-visible, .section-edge-hit:hover { stroke: var(--selection-edge); stroke-width: 3px; }
+.section-mark-help { padding: 4px 8px; color: var(--muted); font-size: 11px; background: var(--surface); }
+.attachment-chip button:not(.icon-button) { display: flex; align-items: baseline; gap: 5px; }
+.attachment-chip button > span { overflow: hidden; text-overflow: ellipsis; }
+.attachment-origin { flex: none; font-size: 10px; color: var(--muted); }

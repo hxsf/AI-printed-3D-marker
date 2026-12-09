@@ -1,0 +1,405 @@
+use crate::{
+    api::run,
+    cad_review::CadWorker,
+    contract::{CadReviewInput, EntityKind, GeometryReference},
+    snapshot::hash,
+    store::{Error, Result, Store, parse},
+};
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{collections::HashSet, sync::Arc};
+use uuid::Uuid;
+
+const PAGE_SIZE: usize = 20;
+const MAX_ATTACHMENTS: usize = 16;
+const MAX_FROZEN_BYTES: usize = 1024 * 1024;
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MessageInput {
+    submission_id: String,
+    text: String,
+    attachments: Vec<AttachmentInput>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct AttachmentInput {
+    id: String,
+    preview_id: String,
+    source: Source,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum Source {
+    Annotation {
+        annotation_id: String,
+        #[serde(default)]
+        view: ModelView,
+    },
+    EdgeLoop {
+        loop_id: String,
+        edge_id: String,
+        #[serde(default)]
+        view: ModelView,
+    },
+    SectionContour {
+        section_id: String,
+        revision: u64,
+        name: String,
+        plane: DisplayPlane,
+        view: SectionCamera,
+        brep_sha256: String,
+        edge_ordinal: u64,
+    },
+}
+
+type Point = [f64; 3];
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ModelView {
+    pose: Option<ModelCamera>,
+    point: Option<Point>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ModelCamera {
+    position: Point,
+    target: Point,
+    zoom: f64,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SectionCamera {
+    x: f64,
+    y: f64,
+    zoom: f64,
+    flipped: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct DisplayPlane {
+    origin: Point,
+    normal: Point,
+    horizontal_axis: Point,
+    vertical_axis: Point,
+}
+
+fn dot(a: Point, b: Point) -> f64 {
+    a.into_iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+impl DisplayPlane {
+    fn validate(&self) -> Result<()> {
+        let [n, u, v] = [self.normal, self.horizontal_axis, self.vertical_axis];
+        let [a, b, c] = n;
+        let [x, y, z] = u;
+        let cross = [b * z - c * y, c * x - a * z, a * y - b * x];
+        if [n, u, v]
+            .iter()
+            .any(|axis| (dot(*axis, *axis) - 1.0).abs() > 1e-7)
+            || dot(n, u).abs() > 1e-7
+            || (dot(cross, v) - 1.0).abs() > 1e-7
+        {
+            return Err(Error::invalid(
+                "The section display frame must be orthonormal",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl ModelView {
+    fn validate(&self) -> Result<()> {
+        if let Some(pose) = &self.pose
+            && (!(0.2..=14.0).contains(&pose.zoom) || pose.position == pose.target)
+        {
+            return Err(Error::invalid("Invalid model camera"));
+        }
+        Ok(())
+    }
+}
+
+fn session_exists(conn: &Connection, sid: &str) -> Result<()> {
+    if !conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sessions WHERE id=?1)",
+        [sid],
+        |row| row.get::<_, bool>(0),
+    )? {
+        return Err(Error::missing());
+    }
+    Ok(())
+}
+
+fn message(row: &Row<'_>, sid: &str) -> rusqlite::Result<Value> {
+    Ok(json!({
+        "id": row.get::<_, i64>(0)?, "session_id": sid,
+        "submission_id": row.get::<_, String>(1)?, "text": row.get::<_, String>(2)?,
+        "role": "user", "attachments": parse(row.get(3)?)?
+    }))
+}
+
+fn existing(conn: &Connection, sid: &str, submission: &str, digest: &str) -> Result<Option<Value>> {
+    let existing = conn
+        .query_row(
+            "SELECT id,submission_id,text,attachments,request_sha256 FROM conversation_messages
+         WHERE session_id=?1 AND submission_id=?2",
+            params![sid, submission],
+            |row| Ok((message(row, sid)?, row.get::<_, String>(4)?)),
+        )
+        .optional()?;
+    match existing {
+        Some((_, stored)) if stored != digest => Err(Error::new(
+            409,
+            "submission_conflict",
+            "Submission ID already belongs to different content",
+        )),
+        Some((record, _)) => Ok(Some(record)),
+        None => Ok(None),
+    }
+}
+
+pub(crate) fn list(store: &Store, sid: &str, after: i64) -> Result<Vec<Value>> {
+    if after < 0 {
+        return Err(Error::invalid("after must be nonnegative"));
+    }
+    let conn = store.connection()?;
+    session_exists(&conn, sid)?;
+    let mut stmt = conn.prepare(
+        "SELECT id,submission_id,text,attachments FROM conversation_messages
+         WHERE session_id=?1 AND id>?2 ORDER BY id LIMIT ?3",
+    )?;
+    Ok(stmt
+        .query_map(params![sid, after, PAGE_SIZE], |row| message(row, sid))?
+        .collect::<std::result::Result<Vec<_>, _>>()?)
+}
+
+fn validate_input(input: &MessageInput) -> Result<()> {
+    if Uuid::parse_str(&input.submission_id).is_err()
+        || input.text.len() > 32_768
+        || input.attachments.len() > MAX_ATTACHMENTS
+        || (input.text.trim().is_empty() && input.attachments.is_empty())
+    {
+        return Err(Error::invalid(
+            "Supply a submission UUID, up to 32 KiB of text, and up to 16 attachments",
+        ));
+    }
+    let mut ids = HashSet::new();
+    for attachment in &input.attachments {
+        if attachment.id.trim().is_empty()
+            || attachment.id.len() > 256
+            || !ids.insert(&attachment.id)
+        {
+            return Err(Error::invalid(
+                "Attachment IDs must be nonblank and unique within the message",
+            ));
+        }
+        match &attachment.source {
+            Source::Annotation { view, .. } | Source::EdgeLoop { view, .. } => view.validate()?,
+            Source::SectionContour {
+                plane,
+                view,
+                name,
+                edge_ordinal,
+                ..
+            } => {
+                plane.validate()?;
+                if !(0.4..=8.0).contains(&view.zoom)
+                    || name.trim().is_empty()
+                    || name.len() > 256
+                    || *edge_ordinal == 0
+                {
+                    return Err(Error::invalid(
+                        "Invalid section name, camera or curve ordinal",
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn ensure_previews(conn: &Connection, sid: &str, input: &MessageInput) -> Result<()> {
+    for attachment in &input.attachments {
+        let owned = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM previews WHERE id=?1 AND session_id=?2)",
+            params![attachment.preview_id, sid],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if !owned {
+            return Err(Error::reference(
+                "Attachment preview must belong to the message session",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn annotation(store: &Store, pid: &str, annotation_id: &str) -> Result<Value> {
+    store.connection()?.query_row(
+        "SELECT reference,text FROM annotations WHERE id=?1 AND preview_id=?2",
+        params![annotation_id, pid],
+        |row| Ok(json!({"id": annotation_id, "reference": parse(row.get(0)?)?, "text": row.get::<_, String>(1)?})),
+    ).optional()?.ok_or_else(|| Error::reference("Annotation does not belong to the attachment preview"))
+}
+
+fn worker(worker: &Option<Arc<CadWorker>>) -> Result<&CadWorker> {
+    worker
+        .as_deref()
+        .ok_or_else(|| Error::new(503, "cad_unavailable", "CAD worker is not configured"))
+}
+
+async fn freeze(
+    store: Arc<Store>,
+    cad: &Option<Arc<CadWorker>>,
+    attachment: &AttachmentInput,
+) -> Result<Value> {
+    let pid = &attachment.preview_id;
+    let source = match &attachment.source {
+        Source::Annotation {
+            annotation_id,
+            view,
+        } => {
+            let stored = {
+                let (pid, id) = (pid.clone(), annotation_id.clone());
+                run(store, move |store| annotation(store, &pid, &id)).await?
+            };
+            json!({"kind":"annotation", "annotation":stored, "view":view})
+        }
+        Source::EdgeLoop {
+            loop_id,
+            edge_id,
+            view,
+        } => {
+            let reply = worker(cad)?
+                .query(
+                    store,
+                    pid.clone(),
+                    CadReviewInput::EdgeLoops {
+                        edge: Some(GeometryReference {
+                            preview_id: pid.clone(),
+                            kind: EntityKind::Edge,
+                            entity_id: edge_id.clone(),
+                        }),
+                        face: None,
+                    },
+                )
+                .await?;
+            let ring = reply["result"]["candidates"]
+                .as_array()
+                .and_then(|items| items.iter().find(|item| item["loop_id"] == *loop_id))
+                .ok_or_else(|| {
+                    Error::reference("Closed edge loop does not belong to the attachment preview")
+                })?;
+            json!({"kind":"edge_loop", "ring":ring, "view":view})
+        }
+        Source::SectionContour {
+            section_id,
+            revision,
+            name,
+            plane,
+            view,
+            brep_sha256,
+            edge_ordinal,
+        } => {
+            let reply = worker(cad)?
+                .query(
+                    store,
+                    pid.clone(),
+                    CadReviewInput::Section {
+                        section_id: section_id.clone(),
+                        revision: *revision,
+                        origin_mm: plane.origin,
+                        normal: plane.normal,
+                    },
+                )
+                .await?;
+            let mut result = reply["result"].clone();
+            if result["brep"]["sha256"] != *brep_sha256
+                || !result["edges"].as_array().is_some_and(|edges| {
+                    edges
+                        .iter()
+                        .any(|edge| edge["brep_edge_ordinal"] == *edge_ordinal)
+                })
+            {
+                return Err(Error::reference(
+                    "Section geometry or selected contour no longer matches the captured result",
+                ));
+            }
+            // Keep the kernel-produced drawing so replay needs no newer computation.
+            result["brep"]
+                .as_object_mut()
+                .expect("verified BREP digest")
+                .remove("data_base64");
+            json!({"kind":"section_contour", "name":name, "plane":plane, "view":view,
+                "section_id":section_id, "revision":revision, "brep_sha256":brep_sha256,
+                "edge_ordinal":edge_ordinal, "section":result})
+        }
+    };
+    Ok(json!({"id":attachment.id, "preview_id":pid, "source":source}))
+}
+
+pub(crate) async fn send(
+    store: Arc<Store>,
+    cad: Option<Arc<CadWorker>>,
+    sid: String,
+    input: MessageInput,
+) -> Result<(bool, Value)> {
+    validate_input(&input)?;
+    let digest = hash(&serde_json::to_vec(&input)?);
+    let submission = input.submission_id.clone();
+    let input = Arc::new(input);
+    let replay = {
+        let (sid, submission, digest, input) = (
+            sid.clone(),
+            submission.clone(),
+            digest.clone(),
+            input.clone(),
+        );
+        run(store.clone(), move |store| {
+            let conn = store.connection()?;
+            session_exists(&conn, &sid)?;
+            ensure_previews(&conn, &sid, &input)?;
+            existing(&conn, &sid, &submission, &digest)
+        })
+        .await?
+    };
+    if let Some(record) = replay {
+        return Ok((false, record));
+    }
+
+    let mut attachments = Vec::with_capacity(input.attachments.len());
+    let mut bytes = 0;
+    for attachment in &input.attachments {
+        let frozen = freeze(store.clone(), &cad, attachment).await?;
+        bytes += serde_json::to_vec(&frozen)?.len();
+        if bytes > MAX_FROZEN_BYTES {
+            return Err(Error::invalid("Frozen attachments exceed 1 MiB"));
+        }
+        attachments.push(frozen);
+    }
+    let frozen = serde_json::to_string(&attachments)?;
+    run(store, move |store| {
+        let mut conn = store.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(record) = existing(&tx, &sid, &submission, &digest)? {
+            return Ok((false, record));
+        }
+        ensure_previews(&tx, &sid, &input)?;
+        tx.execute(
+            "INSERT INTO conversation_messages(session_id,submission_id,request_sha256,text,attachments)
+             VALUES (?1,?2,?3,?4,?5)",
+            params![sid, submission, digest, input.text, frozen],
+        )?;
+        let record = json!({"id":tx.last_insert_rowid(), "session_id":sid,
+            "submission_id":submission, "role":"user", "text":input.text, "attachments":attachments});
+        tx.commit()?;
+        Ok((true, record))
+    }).await
+}

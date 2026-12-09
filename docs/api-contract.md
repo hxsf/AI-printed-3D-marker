@@ -1,6 +1,6 @@
 # M1 API 契约与验证
 
-本契约覆盖 [issue #3](https://github.com/hxsf/AI-printed-3D-marker/issues/3) 的 API/Agent 边界和 [issue #8](https://github.com/hxsf/AI-printed-3D-marker/issues/8) 的真实预览与索引绑定，遵循 [PR #5](https://github.com/hxsf/AI-printed-3D-marker/pull/5) 的候选预览约束。API 和假 Agent 是独立 Rust 进程；SQLite 保存完整候选快照、CAD/API 身份关联、标注与事件。正式 Web、发布、切片和入队尚未实现。
+本契约覆盖 [issue #3](https://github.com/hxsf/AI-printed-3D-marker/issues/3) 的 API/Agent 边界和 [issue #8](https://github.com/hxsf/AI-printed-3D-marker/issues/8) 的真实预览与索引绑定，遵循 [PR #5](https://github.com/hxsf/AI-printed-3D-marker/pull/5) 的候选预览约束。API 和假 Agent 是独立 Rust 进程；SQLite 保存完整候选快照、CAD/API 身份关联、标注、事件与对话消息。发布、切片和入队属于后续范围。
 
 ## 运行与 A/B 两版读写
 
@@ -154,7 +154,7 @@ API 从 manifest 派生参数，从已校验的 `source/model.py` 派生 `source
 
 同一 CAD `model_uid + part_id + preview_id` 在整个数据库中不能绑定不同的完整身份或原始 manifest 摘要。重复导入相同包可生成新 API UUID；修改包后复用原 CAD preview ID 返回 `422 snapshot_mismatch`，即使换到另一个会话也一样。
 
-数据库 schema 1 加性升级到 2，旧行不改写。旧预览返回 `binding_status: "legacy_unverified"`、`cad_identity: null`、`snapshot: null`；原 STL、元数据和标注保持可读，`resolve` 返回 `409 unbound_preview`。新绑定预览不能使用未绑定历史预览作 CAD 基准，不会将旧数据冒认为已验证的完整快照。
+数据库从 schema 1 加性升级到 2，再加性升级到 schema 3 的对话消息表，原预览和标注保持可读。旧预览返回 `binding_status: "legacy_unverified"`、`cad_identity: null`、`snapshot: null`；原 STL、元数据和标注保持可读，`resolve` 返回 `409 unbound_preview`。新绑定预览不能使用未绑定历史预览作 CAD 基准，不会将旧数据冒认为已验证的完整快照。
 
 ## HTTP 端点
 
@@ -178,6 +178,8 @@ API 从 manifest 派生参数，从已校验的 `source/model.py` 派生 `source
 | `POST /v1/previews/{id}/cad-review` | 按 API 预览 ID 对归档 BREP 做精确剖面、拾取方向或边环查询。见[实时 CAD 查询](#实时-cad-查询)。 |
 | `POST /v1/previews/{id}/annotations` | `{reference:{preview_id,kind,entity_id},text}`；`201` 带 ID 的标注。 |
 | `GET /v1/previews/{id}/annotations` | 该预览的标注数组。 |
+| `POST /v1/sessions/{id}/messages` | 原子追加用户文字与选中的附件，新建返回 `201`，同载荷重放返回 `200`。 |
+| `GET /v1/sessions/{id}/messages?after=0` | 按消息 ID 递增读取最多 20 条用户消息及其冻结附件。 |
 | `POST /v1/attempts/{id}/events` | `input_revision`、可空 `preview_id`、`message`；`201` 追加文字事件。 |
 | `GET /v1/sessions/{id}/events?after=0` | 按递增 `id` 回放大于游标的事件，每次最多 1000 条。 |
 | `POST /v1/attempts/{id}/finish` | `input_revision`、`outcome: "completed"` 或 `"failed"`；返回结束的执行。 |
@@ -220,6 +222,20 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 | `502 cad_query_failed`、`504 cad_timeout` | CAD 进程或结果校验失败，或执行超过 30 秒。 |
 
 每次查询按请求重新计算。附属结果直接随 HTTP 返回。重启后可基于同一归档重新查询。详细的 A/B、错误及重启复现见 [CAD 查询验收](cad-review-geometry.md#通过-rust-api-验收)。
+
+## 对话消息与附件
+
+`POST /v1/sessions/{id}/messages` 接收 `{submission_id,text,attachments}`。客户端在发送时固定 UUID、文字与勾选的附件。文字最多 32 KiB；空白文字需至少一个附件。每条最多 16 个附件，冻结数据合计最多 1 MiB。附件形状为 `{id,preview_id,source}`，ID 在当次提交内唯一，预览必须属于路径中的会话。
+
+| `source.kind` | 输入与冻结记录 |
+| --- | --- |
+| `annotation` | 提交 `annotation_id` 和可选 `view`（原模型相机 `pose` 与拾取点 `point`）。API 在该版标注中查找，回执含原标注文字和几何引用。 |
+| `edge_loop` | 提交 `loop_id`、该环的一条 API `edge_id`（`part_id/element_id`）和可选模型 `view`。API 重新解析 CAD 环候选，冻结匹配候选的完整引用。 |
+| `section_contour` | 提交 `section_id`、`revision`、`name`、`plane`、`view`、`brep_sha256`、`edge_ordinal`。平面由模型坐标原点、单位法向和显示 U/V 轴组成，`view` 保存平移、缩放与翻向。API 按冻结平面重新验证截线 BREP 摘要和曲线序号，保存原截线显示数据供历史回放。 |
+
+回执为 `{id,session_id,submission_id,role:"user",text,attachments}`。相同会话和 UUID 重放同一载荷返回原回执。UUID 已用于其他内容时返回 `409 submission_conflict`。错误引用返回 `422 invalid_reference`；CAD 不可用、繁忙或超时沿用实时 CAD 查询错误码。提交全部成功才落库。历史读取无需调用 CAD worker。用户消息与 Agent 的进展事件分开存放，发送消息本身不启动 Agent。
+
+浏览器与 API 重启验收从公开 A/B 样件的工作台入口起步，覆盖失败后使用同一 UUID 重试、延迟回执、快照与修订回看。运行见[工作台验收](../web/README.md#验证)。
 
 ## 事务、限制与错误
 

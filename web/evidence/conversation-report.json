@@ -1,0 +1,20 @@
+{
+  "public_fixture": "fan-seat-sample",
+  "chromium": "156.0.8078.79",
+  "browser_entry_port": 5174,
+  "failure_retained_draft_and_selection": true,
+  "retry_reused_submission_id": true,
+  "unchecked_annotation_omitted": true,
+  "late_receipt_preserved_new_text_new_ring_and_rechecked_ring": true,
+  "original_contour_revision": 4,
+  "live_cut_revision": 5,
+  "original_curve_and_flipped_view_replayed_after_api_restart": true,
+  "original_ring_replayed_from_b_after_api_restart": true,
+  "history_replay_required_no_cad_request": true,
+  "draft_contour_replayed_in_its_original_view": true,
+  "same_submission_returned_identical_receipt": true,
+  "changed_submission_conflict_http": 409,
+  "cross_session_rejected_http": 422,
+  "cross_version_rejected_http": 422,
+  "stale_geometry_rejected_atomically_http": 422
+}

@@ -36,7 +36,7 @@ impl Error {
         eprintln!("API error: {}", message.into());
         Self::new(500, "internal_error", "Internal storage error")
     }
-    fn missing() -> Self {
+    pub(crate) fn missing() -> Self {
         Self::new(404, "not_found", "Resource not found")
     }
     pub(crate) fn invalid(message: impl Into<String>) -> Self {
@@ -74,7 +74,7 @@ fn text(value: &str, name: &str, max: usize) -> Result<()> {
     }
     Ok(())
 }
-fn parse(value: String) -> rusqlite::Result<Value> {
+pub(crate) fn parse(value: String) -> rusqlite::Result<Value> {
     serde_json::from_str(&value).map_err(|e| {
         rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
     })
@@ -91,7 +91,7 @@ impl Store {
         )?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version > 2 {
+        if version > 3 {
             return Err(Error::internal("Database schema is newer than this API"));
         }
         tx.execute_batch(include_str!("schema.sql"))?;
@@ -102,7 +102,7 @@ impl Store {
         })
     }
 
-    fn connection(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
+    pub(crate) fn connection(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
         self.connection
             .lock()
             .map_err(|_| Error::internal("Database lock poisoned"))

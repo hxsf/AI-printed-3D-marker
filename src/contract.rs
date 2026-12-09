@@ -60,7 +60,7 @@ pub struct SnapshotInput {
     pub source_files: std::collections::BTreeMap<String, String>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct GeometryReference {
     pub preview_id: String,

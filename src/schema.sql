@@ -71,4 +71,14 @@ CREATE TRIGGER IF NOT EXISTS immutable_artifact_update BEFORE UPDATE ON snapshot
 BEGIN SELECT RAISE(ABORT,'Snapshot artifacts are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS immutable_artifact_delete BEFORE DELETE ON snapshot_artifacts
 BEGIN SELECT RAISE(ABORT,'Snapshot artifacts are immutable'); END;
-PRAGMA user_version=2;
+CREATE TABLE IF NOT EXISTS conversation_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    submission_id TEXT NOT NULL,
+    request_sha256 TEXT NOT NULL,
+    text TEXT NOT NULL,
+    attachments TEXT NOT NULL,
+    UNIQUE(session_id,submission_id)
+);
+CREATE INDEX IF NOT EXISTS conversation_messages_session ON conversation_messages(session_id,id);
+PRAGMA user_version=3;

@@ -1,16 +1,18 @@
 import { useEffect, useState } from 'react'
 import { cadQuery, RequestError } from './api'
-import type { CadReference, Point, Preview, Reference } from './api'
+import type { CadIdentity, CadReference, Point, Preview, Reference } from './api'
 import { planeBasis } from './cutPlanes'
 import type { CutPlane, PlaneBasis } from './cutPlanes'
 
 export interface ExactSection {
   schema: 'cad-plane-section/v1'
+  identity: CadIdentity
   section_id: string
   revision: number
   plane: PlaneBasis
   status: 'intersected' | 'coincident' | 'empty' | 'contact'
-  edges: { display_polyline_uv_mm: [number, number][] }[]
+  brep: { sha256: string } | null
+  edges: { brep_edge_ordinal: number; display_polyline_uv_mm: [number, number][] }[]
   isolated_points_mm: Point[]
   coincident_faces: CadReference[]
 }
@@ -50,20 +52,27 @@ type QueryState =
   | { phase: 'timeout' | 'error'; detail: string }
 
 export function useExactSection(preview: Preview, cut: CutPlane) {
+  return useSectionQuery(preview, cut.id, cut.revision, planeBasis(cut))
+}
+
+export function useSectionQuery(preview: Preview, id: string, revision: number, plane: PlaneBasis,
+  expectedHash?: string, enabled = true) {
   const [retryCount, setRetryCount] = useState(0)
-  const key = `${preview.id}/${cut.id}/${cut.revision}/${retryCount}`
+  const key = `${preview.id}/${id}/${revision}/${retryCount}`
   const [answer, setAnswer] = useState<{ key: string; state: QueryState }>()
-  const { origin, normal } = planeBasis(cut)
+  const { origin, normal } = plane
 
   useEffect(() => {
+    if (!enabled) return
     const controller = new AbortController()
     const query = async () => {
       try {
         const result = await cadQuery<ExactSection>(preview, 'cad-plane-section/v1', {
-          operation: 'section', section_id: cut.id, revision: cut.revision, origin_mm: origin, normal,
+          operation: 'section', section_id: id, revision, origin_mm: origin, normal,
         }, controller.signal)
         if (controller.signal.aborted) return
-        if (result.section_id !== cut.id || result.revision !== cut.revision ||
+        if (result.section_id !== id || result.revision !== revision ||
+            (expectedHash && result.brep?.sha256 !== expectedHash) ||
             result.plane.origin.some((value, index) => Math.abs(value - origin[index]) > 1e-8) ||
             result.plane.normal.some((value, index) => Math.abs(value - normal[index]) > 1e-8)) {
           throw new RequestError('invalid_reference', '返回的剖面与当前切面或修订不一致')
@@ -78,7 +87,7 @@ export function useExactSection(preview: Preview, cut: CutPlane) {
     }
     const timer = window.setTimeout(query, 270)
     return () => { clearTimeout(timer); controller.abort() }
-  }, [key, preview, cut.id, cut.revision, ...origin, ...normal])
+  }, [key, preview, id, revision, expectedHash, enabled, ...origin, ...normal])
 
   const state: QueryState = answer?.key === key ? answer.state : { phase: 'pending' }
   return { state, retry: () => setRetryCount(value => value + 1) }

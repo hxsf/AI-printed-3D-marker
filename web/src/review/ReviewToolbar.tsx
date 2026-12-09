@@ -9,10 +9,11 @@ import type { ModelTool, Motion } from './modelScene'
 import { kindName } from './names'
 import type { CutMode } from './cutPlanes'
 
-export function ReviewToolbar({ active, setTool, write, sectionReady, openSection, archiveReady, openArchive, cadReady, cutMode, setCutMode, newCut, onLift, onEnd }: {
+export function ReviewToolbar({ active, setTool, write, contour, setContour, sectionReady, openSection, archiveReady, openArchive, cadReady, cutMode, setCutMode, newCut, onLift, onEnd }: {
   active?: { kind: 'model' | 'section'; tool: ModelTool }
   setTool: (tool: ModelTool) => void; write: () => void; sectionReady: boolean
   openSection: () => void
+  contour?: boolean; setContour?: () => void
   archiveReady: boolean; openArchive: () => void
   cadReady: boolean; cutMode?: CutMode
   setCutMode: (mode: CutMode, relation?: 'parallel' | 'perpendicular', kind?: 'face' | 'edge') => void
@@ -40,7 +41,7 @@ export function ReviewToolbar({ active, setTool, write, sectionReady, openSectio
           onClick={() => { setTool({ mode: 'pick', kind }); close() }}><Icon size={17}/>{kindName[kind]}</button>
       })}
     </Menu>
-    <Menu label="标注" trigger={trigger(ScanLine, '标注')} pressed={active?.tool.mode === 'mark' || active?.tool.mode === 'loop'}>
+    <Menu label="标注" trigger={trigger(ScanLine, '标注')} pressed={active?.tool.mode === 'mark' || active?.tool.mode === 'loop' || contour}>
       {close => <>
         <button type="button" disabled title="顶点引用尚未接入"><Crosshair size={16}/>点</button>
         {(['edge', 'face'] as const).map(kind => {
@@ -51,6 +52,8 @@ export function ReviewToolbar({ active, setTool, write, sectionReady, openSectio
         })}
         <button type="button" disabled={!cadReady} data-current={active?.tool.mode === 'loop' || undefined}
           onClick={() => { setTool({ mode: 'loop', kind: 'edge' }); close() }}><CircleDashed size={16}/>环选</button>
+        <button type="button" disabled={!setContour} data-current={contour || undefined}
+          onClick={() => { setContour?.(); close() }}><Spline size={16}/>轮廓</button>
         <hr/>
         <button type="button" disabled><CircleDashed size={16}/>圈选</button>
         <button type="button" disabled><PenLine size={16}/>画笔</button>
