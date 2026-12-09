@@ -1,0 +1,4129 @@
+{
+  "browser": "156.0.8078.79",
+  "schema_before": 8,
+  "schema_after": 8,
+  "old_rows_and_git_files_identical_at_startup": true,
+  "original_source_file_count": 21,
+  "unchanged_existing_release": {
+    "binding": {
+      "approval": {
+        "id": "4b43315f-5514-448a-aefe-4edef9adbc10",
+        "manifest_sha256": "bd2ef810de1b5242bd7cbea29db082dd5e3e903e2be1b0ed50b54d22c168cc69",
+        "model_stl_sha256": "e1f5dd7840fe9aa92e14aaf2d872258771be902ad5a836f3438c4e55d969102c",
+        "preview_id": "3ea4980c-ed8a-4118-a337-56e819fadd53"
+      },
+      "cad_identity": {
+        "geometry_sha256": "1581efb0c00b9bce310d56635aec5f9539c12f384d3c2c6336d06e0eece51b47",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-70dd110a64b4921f66777bb94611796f786f7d2c5451386444f4381b0f035bff",
+        "version": "b-counterbore"
+      },
+      "model_3mf": {
+        "byte_length": 531649,
+        "sha256": "e6931969bdd7adb20665780337112c839e6600fd16e819b1f3b4882b429bba85"
+      },
+      "selection": {
+        "confirmation_id": "9889498f-d72d-4653-91c5-87b62324b046",
+        "manifest_sha256": "bd2ef810de1b5242bd7cbea29db082dd5e3e903e2be1b0ed50b54d22c168cc69",
+        "preview_id": "3ea4980c-ed8a-4118-a337-56e819fadd53",
+        "receipt_sha256": "9aa20ffe2944b3c0bcacc0818c75ffb2747f9dcc69e621c98d5197015a6ce749",
+        "semver": "1.0.0",
+        "slice_id": "9e713ccc-3c96-4256-8e11-304cfd438841",
+        "sliced_3mf_sha256": "e6931969bdd7adb20665780337112c839e6600fd16e819b1f3b4882b429bba85"
+      },
+      "session_id": "56a17130-d756-4e0c-a02e-91f5a29f3599",
+      "source_bundle_sha256": "b7d38f70cf055d436dd95472f06336ed5588d390ad4630c4eefd6cba54b920c6",
+      "source_commit_id": "0ae1b23ff1c9af93c384a7ae9e1adbdd9b66dd02"
+    },
+    "confirmation_id": "9889498f-d72d-4653-91c5-87b62324b046",
+    "created_at": "2026-12-09T08:24:38.226Z",
+    "download_url": "/v1/releases/f78b5ae7-6d9d-4a3b-b46b-deff3cf53e9b/3mf",
+    "id": "f78b5ae7-6d9d-4a3b-b46b-deff3cf53e9b",
+    "preview_id": "3ea4980c-ed8a-4118-a337-56e819fadd53",
+    "semver": "1.0.0",
+    "sequence": 1
+  },
+  "unchanged_queue_id": "1921f742-53a0-450d-ad82-7363b5f0ceb4",
+  "original_queue_digests": {
+    "effective-config.json": "c58ad6196a5800ea4564e090323443ceff4dea3b5ec081d341e9bef42d806dff",
+    "filament.json": "71353ee0c68052c6b7049dc21b8f1b4e7677df354c70931a71fc9772b5442f5e",
+    "input.3mf": "dd2e6bb3873dc19a5fb18282b3ce3d7e0f9e2695439f7d8e9a700e2be292ddd8",
+    "job.json": "6fcf96493941e030dc68e5f5501fa643c1d77309a8578e571880065171f4241b",
+    "machine.json": "5ccf59434018839f7bf49cc08bfbfdbe9a21463c3537ca63cc5863c3b8f62d1f",
+    "model-settings.xml": "99ef447897d3a9bcc5e81d03c046100bd6b99a057f96b0d5b4fbf905e9251d2a",
+    "plate_1-input.json": "0f6c295f997cd51eb559c435fdcb2f4c579ada82ef9f321f2ba4915721bcda62",
+    "plate_1.gcode": "5db9818a8b5a4afe198e5e17c741a2930efcaa032d7784510bf15c5cbc4f20f1",
+    "plate_1.json": "f48420531c8dc8a772a213b9354f5fdc97e9ec3ffdbccbab7425966d81bee43f",
+    "plate_2-input.json": "3ed8e944d7d7cad8160ecb47d7ac75566fb5f11e785cbd08e810e92078dbfa58",
+    "plate_2.gcode": "7a8628f0877b5d9b769c8ee602005e0f87ef478a99fca01df1edf3771f2ef45d",
+    "plate_2.json": "9fbaddf743d78366817cd917f340c6e831157f5c3dfeffe307a2e0f4eb44f37b",
+    "preset-sources.json": "416828433ee32938f4fdbc75245228e25e0460db887d5093579704c6ecd71f69",
+    "process.json": "5815823369dccde420e21c87fa2be66019738610a0073060e983a6f126112895",
+    "receipt.json": "9aa20ffe2944b3c0bcacc0818c75ffb2747f9dcc69e621c98d5197015a6ce749",
+    "result.json": "283c73bca51b9552990a01261763c3133eeabd955c0fa256d6607287507a622f",
+    "slice-info.xml": "da90bd0b049c642f55366a36dc31fe1e6ba38c1a9e4b9c287d6f29fd4b8ca77f",
+    "slice.log": "015d0c468a16551fb1092d112ec3b5efdc92c426f6920deeeffc7306fa8de1bb",
+    "sliced.3mf": "e6931969bdd7adb20665780337112c839e6600fd16e819b1f3b4882b429bba85"
+  },
+  "c1_source": {
+    "files": [
+      {
+        "byte_length": 273,
+        "name": "parameters.json",
+        "sha256": "14ad70e35d3a39289dbab61945fa62bc7b05be307211cf9c2c02be2079fd9580"
+      },
+      {
+        "byte_length": 420,
+        "name": "reproduction.json",
+        "sha256": "7dd827ae4c063fbe20808e8bfa27bdf74cabae77a5323840791724aa9696bd92"
+      },
+      {
+        "byte_length": 79,
+        "name": "source/__init__.py",
+        "sha256": "915971462b885ad6c31498e9ed92ae8a49b91729c7f41fc90eef82acf83f21db"
+      },
+      {
+        "byte_length": 2218,
+        "name": "source/__main__.py",
+        "sha256": "c9cf2af36438967b0255012f7c6764b04f4f10d73fcd5c85ed0f8775f342fbca"
+      },
+      {
+        "byte_length": 13302,
+        "name": "source/generate.py",
+        "sha256": "8487f0a96f8df030ef05bf456e47082caf8eec101d580bed5e0f8e6ea4e09cca"
+      },
+      {
+        "byte_length": 866,
+        "name": "source/inventory.json",
+        "sha256": "9e06ff59525783c22d83eaf85547cf9e92101a528699ebee8603b95abb013635"
+      },
+      {
+        "byte_length": 9972,
+        "name": "source/mesh.py",
+        "sha256": "8f622c6b4ec7aa9faba8cfe913721957a85ebbe02db842b1dba4fbe087dcd6d3"
+      },
+      {
+        "byte_length": 3464,
+        "name": "source/model.py",
+        "sha256": "442a8731ea6ccfb55ca485045219e72d2204a4e19bd7cc8091bbafc4d9367ed1"
+      },
+      {
+        "byte_length": 44,
+        "name": "source/requirements.txt",
+        "sha256": "08298e8b4b415c9be6637e79189a485124e1d8b0e169df4b1ef931425c7e98cc"
+      },
+      {
+        "byte_length": 2992,
+        "name": "source/snapshot.py",
+        "sha256": "fe1fa3cabcf687452c91a56eb56b2c3a3e3c2185adaa7ed28b6eb7659b75bd42"
+      }
+    ],
+    "model_uid": "a1757e88-c059-408b-8e48-d29f3779834d",
+    "parent_commit_id": "0ae1b23ff1c9af93c384a7ae9e1adbdd9b66dd02",
+    "source_commit_id": "f67acb92fe8d0da0ce3aa35ffe2e767e9ee3a88f"
+  },
+  "c2_source": {
+    "files": [
+      {
+        "byte_length": 273,
+        "name": "parameters.json",
+        "sha256": "75f3958764ce4f63314c663cc9ff5648ac215db419a7355b368af7cef7066691"
+      },
+      {
+        "byte_length": 420,
+        "name": "reproduction.json",
+        "sha256": "59656c2231bea1faf181f03d7e9ff8042b71ab447ad0fa853b8071f57e0695de"
+      },
+      {
+        "byte_length": 79,
+        "name": "source/__init__.py",
+        "sha256": "915971462b885ad6c31498e9ed92ae8a49b91729c7f41fc90eef82acf83f21db"
+      },
+      {
+        "byte_length": 2218,
+        "name": "source/__main__.py",
+        "sha256": "c9cf2af36438967b0255012f7c6764b04f4f10d73fcd5c85ed0f8775f342fbca"
+      },
+      {
+        "byte_length": 13302,
+        "name": "source/generate.py",
+        "sha256": "8487f0a96f8df030ef05bf456e47082caf8eec101d580bed5e0f8e6ea4e09cca"
+      },
+      {
+        "byte_length": 866,
+        "name": "source/inventory.json",
+        "sha256": "8510e5041d9057fe6f19edfcf780826adffc10daab02955efbd3904411ca7efe"
+      },
+      {
+        "byte_length": 9972,
+        "name": "source/mesh.py",
+        "sha256": "8f622c6b4ec7aa9faba8cfe913721957a85ebbe02db842b1dba4fbe087dcd6d3"
+      },
+      {
+        "byte_length": 3464,
+        "name": "source/model.py",
+        "sha256": "4eb61ec68d0a6edd9b04257ee92fa8de4ccebc0f0038e009a52114bd34863953"
+      },
+      {
+        "byte_length": 44,
+        "name": "source/requirements.txt",
+        "sha256": "08298e8b4b415c9be6637e79189a485124e1d8b0e169df4b1ef931425c7e98cc"
+      },
+      {
+        "byte_length": 2992,
+        "name": "source/snapshot.py",
+        "sha256": "fe1fa3cabcf687452c91a56eb56b2c3a3e3c2185adaa7ed28b6eb7659b75bd42"
+      }
+    ],
+    "model_uid": "a1757e88-c059-408b-8e48-d29f3779834d",
+    "parent_commit_id": "f67acb92fe8d0da0ce3aa35ffe2e767e9ee3a88f",
+    "source_commit_id": "a5ed707183e107fe76ec9377aa7eaa0dba8c510b"
+  },
+  "c1_release": {
+    "binding": {
+      "approval": {
+        "id": "18cce0a9-1556-450e-a99b-651b7b5d6a6a",
+        "manifest_sha256": "f3e4fd891c4e231f6e4f79903fd5deb34e82a0962c76ecfd60060db74771e6f7",
+        "model_stl_sha256": "a2503d19e48fa80ca5725ca17cdb13945a6b4417f9c2850e6d5fe7f73216be09",
+        "preview_id": "e769887d-5eba-4223-b94e-2c46b50b4a9a"
+      },
+      "cad_identity": {
+        "geometry_sha256": "17883ee7cd86a61e29cfc09cb6b8285b46f27fb08930334af2bbb6a1d4c4bdfc",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-3cf5ca915133db7077fb2e80a869fb027b3a4341c022cee05f7bc6184aa6a9db",
+        "version": "b-counterbore"
+      },
+      "model_3mf": {
+        "byte_length": 555307,
+        "sha256": "95a18d3aedd406e4daf49e51b8195e9225dea27c7c7011cca0ba7aa5ec68b807"
+      },
+      "selection": {
+        "confirmation_id": "8ad0a0ef-dd48-4e44-8a36-b29a6ae094b5",
+        "manifest_sha256": "f3e4fd891c4e231f6e4f79903fd5deb34e82a0962c76ecfd60060db74771e6f7",
+        "preview_id": "e769887d-5eba-4223-b94e-2c46b50b4a9a",
+        "receipt_sha256": "23020756a170a87a4321b04787a0cb642fec4f4b2b8021c176b109dd949d9403",
+        "semver": "2.0.0",
+        "slice_id": "9dbf7a33-9814-4d36-acc4-87f8d692eeb4",
+        "sliced_3mf_sha256": "95a18d3aedd406e4daf49e51b8195e9225dea27c7c7011cca0ba7aa5ec68b807"
+      },
+      "session_id": "56a17130-d756-4e0c-a02e-91f5a29f3599",
+      "source_bundle_sha256": "42afed25f42427a151c7148a182f7b12cd959b2de1c445cbdfbdba2c68fb902c",
+      "source_commit_id": "f67acb92fe8d0da0ce3aa35ffe2e767e9ee3a88f"
+    },
+    "confirmation_id": "8ad0a0ef-dd48-4e44-8a36-b29a6ae094b5",
+    "created_at": "2026-12-09T08:27:26.525Z",
+    "download_url": "/v1/releases/83275969-3a73-4f65-adf5-5fc3b329af17/3mf",
+    "id": "83275969-3a73-4f65-adf5-5fc3b329af17",
+    "preview_id": "e769887d-5eba-4223-b94e-2c46b50b4a9a",
+    "semver": "2.0.0",
+    "sequence": 2
+  },
+  "c1_3mf_sha256": "95a18d3aedd406e4daf49e51b8195e9225dea27c7c7011cca0ba7aa5ec68b807",
+  "review": {
+    "attachments": [
+      {
+        "id": "e769887d-5eba-4223-b94e-2c46b50b4a9a/loop-c70198a12b2966fdfca07828d2c0cce0bb62958597770c9bc3ff1e8df9b3e6fe",
+        "preview_id": "e769887d-5eba-4223-b94e-2c46b50b4a9a",
+        "source": {
+          "kind": "edge_loop",
+          "ring": {
+            "closed": true,
+            "edge_references": [
+              {
+                "element_id": "edge-0014",
+                "geometry_sha256": "17883ee7cd86a61e29cfc09cb6b8285b46f27fb08930334af2bbb6a1d4c4bdfc",
+                "kind": "edge",
+                "model_uid": "fan-seat-sample",
+                "part_id": "fan-seat",
+                "preview_id": "preview-3cf5ca915133db7077fb2e80a869fb027b3a4341c022cee05f7bc6184aa6a9db",
+                "version": "b-counterbore"
+              }
+            ],
+            "face_boundaries": [
+              {
+                "face_reference": {
+                  "element_id": "face-0003",
+                  "geometry_sha256": "17883ee7cd86a61e29cfc09cb6b8285b46f27fb08930334af2bbb6a1d4c4bdfc",
+                  "kind": "face",
+                  "model_uid": "fan-seat-sample",
+                  "part_id": "fan-seat",
+                  "preview_id": "preview-3cf5ca915133db7077fb2e80a869fb027b3a4341c022cee05f7bc6184aa6a9db",
+                  "version": "b-counterbore"
+                },
+                "role": "inner"
+              },
+              {
+                "face_reference": {
+                  "element_id": "face-0011",
+                  "geometry_sha256": "17883ee7cd86a61e29cfc09cb6b8285b46f27fb08930334af2bbb6a1d4c4bdfc",
+                  "kind": "face",
+                  "model_uid": "fan-seat-sample",
+                  "part_id": "fan-seat",
+                  "preview_id": "preview-3cf5ca915133db7077fb2e80a869fb027b3a4341c022cee05f7bc6184aa6a9db",
+                  "version": "b-counterbore"
+                },
+                "role": "periodic_trim"
+              }
+            ],
+            "loop_id": "loop-c70198a12b2966fdfca07828d2c0cce0bb62958597770c9bc3ff1e8df9b3e6fe"
+          },
+          "view": {
+            "point": null,
+            "pose": {
+              "position": [
+                0.0,
+                0.14700000127777457,
+                4.80000024230014e-06
+              ],
+              "target": [
+                0.0,
+                0.0030000000260770317,
+                0.0
+              ],
+              "zoom": 1.0
+            }
+          }
+        }
+      },
+      {
+        "id": "a5b5a4c8-48b7-4178-92cb-2d4cce4b557e",
+        "preview_id": "e769887d-5eba-4223-b94e-2c46b50b4a9a",
+        "source": {
+          "annotation": {
+            "id": "a5b5a4c8-48b7-4178-92cb-2d4cce4b557e",
+            "reference": {
+              "entity_id": "fan-seat/face-0003",
+              "kind": "face",
+              "preview_id": "e769887d-5eba-4223-b94e-2c46b50b4a9a"
+            },
+            "text": "C1 沉孔面备注"
+          },
+          "kind": "annotation",
+          "view": {
+            "point": [
+              10.0000042403532,
+              9.999899535306534,
+              6.000000052154064
+            ],
+            "pose": {
+              "position": [
+                0.0,
+                0.14700000127777457,
+                4.80000024230014e-06
+              ],
+              "target": [
+                0.0,
+                0.0030000000260770317,
+                0.0
+              ],
+              "zoom": 1.0
+            }
+          }
+        }
+      },
+      {
+        "id": "22392f6c-6d89-4171-b7db-62de0db799f7",
+        "preview_id": "e769887d-5eba-4223-b94e-2c46b50b4a9a",
+        "source": {
+          "aspect": 0.6650552486187845,
+          "drawing": "lasso",
+          "frame": {
+            "glb_sha256": "b7cc04b12f1be780309e9183a7335212cde95fef03d4f68d74b3225010d595d1",
+            "kind": "model",
+            "pose": {
+              "position": [
+                0.0,
+                0.14700000127777457,
+                4.80000024230014e-06
+              ],
+              "target": [
+                0.0,
+                0.0030000000260770317,
+                0.0
+              ],
+              "zoom": 1.0
+            }
+          },
+          "kind": "view_ink",
+          "points": [
+            [
+              0.34,
+              0.44
+            ],
+            [
+              0.356,
+              0.42
+            ],
+            [
+              0.372,
+              0.4
+            ],
+            [
+              0.388,
+              0.38
+            ],
+            [
+              0.404,
+              0.36
+            ],
+            [
+              0.42,
+              0.34
+            ],
+            [
+              0.446,
+              0.34
+            ],
+            [
+              0.472,
+              0.34
+            ],
+            [
+              0.498,
+              0.34
+            ],
+            [
+              0.524,
+              0.34
+            ],
+            [
+              0.55,
+              0.34
+            ],
+            [
+              0.562,
+              0.366
+            ],
+            [
+              0.574,
+              0.392
+            ],
+            [
+              0.586,
+              0.418
+            ],
+            [
+              0.598,
+              0.444
+            ],
+            [
+              0.61,
+              0.47
+            ],
+            [
+              0.6,
+              0.486
+            ],
+            [
+              0.59,
+              0.502
+            ],
+            [
+              0.58,
+              0.518
+            ],
+            [
+              0.57,
+              0.534
+            ],
+            [
+              0.56,
+              0.55
+            ],
+            [
+              0.532,
+              0.552
+            ],
+            [
+              0.504,
+              0.554
+            ],
+            [
+              0.476,
+              0.556
+            ],
+            [
+              0.448,
+              0.558
+            ],
+            [
+              0.42,
+              0.56
+            ],
+            [
+              0.404,
+              0.536
+            ],
+            [
+              0.388,
+              0.512
+            ],
+            [
+              0.372,
+              0.488
+            ],
+            [
+              0.356,
+              0.464
+            ],
+            [
+              0.34,
+              0.44
+            ]
+          ]
+        }
+      },
+      {
+        "id": "cddac3a0-8667-4f69-adab-ebda013296cc",
+        "preview_id": "e769887d-5eba-4223-b94e-2c46b50b4a9a",
+        "source": {
+          "aspect": 0.6650552486187845,
+          "drawing": "brush",
+          "frame": {
+            "glb_sha256": "b7cc04b12f1be780309e9183a7335212cde95fef03d4f68d74b3225010d595d1",
+            "kind": "model",
+            "pose": {
+              "position": [
+                0.0,
+                0.14700000127777457,
+                4.80000024230014e-06
+              ],
+              "target": [
+                0.0,
+                0.0030000000260770317,
+                0.0
+              ],
+              "zoom": 1.0
+            }
+          },
+          "kind": "view_ink",
+          "points": [
+            [
+              0.31,
+              0.46
+            ],
+            [
+              0.322,
+              0.462
+            ],
+            [
+              0.334,
+              0.464
+            ],
+            [
+              0.346,
+              0.466
+            ],
+            [
+              0.358,
+              0.468
+            ],
+            [
+              0.37,
+              0.47
+            ],
+            [
+              0.384,
+              0.46
+            ],
+            [
+              0.398,
+              0.45
+            ],
+            [
+              0.412,
+              0.44
+            ],
+            [
+              0.426,
+              0.43
+            ],
+            [
+              0.44,
+              0.42
+            ],
+            [
+              0.452,
+              0.434
+            ],
+            [
+              0.464,
+              0.448
+            ],
+            [
+              0.476,
+              0.462
+            ],
+            [
+              0.488,
+              0.476
+            ],
+            [
+              0.5,
+              0.49
+            ],
+            [
+              0.522,
+              0.478
+            ],
+            [
+              0.544,
+              0.466
+            ],
+            [
+              0.566,
+              0.454
+            ],
+            [
+              0.588,
+              0.442
+            ],
+            [
+              0.61,
+              0.43
+            ]
+          ]
+        }
+      },
+      {
+        "id": "ee678447-ac62-4f6c-8a70-d991df7c8ac4",
+        "preview_id": "e769887d-5eba-4223-b94e-2c46b50b4a9a",
+        "source": {
+          "anchors": [
+            {
+              "cad_reference": {
+                "element_id": "edge-0014",
+                "geometry_sha256": "17883ee7cd86a61e29cfc09cb6b8285b46f27fb08930334af2bbb6a1d4c4bdfc",
+                "kind": "edge",
+                "model_uid": "fan-seat-sample",
+                "part_id": "fan-seat",
+                "preview_id": "preview-3cf5ca915133db7077fb2e80a869fb027b3a4341c022cee05f7bc6184aa6a9db",
+                "version": "b-counterbore"
+              },
+              "kind": "model",
+              "reference": {
+                "entity_id": "fan-seat/edge-0014",
+                "kind": "edge",
+                "preview_id": "e769887d-5eba-4223-b94e-2c46b50b4a9a"
+              }
+            }
+          ],
+          "aspect": 0.6650552486187845,
+          "drawing": "text",
+          "frame": {
+            "glb_sha256": "b7cc04b12f1be780309e9183a7335212cde95fef03d4f68d74b3225010d595d1",
+            "kind": "model",
+            "pose": {
+              "position": [
+                0.0,
+                0.14700000127777457,
+                4.80000024230014e-06
+              ],
+              "target": [
+                0.0,
+                0.0030000000260770317,
+                0.0
+              ],
+              "zoom": 1.0
+            }
+          },
+          "kind": "view_ink",
+          "points": [
+            [
+              0.742708,
+              0.370209
+            ]
+          ],
+          "text": "C1 <b>按原视图核对孔深</b>"
+        }
+      },
+      {
+        "id": "825438ed-b6d3-462a-b4c6-d2a1a6651603",
+        "preview_id": "e769887d-5eba-4223-b94e-2c46b50b4a9a",
+        "source": {
+          "anchors": [
+            {
+              "cad_reference": {
+                "element_id": "edge-0014",
+                "geometry_sha256": "17883ee7cd86a61e29cfc09cb6b8285b46f27fb08930334af2bbb6a1d4c4bdfc",
+                "kind": "edge",
+                "model_uid": "fan-seat-sample",
+                "part_id": "fan-seat",
+                "preview_id": "preview-3cf5ca915133db7077fb2e80a869fb027b3a4341c022cee05f7bc6184aa6a9db",
+                "version": "b-counterbore"
+              },
+              "kind": "model",
+              "reference": {
+                "entity_id": "fan-seat/edge-0014",
+                "kind": "edge",
+                "preview_id": "e769887d-5eba-4223-b94e-2c46b50b4a9a"
+              }
+            },
+            null
+          ],
+          "aspect": 0.6650552486187845,
+          "drawing": "arrow",
+          "frame": {
+            "glb_sha256": "b7cc04b12f1be780309e9183a7335212cde95fef03d4f68d74b3225010d595d1",
+            "kind": "model",
+            "pose": {
+              "position": [
+                0.0,
+                0.14700000127777457,
+                4.80000024230014e-06
+              ],
+              "target": [
+                0.0,
+                0.0030000000260770317,
+                0.0
+              ],
+              "zoom": 1.0
+            }
+          },
+          "kind": "view_ink",
+          "points": [
+            [
+              0.742708,
+              0.370209
+            ],
+            [
+              0.06,
+              0.75
+            ]
+          ]
+        }
+      },
+      {
+        "id": "3f214b09-06b4-48f4-a921-ce31dcaa586d",
+        "preview_id": "e769887d-5eba-4223-b94e-2c46b50b4a9a",
+        "source": {
+          "brep_sha256": "2c1ce2a71d3b8fc8dc4a5e8b6d64591f7aef78d127123e5369e1aa905ddd1d2c",
+          "edge_ordinal": 12,
+          "kind": "section_contour",
+          "name": "切面 1",
+          "plane": {
+            "horizontal_axis": [
+              1.0,
+              0.0,
+              0.0
+            ],
+            "normal": [
+              0.0,
+              -1.0,
+              0.0
+            ],
+            "origin": [
+              0.0,
+              18.0,
+              0.0
+            ],
+            "vertical_axis": [
+              0.0,
+              0.0,
+              1.0
+            ]
+          },
+          "revision": 2,
+          "section": {
+            "brep": {
+              "byte_length": 2932,
+              "sha256": "2c1ce2a71d3b8fc8dc4a5e8b6d64591f7aef78d127123e5369e1aa905ddd1d2c"
+            },
+            "coincident_faces": [],
+            "display_deflection_mm": 0.02,
+            "edges": [
+              {
+                "brep_edge_ordinal": 1,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    24.0,
+                    6.0
+                  ],
+                  [
+                    24.0,
+                    0.0
+                  ]
+                ],
+                "end_mm": [
+                  -24.0,
+                  18.0,
+                  0.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 6.0,
+                "parameter_range": [
+                  -6.0,
+                  0.0
+                ],
+                "start_mm": [
+                  -24.0,
+                  18.0,
+                  6.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 2,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    24.0,
+                    6.0
+                  ],
+                  [
+                    21.5,
+                    6.0
+                  ]
+                ],
+                "end_mm": [
+                  -21.5,
+                  18.0,
+                  6.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 2.5,
+                "parameter_range": [
+                  -12.0,
+                  -9.5
+                ],
+                "start_mm": [
+                  -24.0,
+                  18.0,
+                  6.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 3,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    24.0,
+                    0.0
+                  ],
+                  [
+                    19.7,
+                    0.0
+                  ]
+                ],
+                "end_mm": [
+                  -19.7,
+                  18.0,
+                  0.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 4.3,
+                "parameter_range": [
+                  -12.0,
+                  -7.7
+                ],
+                "start_mm": [
+                  -24.0,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 4,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    19.7,
+                    4.199999999999999
+                  ],
+                  [
+                    21.499999999999996,
+                    5.999999999999998
+                  ]
+                ],
+                "end_mm": [
+                  -21.499999999999996,
+                  18.0,
+                  5.999999999999998
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 2.54558441227157,
+                "parameter_range": [
+                  2.40416305603426,
+                  4.94974746830583
+                ],
+                "start_mm": [
+                  -19.7,
+                  18.0,
+                  4.199999999999999
+                ]
+              },
+              {
+                "brep_edge_ordinal": 5,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    14.5,
+                    6.0
+                  ],
+                  [
+                    -14.5,
+                    6.0
+                  ]
+                ],
+                "end_mm": [
+                  14.5,
+                  18.0,
+                  6.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 29.0,
+                "parameter_range": [
+                  -2.5,
+                  26.5
+                ],
+                "start_mm": [
+                  -14.5,
+                  18.0,
+                  6.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 6,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    16.3,
+                    4.199999999999999
+                  ],
+                  [
+                    14.500000000000002,
+                    5.999999999999998
+                  ]
+                ],
+                "end_mm": [
+                  -14.500000000000002,
+                  18.0,
+                  5.999999999999998
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 2.54558441227157,
+                "parameter_range": [
+                  0.0,
+                  2.54558441227157
+                ],
+                "start_mm": [
+                  -16.3,
+                  18.0,
+                  4.199999999999999
+                ]
+              },
+              {
+                "brep_edge_ordinal": 7,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -14.5,
+                    3.9
+                  ],
+                  [
+                    -14.5,
+                    6.0
+                  ]
+                ],
+                "end_mm": [
+                  14.5,
+                  18.0,
+                  6.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 2.1,
+                "parameter_range": [
+                  0.0,
+                  2.1
+                ],
+                "start_mm": [
+                  14.5,
+                  18.0,
+                  3.9
+                ]
+              },
+              {
+                "brep_edge_ordinal": 8,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -21.5,
+                    6.0
+                  ],
+                  [
+                    -24.0,
+                    6.0
+                  ]
+                ],
+                "end_mm": [
+                  24.0,
+                  18.0,
+                  6.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 2.5,
+                "parameter_range": [
+                  33.5,
+                  36.0
+                ],
+                "start_mm": [
+                  21.5,
+                  18.0,
+                  6.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 9,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -21.5,
+                    3.9
+                  ],
+                  [
+                    -21.5,
+                    6.0
+                  ]
+                ],
+                "end_mm": [
+                  21.5,
+                  18.0,
+                  6.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 2.1,
+                "parameter_range": [
+                  0.0,
+                  2.1
+                ],
+                "start_mm": [
+                  21.5,
+                  18.0,
+                  3.9
+                ]
+              },
+              {
+                "brep_edge_ordinal": 10,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -24.0,
+                    6.0
+                  ],
+                  [
+                    -24.0,
+                    0.0
+                  ]
+                ],
+                "end_mm": [
+                  24.0,
+                  18.0,
+                  0.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 6.0,
+                "parameter_range": [
+                  -6.0,
+                  0.0
+                ],
+                "start_mm": [
+                  24.0,
+                  18.0,
+                  6.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 11,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    19.7,
+                    0.0
+                  ],
+                  [
+                    19.7,
+                    4.2
+                  ]
+                ],
+                "end_mm": [
+                  -19.7,
+                  18.0,
+                  4.2
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 4.2,
+                "parameter_range": [
+                  0.0,
+                  4.2
+                ],
+                "start_mm": [
+                  -19.7,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 12,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    16.3,
+                    0.0
+                  ],
+                  [
+                    -16.3,
+                    0.0
+                  ]
+                ],
+                "end_mm": [
+                  16.3,
+                  18.0,
+                  0.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 32.6,
+                "parameter_range": [
+                  -4.3,
+                  28.3
+                ],
+                "start_mm": [
+                  -16.3,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 13,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    16.3,
+                    0.0
+                  ],
+                  [
+                    16.3,
+                    4.2
+                  ]
+                ],
+                "end_mm": [
+                  -16.3,
+                  18.0,
+                  4.2
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 4.2,
+                "parameter_range": [
+                  0.0,
+                  4.2
+                ],
+                "start_mm": [
+                  -16.3,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 14,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -16.3,
+                    0.0
+                  ],
+                  [
+                    -16.3,
+                    3.9
+                  ]
+                ],
+                "end_mm": [
+                  16.3,
+                  18.0,
+                  3.9
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 3.9,
+                "parameter_range": [
+                  0.0,
+                  3.9
+                ],
+                "start_mm": [
+                  16.3,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 15,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -19.7,
+                    0.0
+                  ],
+                  [
+                    -24.0,
+                    0.0
+                  ]
+                ],
+                "end_mm": [
+                  24.0,
+                  18.0,
+                  0.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 4.300000000000001,
+                "parameter_range": [
+                  31.7,
+                  36.0
+                ],
+                "start_mm": [
+                  19.7,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 16,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -19.7,
+                    0.0
+                  ],
+                  [
+                    -19.7,
+                    3.9
+                  ]
+                ],
+                "end_mm": [
+                  19.7,
+                  18.0,
+                  3.9
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 3.9,
+                "parameter_range": [
+                  0.0,
+                  3.9
+                ],
+                "start_mm": [
+                  19.7,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 17,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -14.5,
+                    3.9
+                  ],
+                  [
+                    -16.3,
+                    3.9
+                  ]
+                ],
+                "end_mm": [
+                  16.3,
+                  18.0,
+                  3.9
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 1.7999999999999998,
+                "parameter_range": [
+                  5.5,
+                  7.3
+                ],
+                "start_mm": [
+                  14.5,
+                  18.0,
+                  3.9
+                ]
+              },
+              {
+                "brep_edge_ordinal": 18,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -19.7,
+                    3.9
+                  ],
+                  [
+                    -21.5,
+                    3.9
+                  ]
+                ],
+                "end_mm": [
+                  21.5,
+                  18.0,
+                  3.9
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 1.8000000000000007,
+                "parameter_range": [
+                  10.7,
+                  12.5
+                ],
+                "start_mm": [
+                  19.7,
+                  18.0,
+                  3.9
+                ]
+              }
+            ],
+            "identity": {
+              "geometry_sha256": "17883ee7cd86a61e29cfc09cb6b8285b46f27fb08930334af2bbb6a1d4c4bdfc",
+              "model_uid": "fan-seat-sample",
+              "part_id": "fan-seat",
+              "preview_id": "preview-3cf5ca915133db7077fb2e80a869fb027b3a4341c022cee05f7bc6184aa6a9db",
+              "version": "b-counterbore"
+            },
+            "isolated_points_mm": [],
+            "method": "OpenCascade BRepAlgoAPI_Section on model.brep",
+            "plane": {
+              "coordinate_system": "right-handed CAD XYZ; plate bottom Z=0; top Z=6",
+              "horizontal_axis": [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              "normal": [
+                0.0,
+                -1.0,
+                0.0
+              ],
+              "origin": [
+                0.0,
+                18.0,
+                0.0
+              ],
+              "units": "mm",
+              "vertical_axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "view_direction": [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            },
+            "revision": 2,
+            "schema": "cad-plane-section/v1",
+            "section_id": "fcb32e17-0dd0-4468-9d31-ce2114b3a5a4",
+            "status": "intersected"
+          },
+          "section_id": "fcb32e17-0dd0-4468-9d31-ce2114b3a5a4",
+          "view": {
+            "flipped": true,
+            "x": 0.0,
+            "y": 0.0,
+            "zoom": 1.0
+          }
+        }
+      },
+      {
+        "id": "ff04539b-7098-4d76-96b8-bc8a8b50dba0",
+        "preview_id": "e769887d-5eba-4223-b94e-2c46b50b4a9a",
+        "source": {
+          "aspect": 0.7008733624454149,
+          "drawing": "lasso",
+          "frame": {
+            "brep_sha256": "2c1ce2a71d3b8fc8dc4a5e8b6d64591f7aef78d127123e5369e1aa905ddd1d2c",
+            "kind": "section",
+            "name": "切面 1",
+            "plane": {
+              "horizontal_axis": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "normal": [
+                0.0,
+                -1.0,
+                0.0
+              ],
+              "origin": [
+                0.0,
+                18.0,
+                0.0
+              ],
+              "vertical_axis": [
+                0.0,
+                0.0,
+                1.0
+              ]
+            },
+            "revision": 2,
+            "section_id": "fcb32e17-0dd0-4468-9d31-ce2114b3a5a4",
+            "view": {
+              "flipped": true,
+              "x": 0.0,
+              "y": 0.0,
+              "zoom": 1.0
+            }
+          },
+          "kind": "view_ink",
+          "points": [
+            [
+              0.34,
+              0.44
+            ],
+            [
+              0.356,
+              0.42
+            ],
+            [
+              0.372,
+              0.4
+            ],
+            [
+              0.388,
+              0.38
+            ],
+            [
+              0.404,
+              0.36
+            ],
+            [
+              0.42,
+              0.34
+            ],
+            [
+              0.446,
+              0.34
+            ],
+            [
+              0.472,
+              0.34
+            ],
+            [
+              0.498,
+              0.34
+            ],
+            [
+              0.524,
+              0.34
+            ],
+            [
+              0.55,
+              0.34
+            ],
+            [
+              0.562,
+              0.366
+            ],
+            [
+              0.574,
+              0.392
+            ],
+            [
+              0.586,
+              0.418
+            ],
+            [
+              0.598,
+              0.444
+            ],
+            [
+              0.61,
+              0.47
+            ],
+            [
+              0.6,
+              0.486
+            ],
+            [
+              0.59,
+              0.502
+            ],
+            [
+              0.58,
+              0.518
+            ],
+            [
+              0.57,
+              0.534
+            ],
+            [
+              0.56,
+              0.55
+            ],
+            [
+              0.532,
+              0.552
+            ],
+            [
+              0.504,
+              0.554
+            ],
+            [
+              0.476,
+              0.556
+            ],
+            [
+              0.448,
+              0.558
+            ],
+            [
+              0.42,
+              0.56
+            ],
+            [
+              0.404,
+              0.536
+            ],
+            [
+              0.388,
+              0.512
+            ],
+            [
+              0.372,
+              0.488
+            ],
+            [
+              0.356,
+              0.464
+            ],
+            [
+              0.34,
+              0.44
+            ]
+          ],
+          "section": {
+            "brep": {
+              "byte_length": 2932,
+              "sha256": "2c1ce2a71d3b8fc8dc4a5e8b6d64591f7aef78d127123e5369e1aa905ddd1d2c"
+            },
+            "coincident_faces": [],
+            "display_deflection_mm": 0.02,
+            "edges": [
+              {
+                "brep_edge_ordinal": 1,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    24.0,
+                    6.0
+                  ],
+                  [
+                    24.0,
+                    0.0
+                  ]
+                ],
+                "end_mm": [
+                  -24.0,
+                  18.0,
+                  0.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 6.0,
+                "parameter_range": [
+                  -6.0,
+                  0.0
+                ],
+                "start_mm": [
+                  -24.0,
+                  18.0,
+                  6.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 2,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    24.0,
+                    6.0
+                  ],
+                  [
+                    21.5,
+                    6.0
+                  ]
+                ],
+                "end_mm": [
+                  -21.5,
+                  18.0,
+                  6.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 2.5,
+                "parameter_range": [
+                  -12.0,
+                  -9.5
+                ],
+                "start_mm": [
+                  -24.0,
+                  18.0,
+                  6.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 3,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    24.0,
+                    0.0
+                  ],
+                  [
+                    19.7,
+                    0.0
+                  ]
+                ],
+                "end_mm": [
+                  -19.7,
+                  18.0,
+                  0.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 4.3,
+                "parameter_range": [
+                  -12.0,
+                  -7.7
+                ],
+                "start_mm": [
+                  -24.0,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 4,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    19.7,
+                    4.199999999999999
+                  ],
+                  [
+                    21.499999999999996,
+                    5.999999999999998
+                  ]
+                ],
+                "end_mm": [
+                  -21.499999999999996,
+                  18.0,
+                  5.999999999999998
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 2.54558441227157,
+                "parameter_range": [
+                  2.40416305603426,
+                  4.94974746830583
+                ],
+                "start_mm": [
+                  -19.7,
+                  18.0,
+                  4.199999999999999
+                ]
+              },
+              {
+                "brep_edge_ordinal": 5,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    14.5,
+                    6.0
+                  ],
+                  [
+                    -14.5,
+                    6.0
+                  ]
+                ],
+                "end_mm": [
+                  14.5,
+                  18.0,
+                  6.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 29.0,
+                "parameter_range": [
+                  -2.5,
+                  26.5
+                ],
+                "start_mm": [
+                  -14.5,
+                  18.0,
+                  6.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 6,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    16.3,
+                    4.199999999999999
+                  ],
+                  [
+                    14.500000000000002,
+                    5.999999999999998
+                  ]
+                ],
+                "end_mm": [
+                  -14.500000000000002,
+                  18.0,
+                  5.999999999999998
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 2.54558441227157,
+                "parameter_range": [
+                  0.0,
+                  2.54558441227157
+                ],
+                "start_mm": [
+                  -16.3,
+                  18.0,
+                  4.199999999999999
+                ]
+              },
+              {
+                "brep_edge_ordinal": 7,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -14.5,
+                    3.9
+                  ],
+                  [
+                    -14.5,
+                    6.0
+                  ]
+                ],
+                "end_mm": [
+                  14.5,
+                  18.0,
+                  6.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 2.1,
+                "parameter_range": [
+                  0.0,
+                  2.1
+                ],
+                "start_mm": [
+                  14.5,
+                  18.0,
+                  3.9
+                ]
+              },
+              {
+                "brep_edge_ordinal": 8,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -21.5,
+                    6.0
+                  ],
+                  [
+                    -24.0,
+                    6.0
+                  ]
+                ],
+                "end_mm": [
+                  24.0,
+                  18.0,
+                  6.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 2.5,
+                "parameter_range": [
+                  33.5,
+                  36.0
+                ],
+                "start_mm": [
+                  21.5,
+                  18.0,
+                  6.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 9,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -21.5,
+                    3.9
+                  ],
+                  [
+                    -21.5,
+                    6.0
+                  ]
+                ],
+                "end_mm": [
+                  21.5,
+                  18.0,
+                  6.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 2.1,
+                "parameter_range": [
+                  0.0,
+                  2.1
+                ],
+                "start_mm": [
+                  21.5,
+                  18.0,
+                  3.9
+                ]
+              },
+              {
+                "brep_edge_ordinal": 10,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -24.0,
+                    6.0
+                  ],
+                  [
+                    -24.0,
+                    0.0
+                  ]
+                ],
+                "end_mm": [
+                  24.0,
+                  18.0,
+                  0.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 6.0,
+                "parameter_range": [
+                  -6.0,
+                  0.0
+                ],
+                "start_mm": [
+                  24.0,
+                  18.0,
+                  6.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 11,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    19.7,
+                    0.0
+                  ],
+                  [
+                    19.7,
+                    4.2
+                  ]
+                ],
+                "end_mm": [
+                  -19.7,
+                  18.0,
+                  4.2
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 4.2,
+                "parameter_range": [
+                  0.0,
+                  4.2
+                ],
+                "start_mm": [
+                  -19.7,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 12,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    16.3,
+                    0.0
+                  ],
+                  [
+                    -16.3,
+                    0.0
+                  ]
+                ],
+                "end_mm": [
+                  16.3,
+                  18.0,
+                  0.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 32.6,
+                "parameter_range": [
+                  -4.3,
+                  28.3
+                ],
+                "start_mm": [
+                  -16.3,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 13,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    16.3,
+                    0.0
+                  ],
+                  [
+                    16.3,
+                    4.2
+                  ]
+                ],
+                "end_mm": [
+                  -16.3,
+                  18.0,
+                  4.2
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 4.2,
+                "parameter_range": [
+                  0.0,
+                  4.2
+                ],
+                "start_mm": [
+                  -16.3,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 14,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -16.3,
+                    0.0
+                  ],
+                  [
+                    -16.3,
+                    3.9
+                  ]
+                ],
+                "end_mm": [
+                  16.3,
+                  18.0,
+                  3.9
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 3.9,
+                "parameter_range": [
+                  0.0,
+                  3.9
+                ],
+                "start_mm": [
+                  16.3,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 15,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -19.7,
+                    0.0
+                  ],
+                  [
+                    -24.0,
+                    0.0
+                  ]
+                ],
+                "end_mm": [
+                  24.0,
+                  18.0,
+                  0.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 4.300000000000001,
+                "parameter_range": [
+                  31.7,
+                  36.0
+                ],
+                "start_mm": [
+                  19.7,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 16,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -19.7,
+                    0.0
+                  ],
+                  [
+                    -19.7,
+                    3.9
+                  ]
+                ],
+                "end_mm": [
+                  19.7,
+                  18.0,
+                  3.9
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 3.9,
+                "parameter_range": [
+                  0.0,
+                  3.9
+                ],
+                "start_mm": [
+                  19.7,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 17,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -14.5,
+                    3.9
+                  ],
+                  [
+                    -16.3,
+                    3.9
+                  ]
+                ],
+                "end_mm": [
+                  16.3,
+                  18.0,
+                  3.9
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 1.7999999999999998,
+                "parameter_range": [
+                  5.5,
+                  7.3
+                ],
+                "start_mm": [
+                  14.5,
+                  18.0,
+                  3.9
+                ]
+              },
+              {
+                "brep_edge_ordinal": 18,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -19.7,
+                    3.9
+                  ],
+                  [
+                    -21.5,
+                    3.9
+                  ]
+                ],
+                "end_mm": [
+                  21.5,
+                  18.0,
+                  3.9
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 1.8000000000000007,
+                "parameter_range": [
+                  10.7,
+                  12.5
+                ],
+                "start_mm": [
+                  19.7,
+                  18.0,
+                  3.9
+                ]
+              }
+            ],
+            "identity": {
+              "geometry_sha256": "17883ee7cd86a61e29cfc09cb6b8285b46f27fb08930334af2bbb6a1d4c4bdfc",
+              "model_uid": "fan-seat-sample",
+              "part_id": "fan-seat",
+              "preview_id": "preview-3cf5ca915133db7077fb2e80a869fb027b3a4341c022cee05f7bc6184aa6a9db",
+              "version": "b-counterbore"
+            },
+            "isolated_points_mm": [],
+            "method": "OpenCascade BRepAlgoAPI_Section on model.brep",
+            "plane": {
+              "coordinate_system": "right-handed CAD XYZ; plate bottom Z=0; top Z=6",
+              "horizontal_axis": [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              "normal": [
+                0.0,
+                -1.0,
+                0.0
+              ],
+              "origin": [
+                0.0,
+                18.0,
+                0.0
+              ],
+              "units": "mm",
+              "vertical_axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "view_direction": [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            },
+            "revision": 2,
+            "schema": "cad-plane-section/v1",
+            "section_id": "fcb32e17-0dd0-4468-9d31-ce2114b3a5a4",
+            "status": "intersected"
+          }
+        }
+      },
+      {
+        "id": "ab49037e-f644-4993-b500-c73a4bb0e8bc",
+        "preview_id": "e769887d-5eba-4223-b94e-2c46b50b4a9a",
+        "source": {
+          "aspect": 0.7008733624454149,
+          "drawing": "brush",
+          "frame": {
+            "brep_sha256": "2c1ce2a71d3b8fc8dc4a5e8b6d64591f7aef78d127123e5369e1aa905ddd1d2c",
+            "kind": "section",
+            "name": "切面 1",
+            "plane": {
+              "horizontal_axis": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "normal": [
+                0.0,
+                -1.0,
+                0.0
+              ],
+              "origin": [
+                0.0,
+                18.0,
+                0.0
+              ],
+              "vertical_axis": [
+                0.0,
+                0.0,
+                1.0
+              ]
+            },
+            "revision": 2,
+            "section_id": "fcb32e17-0dd0-4468-9d31-ce2114b3a5a4",
+            "view": {
+              "flipped": true,
+              "x": 0.0,
+              "y": 0.0,
+              "zoom": 1.0
+            }
+          },
+          "kind": "view_ink",
+          "points": [
+            [
+              0.31,
+              0.46
+            ],
+            [
+              0.322,
+              0.462
+            ],
+            [
+              0.334,
+              0.464
+            ],
+            [
+              0.346,
+              0.466
+            ],
+            [
+              0.358,
+              0.468
+            ],
+            [
+              0.37,
+              0.47
+            ],
+            [
+              0.384,
+              0.46
+            ],
+            [
+              0.398,
+              0.45
+            ],
+            [
+              0.412,
+              0.44
+            ],
+            [
+              0.426,
+              0.43
+            ],
+            [
+              0.44,
+              0.42
+            ],
+            [
+              0.452,
+              0.434
+            ],
+            [
+              0.464,
+              0.448
+            ],
+            [
+              0.476,
+              0.462
+            ],
+            [
+              0.488,
+              0.476
+            ],
+            [
+              0.5,
+              0.49
+            ],
+            [
+              0.522,
+              0.478
+            ],
+            [
+              0.544,
+              0.466
+            ],
+            [
+              0.566,
+              0.454
+            ],
+            [
+              0.588,
+              0.442
+            ],
+            [
+              0.61,
+              0.43
+            ]
+          ],
+          "section": {
+            "brep": {
+              "byte_length": 2932,
+              "sha256": "2c1ce2a71d3b8fc8dc4a5e8b6d64591f7aef78d127123e5369e1aa905ddd1d2c"
+            },
+            "coincident_faces": [],
+            "display_deflection_mm": 0.02,
+            "edges": [
+              {
+                "brep_edge_ordinal": 1,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    24.0,
+                    6.0
+                  ],
+                  [
+                    24.0,
+                    0.0
+                  ]
+                ],
+                "end_mm": [
+                  -24.0,
+                  18.0,
+                  0.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 6.0,
+                "parameter_range": [
+                  -6.0,
+                  0.0
+                ],
+                "start_mm": [
+                  -24.0,
+                  18.0,
+                  6.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 2,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    24.0,
+                    6.0
+                  ],
+                  [
+                    21.5,
+                    6.0
+                  ]
+                ],
+                "end_mm": [
+                  -21.5,
+                  18.0,
+                  6.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 2.5,
+                "parameter_range": [
+                  -12.0,
+                  -9.5
+                ],
+                "start_mm": [
+                  -24.0,
+                  18.0,
+                  6.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 3,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    24.0,
+                    0.0
+                  ],
+                  [
+                    19.7,
+                    0.0
+                  ]
+                ],
+                "end_mm": [
+                  -19.7,
+                  18.0,
+                  0.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 4.3,
+                "parameter_range": [
+                  -12.0,
+                  -7.7
+                ],
+                "start_mm": [
+                  -24.0,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 4,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    19.7,
+                    4.199999999999999
+                  ],
+                  [
+                    21.499999999999996,
+                    5.999999999999998
+                  ]
+                ],
+                "end_mm": [
+                  -21.499999999999996,
+                  18.0,
+                  5.999999999999998
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 2.54558441227157,
+                "parameter_range": [
+                  2.40416305603426,
+                  4.94974746830583
+                ],
+                "start_mm": [
+                  -19.7,
+                  18.0,
+                  4.199999999999999
+                ]
+              },
+              {
+                "brep_edge_ordinal": 5,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    14.5,
+                    6.0
+                  ],
+                  [
+                    -14.5,
+                    6.0
+                  ]
+                ],
+                "end_mm": [
+                  14.5,
+                  18.0,
+                  6.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 29.0,
+                "parameter_range": [
+                  -2.5,
+                  26.5
+                ],
+                "start_mm": [
+                  -14.5,
+                  18.0,
+                  6.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 6,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    16.3,
+                    4.199999999999999
+                  ],
+                  [
+                    14.500000000000002,
+                    5.999999999999998
+                  ]
+                ],
+                "end_mm": [
+                  -14.500000000000002,
+                  18.0,
+                  5.999999999999998
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 2.54558441227157,
+                "parameter_range": [
+                  0.0,
+                  2.54558441227157
+                ],
+                "start_mm": [
+                  -16.3,
+                  18.0,
+                  4.199999999999999
+                ]
+              },
+              {
+                "brep_edge_ordinal": 7,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -14.5,
+                    3.9
+                  ],
+                  [
+                    -14.5,
+                    6.0
+                  ]
+                ],
+                "end_mm": [
+                  14.5,
+                  18.0,
+                  6.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 2.1,
+                "parameter_range": [
+                  0.0,
+                  2.1
+                ],
+                "start_mm": [
+                  14.5,
+                  18.0,
+                  3.9
+                ]
+              },
+              {
+                "brep_edge_ordinal": 8,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -21.5,
+                    6.0
+                  ],
+                  [
+                    -24.0,
+                    6.0
+                  ]
+                ],
+                "end_mm": [
+                  24.0,
+                  18.0,
+                  6.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 2.5,
+                "parameter_range": [
+                  33.5,
+                  36.0
+                ],
+                "start_mm": [
+                  21.5,
+                  18.0,
+                  6.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 9,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -21.5,
+                    3.9
+                  ],
+                  [
+                    -21.5,
+                    6.0
+                  ]
+                ],
+                "end_mm": [
+                  21.5,
+                  18.0,
+                  6.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 2.1,
+                "parameter_range": [
+                  0.0,
+                  2.1
+                ],
+                "start_mm": [
+                  21.5,
+                  18.0,
+                  3.9
+                ]
+              },
+              {
+                "brep_edge_ordinal": 10,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -24.0,
+                    6.0
+                  ],
+                  [
+                    -24.0,
+                    0.0
+                  ]
+                ],
+                "end_mm": [
+                  24.0,
+                  18.0,
+                  0.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 6.0,
+                "parameter_range": [
+                  -6.0,
+                  0.0
+                ],
+                "start_mm": [
+                  24.0,
+                  18.0,
+                  6.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 11,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    19.7,
+                    0.0
+                  ],
+                  [
+                    19.7,
+                    4.2
+                  ]
+                ],
+                "end_mm": [
+                  -19.7,
+                  18.0,
+                  4.2
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 4.2,
+                "parameter_range": [
+                  0.0,
+                  4.2
+                ],
+                "start_mm": [
+                  -19.7,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 12,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    16.3,
+                    0.0
+                  ],
+                  [
+                    -16.3,
+                    0.0
+                  ]
+                ],
+                "end_mm": [
+                  16.3,
+                  18.0,
+                  0.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 32.6,
+                "parameter_range": [
+                  -4.3,
+                  28.3
+                ],
+                "start_mm": [
+                  -16.3,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 13,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    16.3,
+                    0.0
+                  ],
+                  [
+                    16.3,
+                    4.2
+                  ]
+                ],
+                "end_mm": [
+                  -16.3,
+                  18.0,
+                  4.2
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 4.2,
+                "parameter_range": [
+                  0.0,
+                  4.2
+                ],
+                "start_mm": [
+                  -16.3,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 14,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -16.3,
+                    0.0
+                  ],
+                  [
+                    -16.3,
+                    3.9
+                  ]
+                ],
+                "end_mm": [
+                  16.3,
+                  18.0,
+                  3.9
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 3.9,
+                "parameter_range": [
+                  0.0,
+                  3.9
+                ],
+                "start_mm": [
+                  16.3,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 15,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -19.7,
+                    0.0
+                  ],
+                  [
+                    -24.0,
+                    0.0
+                  ]
+                ],
+                "end_mm": [
+                  24.0,
+                  18.0,
+                  0.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 4.300000000000001,
+                "parameter_range": [
+                  31.7,
+                  36.0
+                ],
+                "start_mm": [
+                  19.7,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 16,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -19.7,
+                    0.0
+                  ],
+                  [
+                    -19.7,
+                    3.9
+                  ]
+                ],
+                "end_mm": [
+                  19.7,
+                  18.0,
+                  3.9
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 3.9,
+                "parameter_range": [
+                  0.0,
+                  3.9
+                ],
+                "start_mm": [
+                  19.7,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 17,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -14.5,
+                    3.9
+                  ],
+                  [
+                    -16.3,
+                    3.9
+                  ]
+                ],
+                "end_mm": [
+                  16.3,
+                  18.0,
+                  3.9
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 1.7999999999999998,
+                "parameter_range": [
+                  5.5,
+                  7.3
+                ],
+                "start_mm": [
+                  14.5,
+                  18.0,
+                  3.9
+                ]
+              },
+              {
+                "brep_edge_ordinal": 18,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -19.7,
+                    3.9
+                  ],
+                  [
+                    -21.5,
+                    3.9
+                  ]
+                ],
+                "end_mm": [
+                  21.5,
+                  18.0,
+                  3.9
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 1.8000000000000007,
+                "parameter_range": [
+                  10.7,
+                  12.5
+                ],
+                "start_mm": [
+                  19.7,
+                  18.0,
+                  3.9
+                ]
+              }
+            ],
+            "identity": {
+              "geometry_sha256": "17883ee7cd86a61e29cfc09cb6b8285b46f27fb08930334af2bbb6a1d4c4bdfc",
+              "model_uid": "fan-seat-sample",
+              "part_id": "fan-seat",
+              "preview_id": "preview-3cf5ca915133db7077fb2e80a869fb027b3a4341c022cee05f7bc6184aa6a9db",
+              "version": "b-counterbore"
+            },
+            "isolated_points_mm": [],
+            "method": "OpenCascade BRepAlgoAPI_Section on model.brep",
+            "plane": {
+              "coordinate_system": "right-handed CAD XYZ; plate bottom Z=0; top Z=6",
+              "horizontal_axis": [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              "normal": [
+                0.0,
+                -1.0,
+                0.0
+              ],
+              "origin": [
+                0.0,
+                18.0,
+                0.0
+              ],
+              "units": "mm",
+              "vertical_axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "view_direction": [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            },
+            "revision": 2,
+            "schema": "cad-plane-section/v1",
+            "section_id": "fcb32e17-0dd0-4468-9d31-ce2114b3a5a4",
+            "status": "intersected"
+          }
+        }
+      },
+      {
+        "id": "cdfd7e78-76d1-4e81-af8b-89f5e3516b93",
+        "preview_id": "e769887d-5eba-4223-b94e-2c46b50b4a9a",
+        "source": {
+          "anchors": [
+            {
+              "edge_ordinal": 12,
+              "kind": "section"
+            }
+          ],
+          "aspect": 0.7008733624454149,
+          "drawing": "text",
+          "frame": {
+            "brep_sha256": "2c1ce2a71d3b8fc8dc4a5e8b6d64591f7aef78d127123e5369e1aa905ddd1d2c",
+            "kind": "section",
+            "name": "切面 1",
+            "plane": {
+              "horizontal_axis": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "normal": [
+                0.0,
+                -1.0,
+                0.0
+              ],
+              "origin": [
+                0.0,
+                18.0,
+                0.0
+              ],
+              "vertical_axis": [
+                0.0,
+                0.0,
+                1.0
+              ]
+            },
+            "revision": 2,
+            "section_id": "fcb32e17-0dd0-4468-9d31-ce2114b3a5a4",
+            "view": {
+              "flipped": true,
+              "x": 0.0,
+              "y": 0.0,
+              "zoom": 1.0
+            }
+          },
+          "kind": "view_ink",
+          "points": [
+            [
+              0.526951,
+              0.534766
+            ]
+          ],
+          "section": {
+            "brep": {
+              "byte_length": 2932,
+              "sha256": "2c1ce2a71d3b8fc8dc4a5e8b6d64591f7aef78d127123e5369e1aa905ddd1d2c"
+            },
+            "coincident_faces": [],
+            "display_deflection_mm": 0.02,
+            "edges": [
+              {
+                "brep_edge_ordinal": 1,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    24.0,
+                    6.0
+                  ],
+                  [
+                    24.0,
+                    0.0
+                  ]
+                ],
+                "end_mm": [
+                  -24.0,
+                  18.0,
+                  0.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 6.0,
+                "parameter_range": [
+                  -6.0,
+                  0.0
+                ],
+                "start_mm": [
+                  -24.0,
+                  18.0,
+                  6.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 2,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    24.0,
+                    6.0
+                  ],
+                  [
+                    21.5,
+                    6.0
+                  ]
+                ],
+                "end_mm": [
+                  -21.5,
+                  18.0,
+                  6.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 2.5,
+                "parameter_range": [
+                  -12.0,
+                  -9.5
+                ],
+                "start_mm": [
+                  -24.0,
+                  18.0,
+                  6.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 3,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    24.0,
+                    0.0
+                  ],
+                  [
+                    19.7,
+                    0.0
+                  ]
+                ],
+                "end_mm": [
+                  -19.7,
+                  18.0,
+                  0.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 4.3,
+                "parameter_range": [
+                  -12.0,
+                  -7.7
+                ],
+                "start_mm": [
+                  -24.0,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 4,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    19.7,
+                    4.199999999999999
+                  ],
+                  [
+                    21.499999999999996,
+                    5.999999999999998
+                  ]
+                ],
+                "end_mm": [
+                  -21.499999999999996,
+                  18.0,
+                  5.999999999999998
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 2.54558441227157,
+                "parameter_range": [
+                  2.40416305603426,
+                  4.94974746830583
+                ],
+                "start_mm": [
+                  -19.7,
+                  18.0,
+                  4.199999999999999
+                ]
+              },
+              {
+                "brep_edge_ordinal": 5,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    14.5,
+                    6.0
+                  ],
+                  [
+                    -14.5,
+                    6.0
+                  ]
+                ],
+                "end_mm": [
+                  14.5,
+                  18.0,
+                  6.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 29.0,
+                "parameter_range": [
+                  -2.5,
+                  26.5
+                ],
+                "start_mm": [
+                  -14.5,
+                  18.0,
+                  6.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 6,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    16.3,
+                    4.199999999999999
+                  ],
+                  [
+                    14.500000000000002,
+                    5.999999999999998
+                  ]
+                ],
+                "end_mm": [
+                  -14.500000000000002,
+                  18.0,
+                  5.999999999999998
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 2.54558441227157,
+                "parameter_range": [
+                  0.0,
+                  2.54558441227157
+                ],
+                "start_mm": [
+                  -16.3,
+                  18.0,
+                  4.199999999999999
+                ]
+              },
+              {
+                "brep_edge_ordinal": 7,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -14.5,
+                    3.9
+                  ],
+                  [
+                    -14.5,
+                    6.0
+                  ]
+                ],
+                "end_mm": [
+                  14.5,
+                  18.0,
+                  6.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 2.1,
+                "parameter_range": [
+                  0.0,
+                  2.1
+                ],
+                "start_mm": [
+                  14.5,
+                  18.0,
+                  3.9
+                ]
+              },
+              {
+                "brep_edge_ordinal": 8,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -21.5,
+                    6.0
+                  ],
+                  [
+                    -24.0,
+                    6.0
+                  ]
+                ],
+                "end_mm": [
+                  24.0,
+                  18.0,
+                  6.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 2.5,
+                "parameter_range": [
+                  33.5,
+                  36.0
+                ],
+                "start_mm": [
+                  21.5,
+                  18.0,
+                  6.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 9,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -21.5,
+                    3.9
+                  ],
+                  [
+                    -21.5,
+                    6.0
+                  ]
+                ],
+                "end_mm": [
+                  21.5,
+                  18.0,
+                  6.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 2.1,
+                "parameter_range": [
+                  0.0,
+                  2.1
+                ],
+                "start_mm": [
+                  21.5,
+                  18.0,
+                  3.9
+                ]
+              },
+              {
+                "brep_edge_ordinal": 10,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -24.0,
+                    6.0
+                  ],
+                  [
+                    -24.0,
+                    0.0
+                  ]
+                ],
+                "end_mm": [
+                  24.0,
+                  18.0,
+                  0.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 6.0,
+                "parameter_range": [
+                  -6.0,
+                  0.0
+                ],
+                "start_mm": [
+                  24.0,
+                  18.0,
+                  6.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 11,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    19.7,
+                    0.0
+                  ],
+                  [
+                    19.7,
+                    4.2
+                  ]
+                ],
+                "end_mm": [
+                  -19.7,
+                  18.0,
+                  4.2
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 4.2,
+                "parameter_range": [
+                  0.0,
+                  4.2
+                ],
+                "start_mm": [
+                  -19.7,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 12,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    16.3,
+                    0.0
+                  ],
+                  [
+                    -16.3,
+                    0.0
+                  ]
+                ],
+                "end_mm": [
+                  16.3,
+                  18.0,
+                  0.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 32.6,
+                "parameter_range": [
+                  -4.3,
+                  28.3
+                ],
+                "start_mm": [
+                  -16.3,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 13,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    16.3,
+                    0.0
+                  ],
+                  [
+                    16.3,
+                    4.2
+                  ]
+                ],
+                "end_mm": [
+                  -16.3,
+                  18.0,
+                  4.2
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 4.2,
+                "parameter_range": [
+                  0.0,
+                  4.2
+                ],
+                "start_mm": [
+                  -16.3,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 14,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -16.3,
+                    0.0
+                  ],
+                  [
+                    -16.3,
+                    3.9
+                  ]
+                ],
+                "end_mm": [
+                  16.3,
+                  18.0,
+                  3.9
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 3.9,
+                "parameter_range": [
+                  0.0,
+                  3.9
+                ],
+                "start_mm": [
+                  16.3,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 15,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -19.7,
+                    0.0
+                  ],
+                  [
+                    -24.0,
+                    0.0
+                  ]
+                ],
+                "end_mm": [
+                  24.0,
+                  18.0,
+                  0.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 4.300000000000001,
+                "parameter_range": [
+                  31.7,
+                  36.0
+                ],
+                "start_mm": [
+                  19.7,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 16,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -19.7,
+                    0.0
+                  ],
+                  [
+                    -19.7,
+                    3.9
+                  ]
+                ],
+                "end_mm": [
+                  19.7,
+                  18.0,
+                  3.9
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 3.9,
+                "parameter_range": [
+                  0.0,
+                  3.9
+                ],
+                "start_mm": [
+                  19.7,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 17,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -14.5,
+                    3.9
+                  ],
+                  [
+                    -16.3,
+                    3.9
+                  ]
+                ],
+                "end_mm": [
+                  16.3,
+                  18.0,
+                  3.9
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 1.7999999999999998,
+                "parameter_range": [
+                  5.5,
+                  7.3
+                ],
+                "start_mm": [
+                  14.5,
+                  18.0,
+                  3.9
+                ]
+              },
+              {
+                "brep_edge_ordinal": 18,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -19.7,
+                    3.9
+                  ],
+                  [
+                    -21.5,
+                    3.9
+                  ]
+                ],
+                "end_mm": [
+                  21.5,
+                  18.0,
+                  3.9
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 1.8000000000000007,
+                "parameter_range": [
+                  10.7,
+                  12.5
+                ],
+                "start_mm": [
+                  19.7,
+                  18.0,
+                  3.9
+                ]
+              }
+            ],
+            "identity": {
+              "geometry_sha256": "17883ee7cd86a61e29cfc09cb6b8285b46f27fb08930334af2bbb6a1d4c4bdfc",
+              "model_uid": "fan-seat-sample",
+              "part_id": "fan-seat",
+              "preview_id": "preview-3cf5ca915133db7077fb2e80a869fb027b3a4341c022cee05f7bc6184aa6a9db",
+              "version": "b-counterbore"
+            },
+            "isolated_points_mm": [],
+            "method": "OpenCascade BRepAlgoAPI_Section on model.brep",
+            "plane": {
+              "coordinate_system": "right-handed CAD XYZ; plate bottom Z=0; top Z=6",
+              "horizontal_axis": [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              "normal": [
+                0.0,
+                -1.0,
+                0.0
+              ],
+              "origin": [
+                0.0,
+                18.0,
+                0.0
+              ],
+              "units": "mm",
+              "vertical_axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "view_direction": [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            },
+            "revision": 2,
+            "schema": "cad-plane-section/v1",
+            "section_id": "fcb32e17-0dd0-4468-9d31-ce2114b3a5a4",
+            "status": "intersected"
+          },
+          "text": "C1 台肩原剖面"
+        }
+      },
+      {
+        "id": "f6521d9c-a527-4200-b9b6-f4f5a7bfbb9c",
+        "preview_id": "e769887d-5eba-4223-b94e-2c46b50b4a9a",
+        "source": {
+          "anchors": [
+            null,
+            {
+              "edge_ordinal": 12,
+              "endpoint": "end",
+              "kind": "section"
+            }
+          ],
+          "aspect": 0.7008733624454149,
+          "drawing": "arrow",
+          "frame": {
+            "brep_sha256": "2c1ce2a71d3b8fc8dc4a5e8b6d64591f7aef78d127123e5369e1aa905ddd1d2c",
+            "kind": "section",
+            "name": "切面 1",
+            "plane": {
+              "horizontal_axis": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "normal": [
+                0.0,
+                -1.0,
+                0.0
+              ],
+              "origin": [
+                0.0,
+                18.0,
+                0.0
+              ],
+              "vertical_axis": [
+                0.0,
+                0.0,
+                1.0
+              ]
+            },
+            "revision": 2,
+            "section_id": "fcb32e17-0dd0-4468-9d31-ce2114b3a5a4",
+            "view": {
+              "flipped": true,
+              "x": 0.0,
+              "y": 0.0,
+              "zoom": 1.0
+            }
+          },
+          "kind": "view_ink",
+          "points": [
+            [
+              0.29,
+              0.31
+            ],
+            [
+              0.230489,
+              0.534766
+            ]
+          ],
+          "section": {
+            "brep": {
+              "byte_length": 2932,
+              "sha256": "2c1ce2a71d3b8fc8dc4a5e8b6d64591f7aef78d127123e5369e1aa905ddd1d2c"
+            },
+            "coincident_faces": [],
+            "display_deflection_mm": 0.02,
+            "edges": [
+              {
+                "brep_edge_ordinal": 1,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    24.0,
+                    6.0
+                  ],
+                  [
+                    24.0,
+                    0.0
+                  ]
+                ],
+                "end_mm": [
+                  -24.0,
+                  18.0,
+                  0.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 6.0,
+                "parameter_range": [
+                  -6.0,
+                  0.0
+                ],
+                "start_mm": [
+                  -24.0,
+                  18.0,
+                  6.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 2,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    24.0,
+                    6.0
+                  ],
+                  [
+                    21.5,
+                    6.0
+                  ]
+                ],
+                "end_mm": [
+                  -21.5,
+                  18.0,
+                  6.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 2.5,
+                "parameter_range": [
+                  -12.0,
+                  -9.5
+                ],
+                "start_mm": [
+                  -24.0,
+                  18.0,
+                  6.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 3,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    24.0,
+                    0.0
+                  ],
+                  [
+                    19.7,
+                    0.0
+                  ]
+                ],
+                "end_mm": [
+                  -19.7,
+                  18.0,
+                  0.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 4.3,
+                "parameter_range": [
+                  -12.0,
+                  -7.7
+                ],
+                "start_mm": [
+                  -24.0,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 4,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    19.7,
+                    4.199999999999999
+                  ],
+                  [
+                    21.499999999999996,
+                    5.999999999999998
+                  ]
+                ],
+                "end_mm": [
+                  -21.499999999999996,
+                  18.0,
+                  5.999999999999998
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 2.54558441227157,
+                "parameter_range": [
+                  2.40416305603426,
+                  4.94974746830583
+                ],
+                "start_mm": [
+                  -19.7,
+                  18.0,
+                  4.199999999999999
+                ]
+              },
+              {
+                "brep_edge_ordinal": 5,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    14.5,
+                    6.0
+                  ],
+                  [
+                    -14.5,
+                    6.0
+                  ]
+                ],
+                "end_mm": [
+                  14.5,
+                  18.0,
+                  6.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 29.0,
+                "parameter_range": [
+                  -2.5,
+                  26.5
+                ],
+                "start_mm": [
+                  -14.5,
+                  18.0,
+                  6.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 6,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    16.3,
+                    4.199999999999999
+                  ],
+                  [
+                    14.500000000000002,
+                    5.999999999999998
+                  ]
+                ],
+                "end_mm": [
+                  -14.500000000000002,
+                  18.0,
+                  5.999999999999998
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 2.54558441227157,
+                "parameter_range": [
+                  0.0,
+                  2.54558441227157
+                ],
+                "start_mm": [
+                  -16.3,
+                  18.0,
+                  4.199999999999999
+                ]
+              },
+              {
+                "brep_edge_ordinal": 7,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -14.5,
+                    3.9
+                  ],
+                  [
+                    -14.5,
+                    6.0
+                  ]
+                ],
+                "end_mm": [
+                  14.5,
+                  18.0,
+                  6.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 2.1,
+                "parameter_range": [
+                  0.0,
+                  2.1
+                ],
+                "start_mm": [
+                  14.5,
+                  18.0,
+                  3.9
+                ]
+              },
+              {
+                "brep_edge_ordinal": 8,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -21.5,
+                    6.0
+                  ],
+                  [
+                    -24.0,
+                    6.0
+                  ]
+                ],
+                "end_mm": [
+                  24.0,
+                  18.0,
+                  6.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 2.5,
+                "parameter_range": [
+                  33.5,
+                  36.0
+                ],
+                "start_mm": [
+                  21.5,
+                  18.0,
+                  6.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 9,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -21.5,
+                    3.9
+                  ],
+                  [
+                    -21.5,
+                    6.0
+                  ]
+                ],
+                "end_mm": [
+                  21.5,
+                  18.0,
+                  6.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 2.1,
+                "parameter_range": [
+                  0.0,
+                  2.1
+                ],
+                "start_mm": [
+                  21.5,
+                  18.0,
+                  3.9
+                ]
+              },
+              {
+                "brep_edge_ordinal": 10,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -24.0,
+                    6.0
+                  ],
+                  [
+                    -24.0,
+                    0.0
+                  ]
+                ],
+                "end_mm": [
+                  24.0,
+                  18.0,
+                  0.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 6.0,
+                "parameter_range": [
+                  -6.0,
+                  0.0
+                ],
+                "start_mm": [
+                  24.0,
+                  18.0,
+                  6.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 11,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    19.7,
+                    0.0
+                  ],
+                  [
+                    19.7,
+                    4.2
+                  ]
+                ],
+                "end_mm": [
+                  -19.7,
+                  18.0,
+                  4.2
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 4.2,
+                "parameter_range": [
+                  0.0,
+                  4.2
+                ],
+                "start_mm": [
+                  -19.7,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 12,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    16.3,
+                    0.0
+                  ],
+                  [
+                    -16.3,
+                    0.0
+                  ]
+                ],
+                "end_mm": [
+                  16.3,
+                  18.0,
+                  0.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 32.6,
+                "parameter_range": [
+                  -4.3,
+                  28.3
+                ],
+                "start_mm": [
+                  -16.3,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 13,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    16.3,
+                    0.0
+                  ],
+                  [
+                    16.3,
+                    4.2
+                  ]
+                ],
+                "end_mm": [
+                  -16.3,
+                  18.0,
+                  4.2
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 4.2,
+                "parameter_range": [
+                  0.0,
+                  4.2
+                ],
+                "start_mm": [
+                  -16.3,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 14,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -16.3,
+                    0.0
+                  ],
+                  [
+                    -16.3,
+                    3.9
+                  ]
+                ],
+                "end_mm": [
+                  16.3,
+                  18.0,
+                  3.9
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 3.9,
+                "parameter_range": [
+                  0.0,
+                  3.9
+                ],
+                "start_mm": [
+                  16.3,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 15,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -19.7,
+                    0.0
+                  ],
+                  [
+                    -24.0,
+                    0.0
+                  ]
+                ],
+                "end_mm": [
+                  24.0,
+                  18.0,
+                  0.0
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 4.300000000000001,
+                "parameter_range": [
+                  31.7,
+                  36.0
+                ],
+                "start_mm": [
+                  19.7,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 16,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -19.7,
+                    0.0
+                  ],
+                  [
+                    -19.7,
+                    3.9
+                  ]
+                ],
+                "end_mm": [
+                  19.7,
+                  18.0,
+                  3.9
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 3.9,
+                "parameter_range": [
+                  0.0,
+                  3.9
+                ],
+                "start_mm": [
+                  19.7,
+                  18.0,
+                  0.0
+                ]
+              },
+              {
+                "brep_edge_ordinal": 17,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -14.5,
+                    3.9
+                  ],
+                  [
+                    -16.3,
+                    3.9
+                  ]
+                ],
+                "end_mm": [
+                  16.3,
+                  18.0,
+                  3.9
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 1.7999999999999998,
+                "parameter_range": [
+                  5.5,
+                  7.3
+                ],
+                "start_mm": [
+                  14.5,
+                  18.0,
+                  3.9
+                ]
+              },
+              {
+                "brep_edge_ordinal": 18,
+                "closed": false,
+                "display_polyline_uv_mm": [
+                  [
+                    -19.7,
+                    3.9
+                  ],
+                  [
+                    -21.5,
+                    3.9
+                  ]
+                ],
+                "end_mm": [
+                  21.5,
+                  18.0,
+                  3.9
+                ],
+                "geometry_type": "LINE",
+                "length_mm": 1.8000000000000007,
+                "parameter_range": [
+                  10.7,
+                  12.5
+                ],
+                "start_mm": [
+                  19.7,
+                  18.0,
+                  3.9
+                ]
+              }
+            ],
+            "identity": {
+              "geometry_sha256": "17883ee7cd86a61e29cfc09cb6b8285b46f27fb08930334af2bbb6a1d4c4bdfc",
+              "model_uid": "fan-seat-sample",
+              "part_id": "fan-seat",
+              "preview_id": "preview-3cf5ca915133db7077fb2e80a869fb027b3a4341c022cee05f7bc6184aa6a9db",
+              "version": "b-counterbore"
+            },
+            "isolated_points_mm": [],
+            "method": "OpenCascade BRepAlgoAPI_Section on model.brep",
+            "plane": {
+              "coordinate_system": "right-handed CAD XYZ; plate bottom Z=0; top Z=6",
+              "horizontal_axis": [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              "normal": [
+                0.0,
+                -1.0,
+                0.0
+              ],
+              "origin": [
+                0.0,
+                18.0,
+                0.0
+              ],
+              "units": "mm",
+              "vertical_axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "view_direction": [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            },
+            "revision": 2,
+            "schema": "cad-plane-section/v1",
+            "section_id": "fcb32e17-0dd0-4468-9d31-ce2114b3a5a4",
+            "status": "intersected"
+          }
+        }
+      }
+    ],
+    "id": 2,
+    "role": "user",
+    "session_id": "56a17130-d756-4e0c-a02e-91f5a29f3599",
+    "submission_id": "2ad744f5-111a-4c7d-bda4-40f545de54eb",
+    "text": "保存 C1 的模型与原剖面审查"
+  },
+  "original_cut_revision": 2,
+  "moved_cut_revision": 3,
+  "restored_playback_positions_equal": true,
+  "cad_requests_from_replay": 0,
+  "stopped_backup_with_git_verified": true
+}

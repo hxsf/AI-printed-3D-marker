@@ -1,0 +1,17 @@
+{
+  "schema": 8,
+  "original_database_inode": true,
+  "old_rows_and_blobs_unchanged": true,
+  "git_files": 0,
+  "retained_queue_items": 2,
+  "retained_releases": 0,
+  "retained_slice_blobs": 57,
+  "original_glb_sha256": "11e8433727c000be51b58a082d689099ff8ad50a37622c8ee3ea094fc2a77b2f",
+  "browser": "156.0.8078.79",
+  "annotation_tools": [
+    "圈选",
+    "画笔",
+    "文字",
+    "箭头"
+  ]
+}

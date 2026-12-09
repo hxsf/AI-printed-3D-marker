@@ -1,0 +1,60 @@
+{
+  "schema": 8,
+  "unchanged_old_sqlite_rows": true,
+  "git_file_count": 0,
+  "git_commits_verified": 0,
+  "messages": 0,
+  "frozen_slice_blobs": 57,
+  "queue": [
+    {
+      "id": "baa0cdf3-8fc9-4f99-a10a-26a5a42a2481",
+      "archive_digests": {
+        "effective-config.json": "12bfb96c1045fe40fd178cf643d7c3f6018b4a14acdd782288188fb117eb6a6b",
+        "filament.json": "71353ee0c68052c6b7049dc21b8f1b4e7677df354c70931a71fc9772b5442f5e",
+        "input.3mf": "4cb3494832713a486b051b73a1ecc42427f36384f16cc36ed1e21e1ff436c356",
+        "job.json": "bb6f5ba4e177ad498b2d2bc6879c20b1ef0e5ed43b9f8e77ae3d3121fc8750cd",
+        "machine.json": "f74fe9604b098a9b641bf77cf1bd68da09665a2c483dd128da2e1db6fda7a636",
+        "model-settings.xml": "f8d0c0f6387c50ca3c96be9acc52840c14727a964f87ca7ed2f15dd24431737c",
+        "plate_1-input.json": "ead60956e7f36e822d73117744e27b9bae446e4e067c0ae89e6549d0024e34e1",
+        "plate_1.gcode": "d8cae79580dc48f2c33ff695abc7f51a419b7b07106b89fb840dde461235651e",
+        "plate_1.json": "6c1e2a48d609d749bfab953cac2948a71575d5c0d260524716cd61a24ff9d513",
+        "plate_2-input.json": "693d73540d2bb0f3fd5ac43150afc0d4a91cca660857750a7064a26d951a9c82",
+        "plate_2.gcode": "453a0f70a62944f7403d8d2bd80f55114ab3305aa62a627873e68945a0965779",
+        "plate_2.json": "5735eb02b7d8ea070a14cbc5aba05b8471df7b805ff684a54334c16ff5dcd0bf",
+        "preset-sources.json": "416828433ee32938f4fdbc75245228e25e0460db887d5093579704c6ecd71f69",
+        "process.json": "527085628be077bbae6658caef862118e32a130732b683ace5390a1455e8bf52",
+        "receipt.json": "7229a0ca03dada597f5ac9b716fad90dd00804547587589825b1e5dfad69da3d",
+        "result.json": "33cf26a733344733c454d192f20a84307f0049a63066d04876b91ee6304f9026",
+        "slice-info.xml": "820826dd6b612dc790dfb7f76640c81dc0aae6ddbf95e6e45b02480048f3bb18",
+        "slice.log": "261086f02cef7ac15d934bbb447aa88a729edec5f1926d493ee71171d1575df7",
+        "sliced.3mf": "35f54acb49e097b5504ddd76082d4810a3127342897f9cc09456c2a2ffc4a655"
+      }
+    },
+    {
+      "id": "5d7dfbda-4ddd-4759-9ff0-c015ad7ca866",
+      "archive_digests": {
+        "effective-config.json": "2dff17a45b5db1a44210d7b392ffe2a6dab932f6128f7c96324e68fa5e74ef41",
+        "filament.json": "71353ee0c68052c6b7049dc21b8f1b4e7677df354c70931a71fc9772b5442f5e",
+        "input.3mf": "857058bca0a7b64cfce3c4f1855700982415a0dc8ec8a74c7e702ba3a8fcd8c8",
+        "job.json": "ac153ad1a46ef43be8d632a0da5d7c46fa97eab691d86cda6e51a9118d993a5e",
+        "machine.json": "7b4663bf6ff5616c81b03aaa1c8ce1f1bb9ca57ff08f0303be614aa07b856222",
+        "model-settings.xml": "24f0c12c716195aa3a93280857bc7f6021dc62f0315583a457b73d568ea64e23",
+        "plate_1-input.json": "8cf298c9f99ff728f645ee34af40a196b1f1fa23bb23436975108116621d8f24",
+        "plate_1.gcode": "e17a72efa4db09ccc1e47427cfcdfbd139e7ec6dd5b328dad407ba2b2701e6c0",
+        "plate_1.json": "3aa01b4a746f2c430496898860290978fceeb3ccfd043db405c5fd546ac7bf92",
+        "plate_2-input.json": "38c9d3a1ff748d724958509255fd539afc786ce01754fe97696270f799a543ae",
+        "plate_2.gcode": "a523f6c1943079fd2253175ba205364285dd5002ec3f727c6362f4269bfd4590",
+        "plate_2.json": "97bc20308390c9bfc9934b7a3456ea949ca7844504380827b3a108ccdca27a14",
+        "preset-sources.json": "416828433ee32938f4fdbc75245228e25e0460db887d5093579704c6ecd71f69",
+        "process.json": "527085628be077bbae6658caef862118e32a130732b683ace5390a1455e8bf52",
+        "receipt.json": "3ac5ce87bfb53b4b6cbc4cde6eb1703f24d983023a461af6761ce14f122e0e35",
+        "result.json": "f389a4773678795be67ab5d24c5458561b0f727163930990a9a75bf2a17ab2cd",
+        "slice-info.xml": "dea74b32913543b1251c72825ec5f1d4df71d27137824c6443dc4bf3cce78d6c",
+        "slice.log": "7c37462519773f5a5de35acb085aa40cc15f8f8f6129c78a2f46886a3339bbd1",
+        "sliced.3mf": "0b3a4c846771c8909c3afb5245db881f0a5c3c892824bf5ec8ac13cc0ddb5458"
+      }
+    }
+  ],
+  "releases": [],
+  "supplement_assets": []
+}
