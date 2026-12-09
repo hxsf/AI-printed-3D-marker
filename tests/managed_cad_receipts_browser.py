@@ -6,18 +6,33 @@ from importlib import import_module
 import json
 import math
 from pathlib import Path
+import subprocess
 import tempfile
 import time
 
 from playwright.sync_api import expect, sync_playwright
 
-from single_host_deployment import Deployment, agent_mounts, record_web_crypto, result, secure_model, wait_for
+from cad_snapshot_contract import bundle
+from local_release_workbench import rebuild
+from single_host_deployment import Deployment, ROOT, agent_mounts, record_web_crypto, result, secure_model, wait_for
 
 
 m2 = import_module("check-m2-workbench")
+parameter_fixture = import_module("check-parameter-workbench")
 button = m2.button
 ACCEPTED = "已接收 · 启动中"
 AGENT = "CAD 内核正在构建候选"
+
+
+def container_lifecycle(deploy, sid, first_second):
+    output = subprocess.check_output([
+        "docker", "--host", f"unix://{deploy.socket}", "events", "--since", str(first_second),
+        "--until", str(time.time()), "--filter", "type=container", "--filter", f"label=io.marker.session={sid}",
+        "--format", "{{json .}}",
+    ], text=True, timeout=20)
+    return [{"action": event["Action"], "attempt_id": event["Actor"]["Attributes"]["io.marker.attempt"],
+             "time_ns": event["timeNano"]} for line in output.splitlines() if (event := json.loads(line))
+            and event["Action"] in ("create", "start", "destroy")]
 
 
 def scenario(page, deploy, output, receipt_only=False):
@@ -101,14 +116,20 @@ def scenario(page, deploy, output, receipt_only=False):
     def submit(value, previous=None):
         depth.fill(str(value))
         suffix = f"/v1/attempts/{previous['id']}/correct-sample-recess" if previous else start
+        submit_button = button(turn, "提交纠偏" if previous else "构建候选")
         started = time.monotonic()
-        receipt = m2.request_from_click(page, suffix, lambda: button(turn, "提交纠偏" if previous else "构建候选").click())
+        with page.expect_response(lambda response: response.url.endswith(suffix) and response.request.method == "POST") as response:
+            submit_button.click()
         received = time.monotonic()
+        receipt = result(response.value, 201)
+        network = response.value.request.timing
+        assert network["responseStart"] >= network["requestStart"] >= 0, network
         row = receipt_row(receipt)
         expect(row.get_by_text(ACCEPTED, exact=True)).to_be_visible(timeout=3000)
         displayed = time.monotonic()
         assert receipt["base_preview_id"] == base["id"]
         return receipt, {"receipt_from_submit_s": round(displayed - started, 3),
+                         "post_to_201_ms": round(network["responseStart"] - network["requestStart"], 1),
                          "receipt_after_201_s": round(displayed - received, 3)}, started
 
     first, timing, started = submit(2.1)
@@ -143,10 +164,28 @@ def scenario(page, deploy, output, receipt_only=False):
                 "one_receipt_in_each_density": True, "first_agent_event_id": first_progress["id"],
                 "receipt_event_id": first["acceptance_event"]["id"], "receipt_survived_reload": True}
 
+    # The other session uses its own archived base and can receive a real review
+    # message while this session is switching targets.
+    neighbor_id, _, neighbor_base = parameter_fixture.seed(api, page.url.split("/?", 1)[0], ROOT / "target/release")
+    neighbor_root = f"/v1/sessions/{neighbor_id}"
+    neighbor_before = result(api.get(neighbor_root))
+    neighbor_events = result(api.get(neighbor_root + "/events"))
+    neighbor_page = page.context.new_page()
+    neighbor_page.goto(f"/?session={neighbor_id}")
+    neighbor_input = neighbor_page.get_by_role("textbox", name="对话草稿")
+    neighbor_input.fill("独立会话 · 原版孔位继续审查")
+
     frozen = session()
+    lifecycle_start = int(time.time())
     older, _, _ = submit(2.3)
+    old_socket = deploy.data / "agent-sockets" / f"{older['id']}.sock"
+    wait_for("Old Agent did not enter container startup", old_socket.is_socket)
     middle, middle_timing, _ = submit(2.4, older)
-    latest, latest_timing, _ = submit(2.6, middle)
+    middle_displayed_ns = time.time_ns()
+    latest, latest_timing, latest_started = submit(2.6, middle)
+    latest_displayed_ns = time.time_ns()
+    assert middle_timing["receipt_from_submit_s"] < 3 and latest_timing["receipt_from_submit_s"] < 3
+    assert old_socket.is_socket(), "The old Agent had already finished cleanup at receipt time"
     for previous, current in ((older, middle), (middle, latest)):
         assert current["acceptance_event"]["payload"]["previous_attempt_id"] == previous["id"]
         assert current["input_revision"] == previous["input_revision"] + 1 and current["checkpoint"] is None
@@ -158,12 +197,27 @@ def scenario(page, deploy, output, receipt_only=False):
         "input_revision": middle["input_revision"], "depth_mm": 2.5,
     }), 409)
     assert stale["error"]["code"] == "stale_attempt"
+    for old in (older, middle):
+        prefix = f"/v1/attempts/{old['id']}"
+        bound = {"input_revision": old["input_revision"]}
+        assert result(api.post(prefix + "/events", data={**bound, "stage": "cad_build", "message": "旧修订晚到"}),
+                      409)["error"]["code"] == "stale_attempt"
+        assert result(api.post(prefix + "/previews", data={**bound, "complete": True, "snapshot": bundle("v2")}),
+                      409)["error"]["code"] == "stale_attempt"
+    neighbor_message = m2.request_from_click(neighbor_page, neighbor_root + "/messages",
+                                            lambda: button(neighbor_page, "发送消息").click())
+    assert neighbor_message["text"] == "独立会话 · 原版孔位继续审查"
+    assert result(api.get(neighbor_root)) == neighbor_before
+    assert result(api.get(neighbor_root + "/events")) == neighbor_events
     frozen = None
     page.reload()
     for item in (first, older, middle, latest):
         receipt_row(item)
     assert not any(p["attempt_id"] in (older["id"], middle["id"]) for p in previews())
     runtime = agent_mounts(deploy, latest)
+    latest_card = cards.filter(has=page.locator(f'[data-acceptance-event-id="{latest["acceptance_event"]["id"]}"]'))
+    expect(latest_card.get_by_text(AGENT, exact=True)).to_be_visible(timeout=95_000)
+    latest_timing["agent_first_progress_from_submit_s"] = round(time.monotonic() - latest_started, 3)
     winner_button = button(turn, "打开预览 候选 · 孔深 2.6 mm")
     expect(winner_button).to_contain_text("当前候选", timeout=95_000)
     winner = next(p for p in previews() if p["id"] == session()["current_preview_id"])
@@ -180,6 +234,28 @@ def scenario(page, deploy, output, receipt_only=False):
     assert math.isclose(wall["length_mm"], 2.6, abs_tol=1e-7)
     assert next(p for p in previews() if p["id"] == first_preview)["attempt_id"] == first["id"]
     wait_for("Winning Agent did not exit", lambda: deploy.inspect_agent(latest["id"]) is None)
+    trace = container_lifecycle(deploy, sid, lifecycle_start)
+    order = {(item["attempt_id"], item["action"]): item["time_ns"] for item in trace}
+    old_removed = order[(older["id"], "destroy")]
+    assert middle_displayed_ns <= latest_displayed_ns < old_removed < order[(latest["id"], "create")]
+    assert not any(item["attempt_id"] == middle["id"] for item in trace), trace
+    assert result(api.get(neighbor_root)) == neighbor_before
+    assert result(api.get(neighbor_root + "/events")) == neighbor_events
+
+    # Run the independent session's real CAD after the first one releases its
+    # VFS copy. This environment cannot allocate two full image copies at once.
+    button(neighbor_page, f"打开预览 {m2.review.B}").click()
+    m2.cad.focus_model(neighbor_page, m2.review.B)
+    button(neighbor_page, "添加控件").click()
+    button(neighbor_page, "参数").click()
+    neighbor_panel = neighbor_page.get_by_role("region", name="参数", exact=True)
+    button(neighbor_panel, "打开参数草稿").click()
+    neighbor_winner = rebuild(neighbor_page, api, neighbor_panel, 2.2, measured=False)
+    assert neighbor_winner["base_preview_id"] == neighbor_base["id"]
+    assert neighbor_winner["parameters"]["edited_recess_depth_mm"] == 2.2
+    assert session()["current_preview_id"] == winner["id"]
+    wait_for("Independent Agent did not exit", lambda: deploy.inspect_agent(neighbor_winner["attempt_id"]) is None)
+    neighbor_page.close()
 
     # Exercise the same contract from the editable parameter draft.
     button(page, f"打开预览 {m2.review.B}").click()
@@ -208,8 +284,8 @@ def scenario(page, deploy, output, receipt_only=False):
     assert attempt(parameter["id"])["parameter_edit"]["result_preview_id"] == parameter_preview
     page.screenshot(path=output / "parameter-applied.png", animations="disabled")
 
-    # Force an execution failure in scratch only. The release Agent image and
-    # supervisor run unchanged, including one retry from the saved plan.
+    # Force an execution failure in scratch only. The release Agent image
+    # runs unchanged, including one retry from the saved plan.
     broken, _, _ = submit(2.9)
 
     def block_plan(receipt):
@@ -236,7 +312,13 @@ def scenario(page, deploy, output, receipt_only=False):
             "added_review_while_running": True, "agent": runtime,
             "correction": {"revisions": [item["acceptance_event"] for item in (older, middle, latest)],
                            "middle": middle_timing, "latest": latest_timing, "stale_error": stale["error"]["code"],
+                           "receipt_displayed_ns": [middle_displayed_ns, latest_displayed_ns],
+                           "receipts_before_old_cleanup": True, "intermediate_container_skipped": True,
+                           "stale_progress_and_preview_status": 409, "container_events": trace,
                            "winner_preview_id": winner["id"], "winner_glb_sha256": glb, "exact_depth_mm": wall["length_mm"]},
+            "independent_session": {"messages_accepted_during_correction": True,
+                                    "cad_state_unchanged_during_correction": True, "built_in_same_workbench_mm": 2.2,
+                                    "concurrent_agent_containers_tested": False},
             "parameter_draft": {"receipt_after_201_s": parameter_receipt_s, "receipt_survived_reload": True,
                                 "real_agent_event_id": progress["id"], "applied_mm": 2.8},
             "post_acceptance_failure": {"attempt_id": broken["id"], "replacement_id": resumed["id"],

@@ -313,10 +313,10 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 
 两条命令都要求 `0 < depth_mm < 6` 且不同于 B 版的 `1.8` mm。返回 `201` 时，响应为已保存的尝试，包含新 ID、输入修订、`sample_recess_edit` 和原样的 `acceptance_event`。后者是同事务写入会话事件流的 `attempt_started` 或 `attempt_corrected`，包含事件 ID、会话 ID、尝试 ID 和 `payload.input_revision`。尝试 GET 的 `sample_recess_edit` 仍返回 `{message_id, attachment_id, depth_mm}`，供 UI 将事件和候选关联到原消息。浏览器由读侧事件重建同一回执。会话 GET 的 `current_preview_id` 只在快照归档时推进。
 
-纠偏事务将旧尝试标为 `superseded`，分配新目录和空检查点。`attempt_corrected.payload.previous_attempt_id` 指向旧尝试。事务提交后可立即返回 `201`，监督器确认旧容器已清理才启动新容器。启动或清理失败会将已接收的尝试记录为 `failed`。CAD 启动后，Agent 经受限 socket 写入的 `progress` 另有 `payload.stage = "cad_build"`。
+纠偏事务将旧尝试标为 `superseded`，分配新目录和空检查点。`attempt_corrected.payload.previous_attempt_id` 指向旧尝试。旧容器仍在启动或清理时，API 也可提交事务并返回 `201`。同一会话可继续用最新尝试 ID 和修订纠偏。监督器确认旧容器移除后才启动最新目标。中途被取代的修订保留各自的回执和 `superseded` 状态，可能没有启动过容器。若无法启动实际选中的目标，或无法确认旧容器已移除，受影响的当前尝试进入 `failed`。CAD 启动后，Agent 经受限 socket 写入的 `progress` 另有 `payload.stage = "cad_build"`。
 
 - 未配置受管进程返回 `503 agents_disabled`。范围无效或命令附件不匹配返回 `422 bad_input` 或 `422 invalid_reference`，未知消息或尝试返回 `404 not_found`。
-- 会话忙返回 `409 agent_busy`，提交使用旧会话修订返回 `409 revision_conflict`，对已接替或已完成尝试纠偏返回 `409 stale_attempt`。没有该运行实例的受管容器时返回 `409 agent_not_managed`。超时或回执未收到时读会话当前 ID 与尝试，浏览器根据 API 状态更新可用动作。
+- 会话已被占用且无法接受该请求时返回 `409 agent_busy`，提交使用旧会话修订返回 `409 revision_conflict`，对已接替或已完成尝试纠偏返回 `409 stale_attempt`。本次 API 进程未管理该会话的当前目标时返回 `409 agent_not_managed`。超时或回执未收到时读会话当前 ID 与尝试，浏览器根据 API 状态更新可用动作。
 - 精确剖面经过 `POST /v1/previews/{候选 ID}/cad-review`。用户从历史附件打开原 B 版。
 
 ## 已归档 CAD 差异
@@ -395,6 +395,8 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 启用 `--agent-image IMAGE` 后，`POST /v1/sessions/{id}/managed-attempts` 接收普通尝试的请求形状。基准预览必填。返回 `201` 代表已登记执行，容器随后启动。一个会话有受管尝试在运行、启动或清理时，再次创建受管尝试返回 `409 agent_busy`。普通尝试仍可用于导入 PR #6 的固定样件。
 
 对当前运行的受管尝试调用 `POST /v1/attempts/{id}/replace-agent`，发送 `{"input_revision":N}`。成功时 API 安装替代尝试的写入围栏，等待旧容器移除并返回 `201` 和新尝试，新容器在后台启动。失败语义沿用 `stale_attempt` 和 `no_checkpoint`。观察到容器意外退出时，API 核对尝试状态与检查点并使旧尝试失效。旧容器清理完成后至多自动接替一次。没有检查点、恢复后再次异常、或者启动失败时，该尝试进入 `failed`。清理无法确认时停止该会话的受管启动并记录错误，API 重启时核对该数据目录的容器。未配置管理功能时受管入口返回 `503 agents_disabled`。
+
+样件和手调参数的纠偏回执只依赖尝试事务。监督器在每个会话内保留最新已接受的目标，等待正在执行的 `docker run` 返回可确认的结果，清理旧容器后再安排最新目标。同一执行只有一个受管启动占位。启动结果或移除无法确认时，该会话的受管启动保持阻塞。浏览器刷新从已提交的会话事件恢复回执。[生产浏览器验收](cold-start-cad-corrections-validation.md)
 
 容器通过独立 Unix socket 读取自己的尝试和明确的基准，并在本尝试内提交检查点、完整候选、事件和候选补充材料。其他 HTTP 路径在该 socket 上返回 `403 agent_scope`。管理员仍通过普通 API 访问会话与历史。见 [rootless Docker 复现](managed-agent-validation.md)。
 
