@@ -1,4 +1,6 @@
 //! Run a CAD attempt in the workspace allocated by marker-api.
+#[path = "cad_agent/decision.rs"]
+mod decision;
 #[path = "cad_agent/replay.rs"]
 mod replay;
 use base64::{Engine, engine::general_purpose::STANDARD};

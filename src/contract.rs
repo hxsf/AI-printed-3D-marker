@@ -26,6 +26,45 @@ pub struct RecessGoal {
 pub struct RecessDialogue {
     pub text: String,
     pub reference: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clarification: Option<ClarificationSource>,
+}
+
+#[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum ClarificationNeed {
+    Target,
+    Depth,
+    ValidDepth,
+}
+
+impl ClarificationNeed {
+    pub fn question(self) -> &'static str {
+        match self {
+            Self::Target => {
+                "这次要修改已标注的 B 样件沉孔的孔深吗？请回复「孔深改为 2.4 mm」或说明要改的位置。"
+            }
+            Self::Depth => "已标注孔壁的目标孔深是多少？请用毫米给出绝对值，例如「2.4 mm」。",
+            Self::ValidDepth => {
+                "目标孔深是多少？请给出大于 0 mm、小于 6 mm 且不同于原孔深 1.8 mm 的值。"
+            }
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize, PartialEq, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ClarificationSource {
+    pub attempt_id: String,
+    pub need: ClarificationNeed,
+}
+
+pub const CLARIFICATION_SCHEMA: &str = "scripted-cad-clarification/v1";
+
+pub(crate) fn pending_clarification(attempt: &Value) -> Option<ClarificationNeed> {
+    (attempt["state"] == "completed" && attempt["checkpoint"]["schema"] == CLARIFICATION_SCHEMA)
+        .then(|| serde_json::from_value(attempt["checkpoint"]["need"].clone()).ok())
+        .flatten()
 }
 
 #[derive(Deserialize, Serialize)]
@@ -283,6 +322,7 @@ pub struct EventInput {
     pub message: String,
     #[serde(default)]
     pub stage: Option<ProgressStage>,
+    pub clarification: Option<ClarificationNeed>,
 }
 
 #[derive(Deserialize, Serialize)]
