@@ -1,3 +1,4 @@
+import type { InkTool } from './ReviewInk'
 import type { EntityKind, Point } from './api'
 
 export type Motion = 'auto' | 'orbit' | 'pan' | 'zoom'
@@ -6,6 +7,7 @@ export type SnapKind = 'vertex' | 'edge' | 'face' | 'part'
 export type ModelTool =
   | { mode: 'move'; motion: Motion }
   | { mode: 'pick' | 'mark'; kind: PickKind }
+  | { mode: 'ink'; drawing: InkTool }
   | { mode: 'loop'; kind: 'edge' }
   | { mode: 'measure'; method: 'auto' | 'distance' | 'diameter' }
 
@@ -13,7 +15,7 @@ export const modelDefault: ModelTool = { mode: 'pick', kind: 'face' }
 export const sectionDefault: ModelTool = { mode: 'move', motion: 'auto' }
 
 export function pickKind(tool: ModelTool) {
-  if (tool.mode === 'move') return
+  if (tool.mode === 'move' || tool.mode === 'ink') return
   if (tool.mode === 'measure') return tool.method === 'diameter' ? 'edge' : 'auto'
   return tool.kind
 }

@@ -469,7 +469,7 @@ export function createModelScene({
   theme()
 
   return {
-    theme, setState, setPose, setDifference, cancel,
+    theme, setState, setPose, setDifference, cancel, pose,
     fit: () => { setPose(undefined); savePose() },
     top: () => {
       setPose({ position: data.center.clone().add(new Vector3(0, longest * 3, longest * 0.0001)).toArray(),

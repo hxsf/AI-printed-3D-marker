@@ -289,9 +289,12 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 | --- | --- |
 | `annotation` | 提交 `annotation_id` 和可选 `view`（原模型相机 `pose` 与拾取点 `point`）。API 在该版标注中查找，回执含原标注文字和几何引用。 |
 | `edge_loop` | 提交 `loop_id`、该环的一条 API `edge_id`（`part_id/element_id`）和可选模型 `view`。API 重新解析 CAD 环候选，冻结匹配候选的完整引用。 |
-| `section_contour` | 提交 `section_id`、`revision`、`name`、`plane`、`view`、`brep_sha256`、`edge_ordinal`。平面由模型坐标原点、单位法向和显示 U/V 轴组成，`view` 保存平移、缩放与翻向。API 按冻结平面重新验证截线 BREP 摘要和曲线序号，保存原截线显示数据供历史回放。可选的 `endpoint: "start" | "end"` 引用同一条非闭合截线的内核端点，省略时继续引用整段截线。 |
+| `section_contour` | 提交 `section_id`、`revision`、`name`、`plane`、`view`、`brep_sha256`、`edge_ordinal`。平面由模型坐标原点、单位法向和显示 U/V 轴组成，`view` 保存平移、缩放与翻向。API 按冻结平面重新验证截线 BREP 摘要和曲线序号，保存原截线显示数据供历史回放。可选的 `endpoint: "start" \| "end"` 引用同一条非闭合截线的内核端点，省略时继续引用整段截线。 |
+| `view_ink` | `drawing` 为 `lasso` 或 `brush`。 `points` 为原画幅左上到右下的归一化 XY 点列，最多 1024 点。 `aspect` 为捕获时的宽高比。 `frame.kind = "model"` 提交 `pose` 和同版 `glb_sha256`。 `frame.kind = "section"` 提交 `section_id`、`revision`、`name`、`plane`、`view` 和 `brep_sha256`。API 核对冻结 GLB 或重新验证同切面摘要，并随消息保存剖面显示数据。 |
 
 回执为 `{id,session_id,submission_id,role:"user",text,attachments}`。相同会话和 UUID 重放同一载荷返回原回执。UUID 已用于其他内容时返回 `409 submission_conflict`。错误引用返回 `422 invalid_reference`；CAD 不可用、繁忙或超时沿用实时 CAD 查询错误码。提交全部成功才落库。历史读取无需调用 CAD worker。用户消息与 Agent 的进展事件分开存放，发送消息本身不启动 Agent。
+
+笔迹是画面坐标上的审查记录。回放用捕获宽高比同时缩放原模型或精确剖面及笔迹。模型和剖面身份由冻结资产绑定。
 
 浏览器与 API 重启验收从公开 A/B 样件的工作台入口起步，覆盖失败后使用同一 UUID 重试、延迟回执、快照与修订回看。运行见[工作台验收](../web/README.md#验证)。
 

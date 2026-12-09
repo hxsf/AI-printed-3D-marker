@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import type { ComponentType, SVGProps } from 'react'
 import {
-  Anchor, Box, ChevronDown, CircleDashed, Crosshair, Layers2, LocateFixed, MousePointer2,
+  Anchor, Box, Brush, ChevronDown, CircleDashed, Crosshair, Lasso, Layers2, LocateFixed, MousePointer2,
   Move, Rotate3D, ScanLine, Spline, Target, Type, ZoomIn,
 } from 'lucide-react'
 import { Menu } from '../workbench/controls'
@@ -38,7 +38,7 @@ const DiameterIcon: Icon = props => <CadIcon {...props} symbol="diameter"/>
 
 export function ReviewToolbar({ active, density, setTool, write, sectionReady, openSection, archiveReady, openArchive,
   cut, setCutMode, newCut, shortcutEnabled, onLift, onEnd }: {
-  active?: { kind: 'model' | 'section' | 'slice'; tool: ModelTool; cad: boolean; writable: boolean; sectionMark: boolean }
+  active?: { kind: 'model' | 'section' | 'slice'; tool: ModelTool; cad: boolean; writable: boolean; sectionMark: boolean; ink: boolean }
   density: ToolbarLayout
   setTool: (tool: ModelTool) => void
   write: () => void
@@ -97,6 +97,10 @@ export function ReviewToolbar({ active, density, setTool, write, sectionReady, o
         current: tool?.mode === 'loop', run: () => setTool({ mode: 'loop', kind: 'edge' }) },
       { ...pick('mark', 'edge', '轮廓', Spline), id: 'mark-contour', available: canMarkSection,
         run: () => setTool({ mode: 'mark', kind: 'edge' }) },
+      { id: 'mark-lasso', label: '圈选', icon: Lasso, available: Boolean(active?.ink),
+        current: tool?.mode === 'ink' && tool.drawing === 'lasso', run: () => setTool({ mode: 'ink', drawing: 'lasso' }) },
+      { id: 'mark-brush', label: '画笔', icon: Brush, available: Boolean(active?.ink),
+        current: tool?.mode === 'ink' && tool.drawing === 'brush', run: () => setTool({ mode: 'ink', drawing: 'brush' }) },
       { id: 'mark-text', label: '文字', icon: Type, available: editableModel, run: write },
     ].filter(command => command.id !== (isModel ? 'mark-contour' : 'mark-edge')) },
     { label: '剖面', auto: section('auto', '剖面 Auto', SectionIcon, undefined, undefined, 's'), extras: [

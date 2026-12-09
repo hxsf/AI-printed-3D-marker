@@ -592,6 +592,35 @@ class HttpContract(unittest.TestCase):
             "input_revision": attempt["input_revision"], "preview_id": preview["id"], "message": "now stale",
         }, "stale_attempt")
 
+    def test_view_ink_keeps_model_binding_and_only_stores_normalized_points(self):
+        session = self.session()
+        root = f"/v1/sessions/{session['id']}"
+        attempt = self.start(session, 0)
+        a = self.fake(attempt)
+        b = self.fake(self.start(session, attempt["input_revision"], a["id"]), variant="v2")
+        frame = {
+            "kind": "model",
+            "pose": {"target": [0, 0, 0], "position": [0, 0, 1], "zoom": 1},
+            "glb_sha256": next(item["sha256"] for item in a["snapshot"]["artifacts"] if item["name"] == "model.glb"),
+        }
+        source = {"kind": "view_ink", "drawing": "lasso", "frame": frame,
+                  "points": [[0.2, 0.2], [0.5, 0.4], [0.2, 0.6]], "aspect": 1.5}
+        attachment = {"id": str(uuid4()), "preview_id": a["id"], "source": source}
+        payload = {"submission_id": str(uuid4()), "text": "", "attachments": [attachment]}
+        path = f"{root}/messages"
+        receipt = self.request("POST", path, payload, expected=201)
+        self.assertEqual(receipt["attachments"], [attachment])
+        self.assertEqual(self.request("POST", path, payload), receipt)
+        self.reject("POST", path, {**payload, "submission_id": str(uuid4()),
+                                  "attachments": [{**attachment, "preview_id": b["id"]}]},
+                    "invalid_reference", status=422)
+        malformed = {**source, "points": [[0, 0], [1, 1], [0.25, 1.1]]}
+        self.reject("POST", path, {**payload, "submission_id": str(uuid4()),
+                                  "attachments": [{**attachment, "source": malformed}]},
+                    "bad_input", status=422)
+        self.assertEqual(self.request("GET", path), [receipt])
+        self.assertEqual(self.request("GET", f"/v1/previews/{a['id']}/annotations"), [])
+
     def test_preview_supplement_retries_and_replay_after_restart(self):
         session = self.session()
         root = f"/v1/sessions/{session['id']}"

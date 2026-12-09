@@ -18,6 +18,9 @@ import type { ModelCutTools } from './ModelCutTools'
 import { diffSideName, loadDiffRegion } from './geometricDiff'
 import type { DiffHighlight } from './geometricDiff'
 
+import { InkFrame } from './ReviewInk'
+import type { InkInput, InkSource } from './ReviewInk'
+
 type SceneHandle = ReturnType<typeof createModelScene>
 const initialAxes: [number, number][] = [[1, 0], [0.35, -0.45], [0, -1]]
 
@@ -39,18 +42,20 @@ function Axes({ vectors }: { vectors: [number, number][] }) {
 
 const toolHelp = (tool: ModelTool) => tool.mode === 'move'
   ? { auto: '左拖平移 · 右拖旋转 · 滚轮缩放', orbit: '拖动旋转 · 滚轮缩放', pan: '拖动平移 · 滚轮缩放', zoom: '拖动或滚轮缩放' }[tool.motion]
+  : tool.mode === 'ink' ? (tool.drawing === 'lasso' ? '拖动圈出区域' : '拖动画线')
   : tool.mode === 'loop' ? '点选 CAD 边以查找闭环'
   : tool.mode === 'measure' ? (tool.method === 'diameter' ? '点选 CAD 圆边' : '依次点选两个位置')
   : `${tool.mode === 'mark' ? '标注' : '选择'} · ${{ auto: '点／边／面', point: '几何点', face: '表面', edge: '边', part: '零件' }[tool.kind]}`
 
 export function ModelViewport({
-  preview, pose, theme, tool, selection: requestedSelection, measurement, measurementPick, cancelToken, planes, dragPlane, loopEdges, navigator, cutTools, highlight, onPick, onHover, onPose, onViewport, mini = false,
+  preview, pose, theme, tool, selection: requestedSelection, measurement, measurementPick, cancelToken, planes, dragPlane, loopEdges, navigator, cutTools, highlight, onPick, onHover, onPose, onViewport, mini = false, ink, inkReplay,
 }: {
   preview: Preview; pose?: CameraPose; theme: string; tool: ModelTool; selection: Selection | null
   measurement?: SceneState['measurement']; measurementPick?: Selection; cancelToken?: number
   planes?: SceneState['planes']; dragPlane?: SceneState['dragPlane']; loopEdges?: string[]
   navigator?: SceneState['navigator']; mini?: boolean; cutTools?: ModelCutTools
   highlight?: DiffHighlight
+  ink?: InkInput; inkReplay?: InkSource
   onHover?: (point?: Point) => void
   onPick?: (selection: Selection | null) => void; onPose?: (pose: CameraPose) => void
   onViewport?: (aspect: number) => void
@@ -150,6 +155,7 @@ export function ModelViewport({
   const visiblePick = hover ?? confirmed
   const readout = visiblePick?.point ?? cursor
   const [first, second] = marks.measurement
+  const glb = preview.snapshot?.artifacts.find(item => item.name === 'model.glb')
   const content = <div className={`model-stage ${mini ? 'model-mini' : ''}`} data-state={result.state}>
     <div className="model-canvas" data-preview-id={preview.id} ref={mount}
       data-hover-reference={hover?.reference.entity_id} data-hover-anchor={hover?.point?.join(',')} data-hover-kind={hover?.snap}
@@ -178,9 +184,9 @@ export function ModelViewport({
     tool.mode === 'move' && tool.motion === 'zoom' ? ZoomIn : Crosshair
   return <Viewer
     controls={<>
-      <IconButton label="适合窗口" disabled={result.state !== 'ready'} onClick={() => scene.current?.fit()}><Scan size={16}/></IconButton>
-      <IconButton label="顶视图" disabled={result.state !== 'ready'} onClick={() => scene.current?.top()}><Box size={16}/></IconButton>
-      <span className="viewer-help"><MotionIcon size={13}/>{toolHelp(tool)}</span>
+      <IconButton label="适合窗口" disabled={result.state !== 'ready' || Boolean(inkReplay)} onClick={() => scene.current?.fit()}><Scan size={16}/></IconButton>
+      <IconButton label="顶视图" disabled={result.state !== 'ready' || Boolean(inkReplay)} onClick={() => scene.current?.top()}><Box size={16}/></IconButton>
+      <span className="viewer-help"><MotionIcon size={13}/>{inkReplay ? '原视图笔迹回放' : toolHelp(tool)}</span>
       {highlight && <span className="diff-marker" data-side={highlight.side}>{diffSideName[highlight.side]}区域</span>}
       {cutTools && <CutSelector {...cutTools}/>}
     </>}
@@ -195,6 +201,10 @@ export function ModelViewport({
         `${'XYZ'[i]} ${v.toFixed(2)}`).join('  ·  ') + ' mm' : extent?.map(v => Number(v.toFixed(2))).join(' × ') + ' mm'}</span>}
       <span className="status-source" title={previewName(preview)}>{previewName(preview)}</span>
     </>}>
-    {content}
+    <InkFrame input={result.state === 'ready' && glb ? ink : undefined} replay={inkReplay} replayReady={result.state === 'ready'}
+      frameKey={`${preview.id}/${JSON.stringify(pose)}`} capture={() => scene.current && glb ?
+        { kind: 'model', pose: scene.current.pose(), glb_sha256: glb.sha256 } : undefined}>
+      {content}
+    </InkFrame>
   </Viewer>
 }
