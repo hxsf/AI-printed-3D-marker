@@ -159,4 +159,10 @@ Chromium 156 实测两个窗格可分别保留 35% 和 60%。在 60% 与 100% �
 
 UE-10 复用 [#81 的本地回放准备步骤](scripted-agent-validation.md)。Web 构建后，设置 `MARKER_WEB_DIR` 指向新构建，执行 `PYTHONPATH="$PWD:$PWD/web/scripts" python tests/workbench_dialogue_layout_browser.py --scratch-parent /tmp --output /tmp/workbench-dialogue-layout`。测试自行启动临时 loopback 工作台，导入公开样件，使用 Chromium 实点并保存断言和亮暗截图。
 
+### UE-11 公开 B 样件追问与补答
+
+在带 #82 追问与 #83 对话布局的构建中，启用本地回放。以简洁档标注 B 样件孔壁，发送「请把孔加深」，从原样件入口开始。核对即时接收行、平铺的具体追问及仍未增加的候选列表。刷新后点击「补答」，核对它带入同一冻结孔壁、附件可移除、草稿保留。发送「2.60 mm」后点击「提交补答」，可打开该新修订的模型和冻结精确剖面，实测孔深为 2.60 mm。流程和附件操作见[对话与标注附件](chat-and-annotation.md)。
+
+复用 UE-10 的 rootless Docker acceptance 镜像准备步骤，以当前候选编译其中的 CAD Agent。设置 `MARKER_WEB_DIR` 指向当前 Web 构建，执行 `PYTHONPATH="$PWD:$PWD/web/scripts" python tests/workbench_clarification_browser.py --scratch-parent /tmp --output /tmp/workbench-clarification`。测试用公开样件、真实 API、真实 CAD 和 Chromium，启动临时 loopback 工作台。
+
 变更审查在原工具窗按工件列出可信归档区域。点击只在对应版本的变更标签显示所选区域，切回普通模型不继承高亮。操作入口、停靠和 Viewer 布局沿用既有工作台。

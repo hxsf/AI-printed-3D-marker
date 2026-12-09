@@ -62,6 +62,7 @@ export function Conversation({
   openSection: (preview: Preview) => void; openDiff: (preview: Preview) => void; prepareSlice?: (preview: Preview) => void; refreshProject: () => void; readError?: string; sliceControls?: ReactNode
 }) {
   const scroll = useRef<HTMLDivElement>(null)
+  const composer = useRef<HTMLTextAreaElement>(null)
   const [jumped, setJumped] = useState<{ session?: string; id: number }>()
   const [hint, setHint] = useState<{ session?: string; text: string }>()
   const newest = messages.at(-1)?.id
@@ -75,6 +76,20 @@ export function Conversation({
     setHint(undefined)
     target.focus({ preventScroll: true })
     scroll.current.scrollTop += target.getBoundingClientRect().top - scroll.current.getBoundingClientRect().top - 8
+  }
+
+  function answerWith(attachment: Attachment) {
+    if (attachment.source.kind !== 'annotation') return
+    const { annotation, view } = attachment.source
+    const selected = { annotation, view, checked: true, version: crypto.randomUUID() }
+    changeDraft(value => {
+      const index = value.attachments.findIndex(item => 'annotation' in item && item.annotation.id === annotation.id)
+      const attachments = [...value.attachments]
+      if (index < 0) attachments.push(selected)
+      else attachments[index] = selected
+      return { ...value, attachments }
+    })
+    composer.current?.focus({ preventScroll: true })
   }
   useEffect(() => {
     if (newest && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
@@ -126,7 +141,7 @@ export function Conversation({
             .filter(item => isSampleWall(item, session.previews))
             .map(item => <SampleRecessEdit key={item.id} session={session} message={message} attachment={item}
               density={density} previewId={previewId} open={open} openSection={openSection} openDiff={openDiff} prepareSlice={prepareSlice} refresh={refreshProject}
-              readError={readError} materials={materials} openMaterial={openMaterial}/>)}
+              readError={readError} materials={materials} openMaterial={openMaterial} answer={() => answerWith(item)}/>)}
         </article>)}
         {otherCandidates?.map(preview => <article className="turn" key={preview.id}>
           <PreviewCard preview={preview} active={preview.id === previewId} onOpen={() => open(preview)}
@@ -168,7 +183,7 @@ export function Conversation({
         })}
       </div>}
       <form className="compose" onSubmit={event => { event.preventDefault(); send() }}>
-        <textarea rows={2} value={draft.message} placeholder="描述你想改什么…" aria-label="对话草稿" disabled={!session}
+        <textarea ref={composer} rows={2} value={draft.message} placeholder="描述你想改什么…" aria-label="对话草稿" disabled={!session}
           onChange={event => {
             const message = event.target.value
             const textVersion = crypto.randomUUID()

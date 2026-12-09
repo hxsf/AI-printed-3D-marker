@@ -20,14 +20,15 @@ function attemptStatus(attempt: SessionAttempt, events: SessionEvent[]) {
     case 'superseded': return '已被接替'
     case 'failed': return '构建失败'
     case 'completed': return '已归档'
+    case 'awaiting_input': return '等待补答'
     case 'running': return attempt.sample_recess_edit?.archived_preview_id ? '已归档 · 补充剖面中' : events.some(event => event.payload.stage === 'cad_build') ? '正在构建' : '已接收 · 启动中'
   }
 }
 
-export function SampleRecessEdit({ session, message, attachment, density, previewId, open, openSection, openDiff, prepareSlice, refresh, readError, materials, openMaterial }: {
+export function SampleRecessEdit({ session, message, attachment, density, previewId, open, openSection, openDiff, prepareSlice, refresh, readError, materials, openMaterial, answer }: {
   materials: Materials; openMaterial: OpenMaterialSection
   session: SessionReview; message: Message; attachment: Attachment; density: Density; previewId?: string
-  open: (preview: Preview) => void; openSection: (preview: Preview) => void; openDiff: (preview: Preview) => void; prepareSlice?: (preview: Preview) => void; refresh: () => void; readError?: string
+  open: (preview: Preview) => void; openSection: (preview: Preview) => void; openDiff: (preview: Preview) => void; prepareSlice?: (preview: Preview) => void; refresh: () => void; answer: () => void; readError?: string
 }) {
   const { status, previews } = session
   const [receipts, setReceipts] = useState<SessionAttempt[]>([])
@@ -54,7 +55,13 @@ export function SampleRecessEdit({ session, message, attachment, density, previe
   const inFlight = useRef(false)
   const textMode = Boolean(status.scripted_replay && !depth)
   const number = textMode ? null : Number(depth ?? defaultDepth)
-  const invalid = number === null ? !message.text.trim() || Boolean(active && active.sample_recess_edit?.message_id === message.id)
+  const currentEdit = current?.sample_recess_edit
+  const question = current?.state === 'awaiting_input' && current.input_revision === revision &&
+    current.base_preview_id === attachment.preview_id && currentEdit?.attachment_id === attachment.id &&
+    currentEdit.clarification ? currentEdit : undefined
+  const answering = Boolean(question && question.message_id < message.id && textMode)
+  const invalid = number === null ? !message.text.trim() || Boolean(active?.sample_recess_edit?.message_id === message.id ||
+      (question && question.message_id >= message.id))
     : !(number > 0 && number < 6) || number === 1.8 || number === activeDepth
 
   async function submit() {
@@ -72,6 +79,7 @@ export function SampleRecessEdit({ session, message, attachment, density, previe
       if (receipt.session_id !== session.id || receipt.base_preview_id !== attachment.preview_id ||
           receipt.input_revision !== revision + 1 || receipt.sample_recess_edit?.message_id !== message.id ||
           receipt.sample_recess_edit.attachment_id !== attachment.id || receipt.sample_recess_edit.depth_mm !== number ||
+          (answering && receipt.sample_recess_edit.clarification_of !== currentId) ||
           !matchesAcceptance(receipt.acceptance_event, receipt)) {
         throw new Error('CAD 接收回执与本次请求不匹配')
       }
@@ -100,6 +108,9 @@ export function SampleRecessEdit({ session, message, attachment, density, previe
           <strong>{attempt.sample_recess_edit?.depth_mm == null ? "按消息执行" : `${attempt.sample_recess_edit.depth_mm} mm`}</strong><span>{label}</span>
         </div>
         <AgentReplies events={events}/>
+        {attempt.id === currentId && question?.message_id === message.id && events.some(event =>
+          event.payload.stage === 'scripted_reply' && event.payload.message === question.clarification?.message) &&
+          <button type="button" className="sample-section-button" onClick={answer}>补答</button>}
         <OperationLog events={events} density={density} summary="运行过程"/>
         {candidate && <>
           <PreviewCard preview={candidate} onOpen={() => open(candidate)}
@@ -116,7 +127,7 @@ export function SampleRecessEdit({ session, message, attachment, density, previe
         </>}
       </div>
     })}
-    <details className="sample-edit-command" open={attempts.length > 0 || undefined}>
+    <details className="sample-edit-command" open={attempts.length > 0 || answering || undefined}>
       <summary><ChevronDown size={14}/>样件演示 · 修改孔深</summary>
       <div className="sample-edit-body">
         <form className="sample-edit-controls" onSubmit={event => { event.preventDefault(); void submit() }}>
@@ -127,7 +138,7 @@ export function SampleRecessEdit({ session, message, attachment, density, previe
               onChange={event => setDepth(event.target.value)}/>
           </label>
           <button type="submit" disabled={pending || invalid || Boolean(readError) || (status.state === 'running' && !active)}>
-            {active ? '提交纠偏' : '构建候选'}
+            {active ? '提交纠偏' : answering ? '提交补答' : '构建候选'}
           </button>
         </form>
         <small>{status.scripted_replay ? "留空按消息执行，例如「孔深改为 2.10 mm」" : "范围 0–6 mm，不含端点与原孔深 1.8 mm"}</small>

@@ -90,10 +90,13 @@ export interface SessionAttempt {
   base_preview_id: string | null
   input_revision: number
   goal: string
-  state: 'running' | 'superseded' | 'completed' | 'failed'
+  state: 'running' | 'superseded' | 'completed' | 'failed' | 'awaiting_input'
   acceptance_event?: SessionEvent
   parameter_edit?: { parameter_id: string; value: number; result_preview_id: string | null }
-  sample_recess_edit?: { message_id: number; attachment_id: string; depth_mm: number | null; scripted_replay?: boolean; archived_preview_id?: string }
+  sample_recess_edit?: {
+    message_id: number; attachment_id: string; depth_mm: number | null; scripted_replay?: boolean; archived_preview_id?: string
+    clarification?: { need: 'target' | 'depth' | 'valid_depth'; message: string }; clarification_of?: string
+  }
 }
 
 export function matchesAcceptance(event: SessionEvent | undefined, attempt: SessionAttempt): event is SessionEvent {
