@@ -1,0 +1,260 @@
+{
+  "browser": "156.0.8078.79",
+  "schema_before": 8,
+  "schema_after": 8,
+  "old_rows_and_git_files_identical_at_startup": true,
+  "original_source_file_count": 21,
+  "unchanged_existing_release": {
+    "binding": {
+      "approval": {
+        "id": "a23ef914-08af-4dc9-9f86-1c628a17ea1c",
+        "manifest_sha256": "bd2ef810de1b5242bd7cbea29db082dd5e3e903e2be1b0ed50b54d22c168cc69",
+        "model_stl_sha256": "e1f5dd7840fe9aa92e14aaf2d872258771be902ad5a836f3438c4e55d969102c",
+        "preview_id": "cb6c1a0e-d029-4f80-b543-7cc602c86b4f"
+      },
+      "cad_identity": {
+        "geometry_sha256": "1581efb0c00b9bce310d56635aec5f9539c12f384d3c2c6336d06e0eece51b47",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-70dd110a64b4921f66777bb94611796f786f7d2c5451386444f4381b0f035bff",
+        "version": "b-counterbore"
+      },
+      "model_3mf": {
+        "byte_length": 531594,
+        "sha256": "99390d34dde1d0ba03061733b46f2314395fafbc7a202a171688dc1d05d224d1"
+      },
+      "selection": {
+        "confirmation_id": "1644f1f4-20dd-45f3-b27b-44e38a00ec0e",
+        "manifest_sha256": "bd2ef810de1b5242bd7cbea29db082dd5e3e903e2be1b0ed50b54d22c168cc69",
+        "preview_id": "cb6c1a0e-d029-4f80-b543-7cc602c86b4f",
+        "receipt_sha256": "d790b6b8292f647dad1926ad64bd84bc21f1ec5f9fb0b5b82bcb2f49dd525d71",
+        "semver": "1.0.0",
+        "slice_id": "4027cbc2-3c67-4669-b56b-d73bf63f9b7a",
+        "sliced_3mf_sha256": "99390d34dde1d0ba03061733b46f2314395fafbc7a202a171688dc1d05d224d1"
+      },
+      "session_id": "c5607b9d-e819-4f15-b1b7-480d8e82e158",
+      "source_bundle_sha256": "b7d38f70cf055d436dd95472f06336ed5588d390ad4630c4eefd6cba54b920c6",
+      "source_commit_id": "791ba7e395f203dc0fb4e0d912ac51c9028de73b"
+    },
+    "confirmation_id": "1644f1f4-20dd-45f3-b27b-44e38a00ec0e",
+    "created_at": "2026-12-09T09:15:58.906Z",
+    "download_url": "/v1/releases/33361783-634b-4d48-8df5-eb20b9158df8/3mf",
+    "id": "33361783-634b-4d48-8df5-eb20b9158df8",
+    "preview_id": "cb6c1a0e-d029-4f80-b543-7cc602c86b4f",
+    "semver": "1.0.0",
+    "sequence": 1
+  },
+  "unchanged_queue_id": "da739376-f6ec-4665-a183-7ed3a23a6e8c",
+  "original_queue_digests": {
+    "effective-config.json": "ea17c6dc09271f24d47ab7d9f70a4e01610beec71d78b692f4604ee912a447ee",
+    "filament.json": "71353ee0c68052c6b7049dc21b8f1b4e7677df354c70931a71fc9772b5442f5e",
+    "input.3mf": "bf022b2af7fa22aeffa15e8f98d4eff75c5bbf8d9844ca1a8929108c548a89fe",
+    "job.json": "4869cff68182be6826fb9be9429a4280e2c3c3556347da0213ce3ab1e1c2c933",
+    "machine.json": "29d9df53e2eba4db35092446cc44adb89e9baff6aacd4ab74e2329abb948539e",
+    "model-settings.xml": "53b75e9efb75fa97fad32f6fa6f56a652a1750ea7a27dff14490eacfbd237410",
+    "plate_1-input.json": "28f5715e8079f5f5748dfe2be8db22ee46d66031850e161b17f740be09af6b4e",
+    "plate_1.gcode": "128aed3976ee5ab5ed0325dd3a77e1c034f845d8899d0ff976f6ca440489309f",
+    "plate_1.json": "ea72fb673436c10f96daacb015a38d0ba441b544202943c3262d67e13e9814e9",
+    "plate_2-input.json": "494d65c99b71b15693c92887a4063ccfe26bafcfe9db42571642ca9f3210e806",
+    "plate_2.gcode": "30561e3e67d9c79d71297ae305949977d0e57adf82cff221d354bd4cea6411be",
+    "plate_2.json": "30c3c31bfb0327fdf153cbddfd1d84ebd8bf6190025517f0cdf95d704f733575",
+    "preset-sources.json": "416828433ee32938f4fdbc75245228e25e0460db887d5093579704c6ecd71f69",
+    "process.json": "5815823369dccde420e21c87fa2be66019738610a0073060e983a6f126112895",
+    "receipt.json": "d790b6b8292f647dad1926ad64bd84bc21f1ec5f9fb0b5b82bcb2f49dd525d71",
+    "result.json": "dd20ca8f4c378c3e5c7e403044f34dc67a931672528b913b7a02415ec1993e61",
+    "slice-info.xml": "5643b02202d2d7e6ecaec365f9b2341ec77f14eb342585385d940729c862cc68",
+    "slice.log": "3ccd9c93f9c55f7d82b1c5bc5819ed8c4f81dab7155c2c13a26e23329365ea9d",
+    "sliced.3mf": "99390d34dde1d0ba03061733b46f2314395fafbc7a202a171688dc1d05d224d1"
+  },
+  "c1_source": {
+    "files": [
+      {
+        "byte_length": 273,
+        "name": "parameters.json",
+        "sha256": "14ad70e35d3a39289dbab61945fa62bc7b05be307211cf9c2c02be2079fd9580"
+      },
+      {
+        "byte_length": 420,
+        "name": "reproduction.json",
+        "sha256": "340ba4606c8da918b60b0998a173b3608cb0fac152c6e10eea8a4ed1f509cac6"
+      },
+      {
+        "byte_length": 79,
+        "name": "source/__init__.py",
+        "sha256": "915971462b885ad6c31498e9ed92ae8a49b91729c7f41fc90eef82acf83f21db"
+      },
+      {
+        "byte_length": 2218,
+        "name": "source/__main__.py",
+        "sha256": "c9cf2af36438967b0255012f7c6764b04f4f10d73fcd5c85ed0f8775f342fbca"
+      },
+      {
+        "byte_length": 13302,
+        "name": "source/generate.py",
+        "sha256": "8487f0a96f8df030ef05bf456e47082caf8eec101d580bed5e0f8e6ea4e09cca"
+      },
+      {
+        "byte_length": 867,
+        "name": "source/inventory.json",
+        "sha256": "54a1b3f541883ba49763068d5e41044a79d159202aaba58ee6db10fca248c553"
+      },
+      {
+        "byte_length": 10088,
+        "name": "source/mesh.py",
+        "sha256": "e505b78d698f76c6f2d38cdb8b2b3180c46d03e6b2293ddb67c21ee706ea2a73"
+      },
+      {
+        "byte_length": 3464,
+        "name": "source/model.py",
+        "sha256": "442a8731ea6ccfb55ca485045219e72d2204a4e19bd7cc8091bbafc4d9367ed1"
+      },
+      {
+        "byte_length": 44,
+        "name": "source/requirements.txt",
+        "sha256": "08298e8b4b415c9be6637e79189a485124e1d8b0e169df4b1ef931425c7e98cc"
+      },
+      {
+        "byte_length": 5256,
+        "name": "source/snapshot.py",
+        "sha256": "fa9a6c9868731b71420dd88ae4732a5322171325758f184a45b951ea632cd481"
+      }
+    ],
+    "model_uid": "ddc9a2ab-687a-4e9f-a188-9952ae748972",
+    "parent_commit_id": "791ba7e395f203dc0fb4e0d912ac51c9028de73b",
+    "source_commit_id": "c817be362d80ee76f9f72ee5808ff95ab67c3e9e"
+  },
+  "c2_source": {
+    "files": [
+      {
+        "byte_length": 273,
+        "name": "parameters.json",
+        "sha256": "75f3958764ce4f63314c663cc9ff5648ac215db419a7355b368af7cef7066691"
+      },
+      {
+        "byte_length": 420,
+        "name": "reproduction.json",
+        "sha256": "799fe00af8658748149d936fbabed0e28bb2e889c9c5b35cf8a99e1e911bd68f"
+      },
+      {
+        "byte_length": 79,
+        "name": "source/__init__.py",
+        "sha256": "915971462b885ad6c31498e9ed92ae8a49b91729c7f41fc90eef82acf83f21db"
+      },
+      {
+        "byte_length": 2218,
+        "name": "source/__main__.py",
+        "sha256": "c9cf2af36438967b0255012f7c6764b04f4f10d73fcd5c85ed0f8775f342fbca"
+      },
+      {
+        "byte_length": 13302,
+        "name": "source/generate.py",
+        "sha256": "8487f0a96f8df030ef05bf456e47082caf8eec101d580bed5e0f8e6ea4e09cca"
+      },
+      {
+        "byte_length": 867,
+        "name": "source/inventory.json",
+        "sha256": "e72e8d411dc2a0b2788c3adc6d3ed267a65a82f9a0637320ba473f15db92ac0e"
+      },
+      {
+        "byte_length": 10088,
+        "name": "source/mesh.py",
+        "sha256": "e505b78d698f76c6f2d38cdb8b2b3180c46d03e6b2293ddb67c21ee706ea2a73"
+      },
+      {
+        "byte_length": 3464,
+        "name": "source/model.py",
+        "sha256": "4eb61ec68d0a6edd9b04257ee92fa8de4ccebc0f0038e009a52114bd34863953"
+      },
+      {
+        "byte_length": 44,
+        "name": "source/requirements.txt",
+        "sha256": "08298e8b4b415c9be6637e79189a485124e1d8b0e169df4b1ef931425c7e98cc"
+      },
+      {
+        "byte_length": 5256,
+        "name": "source/snapshot.py",
+        "sha256": "fa9a6c9868731b71420dd88ae4732a5322171325758f184a45b951ea632cd481"
+      }
+    ],
+    "model_uid": "ddc9a2ab-687a-4e9f-a188-9952ae748972",
+    "parent_commit_id": "c817be362d80ee76f9f72ee5808ff95ab67c3e9e",
+    "source_commit_id": "e22bc86686aa9ab32b2041e0aa8741590ecebbe6"
+  },
+  "c1_release": {
+    "binding": {
+      "approval": {
+        "id": "9338f68a-49c5-4485-bc07-213b7d986586",
+        "manifest_sha256": "2278a38acfeecaaa8bbbd48c88f682081d6b8e9a843b31d2d0bbba99ca5e9a1e",
+        "model_stl_sha256": "a2503d19e48fa80ca5725ca17cdb13945a6b4417f9c2850e6d5fe7f73216be09",
+        "preview_id": "969dd16a-7cec-4225-991e-39bfe8f3e715"
+      },
+      "cad_identity": {
+        "geometry_sha256": "17883ee7cd86a61e29cfc09cb6b8285b46f27fb08930334af2bbb6a1d4c4bdfc",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-33a9687a6b51dcc9e65e9689e323f4b155cbde174d57cf46e605136275e346d6",
+        "version": "b-counterbore"
+      },
+      "model_3mf": {
+        "byte_length": 555423,
+        "sha256": "6fc70de53e13f88c70e4ff4ce0811a6d31b049b309ea9aa00cb8c1cbd1d698f9"
+      },
+      "selection": {
+        "confirmation_id": "b3208414-9ee2-4fab-9c5e-044a8c6cd6a1",
+        "manifest_sha256": "2278a38acfeecaaa8bbbd48c88f682081d6b8e9a843b31d2d0bbba99ca5e9a1e",
+        "preview_id": "969dd16a-7cec-4225-991e-39bfe8f3e715",
+        "receipt_sha256": "32df2e7318679b19e400e6ab5db164919a9d3c759cee61d9863b355bf5803077",
+        "semver": "2.0.0",
+        "slice_id": "63cd3c96-286e-4fea-89f4-13c9d490a068",
+        "sliced_3mf_sha256": "6fc70de53e13f88c70e4ff4ce0811a6d31b049b309ea9aa00cb8c1cbd1d698f9"
+      },
+      "session_id": "c5607b9d-e819-4f15-b1b7-480d8e82e158",
+      "source_bundle_sha256": "e7c35120d647ba0cf7126c2880acda3acc5908111167da345ca77663d2d7f1d1",
+      "source_commit_id": "c817be362d80ee76f9f72ee5808ff95ab67c3e9e"
+    },
+    "confirmation_id": "b3208414-9ee2-4fab-9c5e-044a8c6cd6a1",
+    "created_at": "2026-12-09T09:18:28.604Z",
+    "download_url": "/v1/releases/a1c41438-21bd-41ba-a641-3172f516c308/3mf",
+    "id": "a1c41438-21bd-41ba-a641-3172f516c308",
+    "preview_id": "969dd16a-7cec-4225-991e-39bfe8f3e715",
+    "semver": "2.0.0",
+    "sequence": 2
+  },
+  "c1_3mf_sha256": "6fc70de53e13f88c70e4ff4ce0811a6d31b049b309ea9aa00cb8c1cbd1d698f9",
+  "agent_mounts": {
+    "c1": {
+      "image_id": "sha256:776ca632d428b1cddaafb77b96efc2f7960421162be8730cdc5ba14a0099a6dc",
+      "user": "1000:1000",
+      "mounts": {
+        "/work": true,
+        "/run/marker-agent.sock": false
+      },
+      "network_mode": "none",
+      "read_only_rootfs": true
+    },
+    "c2": {
+      "image_id": "sha256:776ca632d428b1cddaafb77b96efc2f7960421162be8730cdc5ba14a0099a6dc",
+      "user": "1000:1000",
+      "mounts": {
+        "/work": true,
+        "/run/marker-agent.sock": false
+      },
+      "network_mode": "none",
+      "read_only_rootfs": true
+    }
+  },
+  "original_cut_revision": 2,
+  "moved_cut_revision": 3,
+  "restored_playback_positions_equal": true,
+  "cad_requests_from_replay": 0,
+  "stopped_backup_with_git_verified": true,
+  "review_attachment_counts": {
+    "edge_loop": 1,
+    "annotation": 1,
+    "view_ink": 8,
+    "section_contour": 1
+  },
+  "tested_candidate": "2e570069c86cc302fbc23635b7f28747d3c1826b",
+  "production_launcher": "deploy/workbench run",
+  "production_image_id": "sha256:776ca632d428b1cddaafb77b96efc2f7960421162be8730cdc5ba14a0099a6dc"
+}

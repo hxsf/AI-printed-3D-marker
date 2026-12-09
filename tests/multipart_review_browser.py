@@ -238,11 +238,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--base-height", type=int, choices=(4, 6), default=6)
+    parser.add_argument("--scratch-parent", type=Path, help="Scratch parent visible to rootless Docker")
     parser.add_argument("--chromium", default="/usr/bin/chromium")
     args = parser.parse_args()
     expect.set_options(timeout=20_000)
     args.output.mkdir(exist_ok=True, parents=True)
-    with tempfile.TemporaryDirectory(prefix="marker-multipart-") as directory, sync_playwright() as pw:
+    with tempfile.TemporaryDirectory(prefix="marker-multipart-", dir=args.scratch_parent) as directory, sync_playwright() as pw:
         workspace = Path(directory)
         fixture_dir = workspace / "fixture"
         subprocess.run([sys.executable, "-m", "cad_samples.multipart_fixture", "--output", fixture_dir,

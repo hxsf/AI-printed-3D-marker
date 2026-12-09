@@ -127,7 +127,8 @@ def agent_mounts(deploy, attempt):
     assert Path(mounts["/run/marker-agent.sock"]["Source"]) == socket and not mounts["/run/marker-agent.sock"]["RW"]
     config = runtime["HostConfig"]
     assert config["NetworkMode"] == "none" and config["ReadonlyRootfs"] and "ALL" in config["CapDrop"]
-    return {"user": runtime["Config"]["User"], "mounts": {name: mount["RW"] for name, mount in mounts.items()},
+    return {"image_id": runtime["Image"], "user": runtime["Config"]["User"],
+            "mounts": {name: mount["RW"] for name, mount in mounts.items()},
             "network_mode": config["NetworkMode"], "read_only_rootfs": config["ReadonlyRootfs"]}
 
 

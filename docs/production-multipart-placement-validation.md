@@ -25,16 +25,17 @@ python3 tests/multipart_source_release_workbench.py \
 - Chromium 156 在异高样件中同时打开两个 Viewer，验证名称选择、高亮、显隐与独看。关闭圆柱显示后，实际 Bambu Studio 02.09.02.62 仍从同版 STL 生成 H2C 两盘。两盘输入逐顶点对照均含长方体和圆柱，逐盘回放、确认、入队及重启后摘要复核通过。异高翻转仍通过原生摆放校验，真实 CLI 的八项负例保持拒绝。 [浏览器报告](../web/evidence/production-multipart-placement/multipart-browser.json) · [分屏](../web/evidence/production-multipart-placement/multipart-viewers.png) · [CLI 正反例](../web/evidence/production-multipart-placement/h2c-direct.json)
 - 用独立编译的 #58 制备原发布和队列，候选从停止后的 schema 8 与独立 Git 副本启动。源文件逐项和既存 Git 及归档对照。C2 成为当前候选后，C1 的 11 个标注可回放，`2.0.0` 仍绑定 C1 的源提交和原确认 3MF。下载逐字节相同；再次从停机副本启动，旧发布、旧队列和源提交保持一致，历史回放没有请求 CAD 重算。 [联合回归](../web/evidence/production-multipart-placement/source-release-browser.json) · [旧版发布](../web/evidence/production-multipart-placement/c1-release.png) · [恢复后原视图](../web/evidence/production-multipart-placement/restored-review.png)
 
-## 完整生产 Docker 待验
+## 完整生产 Docker 与 5173 切换
 
 在具备空间的统一生产候选环境按[单机启动与恢复](single-host-deployment.md)配置原工具链。使用可被 rootless Docker 挂载的独立目录，核对完整 Agent 镜像探针、工作区与 socket 权限和容器 CAD，再跑原生产入口的两条测试：
 
 ```sh
 ./deploy/workbench build
-python3 tests/multipart_review_browser.py --base-height 4 --output /tmp/marker-multipart-production
+python3 tests/multipart_review_browser.py --base-height 4 \
+  --scratch-parent /absolute/path/visible/to/docker --output /tmp/marker-multipart-production
 python3 tests/annotation_release_workbench.py \
   --baseline-api /absolute/path/to/pr58/target/release/marker-api \
   --scratch-parent /absolute/path/visible/to/docker --output /tmp/marker-source-release-production
 ```
 
-完整生产入口另需验证真实容器挂载、浏览器参数草稿启动受管 Agent、旧数据目录的完整备份恢复以及服务切换。本轮沿用原 5173，未访问正在运行的生产 Agent 会话或打印设备。无用户私有模型参与。
+原 #62 记录使用临时同源入口。完整生产入口与原 5173 的停机备份、恢复演练和切换记录见[统一 5173 切换验收](production-multipart-rollout.md)。

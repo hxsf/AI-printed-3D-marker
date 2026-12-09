@@ -18,7 +18,7 @@ from m3_slice_http import PLAN
 from production_preview_supplements import save_review_attachment
 import review_ink_browser as ink
 import review_text_arrow_browser as callouts
-from single_host_deployment import Deployment, archives, cad_ui as cad, context_status, measure_ui, result, wait_for
+from single_host_deployment import Deployment, agent_mounts, archives, cad_ui as cad, context_status, measure_ui, result, wait_for
 
 
 previous = import_module("check-conversation")
@@ -195,6 +195,11 @@ def scenario(playwright, browser, workspace, output, baseline):
     deploy = Deployment(workspace / "candidate", output)
     restored = Deployment(workspace / "restored", output)
     copytree(predecessor, deploy.data)
+    mounts = {}
+
+    def inspect_agent(receipt):
+        mounts[receipt["id"]] = agent_mounts(deploy, receipt)
+
     try:
         url = deploy.start("integrated-production")
         assert inspect(deploy.data) == prior and git_files(deploy.data) == pins
@@ -209,7 +214,7 @@ def scenario(playwright, browser, workspace, output, baseline):
         params = page.get_by_role("region", name="参数", exact=True)
         button(params, "打开参数草稿").click()
         expect(page.get_by_text("实测孔深 1.80 mm", exact=True)).to_be_visible(timeout=25_000)
-        c1 = rebuild(page, api, params, 2.10)
+        c1 = rebuild(page, api, params, 2.10, observe_attempt=inspect_agent)
         c1_git = verify_git_source(deploy.data, api, c1, c0_git["source_commit_id"])
         confirmed = confirm(page, api, slice_job(page, api, c1["id"], 1, from_draft=True))
         button(publish_ui(page), "打开来源模型").click()
@@ -219,7 +224,7 @@ def scenario(playwright, browser, workspace, output, baseline):
         cad.focus_model(page, C1)
         if not params.get_by_label("孔深").is_visible():
             button(params, "打开参数草稿").click()
-        c2 = rebuild(page, api, params, 2.60, measured=False)
+        c2 = rebuild(page, api, params, 2.60, measured=False, observe_attempt=inspect_agent)
         assert result(api.get(root))["current_preview_id"] == c2["id"]
         assert c2["cad_identity"]["geometry_sha256"] != c1["cad_identity"]["geometry_sha256"]
         c2_git = verify_git_source(deploy.data, api, c2, c1_git["source_commit_id"])
@@ -275,6 +280,7 @@ def scenario(playwright, browser, workspace, output, baseline):
                 "unchanged_existing_release": old_release, "unchanged_queue_id": queue["id"],
                 "original_queue_digests": {name: sha(data) for name, data in old_archives.items()},
                 "c1_source": c1_git, "c2_source": c2_git, "c1_release": release, "c1_3mf_sha256": sha(exact),
+                "agent_mounts": {"c1": mounts[c1["attempt_id"]], "c2": mounts[c2["attempt_id"]]},
                 "review": review, "original_cut_revision": section["revision"], "moved_cut_revision": moved["revision"],
                 "restored_playback_positions_equal": True, "cad_requests_from_replay": len(requests),
                 "stopped_backup_with_git_verified": True}
