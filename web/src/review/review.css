@@ -250,3 +250,9 @@
 .review-ink-snap path { fill: none; stroke: var(--accent); stroke-width: 2px; vector-effect: non-scaling-stroke;
   pointer-events: none; }
 .ink-layer[data-ink-mode="text"]:not([data-ink-replay]) { cursor: text; }
+
+.part-tree { list-style: none; padding: 6px; margin: 0; }
+.part-row { display: flex; align-items: center; gap: 2px; }
+.part-name { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; padding: 5px; text-align: left; }
+.part-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.part-name[aria-pressed="true"] { color: var(--accent); background: var(--accent-surface); }

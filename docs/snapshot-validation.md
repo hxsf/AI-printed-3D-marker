@@ -16,7 +16,7 @@
 | --- | --- |
 | manifest 与资产集合 | `schema` 为 `cad-sample-snapshot/v1`；提交的 artifact 名称集合与清单完全相同，每项字节数和小写 SHA-256 匹配。至少包含 `model.stl`、`model.glb`、`model.brep`、`geometry-index.json`。 |
 | CAD 身份 | 原样保留 `model_uid`、`preview_id`、`part_id`、`version`、`geometry_sha256`；BREP 摘要与 `geometry_sha256` 一致。同会话已绑定的 CAD `model_uid` 与 `part_id` 不允许静默改变。 |
-| 几何索引 | `cad-geometry-index/v1`，完整身份与 manifest 一致；每条 face/edge reference 完整匹配该身份和局部 ID。局部 ID、序号、GLB node 对应不重复；面对应的 STL 三角形范围按顺序完整覆盖网格。 |
+| 几何索引 | `cad-geometry-index/v1`，根身份与 manifest 一致。默认每条面/边引用完整匹配根身份和局部 ID。多工件时允许有序的 `parts` 数组，包含 2–128 个唯一且不同于根 ID 的零件 ID，每个须拥有面和边。引用的 `part_id` 指所属零件，其余身份字段匹配根身份。局部 ID、序号与 GLB node 对应不重复；面的 STL 三角形范围按顺序完整覆盖网格。 |
 | STL | 当前 profile 使用二进制 STL；字节长度与三角形计数一致，几何非空，坐标和法向量有限，三角形不退化。不是封闭性、尺寸、干涉或打印验证。 |
 | GLB | glTF 2.0，自包含 JSON/BIN 两块、一个内嵌 buffer；检查数据范围、有限数、节点/mesh/primitive/accessor 结构、数量及完整 CAD reference 与索引一致。每面一个三角形 primitive、每边一个线段 primitive，默认场景显示面，第二场景显示全部面边。 |
 | 坐标 | CAD/STL/index 为 mm、右手 XYZ、Z-up；索引使用 PR #6 的 `right-handed CAD XYZ; plate bottom Z=0; top Z=6` 描述。GLB 为 m、Y-up，metadata 记录 `(x, y, z) -> (x, z, -y) / 1000`。API 不执行坐标转换或重新网格化。 |
@@ -35,7 +35,7 @@ sha256(json.dumps(inventory, sort_keys=True).encode()).hexdigest()
 
 ## API 身份、基准与定位
 
-API 仍自行分配会话 `model_uid` 和预览 UUID；CAD producer 的完整身份放在 `cad_identity` 中，两套 ID 不互相冒充。face/edge 的 API `entity_id` 由索引派生为 `part_id/element_id`，例如 `fan-seat/face-0011`。原始 CAD reference 的 `preview_id` 保持不变。
+API 仍自行分配会话 `model_uid` 和预览 UUID；CAD producer 的完整身份放在 `cad_identity` 中，两套 ID 不互相冒充。face/edge 的 API `entity_id` 由索引派生为 `part_id/element_id`，例如 `fan-seat/face-0011`。原始 CAD reference 的 `preview_id` 保持不变。多工件 BREP 的实际实体顺序与拓扑归属由可信 CAD 查询 worker 读取时核对。
 
 同一数据库中，已接受的 CAD `model_uid + part_id + preview_id` 只能对应同一完整身份和原始 manifest 摘要，跨 API 预览或会话也不能改绑。相同包可以再次导入为新的 API 预览 ID；改变文件或 manifest 后，producer 必须分配新的 CAD preview ID。这里比较原始 manifest 字节摘要，重新排版 JSON 也会改变该摘要。
 

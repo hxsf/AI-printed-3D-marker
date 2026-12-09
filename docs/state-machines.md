@@ -164,6 +164,22 @@ flowchart LR
 
 3D 测量响应绑定所选预览及原生引用。非圆边仍可查询并返回 `unsupported`，无孔径数值。剖面测量随当次预览、切面 ID 与修订读取既有截线。测量不会追加会话事件。
 
+## 模型 Viewer 的零件显隐
+
+```mermaid
+stateDiagram-v2
+    state "常规显隐" as Browsing
+    state "独看指定零件" as Isolated
+    [*] --> Browsing: 打开已绑定预览
+    Browsing --> Browsing: 切换眼睛或按名称选择
+    Browsing --> Isolated: 记住原显隐并独看
+    Isolated --> Isolated: 独看另一个零件
+    Isolated --> Browsing: 恢复独看前的显隐
+    Isolated --> Browsing: 切换眼睛并采用调整后的显隐
+```
+
+各模型标签独立保存显示状态。导航器跟随聚焦模型，只读展示其状态。有显隐变更时清理该 Viewer 的临时拾取、测量和边环高亮，隐藏的选中项也会清除。模型笔迹捕获该画幅的显隐；回放读取冻结记录。历史原生标注定位时可在目标 Viewer 恢复被引用的零件。精确剖面、预览归档和切片保持完整模型。新的参数快照不继承旧版零件选择或显隐。 [复现步骤](multipart-review-validation.md)
+
 ## 对话提交与历史回放
 
 ```mermaid

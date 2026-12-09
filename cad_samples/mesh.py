@@ -37,7 +37,7 @@ def _gltf(point, scale=0.001):
 
 def export_meshes(shape, output_dir: Path, identity: dict,
                   tolerance: float = 0.05,
-                  angular_tolerance: float = 0.12) -> dict:
+                  angular_tolerance: float = 0.12, *, part_ids: dict | None = None) -> dict:
     """Export one face per GLB node and the same triangles as an mm STL.
 
     The default GLB scene shows the solid; the second scene also shows sampled
@@ -102,6 +102,8 @@ def export_meshes(shape, output_dir: Path, identity: dict,
 
     def add_node(name, kind, positions, normals=None):
         reference = {**identity, "kind": kind, "element_id": name}
+        if part_ids is not None:
+            reference["part_id"] = part_ids[name]
         primitive = {"attributes": {"POSITION": accessor(positions, True)},
                      "mode": 4 if kind == "face" else 1,
                      "material": 0 if kind == "face" else 1,

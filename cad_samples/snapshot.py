@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 import cadquery as cq
+from OCP.TopTools import TopTools_IndexedMapOfShape
 
 from .model import describe
 
@@ -15,6 +16,36 @@ def digest(path: Path) -> str:
 
 def write_json(path: Path, value) -> None:
     path.write_text(json.dumps(value, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+
+
+def part_ids_for_shape(shape, names):
+    """Index each archived compound element by the solid that owns its topology."""
+    solids = shape.Solids()
+    if len(solids) != len(names) or len(set(names)) != len(names):
+        raise ValueError("Part inventory does not match the archived solids")
+    result = {}
+    for kind, getter in (("face", "Faces"), ("edge", "Edges")):
+        elements = getattr(shape, getter)()
+        ordinals = TopTools_IndexedMapOfShape()
+        for element in elements:
+            ordinals.Add(element.wrapped)
+        owners = {}
+        for name, solid in zip(names, solids, strict=True):
+            for element in getattr(solid, getter)():
+                ordinal = ordinals.FindIndex(element.wrapped)
+                if ordinal == 0 or ordinal in owners:
+                    raise ValueError("A part element must belong to exactly one solid")
+                owners[ordinal] = name
+        if len(owners) != len(elements):
+            raise ValueError("The parts do not cover the archived geometry")
+        result.update({f"{kind}-{ordinal:04d}": name for ordinal, name in owners.items()})
+    return result
+
+
+def reference_in_snapshot(reference, identity, parts):
+    # Version identity remains root-level. The component namespace is checked separately.
+    return (reference.get("part_id") in parts
+            and all(reference.get(key) == value for key, value in identity.items() if key != "part_id"))
 
 
 def load_snapshot(directory: Path):
@@ -36,8 +67,22 @@ def load_snapshot(directory: Path):
     if index["identity"] != identity:
         raise ValueError("Index identity mismatch")
     shape = cq.Shape.importBrep(str(directory / "model.brep"))
-    if not shape.isValid() or len(shape.Solids()) != 1:
+    if not shape.isValid():
         raise ValueError("Invalid snapshot CAD solid")
+    if "parts" in index:
+        parts = index["parts"]
+        if not isinstance(parts, list) or len(parts) < 2 or identity["part_id"] in parts:
+            raise ValueError("Invalid multipart inventory")
+        owners = part_ids_for_shape(shape, parts)
+        actual = {entry["element_id"]: entry["reference"]["part_id"]
+                  for key in ("faces", "edges") for entry in index[key]}
+        if actual != owners:
+            raise ValueError("Geometry index part ownership does not match the archived solids")
+    elif len(shape.Solids()) != 1 or any(
+        entry["reference"]["part_id"] != identity["part_id"]
+        for key in ("faces", "edges") for entry in index[key]
+    ):
+        raise ValueError("Invalid snapshot CAD solid or geometry namespace")
     return manifest, index, shape
 
 
@@ -45,7 +90,7 @@ def resolve(directory: Path, reference: dict) -> dict:
     manifest, index, shape = load_snapshot(directory)
     identity = manifest["identity"]
     # Do this before reading an ordinal. Even unchanged faces are not auto-rebound.
-    if any(reference.get(key) != value for key, value in identity.items()):
+    if not reference_in_snapshot(reference, identity, index.get("parts", [identity["part_id"]])):
         raise ValueError("Reference version mismatch; explicit remapping is required")
     kind = reference.get("kind")
     if kind not in ("face", "edge"):

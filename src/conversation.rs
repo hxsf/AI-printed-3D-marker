@@ -96,6 +96,8 @@ enum InkFrame {
     Model {
         pose: ModelCamera,
         glb_sha256: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hidden_parts: Option<Vec<String>>,
     },
     Section {
         section_id: String,
@@ -198,10 +200,19 @@ fn valid_digest(digest: &str) -> bool {
 impl InkFrame {
     fn validate(&self) -> Result<()> {
         match self {
-            Self::Model { pose, glb_sha256 } => {
+            Self::Model {
+                pose,
+                glb_sha256,
+                hidden_parts,
+            } => {
                 pose.validate()?;
                 if !valid_digest(glb_sha256) {
                     return Err(Error::invalid("Invalid model digest"));
+                }
+                if hidden_parts.as_ref().is_some_and(|parts| {
+                    parts.len() > 128 || parts.iter().collect::<HashSet<_>>().len() != parts.len()
+                }) {
+                    return Err(Error::invalid("Invalid hidden part inventory"));
                 }
             }
             Self::Section {
@@ -568,8 +579,17 @@ async fn freeze(
                 ink["text"] = json!(text);
             }
             match frame {
-                InkFrame::Model { glb_sha256, .. } => {
-                    let (pid, digest, anchors) = (pid.clone(), glb_sha256.clone(), anchors.clone());
+                InkFrame::Model {
+                    glb_sha256,
+                    hidden_parts,
+                    ..
+                } => {
+                    let (pid, digest, anchors, hidden) = (
+                        pid.clone(),
+                        glb_sha256.clone(),
+                        anchors.clone(),
+                        hidden_parts.clone(),
+                    );
                     let resolved = run(store, move |store| {
                         let exists = store.connection()?.query_row(
                             "SELECT EXISTS(SELECT 1 FROM snapshot_artifacts WHERE preview_id=?1 AND name='model.glb' AND sha256=?2)",
@@ -577,6 +597,14 @@ async fn freeze(
                         )?;
                         if !exists {
                             return Err(Error::reference("Ink model digest does not belong to the attachment preview"));
+                        }
+                        if let Some(hidden) = hidden.filter(|parts| !parts.is_empty()) {
+                            let preview = store.preview(&pid)?;
+                            if !preview["geometry_refs"].as_array().is_some_and(|refs| hidden.iter().all(|id| {
+                                refs.iter().any(|reference| reference["kind"] == "part" && reference["entity_id"] == *id)
+                            })) {
+                                return Err(Error::reference("A hidden part does not belong to the captured model"));
+                            }
                         }
                         anchors.map(|anchors| model_ink_anchors(store, &pid, anchors)).transpose()
                     }).await?;

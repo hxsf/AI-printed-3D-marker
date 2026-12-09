@@ -32,6 +32,7 @@ interface Locator {
 export interface GeometryIndex {
   schema: 'cad-geometry-index/v1'
   identity: CadIdentity
+  parts?: string[]
   faces: Locator[]
   edges: Locator[]
 }
@@ -262,9 +263,21 @@ export function loadGlb(preview: Preview, signal: AbortSignal) {
   return loadVerifiedArtifact(preview, 'model.glb', signal)
 }
 
-export function sameIdentity(a: CadIdentity, b: CadIdentity) {
+export function sameRevision(a: CadIdentity, b: CadIdentity) {
   return a.model_uid === b.model_uid && a.preview_id === b.preview_id &&
-    a.part_id === b.part_id && a.version === b.version && a.geometry_sha256 === b.geometry_sha256
+    a.version === b.version && a.geometry_sha256 === b.geometry_sha256
+}
+
+export function sameIdentity(a: CadIdentity, b: CadIdentity) {
+  return a.part_id === b.part_id && sameRevision(a, b)
+}
+
+export function matchesCadReference(preview: Preview, cad: CadReference, api?: Reference) {
+  const identity = preview.cad_identity
+  const entity = `${cad.part_id}/${cad.element_id}`
+  return Boolean(identity && sameRevision(cad, identity) &&
+    (!api || (api.preview_id === preview.id && api.kind === cad.kind && api.entity_id === entity)) &&
+    preview.geometry_refs.some(ref => ref.kind === cad.kind && ref.entity_id === entity))
 }
 
 export async function loadSection(preview: Preview, signal: AbortSignal) {
@@ -292,9 +305,7 @@ export async function checkReference(preview: Preview, reference: Reference) {
   if (resolved.api_reference.preview_id !== reference.preview_id ||
       resolved.api_reference.kind !== reference.kind ||
       resolved.api_reference.entity_id !== reference.entity_id ||
-      !sameIdentity(resolved.cad_reference, preview.cad_identity) ||
-      resolved.cad_reference.kind !== reference.kind ||
-      `${resolved.cad_reference.part_id}/${resolved.cad_reference.element_id}` !== reference.entity_id) {
+      !matchesCadReference(preview, resolved.cad_reference, reference)) {
     throw new RequestError('invalid_reference', '几何引用与归档快照不匹配')
   }
 }

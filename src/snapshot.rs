@@ -300,12 +300,16 @@ pub fn validate(input: SnapshotInput) -> Result<ValidatedSnapshot> {
         return Err(invalid("Invalid model.py size"));
     }
     let index = json(&files["geometry-index.json"], "geometry index")?;
-    let entries = validate_index(&index, &identity, &files["model.stl"])?;
+    let parts = indexed_parts(&index, part_id)?;
+    let entries = validate_index(&index, &identity, &files["model.stl"], &parts)?;
     validate_glb(&files["model.glb"], &identity, &entries)?;
-    let mut geometry_refs = vec![Entity {
-        kind: EntityKind::Part,
-        entity_id: part_id.to_owned(),
-    }];
+    let mut geometry_refs: Vec<_> = parts
+        .iter()
+        .map(|id| Entity {
+            kind: EntityKind::Part,
+            entity_id: (*id).to_owned(),
+        })
+        .collect();
     for entry in &entries {
         geometry_refs.push(Entity {
             kind: if entry.kind == "face" {
@@ -313,7 +317,11 @@ pub fn validate(input: SnapshotInput) -> Result<ValidatedSnapshot> {
             } else {
                 EntityKind::Edge
             },
-            entity_id: format!("{part_id}/{}", entry.element_id),
+            entity_id: format!(
+                "{}/{}",
+                entry.reference["part_id"].as_str().unwrap(),
+                entry.element_id
+            ),
         });
     }
     // Any convenience reference files remain exact copies of an indexed reference.
@@ -352,7 +360,33 @@ struct IndexEntry {
     count: usize,
 }
 
-fn validate_index(index: &Value, identity: &Value, stl: &[u8]) -> Result<Vec<IndexEntry>> {
+fn indexed_parts<'a>(index: &'a Value, root: &'a str) -> Result<BTreeSet<&'a str>> {
+    let Some(value) = index.get("parts") else {
+        return Ok(BTreeSet::from([root]));
+    };
+    let values = array(value, "parts")?;
+    if !(2..=128).contains(&values.len()) {
+        return Err(invalid("Multipart index requires 2–128 named parts"));
+    }
+    let mut parts = BTreeSet::new();
+    for value in values {
+        let part = string(value, "part ID")?;
+        local_id(part)?;
+        if part == root || !parts.insert(part) {
+            return Err(invalid(
+                "Multipart part IDs must be unique and distinct from the root ID",
+            ));
+        }
+    }
+    Ok(parts)
+}
+
+fn validate_index(
+    index: &Value,
+    identity: &Value,
+    stl: &[u8],
+    parts: &BTreeSet<&str>,
+) -> Result<Vec<IndexEntry>> {
     if index["schema"] != "cad-geometry-index/v1" || index["units"] != "mm" {
         return Err(invalid("Unsupported geometry index profile"));
     }
@@ -382,6 +416,7 @@ fn validate_index(index: &Value, identity: &Value, stl: &[u8]) -> Result<Vec<Ind
     let mut nodes = BTreeSet::new();
     let mut triangle_end = 0usize;
     for (kind, key) in [("face", "faces"), ("edge", "edges")] {
+        let mut covered_parts = BTreeSet::new();
         let rows = array(&index[key], key)?;
         if rows.is_empty() || rows.len() > 10_000 {
             return Err(invalid("Invalid geometry index entry count"));
@@ -389,6 +424,11 @@ fn validate_index(index: &Value, identity: &Value, stl: &[u8]) -> Result<Vec<Ind
         for (position, row) in rows.iter().enumerate() {
             let element_id = string(&row["element_id"], "element_id")?;
             local_id(element_id)?;
+            let part = string(&row["reference"]["part_id"], "reference part ID")?;
+            if !parts.contains(part) {
+                return Err(mismatch("Indexed geometry references an undeclared part"));
+            }
+            covered_parts.insert(part);
             if !ids.insert((kind, element_id.to_owned())) {
                 return Err(invalid("Duplicate indexed geometry reference"));
             }
@@ -399,6 +439,7 @@ fn validate_index(index: &Value, identity: &Value, stl: &[u8]) -> Result<Vec<Ind
             }
             object(&row["description"], "geometry description")?;
             let mut expected = object(identity, "identity")?.clone();
+            expected.insert("part_id".to_owned(), Value::String(part.to_owned()));
             expected.insert("kind".to_owned(), Value::String(kind.to_owned()));
             expected.insert(
                 "element_id".to_owned(),
@@ -439,6 +480,11 @@ fn validate_index(index: &Value, identity: &Value, stl: &[u8]) -> Result<Vec<Ind
                 node,
                 count,
             });
+        }
+        if &covered_parts != parts {
+            return Err(mismatch(
+                "Each declared part must have indexed faces and edges",
+            ));
         }
     }
     if triangle_end != triangle_count {

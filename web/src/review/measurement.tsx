@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { cadQuery, errorMessage, sameIdentity } from './api'
+import { cadQuery, errorMessage, matchesCadReference } from './api'
 import type { CadReference, Point, Preview, Reference } from './api'
 import type { Selection } from './modelData'
 import type { ModelTool } from './picking'
@@ -25,8 +25,7 @@ type CircleReply = { schema: 'cad-circle-measurement/v1'; reference: CadReferenc
 const toleranceMm = 0.15
 
 function sameReference(preview: Preview, api: Reference, cad: CadReference) {
-  return preview.cad_identity && api.preview_id === preview.id && sameIdentity(preview.cad_identity, cad) &&
-    api.kind === cad.kind && api.entity_id === `${cad.part_id}/${cad.element_id}`
+  return matchesCadReference(preview, cad, api)
 }
 
 function remove<T>(record: Record<string, T | undefined>, id: string) {

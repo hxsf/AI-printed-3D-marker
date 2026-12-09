@@ -32,6 +32,7 @@ export interface SceneState {
   planes?: ScenePlane[]
   dragPlane?: ScenePlane
   loopEdges?: string[]
+  hiddenParts?: readonly string[]
   navigator?: { pose?: CameraPose; aspect: number; section?: boolean; frame?: Point[] }
 }
 
@@ -104,6 +105,8 @@ export function createModelScene({
     edge.material = edgeMaterial
     surface.add(edge)
   }
+  const parts = [...new Set(data.faces.map(face => face.userData.cad_reference.part_id))].sort()
+  host.dataset.visiblePartIds = JSON.stringify(parts)
   const keyLight = new DirectionalLight(0xffffff, 2.5)
   keyLight.position.set(-0.5, 1, 0.8)
   const fillLight = new DirectionalLight(0xdce7ff, 0.8)
@@ -197,24 +200,28 @@ export function createModelScene({
     const entities = new Set([...(state.loopEdges?.length ? state.loopEdges : selected ? [selected.entity_id] : []),
       ...(typeof measured === 'string' ? [measured] : [])])
     if (selected?.kind === 'part') {
-      data.faces.filter(face => face.userData.cad_reference.part_id === selected.entity_id)
+      data.faces.filter(face => face.visible && face.userData.cad_reference.part_id === selected.entity_id)
         .forEach(face => { face.material = selectedFace })
     }
     for (const entity of entities) {
       const geometry = data.lookup.get(entity)
+      if (!geometry?.visible) continue
       if (geometry instanceof Mesh) geometry.material = selectedFace
       else if (geometry) outline(highlightedEdges, geometry, selectedEdge)
     }
     const preview = hovering?.reference
     const hovered = preview && data.lookup.get(preview.entity_id)
     if (preview?.kind === 'part') {
-      data.faces.filter(face => face.userData.cad_reference.part_id === preview.entity_id &&
+      data.faces.filter(face => face.visible && face.userData.cad_reference.part_id === preview.entity_id &&
         face.material === material).forEach(face => { face.material = hoverFaceMaterial })
-    } else if (hovered instanceof Mesh && hovered.material === material) hovered.material = hoverFaceMaterial
-    else if (preview && hovered && !(hovered instanceof Mesh) && !entities.has(preview.entity_id)) {
+    } else if (hovered?.visible && hovered instanceof Mesh && hovered.material === material) hovered.material = hoverFaceMaterial
+    else if (preview && hovered?.visible && !(hovered instanceof Mesh) && !entities.has(preview.entity_id)) {
       outline(hoverEdges, hovered, hoverEdgeMaterial)
     }
     host.dataset.highlightedEdges = String(highlightedEdges.children.length)
+    host.dataset.selectedPart = selected?.kind === 'part' &&
+      data.faces.some(face => face.material === selectedFace) ? selected.entity_id : ''
+    host.dataset.selectedFaces = String(data.faces.filter(face => face.visible && face.material === selectedFace).length)
   }
 
   function showHover(next: Selection | null) {
@@ -374,7 +381,18 @@ export function createModelScene({
       host.dataset.tool = motion ?? 'pick'
       setOrbitMotion(controls, motion)
     }
-    if (next.selection !== previous.selection || next.loopEdges !== previous.loopEdges ||
+    const hidden = next.hiddenParts ?? []
+    const previousHidden = previous.hiddenParts ?? []
+    const changedVisibility = hidden.length !== previousHidden.length ||
+      hidden.some((part, index) => part !== previousHidden[index])
+    if (changedVisibility) {
+      const hiddenSet = new Set(hidden)
+      for (const object of surface.children) object.visible = !hiddenSet.has(object.userData.cad_reference.part_id)
+      host.dataset.visiblePartIds = JSON.stringify(parts.filter(part => !hiddenSet.has(part)))
+      if (hovering) onSnap(null)
+      hovering = null
+    }
+    if (changedVisibility || next.selection !== previous.selection || next.loopEdges !== previous.loopEdges ||
         next.measurement !== previous.measurement) paintGeometry()
     draw()
   }
