@@ -45,6 +45,16 @@ enum Source {
         #[serde(default)]
         view: ModelView,
     },
+    ViewInk {
+        drawing: InkTool,
+        points: Vec<[f64; 2]>,
+        aspect: f64,
+        frame: InkFrame,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anchors: Option<Vec<Option<InkAnchor>>>,
+    },
     SectionContour {
         section_id: String,
         revision: u64,
@@ -59,6 +69,45 @@ enum Source {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum InkTool {
+    Lasso,
+    Brush,
+    Text,
+    Arrow,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum InkAnchor {
+    Model {
+        reference: GeometryReference,
+    },
+    Section {
+        edge_ordinal: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        endpoint: Option<SectionEndpoint>,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum InkFrame {
+    Model {
+        pose: ModelCamera,
+        glb_sha256: String,
+    },
+    Section {
+        section_id: String,
+        revision: u64,
+        name: String,
+        plane: DisplayPlane,
+        view: SectionCamera,
+        brep_sha256: String,
+    },
+}
+
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum SectionEndpoint {
     Start,
@@ -126,10 +175,51 @@ impl DisplayPlane {
 
 impl ModelView {
     fn validate(&self) -> Result<()> {
-        if let Some(pose) = &self.pose
-            && (!(0.2..=14.0).contains(&pose.zoom) || pose.position == pose.target)
-        {
+        if let Some(pose) = &self.pose {
+            pose.validate()?;
+        }
+        Ok(())
+    }
+}
+
+impl ModelCamera {
+    fn validate(&self) -> Result<()> {
+        if !(0.2..=14.0).contains(&self.zoom) || self.position == self.target {
             return Err(Error::invalid("Invalid model camera"));
+        }
+        Ok(())
+    }
+}
+
+fn valid_digest(digest: &str) -> bool {
+    digest.len() == 64 && digest.bytes().all(|value| value.is_ascii_hexdigit())
+}
+
+impl InkFrame {
+    fn validate(&self) -> Result<()> {
+        match self {
+            Self::Model { pose, glb_sha256 } => {
+                pose.validate()?;
+                if !valid_digest(glb_sha256) {
+                    return Err(Error::invalid("Invalid model digest"));
+                }
+            }
+            Self::Section {
+                plane,
+                view,
+                name,
+                brep_sha256,
+                ..
+            } => {
+                plane.validate()?;
+                if !(0.4..=8.0).contains(&view.zoom)
+                    || name.trim().is_empty()
+                    || name.len() > 256
+                    || !valid_digest(brep_sha256)
+                {
+                    return Err(Error::invalid("Invalid ink section frame"));
+                }
+            }
         }
         Ok(())
     }
@@ -210,6 +300,50 @@ pub(crate) fn saved_attachment(
         .ok_or_else(|| Error::reference("Attachment is absent from the saved message"))
 }
 
+fn validate_ink(
+    drawing: &InkTool,
+    points: &[[f64; 2]],
+    aspect: f64,
+    text: Option<&str>,
+    anchors: Option<&[Option<InkAnchor>]>,
+) -> Result<()> {
+    let count = match drawing {
+        InkTool::Text => 1..=1,
+        InkTool::Arrow => 2..=2,
+        InkTool::Lasso => 3..=1024,
+        InkTool::Brush => 2..=1024,
+    };
+    if !count.contains(&points.len())
+        || !(0.05..=20.0).contains(&aspect)
+        || points
+            .iter()
+            .flatten()
+            .any(|value| !(0.0..=1.0).contains(value))
+        || (points.len() > 1 && points.iter().all(|point| *point == points[0]))
+    {
+        return Err(Error::invalid("Invalid normalized ink stroke"));
+    }
+    let valid_text = match drawing {
+        InkTool::Text => text.is_some_and(|value| !value.trim().is_empty() && value.len() <= 2048),
+        _ => text.is_none(),
+    };
+    if !valid_text {
+        return Err(Error::invalid(
+            "Text marks require 1–2048 bytes of nonblank plain text",
+        ));
+    }
+    if let Some(anchors) = anchors
+        && (!matches!(drawing, InkTool::Text | InkTool::Arrow)
+            || points.len() != anchors.len()
+            || !anchors.iter().any(Option::is_some))
+    {
+        return Err(Error::invalid(
+            "Ink anchor slots must match the marked positions",
+        ));
+    }
+    Ok(())
+}
+
 fn validate_input(input: &MessageInput) -> Result<()> {
     if Uuid::parse_str(&input.submission_id).is_err()
         || input.text.len() > 32_768
@@ -232,6 +366,23 @@ fn validate_input(input: &MessageInput) -> Result<()> {
         }
         match &attachment.source {
             Source::Annotation { view, .. } | Source::EdgeLoop { view, .. } => view.validate()?,
+            Source::ViewInk {
+                drawing,
+                points,
+                aspect,
+                frame,
+                text,
+                anchors,
+            } => {
+                validate_ink(
+                    drawing,
+                    points,
+                    *aspect,
+                    text.as_deref(),
+                    anchors.as_deref(),
+                )?;
+                frame.validate()?;
+            }
             Source::SectionContour {
                 plane,
                 view,
@@ -285,6 +436,81 @@ fn worker(worker: &Option<Arc<CadWorker>>) -> Result<&CadWorker> {
         .ok_or_else(|| Error::new(503, "cad_unavailable", "CAD worker is not configured"))
 }
 
+async fn exact_section(
+    store: Arc<Store>,
+    cad: &Option<Arc<CadWorker>>,
+    pid: &str,
+    section_id: &str,
+    revision: u64,
+    plane: &DisplayPlane,
+    digest: &str,
+) -> Result<Value> {
+    let mut reply = worker(cad)?
+        .query(
+            store,
+            pid.to_owned(),
+            CadReviewInput::Section {
+                section_id: section_id.to_owned(),
+                revision,
+                origin_mm: plane.origin,
+                normal: plane.normal,
+            },
+        )
+        .await?;
+    let mut result = reply["result"].take();
+    if result["brep"]["sha256"] != digest {
+        return Err(Error::reference(
+            "Section geometry no longer matches the captured result",
+        ));
+    }
+    // Retain the kernel-produced drawing, without a duplicate binary BREP.
+    result["brep"]
+        .as_object_mut()
+        .expect("verified BREP digest")
+        .remove("data_base64");
+    Ok(result)
+}
+
+fn has_section_edge(section: &Value, ordinal: u64, endpoint: Option<&SectionEndpoint>) -> bool {
+    section["edges"].as_array().is_some_and(|edges| {
+        edges.iter().any(|edge| {
+            edge["brep_edge_ordinal"] == ordinal && (endpoint.is_none() || edge["closed"] == false)
+        })
+    })
+}
+
+fn model_ink_anchors(
+    store: &Store,
+    pid: &str,
+    anchors: Vec<Option<InkAnchor>>,
+) -> Result<Vec<Value>> {
+    anchors.into_iter().map(|anchor| match anchor {
+        None => Ok(Value::Null),
+        Some(InkAnchor::Model { reference }) => {
+            let resolved = store.resolve_reference(pid, reference)?;
+            Ok(json!({"kind":"model", "reference":resolved["api_reference"], "cad_reference":resolved["cad_reference"]}))
+        }
+        _ => Err(Error::reference("Model ink requires a model anchor")),
+    }).collect()
+}
+
+fn section_ink_anchors(section: &Value, anchors: &[Option<InkAnchor>]) -> Result<Value> {
+    for anchor in anchors.iter().flatten() {
+        match anchor {
+            InkAnchor::Section {
+                edge_ordinal,
+                endpoint,
+            } if has_section_edge(section, *edge_ordinal, endpoint.as_ref()) => {}
+            _ => {
+                return Err(Error::reference(
+                    "Ink anchor is not present in the captured section",
+                ));
+            }
+        }
+    }
+    Ok(json!(anchors))
+}
+
 async fn freeze(
     store: Arc<Store>,
     cad: &Option<Arc<CadWorker>>,
@@ -329,6 +555,53 @@ async fn freeze(
                 })?;
             json!({"kind":"edge_loop", "ring":ring, "view":view})
         }
+        Source::ViewInk {
+            drawing,
+            points,
+            aspect,
+            frame,
+            text,
+            anchors,
+        } => {
+            let mut ink = json!({"kind":"view_ink", "drawing":drawing, "points":points, "aspect":aspect, "frame":frame});
+            if let Some(text) = text {
+                ink["text"] = json!(text);
+            }
+            match frame {
+                InkFrame::Model { glb_sha256, .. } => {
+                    let (pid, digest, anchors) = (pid.clone(), glb_sha256.clone(), anchors.clone());
+                    let resolved = run(store, move |store| {
+                        let exists = store.connection()?.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM snapshot_artifacts WHERE preview_id=?1 AND name='model.glb' AND sha256=?2)",
+                            params![pid,digest], |row| row.get::<_, bool>(0),
+                        )?;
+                        if !exists {
+                            return Err(Error::reference("Ink model digest does not belong to the attachment preview"));
+                        }
+                        anchors.map(|anchors| model_ink_anchors(store, &pid, anchors)).transpose()
+                    }).await?;
+                    if let Some(resolved) = resolved {
+                        ink["anchors"] = json!(resolved);
+                    }
+                }
+                InkFrame::Section {
+                    section_id,
+                    revision,
+                    plane,
+                    brep_sha256,
+                    ..
+                } => {
+                    let section =
+                        exact_section(store, cad, pid, section_id, *revision, plane, brep_sha256)
+                            .await?;
+                    if let Some(anchors) = anchors {
+                        ink["anchors"] = section_ink_anchors(&section, anchors)?;
+                    }
+                    ink["section"] = section;
+                }
+            }
+            ink
+        }
         Source::SectionContour {
             section_id,
             revision,
@@ -339,36 +612,13 @@ async fn freeze(
             edge_ordinal,
             endpoint,
         } => {
-            let reply = worker(cad)?
-                .query(
-                    store,
-                    pid.clone(),
-                    CadReviewInput::Section {
-                        section_id: section_id.clone(),
-                        revision: *revision,
-                        origin_mm: plane.origin,
-                        normal: plane.normal,
-                    },
-                )
-                .await?;
-            let mut result = reply["result"].clone();
-            if result["brep"]["sha256"] != *brep_sha256
-                || !result["edges"].as_array().is_some_and(|edges| {
-                    edges.iter().any(|edge| {
-                        edge["brep_edge_ordinal"] == *edge_ordinal
-                            && (endpoint.is_none() || edge["closed"] == false)
-                    })
-                })
-            {
+            let result =
+                exact_section(store, cad, pid, section_id, *revision, plane, brep_sha256).await?;
+            if !has_section_edge(&result, *edge_ordinal, endpoint.as_ref()) {
                 return Err(Error::reference(
-                    "Section geometry or selected contour no longer matches the captured result",
+                    "Selected contour does not match the captured result",
                 ));
             }
-            // Keep the kernel-produced drawing so replay needs no newer computation.
-            result["brep"]
-                .as_object_mut()
-                .expect("verified BREP digest")
-                .remove("data_base64");
             let mut capture = json!({"kind":"section_contour", "name":name, "plane":plane, "view":view,
                 "section_id":section_id, "revision":revision, "brep_sha256":brep_sha256,
                 "edge_ordinal":edge_ordinal, "section":result});

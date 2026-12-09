@@ -647,6 +647,71 @@ class HttpContract(unittest.TestCase):
             "input_revision": attempt["input_revision"], "preview_id": preview["id"], "message": "now stale",
         }, "stale_attempt")
 
+    def test_view_ink_keeps_model_binding_and_only_stores_normalized_points(self):
+        session = self.session()
+        root = f"/v1/sessions/{session['id']}"
+        attempt = self.start(session, 0)
+        a = self.fake(attempt)
+        b = self.fake(self.start(session, attempt["input_revision"], a["id"]), variant="v2")
+        frame = {
+            "kind": "model",
+            "pose": {"target": [0, 0, 0], "position": [0, 0, 1], "zoom": 1},
+            "glb_sha256": next(item["sha256"] for item in a["snapshot"]["artifacts"] if item["name"] == "model.glb"),
+        }
+        source = {"kind": "view_ink", "drawing": "lasso", "frame": frame,
+                  "points": [[0.2, 0.2], [0.5, 0.4], [0.2, 0.6]], "aspect": 1.5}
+        attachment = {"id": str(uuid4()), "preview_id": a["id"], "source": source}
+        payload = {"submission_id": str(uuid4()), "text": "", "attachments": [attachment]}
+        path = f"{root}/messages"
+        receipt = self.request("POST", path, payload, expected=201)
+        self.assertEqual(receipt["attachments"], [attachment])
+        self.assertEqual(self.request("POST", path, payload), receipt)
+        self.reject("POST", path, {**payload, "submission_id": str(uuid4()),
+                                  "attachments": [{**attachment, "preview_id": b["id"]}]},
+                    "invalid_reference", status=422)
+        malformed = {**source, "points": [[0, 0], [1, 1], [0.25, 1.1]]}
+        self.reject("POST", path, {**payload, "submission_id": str(uuid4()),
+                                  "attachments": [{**attachment, "source": malformed}]},
+                    "bad_input", status=422)
+        self.assertEqual(self.request("GET", path), [receipt])
+        self.assertEqual(self.request("GET", f"/v1/previews/{a['id']}/annotations"), [])
+
+    def test_text_and_arrow_accept_only_verified_native_anchors(self):
+        session = self.session()
+        root = f"/v1/sessions/{session['id']}"
+        attempt = self.start(session, 0)
+        a = self.fake(attempt)
+        b = self.fake(self.start(session, attempt["input_revision"], a["id"]), variant="v2")
+        asset = next(item for item in a["snapshot"]["artifacts"] if item["name"] == "model.glb")
+        frame = {"kind": "model", "pose": {"target": [0, 0, 0], "position": [0, 0, 1], "zoom": 1},
+                 "glb_sha256": asset["sha256"]}
+        edge = next(ref for ref in a["geometry_refs"] if ref["kind"] == "edge")
+        anchor = {"kind": "model", "reference": {**edge, "preview_id": a["id"]}}
+        plain = "Literal <b>label</b> https://example.invalid"
+        source = {"kind": "view_ink", "drawing": "text", "frame": frame, "aspect": 1.5,
+                  "points": [[0.2, 0.2]], "text": plain, "anchors": [anchor]}
+        path = f"{root}/messages"
+
+        def request_for(mark):
+            return {"submission_id": str(uuid4()), "text": "", "attachments": [
+                {"id": str(uuid4()), "preview_id": a["id"], "source": mark}]}
+
+        accepted = self.request("POST", path, request_for(source), expected=201)
+        saved = accepted["attachments"][0]["source"]
+        self.assertEqual(saved["text"], plain)
+        self.assertEqual(saved["anchors"][0]["reference"], anchor["reference"])
+        self.assertEqual(saved["anchors"][0]["cad_reference"]["preview_id"], a["cad_identity"]["preview_id"])
+        bad_anchor = {**anchor, "reference": {**anchor["reference"], "preview_id": b["id"]}}
+        self.reject("POST", path, request_for({**source, "anchors": [bad_anchor]}),
+                    "invalid_reference", status=422)
+        self.reject("POST", path, request_for({**source, "text": " "}), "bad_input", status=422)
+        arrow = {key: value for key, value in source.items() if key != "text"}
+        arrow.update(drawing="arrow", points=[[0.3, 0.1], [0.4, 0.4]], anchors=[anchor, None])
+        self.reject("POST", path, request_for({**arrow, "anchors": [anchor]}), "bad_input", status=422)
+        receipt = self.request("POST", path, request_for(arrow), expected=201)
+        self.assertIsNone(receipt["attachments"][0]["source"]["anchors"][1])
+        self.assertEqual(self.request("GET", path), [accepted, receipt])
+
     def test_preview_supplement_retries_and_replay_after_restart(self):
         session = self.session()
         root = f"/v1/sessions/{session['id']}"

@@ -39,7 +39,8 @@ import type { CutPatch } from './CutControls'
 import type { ModelCutTools } from './ModelCutTools'
 import { edgeLoops, pickDirection } from './cadReview'
 import type { EdgeLoop } from './cadReview'
-import { useConversation } from './conversation'
+import type { InkCapture, InkInput, InkSource, ShowInk } from './ReviewInk'
+import { inkLabel, useConversation } from './conversation'
 import type { Attachment, AttachmentSource, ModelAttachmentView, SectionCapture } from './conversation'
 import { comparisonCut, diffFocus, diffSideName } from './geometricDiff'
 import type { DiffHighlight } from './geometricDiff'
@@ -68,6 +69,7 @@ interface View {
   draftId?: string
   cut?: CutPlane
   replay?: ContourSource
+  inkReplay?: InkSource
   supplement?: SectionMaterial
   comparison?: { kind: 'region' | 'sections'; highlight: DiffHighlight }
 }
@@ -84,6 +86,8 @@ interface ViewState {
 }
 interface EditorLayout { tree: EditorTree; focused: string | null; initialized: boolean }
 interface AnnotationEditor { view: View; selection: Selection; text: string }
+interface InkTextEditor { view: View; ink: InkCapture; show: ShowInk; text: string }
+const inkTextLimit = 2048
 interface CutOperation {
   previewId?: string
   mode: CutMode
@@ -96,6 +100,9 @@ interface LoopChoice { view: View; candidates: EdgeLoop[]; hovered?: EdgeLoop }
 
 const defaultTool = (kind?: ViewKind) => kind === 'section' ? sectionDefault : modelDefault
 const viewId = (previewId: string, kind: ViewKind) => `${kind}-${previewId}`
+const canInk = (view?: View) => Boolean(view && view.preview.binding_status === 'bound' &&
+  !view.inkReplay && !view.replay && !view.comparison &&
+  (view.kind === 'section' || view.preview.snapshot?.artifacts.some(item => item.name === 'model.glb')))
 const measurementKey = (view: View) => view.draftId ? `${view.id}/${view.preview.id}` : view.id
 const defaultDock: DockLayout = {
   slots: { left: ['chat', 'history'], right: ['navigator'], bottom: [] },
@@ -132,8 +139,8 @@ function scenePlanes(cuts: CutPlane[], activeId?: string, archive?: ScenePlane):
   return archive ? [archive, ...planes] : planes
 }
 
-function ReviewCanvas({ view, state, theme, showArchive, cutTools, operation, hover, loop, measurement, measurementPick, sectionInteraction, cancelToken, onChange, onPick, onContour, onSectionInteraction, onHover, onViewport, onFrame }: {
-  view: View; state: ViewState; theme: Theme; showArchive: boolean
+function ReviewCanvas({ view, state, theme, showArchive, cutTools, operation, hover, loop, measurement, measurementPick, sectionInteraction, cancelToken, onChange, onPick, onContour, onSectionInteraction, onHover, onViewport, onFrame, ink }: {
+  view: View; state: ViewState; theme: Theme; showArchive: boolean; ink?: InkInput
   cutTools: ModelCutTools; operation?: CutOperation; hover?: Point; loop?: EdgeLoop
   onChange: (change: Partial<ViewState>) => void; onPick: (selection: Selection | null) => void
   onContour: (capture: SectionCapture) => void
@@ -142,7 +149,7 @@ function ReviewCanvas({ view, state, theme, showArchive, cutTools, operation, ho
   onHover: (point?: Point) => void; onViewport: (ratio: number) => void
   onFrame: (points: Point[] | null, revision?: number) => void
 }) {
-  const section = useResource(!view.cut && !view.replay && !view.supplement && (view.kind === 'section' || showArchive) ? view.preview.id : undefined,
+  const section = useResource(!view.cut && !view.replay && !view.inkReplay && !view.supplement && (view.kind === 'section' || showArchive) ? view.preview.id : undefined,
     signal => loadSection(view.preview, signal))
   const tool = state.tool ?? defaultTool(view.kind)
   if (view.kind === 'section') {
@@ -151,11 +158,20 @@ function ReviewCanvas({ view, state, theme, showArchive, cutTools, operation, ho
       tool, motion: tool.mode === 'move' ? tool.motion : 'pan' as const, source: previewName(view.preview),
       interaction: sectionInteraction, onInteraction: onSectionInteraction, cancelToken,
       selectContour: tool.mode === 'mark' && !view.replay && !view.supplement ? onContour : undefined, selectedContour: state.contour }
-    if (view.supplement) return <SupplementSectionViewport {...props} material={view.supplement} preview={view.preview}/>
+    if (view.inkReplay?.frame.kind === 'section') {
+      const { frame, section } = view.inkReplay
+      return <SectionReplayViewport {...props} view={frame.view} tool={sectionDefault}
+        capture={{ ...frame, section }} preview={view.preview} inkReplay={view.inkReplay}/>
+    }
+    if (view.supplement) return <SupplementSectionViewport {...props} ink={ink} material={view.supplement} preview={view.preview}/>
     if (view.replay) return <SectionReplayViewport {...props} capture={view.replay} preview={view.preview}/>
-    if (view.cut) return <ExactSectionViewport {...props} cut={view.cut} preview={view.preview} adjust={cutTools.adjust}/>
-    return section.data ? <ArchivedSectionViewport {...props} archive={section.data} preview={view.preview} retry={section.retry}/>
+    if (view.cut) return <ExactSectionViewport {...props} ink={ink} cut={view.cut} preview={view.preview} adjust={cutTools.adjust}/>
+    return section.data ? <ArchivedSectionViewport {...props} ink={ink} archive={section.data} preview={view.preview} retry={section.retry}/>
       : <SectionViewport {...props} error={section.error} retry={section.retry}/>
+  }
+  if (view.inkReplay?.frame.kind === 'model') {
+    return <ModelViewport key={view.id} preview={view.preview} theme={theme} selection={null} tool={modelDefault}
+      pose={view.inkReplay.frame.pose} inkReplay={view.inkReplay} onViewport={onViewport}/>
   }
   const archive = section.data && { id: 'archive', plane: section.data.plane, color: '--section-accent' }
   const visible = cutTools.cuts.filter(cut => cut.visible)
@@ -166,7 +182,7 @@ function ReviewCanvas({ view, state, theme, showArchive, cutTools, operation, ho
   const dragPlane = operation?.mode === 'drag' ? planes.find(plane => plane.id === cutTools.selected?.id) : undefined
   return <ModelViewport key={view.preview.id} preview={view.preview} theme={theme} tool={tool} pose={state.pose} cutTools={cutTools}
     selection={state.selection ?? null} measurement={measurement} measurementPick={measurementPick} cancelToken={cancelToken} planes={planes} dragPlane={dragPlane} loopEdges={loopEntities(loop)}
-    onPick={onPick} onHover={onHover} onPose={pose => onChange({ pose })} onViewport={onViewport}/>
+    onPick={onPick} onHover={onHover} onPose={pose => onChange({ pose })} onViewport={onViewport} ink={ink}/>
 }
 
 function Navigator({ active, state, theme, aspect, cuts, frame, showArchive }: {
@@ -177,22 +193,24 @@ function Navigator({ active, state, theme, aspect, cuts, frame, showArchive }: {
   if (!active) return <div className="panel-empty">打开一个视图以查看总览</div>
   const archive = section.data && { id: 'archive', plane: section.data.plane, color: '--section-accent' }
   const selected = active.cut ?? cuts.find(cut => cut.id === state.cutId)
-  const replayPlane = active.replay?.plane ?? active.supplement?.plane
+  const inkSection = active.inkReplay?.frame.kind === 'section' ? active.inkReplay.frame : undefined
+  const replayPlane = active.replay?.plane ?? active.supplement?.plane ?? inkSection?.plane
   const activeBasis = replayPlane ?? (selected && planeBasis(selected))
   const availableCuts = active.cut && !cuts.some(cut => cut.id === active.cut?.id) ? [...cuts, active.cut] : cuts
   const planes = replayPlane
     ? [{ id: active.id, color: '--section-accent', plane: replayPlane, selected: true }]
     : scenePlanes(availableCuts.filter(cut => cut.visible || cut === active.cut), selected?.id, archive)
   const navigator = {
-    pose: state.pose, aspect, section: active.kind === 'section',
-    frame: frame?.previewId === active.preview.id && frame.revision === (active.cut?.revision ?? active.replay?.revision ?? (active.supplement ? 0 : undefined)) ? frame?.points ?? undefined : undefined,
+    pose: active.inkReplay?.frame.kind === 'model' ? active.inkReplay.frame.pose : state.pose, aspect, section: active.kind === 'section',
+    frame: frame?.previewId === active.preview.id && frame.revision === (active.cut?.revision ?? active.replay?.revision ??
+      inkSection?.revision ?? (active.supplement ? 0 : undefined)) ? frame?.points ?? undefined : undefined,
   }
   return <div className="navigator-content">
     <ModelViewport key={active.preview.id} mini preview={active.preview} theme={theme}
       tool={modelDefault} selection={state.selection ?? null} planes={planes}
       loopEdges={loopEntities(state.loop)} navigator={navigator}/>
     <div className="navigator-caption">
-      {active.kind === 'section' ? active.replay?.name ?? active.supplement?.title ?? active.cut?.name ?? section.data?.plane.equation ?? '归档剖面' : '模型总览'}
+      {active.kind === 'section' ? active.replay?.name ?? inkSection?.name ?? active.supplement?.title ?? active.cut?.name ?? section.data?.plane.equation ?? '归档剖面' : '模型总览'}
       {activeBasis && <small>{active.kind === 'model' ? `${selected?.name} · ` : ''}
         {activeBasis.origin.map((value, i) => `${'XYZ'[i]} ${value.toFixed(2)}`).join(' · ')} mm</small>}
       <small>{previewName(active.preview)}</small>
@@ -221,8 +239,10 @@ export function App() {
   const [sessionId, setSessionId] = usePreference<string | null>('session', null)
   const [diffViews, setDiffViews] = useState<Record<string, View>>({})
   const [replays, setReplays] = useState<Record<string, { previewId: string; source: ContourSource }>>({})
+  const [inkReplays, setInkReplays] = useState<Record<string, { previewId: string; source: InkSource }>>({})
   const [annotationViews, setAnnotationViews] = usePreference<Record<string, ModelAttachmentView>>('annotation-views', {})
   const [annotationRevision, setAnnotationRevision] = useState(0)
+  const [inkTextEditor, setInkTextEditor] = useState<InkTextEditor | null>(null)
   const [annotationEditor, setAnnotationEditor] = useState<AnnotationEditor | null>(null)
   const [message, setMessage] = useState('')
   const [modalError, setModalError] = useState('')
@@ -262,6 +282,9 @@ export function App() {
       }
       for (const [id, replay] of Object.entries(replays)) {
         if (replay.previewId === preview.id) items.push([id, { id, preview, kind: 'section', replay: replay.source }])
+      }
+      for (const [id, replay] of Object.entries(inkReplays)) {
+        if (replay.previewId === preview.id) items.push([id, { id, preview, kind: replay.source.frame.kind, inkReplay: replay.source }])
       }
       return items
     })
@@ -330,7 +353,7 @@ export function App() {
 
   useEffect(() => {
     function escape(event: KeyboardEvent) {
-      if (event.key !== 'Escape' || event.defaultPrevented || !active || annotationEditor || loopChoice ||
+      if (event.key !== 'Escape' || event.defaultPrevented || !active || annotationEditor || inkTextEditor || loopChoice ||
           (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])'))) return
       const id = active.id
       measurements.clear(measurementKey(active))
@@ -593,6 +616,42 @@ export function App() {
     setMessage('已将剖面轮廓添加到对话草稿')
   }
 
+  function attachInk(view: View, ink: InkCapture) {
+    if (visibleBindings.current[view.id]?.preview.id !== view.preview.id || !canInk(view)) return
+    const id = crypto.randomUUID()
+    updateDraft(view.preview.session_id, draft => ({ ...draft,
+      attachments: [...draft.attachments, { ink, previewId: view.preview.id, id, checked: true, version: id }],
+    }))
+    setMessage(`已将${inkLabel(ink.drawing)}添加到对话草稿`)
+    return id
+  }
+
+  function completeInk(view: View, ink: InkCapture, show: ShowInk) {
+    if (ink.drawing === 'text') {
+      setModalError('')
+      setInkTextEditor({ view, ink, show, text: '' })
+    } else {
+      const id = attachInk(view, ink)
+      if (id) show(ink, id)
+    }
+  }
+
+  function submitInkText(event: React.FormEvent) {
+    event.preventDefault()
+    if (!inkTextEditor) return
+    const { view, ink, show } = inkTextEditor
+    const text = inkTextEditor.text.trim()
+    if (!text || new TextEncoder().encode(text).length > inkTextLimit) return
+    const saved = { ...ink, text }
+    const id = attachInk(view, saved)
+    if (!id) {
+      setModalError('原视图已切换，请重新定位文字')
+      return
+    }
+    show(saved, id)
+    setInkTextEditor(null)
+  }
+
   function revealAttachment(item: Attachment) {
     const preview = available.find(preview => preview.id === item.preview_id)
     if (!preview) { setMessage('原标注的预览不可用'); return }
@@ -606,6 +665,20 @@ export function App() {
       chooseOperation(id)
       updateView(id, { loop: source.ring, selection: null, annotationId: undefined,
         ...(source.view?.pose ? { pose: source.view.pose } : {}) })
+    } else if (source.kind === 'view_ink') {
+      const frame = source.frame
+      const glb = preview.snapshot?.artifacts.find(item => item.name === 'model.glb')
+      if ((frame.kind === 'model' && glb?.sha256 !== frame.glb_sha256) ||
+          (frame.kind === 'section' && source.section && (!preview.cad_identity ||
+            !sameIdentity(preview.cad_identity, source.section.identity) ||
+            source.section.section_id !== frame.section_id || source.section.revision !== frame.revision ||
+            source.section.brep?.sha256 !== frame.brep_sha256))) {
+        setMessage('笔迹与原视图不匹配')
+        return
+      }
+      const id = `ink-${item.id}`
+      setInkReplays(views => ({ ...views, [id]: { previewId: preview.id, source } }))
+      openView(preview, frame.kind, undefined, id)
     } else {
       if (source.section && (!preview.cad_identity || !source.section.identity ||
           !sameIdentity(preview.cad_identity, source.section.identity) ||
@@ -634,6 +707,7 @@ export function App() {
 
   async function pick(view: View, selection: Selection | null) {
     const tool = stateFor(view).tool ?? defaultTool(view.kind)
+    if (tool.mode === 'ink') return
     const operation = operations[view.id]?.previewId === view.preview.id ? operations[view.id] : undefined
     setMessage('')
     if (tool.mode === 'measure') {
@@ -757,14 +831,14 @@ export function App() {
   }
 
   function toolbar(lift?: Parameters<typeof ReviewToolbar>[0]['onLift'], end?: () => void) {
-    if (active?.comparison) return null
+    if (active?.comparison || active?.inkReplay) return null
     const cut = active && selectedCut(active)
     return <ReviewToolbar active={active ? { kind: active.kind, tool: activeTool,
-      cad: active.preview.binding_status === 'bound', writable: !active.replay,
+      cad: active.preview.binding_status === 'bound', writable: !active.replay, ink: canInk(active),
       sectionMark: active.kind === 'section' && !active.replay && !active.supplement && active.preview.binding_status === 'bound',
     } : activeSlice ? { kind: 'slice', tool: { mode: 'move', motion: slice.states[focusedId]?.motion ?? 'auto' },
-      cad: false, writable: false, sectionMark: false,
-    } : undefined} density={toolbarDensity} shortcutEnabled={!annotationEditor && !loopChoice}
+      cad: false, writable: false, sectionMark: false, ink: false,
+    } : undefined} density={toolbarDensity} shortcutEnabled={!annotationEditor && !inkTextEditor && !loopChoice}
       setTool={tool => {
         if (activeSlice && tool.mode === 'move') {
           slice.setMotion(focusedId, tool.motion)
@@ -783,7 +857,6 @@ export function App() {
         updateView(id, { tool })
         setMessage('')
       }}
-      write={() => { if (active?.kind === 'model') editAnnotation(active, activeState.selection) }}
       cut={active && operations[active.id]?.previewId === active.preview.id ? operations[active.id] : undefined}
       setCutMode={(mode, relation, kind) => { if (active) setCutMode(active, mode, relation, kind) }}
       newCut={() => {
@@ -840,7 +913,12 @@ export function App() {
       adjust: patch => { if (cut) changeCut(cut.id, patch) },
       dismiss: () => chooseOperation(id),
     }
-    return <ReviewCanvas key={id} view={view} state={state} theme={theme} showArchive={!view.draftId && hasArchive(view.preview)}
+    const tool = state.tool
+    const ink = focusedId === id && canInk(view) && tool?.mode === 'ink'
+      ? { drawing: tool.drawing, cancelToken: cancelTokens[id], complete: (capture: InkCapture, show: ShowInk) => completeInk(view, capture, show),
+          hasDraft: (attachmentId: string) => conversation.hasDraftAttachment(view.preview.session_id, attachmentId) }
+      : undefined
+    return <ReviewCanvas key={id} ink={ink} view={view} state={state} theme={theme} showArchive={!view.draftId && hasArchive(view.preview)}
       cutTools={cutTools} operation={operation} hover={hoverPoints[id]}
       loop={loopChoice?.view.id === id && loopChoice.view.preview.id === view.preview.id ? loopChoice.hovered : state.loop}
       measurement={measurements.results[measurementKey(view)]} measurementPick={measurements.picks[measurementKey(view)]} sectionInteraction={sectionInteractions[id]} cancelToken={cancelTokens[id]}
@@ -907,7 +985,9 @@ export function App() {
       : { id: view.id, name: view.replay ? `${view.replay.name} · 回放` : view.supplement?.title ?? view.cut?.name ?? '孔位', typeName: '剖面', source: previewName(view.preview), icon: Layers2, color: `var(${view.cut?.color ?? '--section-accent'})` },
   ]))
   for (const view of Object.values(views)) {
-    if (view.draftId) {
+    if (view.inkReplay) {
+      tabs[view.id].name = `${inkLabel(view.inkReplay.drawing)} · 回放`
+    } else if (view.draftId) {
       tabs[view.id].name = view.kind === 'model' ? '参数草稿' : `草稿 · ${view.cut?.name ?? '剖面'}`
     } else if (view.comparison?.kind === 'region') {
       tabs[view.id].name = `变更 · ${diffSideName[view.comparison.highlight.side]}`
@@ -997,6 +1077,26 @@ export function App() {
           </div>
         </Modal>}
         {message && <div className="workbench-notice" role="status">{message}</div>}
+        {inkTextEditor && <Modal title="文字标注" trapFocus dismiss={() => setInkTextEditor(null)}>
+          <form onSubmit={submitInkText}>
+            <div className="annotation-reference">
+              <span>{inkTextEditor.ink.anchors?.[0] ? '吸附位置' : '原视图位置'}</span>
+              <small>{previewName(inkTextEditor.view.preview)}</small>
+            </div>
+            <textarea autoFocus aria-label="标注文字" placeholder="写下对这个位置的说明…" rows={3}
+              value={inkTextEditor.text} onChange={event => {
+                const text = event.target.value
+                setInkTextEditor(editor => editor && { ...editor, text })
+                setModalError(new TextEncoder().encode(text.trim()).length > inkTextLimit ? '文字最多 2048 字节' : '')
+              }}/>
+            {modalError && <div role="alert" className="error-text">{modalError}</div>}
+            <div className="modal-actions">
+              <button type="button" onClick={() => setInkTextEditor(null)}>取消</button>
+              <button type="submit" className="primary" disabled={!inkTextEditor.text.trim() ||
+                new TextEncoder().encode(inkTextEditor.text.trim()).length > inkTextLimit}>保存标注</button>
+            </div>
+          </form>
+        </Modal>}
         {annotationEditor && <Modal title="文字标注" dismiss={dismissEditor}>
           <form onSubmit={submitAnnotation}>
             <div className="annotation-reference">

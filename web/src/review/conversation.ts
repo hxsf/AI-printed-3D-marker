@@ -7,16 +7,20 @@ import type { PlaneBasis } from './cutPlanes'
 import type { CameraPose } from './modelData'
 import type { SectionViewState } from './sectionDrawing'
 import { useResource } from './useResource'
+import type { InkCapture, InkSource } from './ReviewInk'
 
 export interface ModelAttachmentView { pose?: CameraPose; point?: Point }
 
-export interface SectionCapture {
+export interface SectionFrameCapture {
   section_id: string
   revision: number
   name: string
   plane: PlaneBasis
   view: Pick<SectionViewState, 'x' | 'y' | 'zoom' | 'flipped'>
   brep_sha256: string
+}
+
+export interface SectionCapture extends SectionFrameCapture {
   edge_ordinal: number
   endpoint?: 'start' | 'end'
 }
@@ -25,11 +29,13 @@ type SourceInput =
   | { kind: 'annotation'; annotation_id: string; view?: ModelAttachmentView }
   | { kind: 'edge_loop'; loop_id: string; edge_id: string; view?: ModelAttachmentView }
   | ({ kind: 'section_contour' } & SectionCapture)
+  | ({ kind: 'view_ink' } & InkCapture)
 
 export type AttachmentSource =
   | { kind: 'annotation'; annotation: Annotation; view?: ModelAttachmentView }
   | { kind: 'edge_loop'; ring: EdgeLoop; view?: ModelAttachmentView }
   | ({ kind: 'section_contour'; section?: ExactSection } & SectionCapture)
+  | InkSource
 
 interface AttachmentOf<Source> { id: string; preview_id: string; source: Source }
 export type Attachment = AttachmentOf<AttachmentSource>
@@ -52,7 +58,8 @@ interface Submission {
 type DraftAttachment = { checked: boolean; version?: string } & (
   { annotation: Annotation; view?: ModelAttachmentView } |
   { ring: EdgeLoop; previewId: string; view?: ModelAttachmentView } |
-  { contour: SectionCapture; id: string; previewId: string }
+  { contour: SectionCapture; id: string; previewId: string } |
+  { ink: InkCapture; id: string; previewId: string }
 )
 
 interface Pending {
@@ -79,11 +86,15 @@ export function draftAttachment(item: DraftAttachment): Attachment {
     id: `${item.previewId}/${item.ring.loop_id}`, preview_id: item.previewId,
     source: { kind: 'edge_loop', ring: item.ring, view: item.view },
   }
+  if ('ink' in item) return { id: item.id, preview_id: item.previewId, source: { kind: 'view_ink', ...item.ink } }
   return { id: item.id, preview_id: item.previewId, source: { kind: 'section_contour', ...item.contour } }
 }
 
+export const inkLabel = (drawing: InkCapture['drawing']) => ({ lasso: '圈选', brush: '画笔', text: '文字', arrow: '箭头' })[drawing]
+
 export function attachmentLabel(source: AttachmentSource) {
   switch (source.kind) {
+    case 'view_ink': return `${inkLabel(source.drawing)} · ${source.text ?? (source.frame.kind === 'model' ? '模型原视图' : source.frame.name)}`
     case 'annotation': return source.annotation.text
     case 'edge_loop': return `CAD 边环 · ${source.ring.edge_references.length} 条边`
     case 'section_contour': return `剖面${source.endpoint ? '端点' : '轮廓'} · ${source.name} · 修订 ${source.revision}`
@@ -101,7 +112,8 @@ function freezeInput(attachment: Attachment): AttachmentOf<SourceInput> {
       return { id, preview_id, source: { kind: source.kind, loop_id: source.ring.loop_id,
         edge_id: `${edge.part_id}/${edge.element_id}`, view: source.view } }
     }
-    case 'section_contour': {
+    case 'section_contour':
+    case 'view_ink': {
       const { section: _section, ...capture } = source
       return { id, preview_id, source: capture }
     }
@@ -154,6 +166,10 @@ export function useConversation(sessionId?: string) {
     setDrafts(previous => ({ ...previous, [id]: update(previous[id] ?? emptyDraft) }))
   }
 
+  function hasDraftAttachment(session: string, id: string) {
+    return drafts[session]?.attachments.some(item => draftAttachment(item).id === id) ?? false
+  }
+
   async function send() {
     if (!sessionId || inFlight.current.has(sessionId)) return
     const id = sessionId
@@ -189,6 +205,6 @@ export function useConversation(sessionId?: string) {
     }
   }
 
-  return { draft, updateDraft, messages, send, status: sessionId ? activity[sessionId] : undefined,
+  return { draft, updateDraft, hasDraftAttachment, messages, send, status: sessionId ? activity[sessionId] : undefined,
     historyError: history.error, retryHistory: history.retry }
 }

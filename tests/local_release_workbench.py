@@ -145,12 +145,13 @@ def verify_git_source(data, api, preview, parent):
     return version
 
 
-def rebuild(page, api, params, value):
+def rebuild(page, api, params, value, *, measured=True):
     with page.expect_response(lambda response: response.url.endswith("/parameter-edits") and
                               response.request.method == "POST") as built:
         params.get_by_label("孔深").fill(f"{value:.2f}")
     attempt = result(built.value, 201)["id"]
-    expect(page.get_by_text(f"实测孔深 {value:.2f} mm", exact=True)).to_be_visible(timeout=100_000)
+    readout = "实测孔深" if measured else "已应用"
+    expect(page.get_by_text(f"{readout} {value:.2f} mm", exact=True)).to_be_visible(timeout=100_000)
     finished = result(api.get(f"/v1/attempts/{attempt}"))
     assert finished["state"] == "completed"
     pid = finished["parameter_edit"]["result_preview_id"]

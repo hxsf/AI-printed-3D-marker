@@ -10,10 +10,10 @@ import { planeBasis } from './cutPlanes'
 import type { CutPlane, PlaneBasis } from './cutPlanes'
 import { CutFineControls } from './CutControls'
 import type { CutPatch } from './CutControls'
-import type { SectionCapture } from './conversation'
+import type { SectionCapture, SectionFrameCapture } from './conversation'
 import { IconButton, ViewportMessage } from '../workbench/controls'
 import { pickKind, sectionDefault } from './picking'
-import type { ModelTool, Motion } from './picking'
+import type { ModelTool, Motion, XY } from './picking'
 import { MeasurementReadout } from './measurement'
 import { measureSection, pickSection } from './sectionPicking'
 import type { SectionInteraction, SectionPick } from './sectionPicking'
@@ -21,6 +21,9 @@ import { Viewer } from '../workbench/Editors'
 
 import { sectionDrawing, sectionFrame, sectionHome, sectionWindow } from './sectionDrawing'
 import type { SectionViewState } from './sectionDrawing'
+
+import { InkFrame } from './ReviewInk'
+import type { InkInput, InkSource } from './ReviewInk'
 
 interface ViewProps {
   id: string
@@ -38,6 +41,7 @@ interface ViewProps {
   onFrame: (points: Point[] | null, revision?: number) => void
   selectContour?: (capture: SectionCapture) => void
   selectedContour?: SectionCapture
+  ink?: InkInput; inkReplay?: InkSource
 }
 export function ExactSectionViewport({ cut, preview, adjust, ...props }: Omit<ViewProps, 'retry' | 'error'> & {
   cut: CutPlane; preview: Preview; adjust: (patch: CutPatch) => void
@@ -57,13 +61,13 @@ export function ArchivedSectionViewport({ preview, archive, ...props }: ViewProp
 }
 
 export function SectionReplayViewport({ capture, preview, ...props }: Omit<ViewProps, 'retry' | 'error' | 'selectedContour' | 'selectContour'> & {
-  capture: SectionCapture & { section?: ExactSection }
+  capture: SectionFrameCapture & { section?: ExactSection }
   preview: Preview
 }) {
   const { state, retry } = useSectionQuery(preview, capture.section_id, capture.revision, capture.plane,
     capture.brep_sha256, !capture.section)
   const section = capture.section ?? (state.phase === 'ready' ? state.result : undefined)
-  return <SectionViewport {...props} replay={capture} selectedContour={capture} section={section}
+  return <SectionViewport {...props} replay={capture} selectedContour={'edge_ordinal' in capture ? capture as SectionCapture : undefined} section={section}
     retry={retry}
     error={state.phase === 'error' || state.phase === 'timeout' ? state.detail : undefined}
     timedOut={state.phase === 'timeout'}/>
@@ -89,7 +93,7 @@ function verticalMeasure(section?: ExactSection, cut?: CutPlane) {
 
 export function SectionViewport({ id, section, cut, adjust, error, timedOut, retry, view, change, motion,
   tool = sectionDefault, interaction, onInteraction, cancelToken, source, onViewport, onFrame, replay, selectContour,
-  selectedContour, drawingWindow, hideControls, placement }: ViewProps & {
+  selectedContour, drawingWindow, hideControls, placement, ink, inkReplay }: ViewProps & {
   hideControls?: boolean; drawingWindow?: ReturnType<typeof sectionWindow>; cut?: CutPlane; adjust?: (patch: CutPatch) => void; section?: Section | ExactSection; timedOut?: boolean; replay?: Pick<SectionCapture, 'name' | 'plane' | 'revision'>; placement?: string
 }) {
   const { axis = 1, step = 0.01 } = view
@@ -142,10 +146,11 @@ export function SectionViewport({ id, section, cut, adjust, error, timedOut, ret
   const controls = <>
     <span className="section-color" style={cut && { background: `var(${cut.color})` }}/>
     <span className="section-equation">{replay ? `${replay.name} · 修订 ${replay.revision}` : cut?.name ?? (section?.schema === 'cad-section/v1' ? section.plane.equation : '孔位')}</span>
-    <IconButton label="适合剖面窗口" onClick={() => change({ ...view, ...sectionHome, flipped: view.flipped })}><Scan size={16}/></IconButton>
-    <IconButton label="翻转剖面观察方向" aria-pressed={view.flipped}
+    <IconButton label="适合剖面窗口" disabled={Boolean(inkReplay)} onClick={() => change({ ...view, ...sectionHome, flipped: view.flipped })}><Scan size={16}/></IconButton>
+    <IconButton label="翻转剖面观察方向" disabled={Boolean(inkReplay)} aria-pressed={view.flipped}
       onClick={() => change({ ...view, flipped: !view.flipped })}><ArrowLeftRight size={16}/></IconButton>
     {placement && <span className="viewer-help" title={placement}>{placement}</span>}
+    {tool.mode === 'ink' && <span className="viewer-help">{{ lasso: '拖动圈出区域', brush: '拖动画线', text: '点选文字位置', arrow: '拖动确定箭头方向' }[tool.drawing]}</span>}
     {tool.mode === 'measure' && <span className="viewer-help">{tool.method === 'diameter' ? '点选剖面圆边' : '依次点选两个位置'}</span>}
   </>
   let content
@@ -287,7 +292,19 @@ export function SectionViewport({ id, section, cut, adjust, error, timedOut, ret
     </svg>
   }
 
-  const statusText = replay ? '只读剖面回放' : status === 'coincident' ? '切面与 CAD 表面重合' : status === 'contact' ? '仅有点接触'
+  function snapInk(cursor: XY) {
+    const matrix = geometry.current?.getScreenCTM()
+    if (!matrix || !exact || !drawing || !display) return
+    const hit = pickSection({ section: exact, drawing, display, matrix, cursor,
+      kind: 'auto', measuring: false, marking: true })
+    if (!hit?.edge || !hit.exactPoint) return
+    const [x, y] = drawing.project(hit.point)
+    const screen = new DOMPoint(x, y).matrixTransform(matrix)
+    return { point: [screen.x, screen.y] as XY,
+      anchor: { kind: 'section' as const, edge_ordinal: hit.edge.brep_edge_ordinal, endpoint: hit.endpoint } }
+  }
+
+  const statusText = inkReplay ? '原视图笔迹回放' : replay ? '只读剖面回放' : status === 'coincident' ? '切面与 CAD 表面重合' : status === 'contact' ? '仅有点接触'
     : status === 'empty' ? '空剖面' : cut ? '精确 CAD 剖面' : '归档 CAD 剖面'
   return <Viewer controls={hideControls ? undefined : controls} status={<><span>{statusText}</span>
     {depth && <strong>{depth.label} {depth.edge.length_mm.toFixed(2)} mm</strong>}
@@ -297,7 +314,18 @@ export function SectionViewport({ id, section, cut, adjust, error, timedOut, ret
       {selectContour && <div className="section-mark-help">点选剖面几何以添加到对话草稿</div>}
       {cut && adjust && <CutFineControls cut={cut} change={adjust} axis={axis}
         setAxis={axis => change({ ...view, axis })} step={step} setStep={step => change({ ...view, step })}/>}
-      <div className="section-picture">{content}<MeasurementReadout value={measurement}/></div>
+      <div className="section-picture"><InkFrame input={drawing && exact?.brep && display ? ink : undefined}
+        replay={inkReplay} replayReady={Boolean(drawing && exact?.brep)} snap={snapInk} frameKey={`${geometryKey}/${view.x}/${view.y}/${view.zoom}/${view.flipped}`}
+        capture={() => exact?.brep && display ? {
+          kind: 'section', section_id: exact.section_id, revision: exact.revision,
+          name: cut?.name ?? replay?.name ?? '归档剖面', plane: {
+            origin: display.origin, normal: display.normal, horizontal_axis: display.horizontal_axis,
+            vertical_axis: display.vertical_axis,
+          },
+          view: { x: view.x, y: view.y, zoom: view.zoom, flipped: view.flipped }, brep_sha256: exact.brep.sha256,
+        } : undefined}>
+        {content}<MeasurementReadout value={measurement}/>
+      </InkFrame></div>
     </div>
   </Viewer>
 }

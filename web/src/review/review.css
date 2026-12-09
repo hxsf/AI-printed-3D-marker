@@ -230,3 +230,23 @@
 .preview-materials figcaption, .preview-material-section small { color: var(--muted); font-size: 11px; }
 .preview-material-section { display: grid; gap: 3px; }
 .preview-material-section button { display: flex; gap: 6px; align-items: center; text-align: start; padding: 6px 8px; }
+
+.ink-host { position: absolute; inset: 0; }
+.ink-frame { position: relative; width: 100%; height: 100%; overflow: hidden; }
+.ink-host[data-replay] { container-type: size; display: grid; place-items: center; background: var(--surface); }
+.ink-host[data-replay] .ink-frame {
+  width: min(100cqw, calc(100cqh * var(--capture-aspect)));
+  height: min(100cqh, calc(100cqw / var(--capture-aspect)));
+  background: var(--canvas);
+}
+.ink-layer { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+.ink-layer[data-ink-replay] { cursor: default; }
+.review-stroke { fill: none; stroke: var(--accent); stroke-width: 2.5px; stroke-linecap: round;
+  stroke-linejoin: round; vector-effect: non-scaling-stroke; pointer-events: none; }
+.review-stroke[data-kind="lasso"] { fill: color-mix(in srgb, var(--accent) 12%, transparent); stroke-dasharray: 6 3; }
+.review-ink-text { position: absolute; max-width: min(45%, 28em); max-height: 55%; overflow: hidden;
+  pointer-events: none; white-space: pre-wrap; overflow-wrap: anywhere; padding: 4px 6px; font-size: 12px;
+  border: 1px solid var(--accent); border-radius: 4px; background: var(--raised); color: var(--text); }
+.review-ink-snap path { fill: none; stroke: var(--accent); stroke-width: 2px; vector-effect: non-scaling-stroke;
+  pointer-events: none; }
+.ink-layer[data-ink-mode="text"]:not([data-ink-replay]) { cursor: text; }
