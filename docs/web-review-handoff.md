@@ -2,6 +2,12 @@
 
 状态：交互稿待确认。此页只定验收与依赖，不宣布 Web、动态剖面 API 或零件树已实现。[设计 #1](https://github.com/hxsf/AI-printed-3D-marker/issues/1) 管确认稿，[实施 #4](https://github.com/hxsf/AI-printed-3D-marker/issues/4) 管实现与验收。与模型快照交互遵守[预览与审查契约](model-review.md)。
 
+## 首版 3D 渲染
+
+- 已确认 **Three.js + WebGL 2**。首版只维护一个渲染后端，不引入 WebGPU 双路径。HTTPS 不是延后采用 WebGPU 的原因。
+- 渲染器只负责显示与拾取；会话、标注和剖面用带版本的 CAD 几何引用。切换渲染器不改变 GLB 与几何映射契约，也不改变精确剖切的责任归属。
+- 只有真实工作负载测出渲染瓶颈，才评估切到 WebGPU。用同一装配、视口数和交互路径对比帧时间与拾取延迟；有切片视图后，再测整盘刀路。先区分绘制瓶颈与文件解析、拾取、CAD 求交；不因后者变慢而更换后端。
+
 ## 两个可验证的增量
 
 1. **先走通一个沉头孔。** 使用 [CAD 样件 #6](https://github.com/hxsf/AI-printed-3D-marker/pull/6) 和 [版本化预览 API #9](https://github.com/hxsf/AI-printed-3D-marker/pull/9) 的真实 A/B 数据。确认设计后，先在 5173 预览走通「载入 GLB → 选择真实面／边 → 添加文字标注 → 刷新／重启后按版本回看」。切到 B 时，A 的同名面标注不能套在 B；原标注仍可在 A 回看。首个可演示增量不等于完成 #4。
