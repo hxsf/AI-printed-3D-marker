@@ -105,7 +105,7 @@ export class RequestError extends Error {
   }
 }
 
-async function request(path: string, signal?: AbortSignal, body?: unknown) {
+export async function request(path: string, signal?: AbortSignal, body?: unknown) {
   const response = await fetch(path, body === undefined ? { signal } : {
     signal,
     method: 'POST',

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  Box, ChevronDown, GitCompare, History as HistoryIcon, Layers2, LayoutTemplate, MessageSquare,
+  Box, ChevronDown, GitCompare, History as HistoryIcon, Layers2, LayoutTemplate, ListOrdered, MessageSquare,
   PanelBottom, PanelLeft, PanelRight, RotateCcw, Tags, Wrench,
 } from 'lucide-react'
 import { ThemeSwitch } from '../theme/ThemeSwitch'
@@ -39,6 +39,10 @@ import { comparisonCut, diffFocus, diffSideName } from './geometricDiff'
 import type { DiffHighlight } from './geometricDiff'
 import { DiffPanel } from './DiffPanel'
 import { PairedSections } from './PairedSections'
+import { useSliceWorkspace } from '../slice/useSliceWorkspace'
+import { SliceViewer } from '../slice/SliceViewer'
+import { PrintQueue, SliceConversation, SliceResult } from '../slice/SlicePanels'
+import type { QueueItem, SliceReference } from '../slice/api'
 
 type ContourSource = Extract<AttachmentSource, { kind: 'section_contour' }>
 
@@ -206,6 +210,7 @@ export function App() {
   const available = sessions.flatMap(session => session.previews)
   const conversation = useConversation(session?.id)
   const { updateDraft } = conversation
+  const slice = useSliceWorkspace()
   const panes = groups(editors.tree)
   function availableViews(previews: Preview[]): [string, View][] {
     return previews.flatMap(preview => {
@@ -227,8 +232,11 @@ export function App() {
   }
 
   const views = Object.fromEntries(availableViews(available))
-  const first = panes.find(pane => pane.active && views[pane.active])?.active
-  const active = views[editors.focused ?? ''] ?? views[first ?? '']
+  const hasView = (id: string | null) => Boolean(id && (views[id] || slice.tabs[id]))
+  const first = panes.find(pane => hasView(pane.active))?.active
+  const focusedId = hasView(editors.focused) ? editors.focused! : first ?? ''
+  const active = views[focusedId]
+  const activeSlice = slice.tabs[focusedId]
   const activeState = viewState[active?.id] ?? {}
   const activeTool = activeState.tool ?? defaultTool
   const annotations = useResource(active?.preview.id, signal => readAnnotations(active.preview.id, signal), annotationRevision)
@@ -240,7 +248,7 @@ export function App() {
     setEditors(layout => {
       const validIds = new Set(availableViews(project.sessions.flatMap(session => session.previews)).map(([id]) => id))
       const open = groups(layout.tree).flatMap(pane => pane.tabs)
-      const invalid = open.filter(id => !validIds.has(id))
+      const invalid = open.filter(id => !validIds.has(id) && !slice.tabs[id])
       if (layout.initialized && open.length !== invalid.length) {
         if (!invalid.length) return layout
         const tree = invalid.reduce(closeTab, layout.tree)
@@ -288,6 +296,42 @@ export function App() {
       return { ...layout, focused: id, tree: placeTab(layout.tree, id, destination.id, placement) }
     })
     return id
+  }
+
+  function openSliceDock(tool: 'slice-result' | 'print-queue') {
+    setDock(layout => ({
+      ...layout,
+      slots: Object.values(layout.slots).some(slot => slot.includes(tool)) ? layout.slots
+        : { ...layout.slots, right: [...layout.slots.right, tool] },
+      open: layout.open.includes(tool) ? layout.open : [...layout.open, tool],
+    }))
+  }
+
+  function openSlice(reference: SliceReference, compare = false) {
+    const id = `slice-${reference.sliceId}${compare ? '-compare' : ''}`
+    const info = slice.infos[focusedId]?.archive
+    const otherPlate = compare && info?.state === 'ready'
+      ? info.receipt.slicer_observations.plates.find(plate => plate.plate !== (slice.states[focusedId]?.plate ?? 1))?.plate
+      : undefined
+    slice.registerTab(id, reference, otherPlate)
+    revealRequest.current += 1
+    setMessage('')
+    setEditors(layout => {
+      const panes = groups(layout.tree)
+      if (panes.some(pane => pane.tabs.includes(id))) {
+        return { ...layout, focused: id, tree: activateTab(layout.tree, id) }
+      }
+      const target = panes.find(pane => pane.tabs.includes(layout.focused ?? '')) ?? panes[0]
+      const neighbor = compare ? panes.find(pane => pane !== target) : undefined
+      return { ...layout, focused: id, tree: placeTab(layout.tree, id, (neighbor ?? target).id,
+        compare && !neighbor ? 'right' : 'tabs') }
+    })
+    openSliceDock('slice-result')
+  }
+
+  function showPrintQueue(item?: QueueItem) {
+    slice.queueChanged(item?.id)
+    openSliceDock('print-queue')
   }
 
   function openDiff(preview: Preview) {
@@ -585,6 +629,9 @@ export function App() {
   }
 
   function renderView(id: string) {
+    if (slice.tabs[id]) return <SliceViewer key={id} id={id} reference={slice.tabs[id]} state={slice.states[id]}
+      theme={theme} change={(plate, patch) => slice.changePlate(id, plate, patch)} report={slice.report}
+      openResult={() => openSliceDock('slice-result')}/>
     const view = views[id]
     if (!view) return null
     const state = viewState[id] ?? {}
@@ -629,7 +676,9 @@ export function App() {
           const preview = available.find(preview => preview.id === id)
           return preview ? previewName(preview) : '原预览不可用'
         }} historyError={conversation.historyError} retryHistory={conversation.retryHistory}
-        changeDraft={update => { if (session) updateDraft(session.id, update) }}/> },
+        changeDraft={update => { if (session) updateDraft(session.id, update) }}
+        sliceControls={session && <SliceConversation key={session.id} session={session} created={slice.remember}
+          open={openSlice} jobs={slice.jobs.filter(job => job.sessionId === session.id)}/>}/> },
     { id: 'history', title: '项目版本历史', icon: HistoryIcon, initialSide: 'left', render: () =>
       <History sessions={sessions} current={active?.preview.id} open={preview => openView(preview, 'model')}/> },
     { id: 'diff', title: '变更审查', icon: GitCompare, initialSide: 'right', render: () =>
@@ -643,6 +692,12 @@ export function App() {
       <><SnapshotDetails preview={active?.preview}/>
         <AnnotationList annotations={active ? annotations.data : []} error={annotations.error}
           retry={annotations.retry} selected={activeState.annotationId} open={reveal}/></> },
+    { id: 'slice-result', title: '切片结果', icon: Layers2, initialSide: 'right', render: () =>
+      <SliceResult reference={activeSlice} info={slice.infos[focusedId]} state={slice.states[focusedId]}
+        select={plate => slice.selectPlate(focusedId, plate)}
+        compare={() => { if (activeSlice) openSlice(activeSlice, true) }} queued={showPrintQueue}/> },
+    { id: 'print-queue', title: '本机待打印队列', icon: ListOrdered, initialSide: 'right', render: () =>
+      <PrintQueue {...slice.queue}/> },
     { id: 'toolbar', title: '公共工具栏', icon: Wrench, initialSide: 'bottom', render: () => toolbar() },
   ]
 
@@ -664,7 +719,12 @@ export function App() {
     }
   }
 
-  return <div className="workbench" data-theme={theme} data-paired-section={active?.comparison?.kind === 'sections' || undefined}>
+  for (const [id, reference] of Object.entries(slice.tabs)) {
+    tabs[id] = { id, name: `切片 ${reference.sliceId.slice(0, 8)}${id.endsWith('-compare') ? ' · 对照' : ''}`,
+      typeName: '切片', source: reference.label, icon: Layers2 }
+  }
+
+  return <div className="workbench" data-theme={theme} data-slice-active={Boolean(activeSlice) || undefined} data-paired-section={active?.comparison?.kind === 'sections' || undefined}>
     <header className="project-header">
       <h1><Box size={29} strokeWidth={1.45}/>{data.data?.project ?? 'AI-printed-3D-marker'}</h1>
       <div className="top-actions">
@@ -705,12 +765,15 @@ export function App() {
         {dock.open.includes('toolbar') && !toolbarDocked && toolbar(event => lift(event, 'toolbar'), end)}
         {data.error && !data.data ? <div className="workspace-error"><ViewportMessage title="无法打开工作台" detail={data.error} action={data.retry}/></div>
           : !data.data ? <div className="workspace-error"><ViewportMessage title="正在读取评审会话…"/></div>
-          : <Editors tree={editors.tree} tabs={tabs} focused={active?.id ?? null} labels={labels}
+          : <Editors tree={editors.tree} tabs={tabs} focused={focusedId || null} labels={labels}
             activate={focus}
-            close={id => setEditors(layout => {
-              const tree = closeTab(layout.tree, id)
-              return { ...layout, tree, focused: layout.focused === id ? groups(tree)[0].active : layout.focused }
-            })}
+            close={id => {
+              if (slice.tabs[id]) slice.forget(id)
+              setEditors(layout => {
+                const tree = closeTab(layout.tree, id)
+                return { ...layout, tree, focused: layout.focused === id ? groups(tree)[0].active : layout.focused }
+              })
+            }}
             move={(id, dest, placement, before) => setEditors(layout => ({
               ...layout, tree: placeTab(layout.tree, id, dest, placement, before), focused: id,
             }))}
