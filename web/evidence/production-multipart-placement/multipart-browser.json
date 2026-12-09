@@ -1,0 +1,222 @@
+{
+  "browser": "156.0.8078.79",
+  "public_fixture": "base and pin",
+  "session": "39b80979-5400-412b-af4f-c0d82a56304d",
+  "base_height_mm": 4,
+  "flipped_placement": {
+    "bbox_mm": [
+      84.5,
+      122.0,
+      123.5,
+      138.0
+    ],
+    "center_mm": [
+      104.0,
+      130.0
+    ],
+    "estimated_seconds": {
+      "source": "result.json:sliced_plates[].total_predication",
+      "status": "reported",
+      "value": 511.873291015625
+    },
+    "gcode_artifact": "plate_2.gcode",
+    "height_mm": 6.0,
+    "input_artifact": "plate_2-input.json",
+    "object_name": "marker-a846cdd0-1c13-4a5d-bbb6-0492630ee0c1-plate-2",
+    "observed_bbox_mm": [
+      82.02727,
+      119.21194000000001,
+      123.49999000000001,
+      140.78804000000002
+    ],
+    "observed_build_transform": [
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      -1.0,
+      0.0,
+      0.0,
+      0.0,
+      -1.0,
+      500.0,
+      130.0,
+      3.0
+    ],
+    "observed_model_bbox_mm": [
+      84.5,
+      122.0,
+      123.5,
+      138.0
+    ],
+    "orientation": "flipped_x",
+    "placement_artifact": "plate_2.json",
+    "plate": 2,
+    "support_filament_g": {
+      "source": "slice-info.xml/result.json: no verified support-only mass",
+      "status": "unavailable",
+      "value": null
+    },
+    "support_used": true,
+    "support_used_source": "slice-info.xml:plate/metadata[@key='support_used']",
+    "total_filament_g": {
+      "source": "result.json:sum(sliced_plates[].filaments[].total_used_g)",
+      "status": "reported",
+      "value": 1.476601243019104
+    },
+    "transform": [
+      1,
+      0,
+      0,
+      0,
+      -1,
+      0,
+      0,
+      0,
+      -1,
+      502.5,
+      130.0,
+      6.0
+    ],
+    "triangle_count": 428,
+    "warning": ""
+  },
+  "preview_ids": [
+    "03d2514f-558c-45cf-873b-dc4a22d61115",
+    "6f87d689-d752-40b3-badf-7a40fccd6013"
+  ],
+  "selected_face": "pin/face-0008",
+  "native_circle": {
+    "element_id": "edge-0013",
+    "geometry_sha256": "7501be437754b79f37765b8f0a82a6459870c6f84788a81d20b8f4cbe970e82a",
+    "kind": "edge",
+    "model_uid": "public-review-fixture",
+    "part_id": "pin",
+    "preview_id": "preview-189c1d0648d870ff7543184411cd270e20bc525ca857b4eb499e86616e2e3a71",
+    "version": "fixture-v2"
+  },
+  "diameter_mm": 8.0,
+  "section_x_coordinates_mm": [
+    -22.0,
+    -4.0,
+    9.0,
+    17.0
+  ],
+  "section_sha256": "714a3b4d87a130db5696577534de61d651c74fcf9e88c46b38ba0fb366dbe24b",
+  "independent_viewers": true,
+  "navigator_read_only": true,
+  "ink_mask_after_restart": [
+    "base"
+  ],
+  "original_stl_sha256": "554d9a3fb2c0f01e4c6057535c8edec211db3c47c78b862c834152e60aca92e7",
+  "slice_id": "a846cdd0-1c13-4a5d-bbb6-0492630ee0c1",
+  "queue_id": "8f875265-f2f4-47fb-bef0-bcfd4279b8db",
+  "input_3mf_x_bounds_mm_by_plate": [
+    [
+      [
+        -22.0,
+        -4.0
+      ],
+      [
+        9.001790046691895,
+        17.0
+      ]
+    ],
+    [
+      [
+        -22.0,
+        -4.0
+      ],
+      [
+        9.001790046691895,
+        17.0
+      ]
+    ]
+  ],
+  "queue_archives": {
+    "effective-config.json": "10f7872c863dba8ad34178acb15d0968c5c433412497ee3802d3e07c27961998",
+    "filament.json": "71353ee0c68052c6b7049dc21b8f1b4e7677df354c70931a71fc9772b5442f5e",
+    "input.3mf": "d6b3183bfb236b57e3dca9f69d12c120fefc72335c7b46d1f1b7d1a9e4e2077d",
+    "job.json": "8b6b124d775a20a2c93d2696e4ace8a1d46be8f867e7ea2d99eb2ab0a7fc5180",
+    "machine.json": "a42edc7dc9c1472d1082f7bf63d99e1586efe3b2b33875c5b37ca608088aa1ba",
+    "model-settings.xml": "5f638268f921d49533453e908d604be3f5a9be8a484daa15f5df7b993b042194",
+    "plate_1-input.json": "ae91a1288a2a9cfec7a6f863fcb0abb2486a73b3b4168af0bf9730a491453a58",
+    "plate_1.gcode": "f15a2bd1d83d1b1bb5e9c60e5962ebf6df95fb3817334f75c04aa784091c9d2a",
+    "plate_1.json": "829f892961b0b83885ac2894eb35b34a7ac222e0dadbd5cc22315c30d3ad8117",
+    "plate_2-input.json": "72bea739e3cd96658d99beefcbaa0654edbea14eb6b332e7e8b32f5349b33ec0",
+    "plate_2.gcode": "6acc1a61943dfa1cff07eda61e8b53ef5c8a1a29ab897cfda3fcba73e6ab9c41",
+    "plate_2.json": "974d47a140e7b07d091dd4b49ad629ff1138838d28cb0a317b41b88e36467660",
+    "preset-sources.json": "416828433ee32938f4fdbc75245228e25e0460db887d5093579704c6ecd71f69",
+    "process.json": "527085628be077bbae6658caef862118e32a130732b683ace5390a1455e8bf52",
+    "receipt.json": "27d9f4bce229ab13f220b6fa70c9616156768389e9ea7364cac3fa621def2323",
+    "result.json": "6a52fb6ea694e6e1f6197808a60854e1b07cfc52e6a6b14999873770af225a71",
+    "slice-info.xml": "0556e6449f39e759ccafd5912932a5f7a2050ec8372a1d52adefcf069a431217",
+    "slice.log": "60fec25b3d5f701ea70b2e31b8e26a3ef6e46c3ff2db81c25140290270e88d26",
+    "sliced.3mf": "1332b24017bed101ca6b15d52ef24bf82243ef2bbe21734957f23abdfdd5130b"
+  },
+  "a_source": {
+    "files": [
+      {
+        "byte_length": 51,
+        "name": "parameters.json",
+        "sha256": "e65c0ed76230c744e7fe82cf8b1ed56084a34d823fe36a3f36501777235c053c"
+      },
+      {
+        "byte_length": 386,
+        "name": "reproduction.json",
+        "sha256": "c03b388ab31164d418147d3ce4a6b5f5abd97d862480f81d3ceaded99ac54a1c"
+      },
+      {
+        "byte_length": 250,
+        "name": "source/inventory.json",
+        "sha256": "093b2b4274df0db663f2fed78ea9825652d674386de4a43e3737ee668fdb1b2c"
+      },
+      {
+        "byte_length": 312,
+        "name": "source/model.py",
+        "sha256": "3abf1c1121c74f1ec6b9c711c7471b54704349a97989348939aafde2884b25a7"
+      },
+      {
+        "byte_length": 44,
+        "name": "source/requirements.txt",
+        "sha256": "08298e8b4b415c9be6637e79189a485124e1d8b0e169df4b1ef931425c7e98cc"
+      }
+    ],
+    "model_uid": "ccdf2a75-7f1f-4c7e-8ab4-355551e9fd0b",
+    "parent_commit_id": null,
+    "source_commit_id": "500d848d226394f96804585f9f0809659141b507"
+  },
+  "b_source": {
+    "files": [
+      {
+        "byte_length": 51,
+        "name": "parameters.json",
+        "sha256": "fb2310f154ebc76c90ca8945e5ecdacc20cec628cc3cd6fe303e5e08808b198c"
+      },
+      {
+        "byte_length": 420,
+        "name": "reproduction.json",
+        "sha256": "5a92190f6f70c041ee7713899b8cd140b474d00535d64879bb83a533f3fcd1f4"
+      },
+      {
+        "byte_length": 250,
+        "name": "source/inventory.json",
+        "sha256": "093b2b4274df0db663f2fed78ea9825652d674386de4a43e3737ee668fdb1b2c"
+      },
+      {
+        "byte_length": 312,
+        "name": "source/model.py",
+        "sha256": "3abf1c1121c74f1ec6b9c711c7471b54704349a97989348939aafde2884b25a7"
+      },
+      {
+        "byte_length": 44,
+        "name": "source/requirements.txt",
+        "sha256": "08298e8b4b415c9be6637e79189a485124e1d8b0e169df4b1ef931425c7e98cc"
+      }
+    ],
+    "model_uid": "ccdf2a75-7f1f-4c7e-8ab4-355551e9fd0b",
+    "parent_commit_id": "500d848d226394f96804585f9f0809659141b507",
+    "source_commit_id": "77c8d519072db70ce1784cad840afe4f4218b7f4"
+  },
+  "schema": 8
+}
