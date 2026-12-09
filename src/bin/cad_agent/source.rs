@@ -1,71 +1,132 @@
-//! Read only the selected files and send their bounded workspace edits to the CAD broker.
+//! Version-bound source tools shared by direct edits and the local dialogue loop.
 use super::{Result, RunContext, fs, report_preview};
-use marker_m1::source_edit::{SourceEdit, SourceGoal};
+use marker_m1::source_edit::{SourceEdit, SourceGoal, validate_edit};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
-pub(super) fn run(ctx: &RunContext<'_>, goal: SourceGoal) -> Result<bool> {
-    goal.validate().map_err(|e| e.message)?;
-    let version: Value = ctx
-        .api
-        .get(&format!("{}/source-version", ctx.base_path))?
-        .json()?;
-    let source = &version["source"];
-    if version["preview_id"] != ctx.base_id || source["source_commit_id"] != goal.source_commit_id {
-        return Err("Source inventory does not bind the requested commit".into());
+#[derive(Deserialize)]
+pub(super) struct SourceFile {
+    pub name: String,
+    pub byte_length: u64,
+    pub sha256: String,
+}
+
+pub(super) struct SourceWorkspace<'a, 'ctx> {
+    ctx: &'a RunContext<'ctx>,
+    directory: PathBuf,
+    pub inventory: Vec<SourceFile>,
+    pub edited: BTreeMap<String, String>,
+}
+
+impl<'a, 'ctx> SourceWorkspace<'a, 'ctx> {
+    pub fn open(ctx: &'a RunContext<'ctx>, commit: &str) -> Result<Self> {
+        let version: Value = ctx
+            .api
+            .get(&format!("{}/source-version", ctx.base_path))?
+            .json()?;
+        if version["preview_id"] != ctx.base_id || version["source"]["source_commit_id"] != commit {
+            return Err("Source inventory does not bind the requested commit".into());
+        }
+        let directory = ctx.workspace.join("source-edits");
+        fs::create_dir(&directory)?;
+        Ok(Self {
+            ctx,
+            directory,
+            inventory: serde_json::from_value(version["source"]["files"].clone())?,
+            edited: BTreeMap::new(),
+        })
     }
-    let inventory = source["files"]
-        .as_array()
-        .ok_or("Missing source inventory")?;
-    let work = ctx.workspace.join("source-edits");
-    fs::create_dir(&work)?;
-    let mut files = BTreeMap::new();
-    for edit in &goal.edits {
+
+    fn file(&self, name: &str) -> Option<&SourceFile> {
+        let archived = format!("source/{name}");
+        self.inventory.iter().find(|file| file.name == archived)
+    }
+
+    pub fn read(&self, name: &str) -> Result<String> {
+        if self.edited.contains_key(name) {
+            return Ok(fs::read_to_string(self.directory.join(name))?);
+        }
+        let file = self
+            .file(name)
+            .ok_or("Source file is not in the selected Git inventory")?;
+        let bytes = self
+            .ctx
+            .api
+            .get(&format!("{}/artifacts/{}", self.ctx.base_path, file.name))?
+            .bytes()?;
+        if file.byte_length != bytes.len() as u64
+            || file.sha256 != format!("{:x}", Sha256::digest(&bytes))
+        {
+            return Err("Archived source does not match the Git inventory".into());
+        }
+        Ok(String::from_utf8(bytes.to_vec())?)
+    }
+
+    pub fn apply(&mut self, edit: &SourceEdit) -> Result<&str> {
+        validate_edit(edit).map_err(|error| error.message)?;
         let name = edit.path();
-        let archived_path = format!("source/{name}");
-        let file = inventory.iter().find(|item| item["name"] == archived_path);
-        let original = match (edit, file) {
-            (SourceEdit::Create { .. }, None) => None,
-            (SourceEdit::Replace { .. }, Some(file)) => {
-                let bytes = ctx
-                    .api
-                    .get(&format!("{}/artifacts/{archived_path}", ctx.base_path))?
-                    .bytes()?;
-                if file["byte_length"].as_u64() != Some(bytes.len() as u64)
-                    || file["sha256"] != format!("{:x}", Sha256::digest(&bytes))
-                {
-                    return Err("Archived source does not match the Git inventory".into());
-                }
-                Some(String::from_utf8(bytes.to_vec())?)
+        let original = match edit {
+            SourceEdit::Replace { .. } => Some(self.read(name)?),
+            SourceEdit::Create { .. }
+                if self.file(name).is_none() && !self.edited.contains_key(name) =>
+            {
+                None
             }
-            _ => {
-                return Err(
-                    "Source edit conflicts with the selected commit's file inventory".into(),
-                );
-            }
+            SourceEdit::Create { .. } => return Err("Source file already exists".into()),
         };
-        let edited = edit.apply(original.as_deref()).map_err(|e| e.message)?;
-        let destination = work.join(name);
+        let edited = edit
+            .apply(original.as_deref())
+            .map_err(|error| error.message)?;
+        let destination = self.directory.join(name);
         fs::create_dir_all(destination.parent().ok_or("Source path has no parent")?)?;
         fs::write(&destination, edited)?;
-        files.insert(name, fs::read_to_string(destination)?);
+        self.edited
+            .insert(name.into(), fs::read_to_string(destination)?);
+        Ok(self.edited[name].as_str())
     }
-    ctx.api
-        .post(
-            &format!("{}/events", ctx.attempt_path),
-            json!({
-                "input_revision": ctx.revision, "stage": "cad_build",
-                "message": "已读取选定版本并应用源码变更，正在隔离环境重算 CAD。",
-            }),
-        )?
-        .error_for_status()?;
-    let response = ctx
-        .api
-        .client
-        .post(format!("{}{}/build-source", ctx.api.url, ctx.attempt_path))
-        .timeout(Duration::from_secs(150))
-        .json(&json!({"input_revision": ctx.revision, "files": files}))
-        .send()?;
-    Ok(report_preview(response, "versioned_source")?.is_some())
+
+    pub fn build(&self, edits: Option<&[SourceEdit]>) -> Result<Option<Value>> {
+        let ctx = self.ctx;
+        ctx.api
+            .post(
+                &format!("{}/events", ctx.attempt_path),
+                json!({
+                    "input_revision": ctx.revision, "stage": "cad_build",
+                    "message": "已读取选定版本并应用源码变更，正在隔离环境重算 CAD。",
+                }),
+            )?
+            .error_for_status()?;
+        let response = ctx
+            .api
+            .client
+            .post(format!("{}{}/build-source", ctx.api.url, ctx.attempt_path))
+            .timeout(Duration::from_secs(150))
+            .json(&json!({"input_revision": ctx.revision, "files": self.edited, "edits": edits}))
+            .send()?;
+        report_preview(
+            response,
+            if edits.is_some() {
+                "source_dialogue"
+            } else {
+                "versioned_source"
+            },
+        )
+    }
+}
+
+pub(super) fn run(ctx: &RunContext<'_>, goal: SourceGoal) -> Result<bool> {
+    goal.validate().map_err(|error| error.message)?;
+    if let Some(text) = goal.text {
+        let mut decide = super::source_policy::Offline::new(&text);
+        return super::source_loop::run(ctx, &goal.source_commit_id, |observation| {
+            decide.next(observation)
+        });
+    }
+    let mut source = SourceWorkspace::open(ctx, &goal.source_commit_id)?;
+    for edit in &goal.edits {
+        source.apply(edit)?;
+    }
+    Ok(source.build(None)?.is_some())
 }

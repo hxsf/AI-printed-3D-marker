@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Verify one text turn, observed source patches and real CAD through the managed API."""
+import argparse
+import hashlib
+import json
+import math
+from pathlib import Path
+import subprocess
+import sys
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+import http_contract
+from managed_agent_http import ManagedContract, wait_for
+
+
+def verify(client, owned):
+    def get(path):
+        return client.request("GET", path)
+
+    session = client.session()
+    root = f"/v1/sessions/{session['id']}"
+
+    def seed(variant, parent=None):
+        attempt = client.start(session, get(root)["input_revision"], parent)
+        preview = client.fake(attempt, variant=variant)
+        client.request("POST", f"/v1/attempts/{attempt['id']}/finish", {
+            "input_revision": attempt["input_revision"], "outcome": "completed",
+        })
+        return preview
+
+    a = seed("v1")
+    base = seed("v2", a["id"])
+    other = seed("v1")
+    assert get(root)["current_preview_id"] == other["id"]
+
+    def path(preview):
+        return f"/v1/previews/{preview['id']}"
+
+    def source(preview):
+        return client.request("GET", path(preview) + "/artifacts/source/model.py", raw=True)
+
+    def events(attempt):
+        return [item for item in get(root + "/events") if item["attempt_id"] == attempt["id"]]
+
+    def begin(text):
+        revision = get(root)["input_revision"]
+        body = {"base_preview_id": base["id"], "expected_input_revision": revision, "text": text}
+
+        def accepted():
+            request = Request(client.url + root + "/source-dialogues", json.dumps(body).encode(),
+                              {"Content-Type": "application/json"}, method="POST")
+            try:
+                with urlopen(request, timeout=client.request_timeout) as response:
+                    assert response.status == 201
+                    return json.load(response)
+            except HTTPError as error:
+                with error:
+                    value = json.load(error)
+                assert error.code == 409 and value["error"]["code"] == "agent_busy", value
+                assert get(root)["input_revision"] == revision
+                return None
+
+        attempt = wait_for("source dialogue receipt", accepted, seconds=45)
+        owned.add("marker-agent-" + attempt["id"])
+        assert attempt["input_revision"] == revision + 1
+        assert attempt["base_preview_id"] == base["id"] and attempt["acceptance_event"] == events(attempt)[0]
+        assert json.loads(attempt["goal"]) == {
+            "command": "edit_cad_source", "text": text, "source_commit_id": base["source_commit_id"],
+        }
+        return attempt
+
+    def state(attempt, expected):
+        def reached():
+            row = get(f"/v1/attempts/{attempt['id']}")
+            assert row["state"] in ("running", expected), (row, events(attempt))
+            return row if row["state"] == expected else None
+
+        return wait_for(f"source dialogue state {expected}", reached)
+
+    request_text = "开口半径改为 12 mm，通孔半径改为 1.9 mm"
+    attempt = begin(request_text)
+    state(attempt, "completed")
+    log = events(attempt)
+    assert [event["kind"] for event in log] == [
+        "attempt_started", "progress", "progress", "progress", "progress", "progress",
+        "progress", "preview", "attempt_finished",
+    ]
+    listing, first_read, first_patch, second_read, second_patch = [
+        item["payload"]["source_tool"] for item in log if item["payload"].get("stage") == "source_tool"
+    ]
+    assert [item["tool"] for item in (listing, first_read, first_patch, second_read, second_patch)] == [
+        "list_source", "read_source", "patch_source", "read_source", "patch_source",
+    ]
+    assert listing["source_commit_id"] == base["source_commit_id"]
+    for read in [first_read, second_read]:
+        assert read["path"] == "model.py" and read["first_line"] == 1 and read["last_line"] == 32
+
+    candidate = get("/v1/previews/" + get(root)["current_preview_id"])
+    assert candidate["id"] == log[-2]["preview_id"]
+    assert candidate["attempt_id"] == attempt["id"] and candidate["base_preview_id"] == base["id"]
+    binding = get(path(candidate) + "/source-version")["source"]
+    assert binding["parent_commit_id"] == base["source_commit_id"]
+    original, patched = source(base), source(candidate)
+    expected_first = original.replace(b'"fan_opening_radius": 13.0,', b'"fan_opening_radius": 12.0,', 1)
+    expected_final = expected_first.replace(b'"hole_radius": 1.7,', b'"hole_radius": 1.9,', 1)
+    assert expected_final == patched and original != expected_first != patched
+    assert first_read["sha256"] == hashlib.sha256(original).hexdigest()
+    assert first_patch["sha256"] == second_read["sha256"] == hashlib.sha256(expected_first).hexdigest()
+    assert second_patch["sha256"] == hashlib.sha256(patched).hexdigest()
+
+    def section(y):
+        result = client.request("POST", path(candidate) + "/cad-review", {
+            "operation": "section", "section_id": f"source-dialogue-y{y}", "revision": 0,
+            "origin_mm": [0, y, 0], "normal": [0, -1, 0],
+        })
+        assert result["cad_identity"] == candidate["cad_identity"]
+        assert result["result"]["status"] == "intersected"
+        return result["result"]["edges"]
+
+    def vertical_wall(edges, expected_x):
+        wall, = (edge for edge in edges if edge["geometry_type"] == "LINE"
+                 and all(math.isclose(x, expected_x, abs_tol=1e-7)
+                         for x, _, _ in (edge["start_mm"], edge["end_mm"])))
+        return wall["start_mm"][0]
+
+    opening = vertical_wall(section(0), 12.0)
+    bore = vertical_wall(section(18), 19.9) - 18.0
+    assert math.isclose(bore, 1.9, abs_tol=1e-7)
+    digests = {}
+    for name, media in [("model.glb", "model/gltf-binary"), ("model.stl", "model/stl")]:
+        data = client.request("GET", path(candidate) + "/" + name, raw=True, media_type=media)
+        record, = [entry for entry in candidate["snapshot"]["artifacts"] if entry["name"] == name]
+        assert len(data) == record["byte_length"] and hashlib.sha256(data).hexdigest() == record["sha256"]
+        assert data[:4] == b"glTF" if name.endswith(".glb") else int.from_bytes(data[80:84], "little") * 50 + 84 == len(data)
+        digests[name] = record["sha256"]
+
+    partial = begin("开口半径改为")
+    awaiting = state(partial, "awaiting_input")
+    question = awaiting["source_dialogue"]["clarification"]
+    assert question["need"] == "source_opening_value"
+    replies = events(partial)
+    assert [item["kind"] for item in replies] == ["attempt_started", "progress", "attempt_finished"]
+    assert replies[1]["payload"]["message"] == question["message"]
+    assert replies[-1]["payload"]["outcome"] == "awaiting_input"
+    assert get(root)["current_preview_id"] == candidate["id"]
+    assert get(root + "/previews") == [a, base, other, candidate] and source(base) == original
+    client.reject("POST", f"/v1/attempts/{partial['id']}/events", {
+        "input_revision": partial["input_revision"], "stage": "scripted_reply",
+        "message": question["message"], "clarification": question["need"],
+    }, "stale_attempt")
+    assert get("/v1/releases")["items"] == get("/v1/print-queue")["items"] == []
+    return {"status": "passed", "request": request_text, "receipt_event": log[0]["id"],
+            "observations": [listing, first_read, first_patch, second_read, second_patch],
+            "base_preview": base["id"], "previous_current_preview": other["id"],
+            "candidate_preview": candidate["id"], "source_commit": binding["source_commit_id"],
+            "parent_commit": binding["parent_commit_id"], "assets": digests,
+            "exact_section_mm": {"opening_radius": round(opening, 7), "bore_radius": round(bore, 7)},
+            "clarification": {"request": "开口半径改为", **question,
+                              "question_event": replies[1]["id"], "preserved_preview": candidate["id"]}}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--image", required=True)
+    parser.add_argument("--socket", required=True)
+    parser.add_argument("--source-agent-image")
+    parser.add_argument("--bin-dir", type=Path, default=http_contract.BIN_DIR)
+    parser.add_argument("--evidence", type=Path)
+    parser.add_argument("--runtime-note")
+    args = parser.parse_args()
+    http_contract.BIN_DIR = args.bin_dir.resolve()
+    client = ManagedContract(methodName="runTest")
+    client.api_args = ("--docker-socket", args.socket, "--agent-image", args.image,
+                       "--scripted-replay", "--cad-python", sys.executable)
+    if args.source_agent_image:
+        client.api_args += ("--source-agent-image", args.source_agent_image)
+    owned = set()
+    try:
+        client.setUp()
+        report = verify(client, owned)
+        if args.runtime_note:
+            report["runtime_note"] = args.runtime_note
+        output = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
+        if args.evidence:
+            args.evidence.write_text(output)
+        else:
+            print(output, end="")
+    except Exception:
+        print(client.api_log.read_text(errors="replace"), file=sys.stderr)
+        raise
+    finally:
+        client.doCleanups()
+        if owned:
+            subprocess.run(["docker", "--host", f"unix://{args.socket}", "rm", "-f", *sorted(owned)],
+                           capture_output=True, check=False, timeout=25)
+
+
+if __name__ == "__main__":
+    main()

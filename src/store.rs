@@ -458,9 +458,13 @@ impl Store {
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let a = fence(&tx, aid, input.input_revision, true)?;
+        if input.checkpoint["schema"] == CLARIFICATION_SCHEMA {
+            return Err(Error::invalid(
+                "Only a clarification event can record this checkpoint",
+            ));
+        }
         if RecessGoal::scripted(a["goal"].as_str().unwrap()).is_some()
             && (input.checkpoint["completed"]["step"] == "archived"
-                || input.checkpoint["schema"] == CLARIFICATION_SCHEMA
                 || ScriptedCheckpoint::archived_preview(&a).is_some())
         {
             return Err(Error::invalid(
@@ -809,17 +813,23 @@ impl Store {
             input.input_revision,
             input.clarification.is_some(),
         )?;
+        let source_dialogue = crate::source_edit::SourceGoal::read(a["goal"].as_str().unwrap())
+            .is_some_and(|goal| goal.text.is_some());
         if let Some(need) = input.clarification {
             let scripted_text = RecessGoal::scripted(a["goal"].as_str().unwrap())
                 .is_some_and(|goal| goal.dialogue.is_some() && goal.depth_mm.is_none());
-            if !scripted_text
-                || !a["checkpoint"].is_null()
+            if !(if need.is_source() {
+                source_dialogue
+            } else {
+                scripted_text
+            }) || !a["checkpoint"].is_null()
+                || input.source_tool.is_some()
                 || input.preview_id.is_some()
                 || !matches!(input.stage, Some(ProgressStage::ScriptedReply))
                 || input.message != need.question()
             {
                 return Err(Error::invalid(
-                    "Clarification requires an unresolved scripted text decision",
+                    "Clarification requires a matching unresolved text decision",
                 ));
             }
             let sid = a["session_id"].as_str().unwrap();
@@ -842,6 +852,13 @@ impl Store {
             finish_attempt_as(&tx, aid, sid, "completed", "awaiting_input")?;
             tx.commit()?;
             return Ok(result);
+        }
+        if input.source_tool.is_some() != matches!(input.stage, Some(ProgressStage::SourceTool))
+            || (input.source_tool.is_some() && !source_dialogue)
+        {
+            return Err(Error::invalid(
+                "Source tool results belong to a source dialogue",
+            ));
         }
         if let Some(pid) = &input.preview_id {
             let owner = tx
@@ -873,6 +890,10 @@ impl Store {
                 return Err(Error::invalid(
                     "Scripted progress requires a scripted sample attempt",
                 ));
+            }
+            if let Some(observation) = input.source_tool {
+                payload["source_tool"] = json!(observation);
+                payload["input_revision"] = json!(input.input_revision);
             }
             payload["stage"] = json!(stage);
         }

@@ -40,6 +40,12 @@ API 是会话、输入修订、接收回执、检查点、状态、冻结资产�
 
 首版入口使用已有本地回放开关和结构化编辑请求。Python 项目提供 `model.py` 中的 `make_model(variant)`，返回一个有效的 CadQuery 实体。它可创建并导入新的项目文件，使用固定镜像内的依赖及快照导出器。运行一次完整重算，输出真实 BREP、STEP、STL、GLB 与几何索引。历史源码与预览冻结，增量补丁失败或 CAD 失败保留现有候选。 [工具、失败与三种范围](agent-tools.md) · [HTTP 复现](#复跑源码工作流)
 
+### 一条文本输入的多轮执行
+
+`POST /v1/sessions/{id}/source-dialogues` 接收选定预览、预期修订和一条文本。该入口与原样件回复及直接源码入口并存。离线驱动初始化后，每轮先执行一项类型化工具，再把真实结果传给替换式决策函数。列源返回 CAD 身份与路径。读取返回工作区或归档的选定行。补丁必须以刚读到的唯一片段为前置条件，并产生新的工作区文本摘要。下一次读取能看到这次修改。API 对同版归档重新应用完整的有序补丁，核对收到的工作区文件，随后调用既有的隔离 CAD 和候选归档。新候选回到决策器后结束本回合。
+
+例如，输入「开口半径改为 12 mm，通孔半径改为 1.9 mm」会产生两次读取和两次补丁。同一文字缺少明确目标、受支持的绝对尺寸或可辨认的源码布局时，API 保存明确追问并释放尝试。补答作为新请求传入当前修订，仍可选择原历史版本。源码工作区不是历史，API 事件保存步骤和摘要，源码和实体以归档为准。最多 12 次决策，首版不从中间工具对话自动恢复，也没有模型服务。 [逐项工具输入和输出](agent-tools.md)
+
 ## 候选、发布和桥接
 
 `BuildPreview` 是工作台候选归档。它保留版本化 CAD 身份、冻结字节和 Git 来源，供审查或作为后续操作基准。`AttachSection` 只补同版审查材料。显式审批、切片和确认后，独立的 `POST /v1/sessions/{id}/releases` 才能校验被选候选、Git commit、已确认的切片凭证与摘要，并以 SemVer 保存不可变正式记录。正式下载读取原始归档 3MF，打印入队仍是单独动作。 [正式发布契约](api-contract.md#本地正式发布)
@@ -79,3 +85,14 @@ python3 tests/source_edit_http.py --socket /path/to/rootless-docker.sock \
 [源码工作流验收记录](evidence/source-edit-http.json)保存两轮的具体文件补丁、预览 ID、父 commit 与新 commit，以及 STL/GLB 摘要和同版精确剖面。验收使用公开样件、本地 API 和真实 CAD，未涉及 Web、模型服务或正式发布。
 
 本次 Cloud 的 rootless VFS 因磁盘不足无法创建完整 release 镜像容器。记录中的 CAD runner 使用同一入口、非 root 用户和无网络容器，额外只读挂载已安装的公共 CadQuery/OCP 和系统库。项目、Agent socket、Git 和 SQLite 仍未挂载。完整 release 镜像的无挂载启动需要在空间足够的环境复跑。
+
+### 复跑单次文本输入
+
+沿用上节的两种镜像和 rootless socket。真实 API 会生成并下载候选资产，再调用同版精确剖面验证两个改动。 [本次验收记录](evidence/source-dialogue-http.json)
+
+```sh
+python3 tests/source_dialogue_http.py --socket /path/to/rootless-docker.sock \
+  --image marker-agent:versioned-source --source-agent-image marker-agent:versioned-source-control
+```
+
+本次 Cloud 验收复用 #85 的 CAD runner。由于所选环境的 VFS 空间不足，测试容器额外只读挂载公共 CAD 运行库。该验证覆盖真实 API、受管 Agent、源码观察与补丁、CAD 资产和精确剖面。

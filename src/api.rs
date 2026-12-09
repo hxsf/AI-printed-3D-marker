@@ -6,7 +6,7 @@ use crate::{
     print_queue::{QueuePage, QueueSelection},
     releases::{ReleasePage, ReleaseSelection},
     slicing::{ConfirmationInput, SlicePlan, Slicer},
-    source_edit::{BuildSource, StartSourceEdit},
+    source_edit::{BuildSource, StartSourceDialogue, StartSourceEdit},
     store::{Error, Result, Store},
     supplements::{self, SupplementInput},
 };
@@ -115,6 +115,10 @@ fn router_with_worker(
         .route("/v1/sessions/{id}/attempts", post(start_attempt))
         .route("/v1/sessions/{id}/managed-attempts", post(start_managed))
         .route("/v1/sessions/{id}/source-edits", post(start_source_edit))
+        .route(
+            "/v1/sessions/{id}/source-dialogues",
+            post(start_source_dialogue),
+        )
         .route(
             "/v1/sessions/{id}/sample-recess-edits",
             post(start_recess_edit),
@@ -297,12 +301,12 @@ async fn read_session(
     Ok(Json(session))
 }
 async fn read_attempt(State(s): State<Arc<Store>>, Path(id): Path<String>) -> Result<Json<Value>> {
-    Ok(Json(with_sample_edit(
+    Ok(Json(with_edit_details(
         run(s, move |s| s.attempt(&id)).await?,
     )))
 }
 
-fn with_sample_edit(mut attempt: Value) -> Value {
+fn with_edit_details(mut attempt: Value) -> Value {
     if let Some(goal) = attempt["goal"]
         .as_str()
         .and_then(|goal| serde_json::from_str::<RecessGoal>(goal).ok())
@@ -334,6 +338,11 @@ fn with_sample_edit(mut attempt: Value) -> Value {
                 attempt["sample_recess_edit"]["archived_preview_id"] = json!(preview);
             }
         }
+    }
+    if let Some(need) = pending_clarification(&attempt).filter(|need| need.is_source()) {
+        attempt["state"] = json!("awaiting_input");
+        attempt["source_dialogue"] =
+            json!({"clarification": {"need": need, "message": need.question()}});
     }
     attempt
 }
@@ -377,6 +386,26 @@ async fn start_source_edit(
         })?;
     let sid = id.clone();
     let goal = run(store, move |s| s.source_edit_goal(&sid, input)).await?;
+    Ok((StatusCode::CREATED, Json(supervisor.start(id, goal).await?)))
+}
+
+async fn start_source_dialogue(
+    State(store): State<Arc<Store>>,
+    Extension(supervisor): Extension<Option<Arc<AgentSupervisor>>>,
+    Path(id): Path<String>,
+    Body(input): Body<StartSourceDialogue>,
+) -> Result<impl IntoResponse> {
+    let supervisor = supervisor
+        .filter(|manager| manager.scripted_replay())
+        .ok_or_else(|| {
+            Error::new(
+                503,
+                "source_edit_disabled",
+                "Enable managed local scripted replay",
+            )
+        })?;
+    let sid = id.clone();
+    let goal = run(store, move |s| s.source_dialogue_goal(&sid, input)).await?;
     Ok((StatusCode::CREATED, Json(supervisor.start(id, goal).await?)))
 }
 
@@ -441,7 +470,7 @@ async fn start_recess_edit(
     let goal = run(s, move |s| s.recess_edit_goal(&sid, input, scripted)).await?;
     Ok((
         StatusCode::CREATED,
-        Json(with_sample_edit(supervisor.start(id, goal).await?)),
+        Json(with_edit_details(supervisor.start(id, goal).await?)),
     ))
 }
 
@@ -454,7 +483,7 @@ async fn correct_recess_edit(
         .ok_or_else(|| Error::new(503, "agents_disabled", "Managed Agents are not configured"))?;
     Ok((
         StatusCode::CREATED,
-        Json(with_sample_edit(supervisor.correct(id, input).await?)),
+        Json(with_edit_details(supervisor.correct(id, input).await?)),
     ))
 }
 

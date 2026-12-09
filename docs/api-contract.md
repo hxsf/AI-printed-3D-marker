@@ -544,3 +544,9 @@ PYTHONPATH="$PWD:$PWD/web/scripts" "$MARKER_CAD_PYTHON" \
 显式启用受管本地回放后，`POST /v1/sessions/{id}/source-edits` 接受 `{expected_input_revision,base_preview_id,edits}`。基准是同一会话中用户选定的一个预览，API 锁定它的 Git commit。每个可见的项目相对 `.py` 路径最多提交一条 `{kind:"create",path,text}` 或 `{kind:"replace",path,before,after}`。替换要求原文中精确出现一次。返回 `201` 和原有 `acceptance_event`。超过修订、会话忙、不可用基准、无效补丁或不合法路径不产生候选。执行阶段失败的尝试可以在原接口轮询。
 
 本次受管 Agent 从只能读取该基准的私有 socket 查询 `source-version`、下载所需的源码并校验摘要。私有 `POST /v1/attempts/{id}/build-source` 接受 `{input_revision,files}`（修改后文件映射）。API 复核冻结的变更，协调无挂载的 CAD runner，并在原预览事务里校验模型与同版源码、写入以基准 commit 为父级的新提交。这条内部路径对应用 HTTP 不开放。普通候选上传接口也不能代替源码构建归档。 [工具契约](agent-tools.md)
+
+### 单次输入的源码工具回合
+
+在相同的本地回放模式，`POST /v1/sessions/{id}/source-dialogues` 接收 `{expected_input_revision,base_preview_id,text}`。文本最多 2 KiB，不带预制编辑。API 返回 `201` 和已有接收回执，并锁定基准源码 commit。已完成候选通过会话的 `preview` 事件读取。读写进展沿用 `progress`，其 `payload.stage` 为 `source_tool`。类型化 `source_tool` 包含 `tool` 和对应的路径、范围或摘要。工具给决策器的源码片段不写入事件。
+
+文本路径的私有 `build-source` 请求另带 `edits`，即 Agent 通过工具逐步产生的有序补丁。API 重新应用补丁并核对工作区内容。直接源码入口继续使用已提交的编辑。缺少决定所需信息时，API 一次性记录追问与完成事件，`GET /v1/attempts/{id}` 返回 `state: "awaiting_input"` 及 `source_dialogue.clarification: {need,message}`。会话空闲，已归档预览和历史 Git 绑定继续有效。 [工具契约](agent-tools.md)

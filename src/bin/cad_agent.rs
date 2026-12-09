@@ -5,6 +5,10 @@ mod decision;
 mod replay;
 #[path = "cad_agent/source.rs"]
 mod source;
+#[path = "cad_agent/source_loop.rs"]
+mod source_loop;
+#[path = "cad_agent/source_policy.rs"]
+mod source_policy;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use marker_m1::contract::{
     ManualRecessGoal, ProgressStage, RECESS_COMMAND, RecessGoal, manual_recess_value,

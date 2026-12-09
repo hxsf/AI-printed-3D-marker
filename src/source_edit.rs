@@ -20,6 +20,33 @@ pub struct StartSourceEdit {
     pub edits: Vec<SourceEdit>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StartSourceDialogue {
+    pub expected_input_revision: i64,
+    pub base_preview_id: String,
+    pub text: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SourceObservation {
+    ListSource {
+        source_commit_id: String,
+        file_count: usize,
+    },
+    ReadSource {
+        path: String,
+        first_line: usize,
+        last_line: usize,
+        sha256: String,
+    },
+    PatchSource {
+        path: String,
+        sha256: String,
+    },
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SourceEdit {
@@ -72,7 +99,10 @@ fn unique_fragment(source: &str, fragment: &str) -> bool {
 pub struct SourceGoal {
     pub command: String,
     pub source_commit_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edits: Vec<SourceEdit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 impl SourceGoal {
@@ -83,29 +113,46 @@ impl SourceGoal {
     }
 
     pub fn validate(&self) -> Result<()> {
-        let mut paths = BTreeSet::new();
-        if self.edits.is_empty() || self.edits.len() > 12 {
-            return Err(Error::invalid("Provide between 1 and 12 source edits"));
+        match self.text.as_deref() {
+            Some(text) if self.edits.is_empty() && text.len() <= 2_048 => Ok(()),
+            Some(_) => Err(Error::invalid(
+                "Supply source dialogue text up to 2 KiB without patches",
+            )),
+            None => validate_edits(&self.edits, true),
         }
-        for edit in &self.edits {
-            let path = edit.path();
-            safe_name(path)?;
-            if !path.ends_with(".py")
-                || path.split('/').any(|p| p.starts_with('.'))
-                || !paths.insert(path)
-            {
-                return Err(Error::invalid(
-                    "Edit each visible project-relative Python file once",
-                ));
-            }
-            match edit {
-                SourceEdit::Create { text, .. } if !text.trim().is_empty() => {}
-                SourceEdit::Replace { before, after, .. }
-                    if !before.is_empty() && before != after => {}
-                _ => return Err(Error::invalid("Source edits must change text")),
-            }
+    }
+}
+
+pub fn validate_edits(edits: &[SourceEdit], distinct_paths: bool) -> Result<()> {
+    let mut paths = BTreeSet::new();
+    if edits.is_empty() || edits.len() > 12 {
+        return Err(Error::invalid("Provide between 1 and 12 source edits"));
+    }
+    for edit in edits {
+        validate_edit(edit)?;
+        if distinct_paths && !paths.insert(edit.path()) {
+            return Err(Error::invalid(
+                "Edit each Python file once in a direct source request",
+            ));
         }
-        Ok(())
+    }
+    Ok(())
+}
+
+pub fn validate_edit(edit: &SourceEdit) -> Result<()> {
+    let path = edit.path();
+    safe_name(path)?;
+    if !path.ends_with(".py") || path.split('/').any(|part| part.starts_with('.')) {
+        return Err(Error::invalid(
+            "Edits require visible project-relative Python files",
+        ));
+    }
+    match edit {
+        SourceEdit::Create { text, .. } if !text.trim().is_empty() => Ok(()),
+        SourceEdit::Replace { before, after, .. } if !before.is_empty() && before != after => {
+            Ok(())
+        }
+        _ => Err(Error::invalid("Source edits must change text")),
     }
 }
 
@@ -114,6 +161,7 @@ impl SourceGoal {
 pub(crate) struct BuildSource {
     pub input_revision: i64,
     pub files: BTreeMap<String, String>,
+    pub edits: Option<Vec<SourceEdit>>,
 }
 
 #[derive(Serialize)]
@@ -128,14 +176,45 @@ impl Store {
         sid: &str,
         input: StartSourceEdit,
     ) -> Result<StartAttempt> {
+        self.start_source_goal(
+            sid,
+            input.expected_input_revision,
+            input.base_preview_id,
+            input.edits,
+            None,
+        )
+    }
+
+    pub(crate) fn source_dialogue_goal(
+        &self,
+        sid: &str,
+        input: StartSourceDialogue,
+    ) -> Result<StartAttempt> {
+        self.start_source_goal(
+            sid,
+            input.expected_input_revision,
+            input.base_preview_id,
+            Vec::new(),
+            Some(input.text),
+        )
+    }
+
+    fn start_source_goal(
+        &self,
+        sid: &str,
+        expected_input_revision: i64,
+        base_preview_id: String,
+        edits: Vec<SourceEdit>,
+        text: Option<String>,
+    ) -> Result<StartAttempt> {
         if self.session(sid)?["state"] != "idle" {
             return Err(Error::new(409, "agent_busy", "Wait for the active attempt"));
         }
-        if self.preview(&input.base_preview_id)?["session_id"] != sid {
+        if self.preview(&base_preview_id)?["session_id"] != sid {
             return Err(Error::reference("Source base must belong to this session"));
         }
         let conn = self.connection()?;
-        let commit = source_commit(&conn, &input.base_preview_id)?.ok_or_else(|| {
+        let commit = source_commit(&conn, &base_preview_id)?.ok_or_else(|| {
             Error::new(
                 422,
                 "source_unavailable",
@@ -145,12 +224,13 @@ impl Store {
         let goal = SourceGoal {
             command: COMMAND.into(),
             source_commit_id: commit,
-            edits: input.edits,
+            edits,
+            text,
         };
         goal.validate()?;
         Ok(StartAttempt {
-            expected_input_revision: input.expected_input_revision,
-            base_preview_id: Some(input.base_preview_id),
+            expected_input_revision,
+            base_preview_id: Some(base_preview_id),
             goal: serde_json::to_string(&goal)?,
         })
     }
@@ -179,8 +259,20 @@ impl Store {
                 );
             }
         }
+        let edits = match (goal.text, input.edits) {
+            (None, None) => goal.edits,
+            (Some(_), Some(edits)) => {
+                validate_edits(&edits, false)?;
+                edits
+            }
+            _ => {
+                return Err(Error::invalid(
+                    "Only source dialogue builds can supply tool-generated patches",
+                ));
+            }
+        };
         let mut changed = BTreeMap::new();
-        for edit in goal.edits {
+        for edit in edits {
             let path = edit.path();
             let updated = edit.apply(files.get(path).map(String::as_str))?;
             changed.insert(path.to_owned(), updated.clone());
