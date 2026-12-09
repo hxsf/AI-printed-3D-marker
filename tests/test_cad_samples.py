@@ -108,6 +108,18 @@ class CadSampleAcceptance(unittest.TestCase):
         run_cli("build", "--output", cls.coarse, "--tolerance", "0.3",
                 "--angular-tolerance", "0.5")
 
+    def test_default_build_repeats_the_complete_snapshot(self):
+        repeated = Path(self.temp.name) / "repeated"
+        run_cli("build", "--output", repeated)
+        for variant in VARIANTS:
+            with self.subTest(variant=variant):
+                first = self.output / variant
+                again = repeated / variant
+                manifest = read_json(first / "manifest.json")
+                self.assertIn(b"'1970-01-01T00:00:00'", (again / "model.step").read_bytes())
+                for name in ("manifest.json", *manifest["artifacts"]):
+                    self.assertEqual((first / name).read_bytes(), (again / name).read_bytes(), name)
+
     @classmethod
     def tearDownClass(cls):
         cls.temp.cleanup()

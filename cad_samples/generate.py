@@ -5,6 +5,7 @@ import importlib.metadata
 import json
 import math
 from pathlib import Path
+import re
 import shutil
 
 import cadquery as cq
@@ -23,6 +24,20 @@ def empty_directory(path: Path) -> None:
 def artifacts(path: Path) -> dict:
     return {str(p.relative_to(path)): {"sha256": digest(p), "bytes": p.stat().st_size}
             for p in sorted(path.rglob("*")) if p.is_file() and p.name != "manifest.json"}
+
+
+def export_step(shape: cq.Shape, path: Path) -> None:
+    shape.exportStep(str(path), unit="MM")
+    # OCCT adds the wall clock to FILE_NAME. For this reproducible sample,
+    # normalize that header field before hashing, without editing STEP entities.
+    header, separator, entities = path.read_bytes().partition(b"\nENDSEC;")
+    header, count = re.subn(
+        rb"(?m)^(FILE_NAME\('[^']*',')\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?=',)",
+        rb"\g<1>1970-01-01T00:00:00", header,
+    )
+    if not separator or count != 1:
+        raise ValueError("Unexpected OCCT STEP header; cannot normalize export timestamp")
+    path.write_bytes(header + separator + entities)
 
 
 def export_section(shape: cq.Shape, directory: Path, identity: dict) -> None:
@@ -58,13 +73,15 @@ def build_snapshot(root: Path, variant: str, source_hash: str, tolerance: float,
     # Face/edge ordinals are defined by this archived BREP, never a reconstruction.
     shape = cq.Shape.importBrep(str(directory / "model.brep"))
     geometry_hash = digest(directory / "model.brep")
+    export_step(shape, directory / "model.step")
+    kernel = {"cadquery": cq.__version__, "cadquery-ocp": importlib.metadata.version("cadquery-ocp")}
     mesh_parameters = {"linear_deflection_mm": tolerance, "angular_deflection_radians": angular_tolerance}
     fingerprint = json.dumps({"geometry": geometry_hash, "source": source_hash,
+                              "step": digest(directory / "model.step"), "kernel": kernel,
                               "mesh": mesh_parameters, "version": variant}, sort_keys=True).encode()
     identity = {"model_uid": MODEL_UID, "part_id": PART_ID, "version": variant,
                 "preview_id": "preview-" + hashlib.sha256(fingerprint).hexdigest(),
                 "geometry_sha256": geometry_hash}
-    shape.exportStep(str(directory / "model.step"), unit="MM")
     mesh = export_meshes(shape, directory, identity, tolerance, angular_tolerance)
     # Meshing can add triangulations that change BREP bbox estimates. Index the
     # fresh archived geometry to keep lookup independent of tessellation.
@@ -101,7 +118,7 @@ def build_snapshot(root: Path, variant: str, source_hash: str, tolerance: float,
                 "base_preview_id": None, "units": {"CAD": "mm", "STL": "mm", "GLB": "m"},
                 "parameters": {**PARAMETERS, "edited_recess": VARIANTS[variant]},
                 "source": {"path": "../source", "sha256": source_hash},
-                "kernel": {"cadquery": cq.__version__, "cadquery-ocp": importlib.metadata.version("cadquery-ocp")},
+                "kernel": kernel,
                 "meshing": mesh_parameters, "volume_mm3": shape.Volume(), "bbox_mm": bbox(shape),
                 "artifacts": artifacts(directory)}
     write_json(directory / "manifest.json", manifest)

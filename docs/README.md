@@ -8,6 +8,7 @@
 - [API / Agent 架构图](architecture.md)：状态所有权、进程和目录边界。
 - [状态机](state-machines.md)：会话、执行和候选预览现状，以及正式发布与入队的后续约束。
 - [M1 API 契约与验证](api-contract.md)：SQLite 持久化、预览读取、标注引用和 HTTP 验收。
+- [M1 集成验证](m1-integration-validation.md)：样件重建、HTTP、浏览器复跑步骤及验收边界。
 - [CAD 样件与预览](cad-samples.md)：可复跑的真实模型、同位置剖面、版本化引用与内核差异定位。
 - [模型预览与审查](model-review.md)：必备 3D 产物、增量补充、版本对比和正式交付。
 - [会话续接与模型 Git 分叉](session-and-forks.md)：续接与分叉的区别、数据边界和验收场景；本阶段不做合并。

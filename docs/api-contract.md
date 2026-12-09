@@ -77,7 +77,7 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/resolve" \
 }
 ```
 
-上面是字段形状；实际必须提交 manifest 列出的全部资产与完整源码包，不能只交模型。以下作为假 Agent 的替代入口，从新会话开始生成并提交完整 A 请求体，避免复用已失效执行：
+下面的假 Agent 替代入口从新会话开始，提交 A 的 manifest、全部资产与完整源码包。要提交本地重建的 A，先用 `python3 -m cad_samples build --output /tmp/fan-seat-review` 生成，再设 `CAD_SAMPLE_ROOT=/tmp/fan-seat-review`。
 
 ```sh
 API=http://127.0.0.1:3000
@@ -89,12 +89,12 @@ IMPORT_ATTEMPT=$(curl -fsS -X POST "$API/v1/sessions/$IMPORT_SESSION/attempts" \
   -d '{"expected_input_revision":0,"base_preview_id":null,"goal":"直接导入完整 A 快照"}' \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
 PAYLOAD_FILE=$(mktemp)
-python3 - "$API" "$IMPORT_ATTEMPT" <<'PY' > "$PAYLOAD_FILE"
+python3 - "$API" "$IMPORT_ATTEMPT" "${CAD_SAMPLE_ROOT:-artifacts/cad-sample}" <<'PY' > "$PAYLOAD_FILE"
 import base64, json, pathlib, sys, urllib.request
-api, attempt_id = sys.argv[1:]
+api, attempt_id, sample_root = sys.argv[1:]
 with urllib.request.urlopen(f"{api}/v1/attempts/{attempt_id}") as response:
     attempt = json.load(response)
-root = pathlib.Path("artifacts/cad-sample")
+root = pathlib.Path(sample_root)
 snapshot = root / "a-countersink"
 manifest_bytes = (snapshot / "manifest.json").read_bytes()
 manifest = json.loads(manifest_bytes)

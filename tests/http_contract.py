@@ -19,7 +19,7 @@ import unittest
 import urllib.error
 import urllib.request
 
-from cad_snapshot_contract import bundle, decode, encode, fixture_dir, modify_glb, replace_artifact
+from cad_snapshot_contract import SAMPLE_ROOT, bundle, decode, encode, fixture_dir, modify_glb, replace_artifact
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -144,9 +144,9 @@ class HttpContract(unittest.TestCase):
             "text": "Keep this comment on this exact archived CAD version.",
         }, expected=201)
 
-    def assert_snapshot_assets(self, preview, variant):
-        directory = fixture_dir(variant)
-        snapshot = bundle(variant)
+    def assert_snapshot_assets(self, preview, variant, *, sample_root=SAMPLE_ROOT):
+        directory = fixture_dir(variant, sample_root=sample_root)
+        snapshot = bundle(variant, sample_root=sample_root)
         manifest = json.loads(decode(snapshot["manifest_base64"]))
         self.assertEqual(preview["binding_status"], "bound")
         self.assertEqual(preview["cad_identity"], manifest["identity"])

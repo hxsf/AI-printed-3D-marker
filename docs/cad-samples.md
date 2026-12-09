@@ -1,6 +1,6 @@
 # 可复跑 CAD 样件与几何产物
 
-关联 [#2](https://github.com/hxsf/AI-printed-3D-marker/issues/2)，遵循 [PR #5 的预览契约](https://github.com/hxsf/AI-printed-3D-marker/pull/5)。这里提供 CAD worker 的本地输入、生成入口与验收数据；API 的快照接收、发布与 Web 工作台由各自任务实现。
+关联 [#2](https://github.com/hxsf/AI-printed-3D-marker/issues/2)，遵循[预览契约](model-review.md)。这里提供 CAD worker 的本地输入、生成入口与验收数据。导入完整快照见 [API 契约](api-contract.md)。
 
 ## 打开固定样件
 
@@ -50,7 +50,7 @@ python -m venv .venv
 - `references/face.json`、`references/edge.json`：从实际几何唯一识别的修改孔壁面和孔口边。
 - `section.brep`、`section.json`、`section.svg`：从该版 BREP 在 Y=18 mm 执行 `BRepAlgoAPI_Section` 得到的精确截线。两版采用相同平面原点、法向、视向（从 −Y 看向 +Y）、水平/竖直轴和单位；SVG 只绘制内核返回的直线，遇到未支持的曲线会失败，不画猜测弦线。
 
-引用包含 `model_uid`、`part_id`、`version`、`preview_id`、`geometry_sha256`、`kind` 和 `element_id`。预览 ID 绑定源、精确 BREP、版本标签与网格参数。面/边 ID **只在该快照内有效**，不是跨版本拓扑命名协议。
+引用包含 `model_uid`、`part_id`、`version`、`preview_id`、`geometry_sha256`、`kind` 和 `element_id`。新生成的预览 ID 绑定源、精确 BREP、STEP、内核版本、版本标签与网格参数。STEP 的 `FILE_NAME` 时间戳固定为 `1970-01-01T00:00:00`，同一依赖环境重建时不会仅因导出时间改变清单。仓库固定产物保留 PR #6 的原始字节和 ID。面/边 ID **只在该快照内有效**。
 
 ```sh
 .venv/bin/python -m cad_samples resolve \

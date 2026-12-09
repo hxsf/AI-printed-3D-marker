@@ -4,6 +4,9 @@
 Requires CadQuery 2.7, Python Playwright, /usr/bin/chromium, and
 `npm ci --prefix tests/browser`. Run after `cargo build --bins`:
   python3 tests/snapshot_consumer.py --bin-dir target/debug --output /tmp/consumer-evidence
+Pass --sample-root to submit a freshly built CAD pair over HTTP instead of
+replaying the fixed bundles through fake-agent. The fixed pair is seeded first
+in a separate session to check that new exports can coexist with old archives.
 The output directory must be new or empty. No product web page is served.
 """
 import argparse
@@ -17,7 +20,7 @@ import sys
 from urllib.parse import urlparse
 
 import http_contract
-from cad_snapshot_contract import VARIANTS, encode, fixture_dir
+from cad_snapshot_contract import SAMPLE_ROOT, VARIANTS, bundle, encode, fixture_dir
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -119,10 +122,10 @@ def save_json(path, data):
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n")
 
 
-def download_assets(client, previews, output):
+def download_assets(client, previews, output, sample_root):
     summaries = []
     for variant, preview in previews:
-        client.assert_snapshot_assets(preview, variant)
+        client.assert_snapshot_assets(preview, variant, sample_root=sample_root)
         directory = output / VARIANTS[variant]
         for artifact in preview["snapshot"]["artifacts"]:
             path = directory / artifact["name"]
@@ -140,7 +143,7 @@ def download_assets(client, previews, output):
     return summaries
 
 
-def mixed_snapshot_checks(client, session, a, b):
+def mixed_snapshot_checks(client, session, a, b, sample_root):
     # This is an eligible attempt for an A snapshot. Its previous visible preview is B.
     # Thus hash rejection, rather than an obsolete attempt or base mismatch, protects B.
     attempt = client.start(session, 2)
@@ -151,8 +154,9 @@ def mixed_snapshot_checks(client, session, a, b):
         before_events = client.request("GET", session_path + "/events?after=0")
         before_previews = client.request("GET", session_path + "/previews")
         client.assertEqual(before_session["current_preview_id"], b["id"])
-        payload = client.preview_body(attempt)
-        payload["snapshot"]["artifacts"][name] = encode((fixture_dir("v2") / name).read_bytes())
+        snapshot = bundle(sample_root=sample_root)
+        snapshot["artifacts"][name] = encode((fixture_dir("v2", sample_root=sample_root) / name).read_bytes())
+        payload = {"input_revision": attempt["input_revision"], "snapshot": snapshot}
         response = client.request("POST", f"/v1/attempts/{attempt['id']}/previews", payload, expected=422)
         client.assertEqual(response["error"]["code"], "snapshot_mismatch")
         after_session = client.request("GET", session_path)
@@ -273,7 +277,14 @@ if (reports.some(report=>report.errors)) process.exitCode=1;
     return json.loads(completed.stdout)
 
 
-def run(bin_dir, output):
+def submit_sample(client, attempt, variant, sample_root):
+    return client.request("POST", f"/v1/attempts/{attempt['id']}/previews", {
+        "input_revision": attempt["input_revision"],
+        "snapshot": bundle(variant, sample_root=sample_root),
+    }, expected=201)
+
+
+def run(bin_dir, output, sample_root=None):
     import cadquery
 
     output = output.resolve()
@@ -284,18 +295,28 @@ def run(bin_dir, output):
     client = http_contract.HttpContract(methodName="runTest")
     try:
         client.setUp()
-        session = client.session()
-        a = client.fake(client.start(session, 0))
-        b = client.fake(client.start(session, 1, a["id"]), variant="v2")
+        archive_session = client.session()
+        archived_a = client.fake(client.start(archive_session, 0))
+        archived_b = client.fake(client.start(archive_session, 1, archived_a["id"]), variant="v2")
+        if sample_root is None:
+            session, a, b = archive_session, archived_a, archived_b
+            sample_root = SAMPLE_ROOT
+            import_source = "fixed_archive_via_fake_agent"
+        else:
+            session = client.session()
+            a = submit_sample(client, client.start(session, 0), "v1", sample_root)
+            b = submit_sample(client, client.start(session, 1, a["id"]), "v2", sample_root)
+            import_source = "rebuilt_pair_via_http"
         previews = [("v1", a), ("v2", b)]
         save_json(output / "api-previews.json", {variant: preview for variant, preview in previews})
         report = {
             "status": "passed", "scope": "Optional actual CAD CLI and headless browser consumer; no formal Web UI or screenshot",
+            "import_source": import_source,
             "python": sys.version.split()[0], "cadquery": cadquery.__version__,
             "api_binary_sha256": hashlib.sha256((bin_dir / "marker-api").read_bytes()).hexdigest(),
             "fake_agent_binary_sha256": hashlib.sha256((bin_dir / "fake-agent").read_bytes()).hexdigest(),
-            "mixed_snapshot_rejections": mixed_snapshot_checks(client, session, a, b),
-            "downloads_before_restart": download_assets(client, previews, output),
+            "mixed_snapshot_rejections": mixed_snapshot_checks(client, session, a, b, sample_root),
+            "downloads_before_restart": download_assets(client, previews, output, sample_root),
             "kernel_before_restart": kernel_checks(client, previews, output, "before-restart"),
             "browser_before_restart": browser_checks(client, previews, "before-restart"),
             "gltf_validation": validate_glbs(output),
@@ -307,7 +328,7 @@ def run(bin_dir, output):
         for _, preview in previews:
             client.assertEqual(client.request("GET", f"/v1/previews/{preview['id']}"), preview)
             client.assertEqual(client.request("GET", f"/v1/previews/{preview['id']}/annotations"), annotations[preview["id"]])
-        report["downloads_after_restart"] = download_assets(client, previews, output)
+        report["downloads_after_restart"] = download_assets(client, previews, output, sample_root)
         report["kernel_after_restart"] = kernel_checks(client, previews, output, "after-restart")
         report["browser_after_restart"] = browser_checks(client, previews, "after-restart")
         report["annotations_preserved_after_restart"] = annotations
@@ -320,9 +341,10 @@ def run(bin_dir, output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", type=Path, default=ROOT / "target" / "debug")
+    parser.add_argument("--sample-root", type=Path, help="newly built CAD pair directory")
     parser.add_argument("--output", type=Path, required=True)
     arguments = parser.parse_args()
-    evidence = run(arguments.bin_dir.resolve(), arguments.output)
+    evidence = run(arguments.bin_dir.resolve(), arguments.output, arguments.sample_root)
     print(json.dumps({"status": evidence["status"], "report": str(arguments.output.resolve() / "report.json"),
                       "kernel_resolutions": len(evidence["kernel_before_restart"]) + len(evidence["kernel_after_restart"]),
                       "browser_model_loads": 4}))
