@@ -36,9 +36,25 @@ pub enum ClarificationNeed {
     Target,
     Depth,
     ValidDepth,
+    SourceTargets,
+    SourceOpeningValue,
+    SourceBoreValue,
+    SourceLayout,
+    SourceUnchanged,
 }
 
 impl ClarificationNeed {
+    pub(crate) fn is_source(self) -> bool {
+        matches!(
+            self,
+            Self::SourceTargets
+                | Self::SourceOpeningValue
+                | Self::SourceBoreValue
+                | Self::SourceLayout
+                | Self::SourceUnchanged
+        )
+    }
+
     pub fn question(self) -> &'static str {
         match self {
             Self::Target => {
@@ -47,6 +63,21 @@ impl ClarificationNeed {
             Self::Depth => "已标注孔壁的目标孔深是多少？请用毫米给出绝对值，例如「2.4 mm」。",
             Self::ValidDepth => {
                 "目标孔深是多少？请给出大于 0 mm、小于 6 mm 且不同于原孔深 1.8 mm 的值。"
+            }
+            Self::SourceTargets => {
+                "要修改开口半径、通孔半径，还是两者？请给出带 mm 的绝对值。公开 B 样件支持开口 10–15 mm、通孔 1.2–2.2 mm。"
+            }
+            Self::SourceOpeningValue => {
+                "开口半径要改到多少？请给出 10–15 mm 的绝对值，例如「开口半径改为 12 mm」。"
+            }
+            Self::SourceBoreValue => {
+                "通孔半径要改到多少？请给出 1.2–2.2 mm 的绝对值，例如「通孔半径改为 1.9 mm」。"
+            }
+            Self::SourceLayout => {
+                "选定版本没有可唯一识别的样件参数。请选带开口和通孔参数的公开 B 样件预览，或补充要修改的位置。"
+            }
+            Self::SourceUnchanged => {
+                "选定版本已经是这些尺寸。请给出不同的目标值，或选择另一个基准版本。"
             }
         }
     }
@@ -323,6 +354,7 @@ pub struct EventInput {
     #[serde(default)]
     pub stage: Option<ProgressStage>,
     pub clarification: Option<ClarificationNeed>,
+    pub source_tool: Option<crate::source_edit::SourceObservation>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -331,4 +363,5 @@ pub enum ProgressStage {
     CadBuild,
     ScriptedReply,
     ScriptedTool,
+    SourceTool,
 }

@@ -1,0 +1,57 @@
+{
+  "status": "passed",
+  "request": "开口半径改为 12 mm，通孔半径改为 1.9 mm",
+  "receipt_event": 10,
+  "observations": [
+    {
+      "file_count": 8,
+      "source_commit_id": "c8a0a0134eb7aea0e6bff3156218d469f975c0ae",
+      "tool": "list_source"
+    },
+    {
+      "first_line": 1,
+      "last_line": 32,
+      "path": "model.py",
+      "sha256": "a0aca605bcc7b543e7e929c271f60690bda2469f1b76483a79a7603eb76cd243",
+      "tool": "read_source"
+    },
+    {
+      "path": "model.py",
+      "sha256": "f23a70ba9e1361b19e0701e383d966ab8a759b06ce6211028bc86af6969d0030",
+      "tool": "patch_source"
+    },
+    {
+      "first_line": 1,
+      "last_line": 32,
+      "path": "model.py",
+      "sha256": "f23a70ba9e1361b19e0701e383d966ab8a759b06ce6211028bc86af6969d0030",
+      "tool": "read_source"
+    },
+    {
+      "path": "model.py",
+      "sha256": "35a640f4ac2f7be42fae57a5c0cce7f31b6764e85fa4907a5f9fb8da26b362cc",
+      "tool": "patch_source"
+    }
+  ],
+  "base_preview": "3fb3f882-834a-4517-b18b-90050bb42674",
+  "previous_current_preview": "20456169-195d-425b-8280-1ce82fb42b4f",
+  "candidate_preview": "0801ca02-ed4d-431d-98ac-4a0775758b92",
+  "source_commit": "ec195da9306cc09b5e5c60bdc9419096ae032a25",
+  "parent_commit": "c8a0a0134eb7aea0e6bff3156218d469f975c0ae",
+  "assets": {
+    "model.glb": "bfa763a1881dd2618f27e7cc4e0371c88d36a40d95978a0cabd1d39002ca6252",
+    "model.stl": "2991967cca3d1a56821babb117a1d5f1560ff3c442a936c64ff4a603053c52cd"
+  },
+  "exact_section_mm": {
+    "opening_radius": 12.0,
+    "bore_radius": 1.9
+  },
+  "clarification": {
+    "request": "开口半径改为",
+    "message": "开口半径要改到多少？请给出 10–15 mm 的绝对值，例如「开口半径改为 12 mm」。",
+    "need": "source_opening_value",
+    "question_event": 20,
+    "preserved_preview": "0801ca02-ed4d-431d-98ac-4a0775758b92"
+  },
+  "runtime_note": "The selected Cloud's rootless VFS cannot fit the full release image. The unchanged #85 CAD runner ran in a separate rootless container with only read-only public CAD dependencies mounted; no project workspace, API socket, Git, database, Docker socket or network."
+}

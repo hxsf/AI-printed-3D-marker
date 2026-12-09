@@ -28,16 +28,23 @@
 
 当前顺序由 `script` 固定。入口可替换决策函数，执行器仍验证基准、深度、动作和观察结果的匹配。驱动最多处理八轮，成功顺序是首句确认、以下四项工具、结束。两类回复都从 API 事件读取；Agent 日志和容器工作目录不是记录来源。
 
-| 实际工具 | 输入、动作和结果 | 触发与可恢复断点 |
-| --- | --- | --- |
-| `InspectBase` | 读冻结基准的预览元数据与 manifest SHA-256，检查绑定和公开样件资格。 | 首句和决定值存为 `acknowledged` 后运行，把摘要写入 `inspected`。 |
-| `ResolveFace` | 从基准读取指定标注，经 API `resolve` 把冻结引用转换为 CAD part、element 和版本身份。 | `inspected` 后运行，把原生引用和 manifest 摘要写入 `resolved`。 |
-| `BuildPreview` | 使用基准、摘要、解析后的孔壁和深度。将归档资产暂存，校验摘要，用镜像内受信的 CadQuery 生产代码重建，得到源码包、BREP、STEP、GLB、STL、几何索引和内核差异。 | `resolved` 后运行。API 验证完整快照，固定 Git 来源、更新当前候选并在同次归档事务记录 `archived(preview_id)`。检查点已归档时直接使用该 UUID。 |
-| `AttachSection` | 使用已归档候选 UUID 与固定切面 `origin=[0,18,0]`、`normal=[0,-1,0]`。由 API 的 CAD worker 从候选 BREP 求精确剖面。 | `archived` 后运行。候选 UUID 也是幂等提交键。API 将剖面、事件和完成状态一次保存。 |
+逐个工具的输入、输出、失败和当前接线见 [Agent 工具契约](agent-tools.md)。
 
 Agent 可读本次尝试及其冻结基准的归档和标注，可通过私有 Unix socket 写本尝试的事件、检查点、快照和所属候选的补充材料。可用 HTTP 路径由 API 按尝试和基准固定。工作台的量测、交互剖面、边环、标签和版本切换是应用能力，未列入上述本地工具循环。保存消息、审批、切片、正式发布、入队及 Git 操作也不在 Agent 工具库内。
 
 API 是会话、输入修订、接收回执、检查点、状态、冻结资产和 Git 来源的唯一持久化责任方。监督器负责容器；运行中的 Agent 退出后，API 可以用已经提交的检查点接替一次。断点前未提交的 CAD 计算可以重做，已归档的候选沿用原 UUID。旧修订的晚到写入被拒绝，不得替换新版的当前预览。追问结束的 Agent 无需保活，补答作为新尝试开始。接替保证的范围是 API 进程仍在运行时的 Agent 退出。
+
+## 从已冻结源码继续编辑
+
+版本化源码命令可从用户指定的任一可核验、同会话历史预览开始。API 冻结预览与其 Git commit，受管 Agent 列出清单、仅下载本轮要改的文件，在本次尝试的目录创建文件或应用精确片段替换。API 对同一基准复核编辑后，把完整可运行项目流式交给独立的 CAD runner。runner 无网络、无宿主机挂载、无 API socket，运行在非 root 身份和有界临时目录。API 收到结果先比对该次源码，再按现有围栏归档新候选和新 commit。候选的 Git 父版本是用户选中的基准，即使工作台当时另有当前预览。
+
+首版入口使用已有本地回放开关和结构化编辑请求。Python 项目提供 `model.py` 中的 `make_model(variant)`，返回一个有效的 CadQuery 实体。它可创建并导入新的项目文件，使用固定镜像内的依赖及快照导出器。运行一次完整重算，输出真实 BREP、STEP、STL、GLB 与几何索引。历史源码与预览冻结，增量补丁失败或 CAD 失败保留现有候选。 [工具、失败与三种范围](agent-tools.md) · [HTTP 复现](#复跑源码工作流)
+
+### 一条文本输入的多轮执行
+
+`POST /v1/sessions/{id}/source-dialogues` 接收选定预览、预期修订和一条文本。该入口与原样件回复及直接源码入口并存。离线驱动初始化后，每轮先执行一项类型化工具，再把真实结果传给替换式决策函数。列源返回 CAD 身份与路径。读取返回工作区或归档的选定行。补丁必须以刚读到的唯一片段为前置条件，并产生新的工作区文本摘要。下一次读取能看到这次修改。API 按补丁顺序核验并保存修改后文件的检查点，随后用已接受的文件核对工作区，再调用既有的隔离 CAD 和候选归档。新候选回到决策器后结束本回合。
+
+例如，输入「开口半径改为 12 mm，通孔半径改为 1.9 mm」会产生两次读取和两次补丁。同一文字缺少明确目标、受支持的绝对尺寸或可辨认的源码布局时，API 保存明确追问并释放尝试。补答作为新请求传入当前修订，仍可选择原历史版本。源码工作区不是历史，API 事件保存步骤和摘要，源码和实体以归档为准。最多 12 次决策。每次接受补丁后可从同一源码版本与决策位置接替，还未提交的读取可重新执行。当前没有模型服务。 [逐项工具输入和输出](agent-tools.md)
 
 ## 候选、发布和桥接
 
@@ -60,3 +67,45 @@ python3 tests/agent_clarification_http.py \
 ```
 
 [HTTP 验收记录](evidence/agent-clarification-http.json)保存了追问、补答回执、真实构建的纠偏、过期写入拒绝以及归档 GLB 和剖面的验证。验收覆盖 API 与 Agent，未重测浏览器、真实模型服务、切片或打印。
+
+## 复跑源码工作流
+
+在 rootless Docker 和能导入 CadQuery 的 Python 环境中运行。标准 CAD Agent 镜像既可协调也可执行隔离 CAD。配置可选的轻量协调镜像可以减少本地 Docker 存储占用；CAD runner 始终使用完整镜像。
+
+```sh
+cargo build --locked --bins
+docker build -f Dockerfile.agent --target release \
+  --build-arg AGENT_BINARY=target/debug/cad-agent -t marker-agent:versioned-source .
+docker build -f Dockerfile.agent --target source-agent \
+  --build-arg AGENT_BINARY=target/debug/cad-agent -t marker-agent:versioned-source-control .
+python3 tests/source_edit_http.py --socket /path/to/rootless-docker.sock \
+  --image marker-agent:versioned-source --source-agent-image marker-agent:versioned-source-control
+```
+
+[源码工作流验收记录](evidence/source-edit-http.json)保存两轮的具体文件补丁、预览 ID、父 commit 与新 commit，以及 STL/GLB 摘要和同版精确剖面。验收使用公开样件、本地 API 和真实 CAD，未涉及 Web、模型服务或正式发布。
+
+本次 Cloud 的 rootless VFS 因磁盘不足无法创建完整 release 镜像容器。记录中的 CAD runner 使用同一入口、非 root 用户和无网络容器，额外只读挂载已安装的公共 CadQuery/OCP 和系统库。项目、Agent socket、Git 和 SQLite 仍未挂载。完整 release 镜像的无挂载启动需要在空间足够的环境复跑。
+
+### 复跑单次文本输入
+
+沿用上节的两种镜像和 rootless socket。真实 API 会生成并下载候选资产，再调用同版精确剖面验证两个改动。 [本次验收记录](evidence/source-dialogue-http.json)
+
+```sh
+python3 tests/source_dialogue_http.py --socket /path/to/rootless-docker.sock \
+  --image marker-agent:versioned-source --source-agent-image marker-agent:versioned-source-control
+```
+
+本次 Cloud 验收复用 #85 的 CAD runner。由于所选环境的 VFS 空间不足，测试容器额外只读挂载公共 CAD 运行库。该验证覆盖真实 API、受管 Agent、源码观察与补丁、CAD 资产和精确剖面。
+
+### 复跑源码补丁恢复
+
+用 `Dockerfile.agent --target source-recovery-acceptance` 构建本地验收协调镜像。它只在首次接受新补丁后暂停，用于确定故障注入点。CAD runner 镜像沿用上节。验收会改坏旧工作文件、发送 SIGKILL、验证自动接替、尝试旧写入并让另一会话完成真实 CAD。恢复后的候选继续核对 STL、GLB 摘要及同版精确剖面。
+
+```sh
+docker build -f Dockerfile.agent --target source-recovery-acceptance \
+  --build-arg AGENT_BINARY=target/debug/cad-agent -t marker-agent:source-recovery-acceptance .
+python3 tests/source_dialogue_http.py --recover-after-patch --socket /path/to/rootless-docker.sock \
+  --image marker-agent:versioned-source --source-agent-image marker-agent:source-recovery-acceptance
+```
+
+故障注入覆盖 API 保持在线时的单次自动接替。此轮验收在 Cloud 使用等效的小型协调镜像，CAD 容器只读挂载公共运行库。 [恢复验收记录](evidence/source-dialogue-recovery-http.json)

@@ -1,0 +1,75 @@
+{
+  "status": "passed",
+  "request": "开口半径改为 12 mm，通孔半径改为 1.9 mm",
+  "receipt_event": 10,
+  "observations": [
+    {
+      "file_count": 8,
+      "source_commit_id": "6611330ff5b742abebb6ab28a700b33ea1f9ff37",
+      "tool": "list_source"
+    },
+    {
+      "first_line": 1,
+      "last_line": 32,
+      "path": "model.py",
+      "sha256": "a0aca605bcc7b543e7e929c271f60690bda2469f1b76483a79a7603eb76cd243",
+      "tool": "read_source"
+    },
+    {
+      "path": "model.py",
+      "sha256": "f23a70ba9e1361b19e0701e383d966ab8a759b06ce6211028bc86af6969d0030",
+      "tool": "patch_source"
+    },
+    {
+      "first_line": 1,
+      "last_line": 32,
+      "path": "model.py",
+      "sha256": "f23a70ba9e1361b19e0701e383d966ab8a759b06ce6211028bc86af6969d0030",
+      "tool": "read_source"
+    },
+    {
+      "path": "model.py",
+      "sha256": "35a640f4ac2f7be42fae57a5c0cce7f31b6764e85fa4907a5f9fb8da26b362cc",
+      "tool": "patch_source"
+    }
+  ],
+  "base_preview": "881583ec-c2d1-4c77-ab85-d4652873e5ad",
+  "previous_current_preview": "9e0dba17-0421-4b7f-889b-d3b9cc26670b",
+  "candidate_preview": "15005e66-a80e-470e-9b3c-9d6e5b874699",
+  "source_commit": "f1476e46c7ed1e4320ee8d547da5f8c87b9e7d39",
+  "parent_commit": "6611330ff5b742abebb6ab28a700b33ea1f9ff37",
+  "assets": {
+    "model.glb": "bfa763a1881dd2618f27e7cc4e0371c88d36a40d95978a0cabd1d39002ca6252",
+    "model.stl": "2991967cca3d1a56821babb117a1d5f1560ff3c442a936c64ff4a603053c52cd"
+  },
+  "exact_section_mm": {
+    "opening_radius": 12.0,
+    "bore_radius": 1.9
+  },
+  "clarification": {
+    "request": "开口半径改为",
+    "message": "开口半径要改到多少？请给出 10–15 mm 的绝对值，例如「开口半径改为 12 mm」。",
+    "need": "source_opening_value",
+    "question_event": 34,
+    "preserved_preview": "15005e66-a80e-470e-9b3c-9d6e5b874699"
+  },
+  "recovery": {
+    "signal": "SIGKILL",
+    "original_attempt": "3085b92c-9679-4466-b495-a8a8e96d9861",
+    "replacement_attempt": "92c52697-3982-493e-8cab-72ba9a060fde",
+    "original_revision": 4,
+    "replacement_revision": 5,
+    "accepted_patch_digest": "f23a70ba9e1361b19e0701e383d966ab8a759b06ce6211028bc86af6969d0030",
+    "restored_read_digest": "f23a70ba9e1361b19e0701e383d966ab8a759b06ce6211028bc86af6969d0030",
+    "patch_receipt_retry_idempotent": true,
+    "old_workspace_corrupted_before_kill": true,
+    "late_checkpoint_and_preview": "409 stale_attempt",
+    "other_session": {
+      "attempt_id": "142352b7-0125-43e9-9cbb-0be168377a16",
+      "same_pid_and_revision": true,
+      "candidate": "c9026165-723e-40f6-9d7b-9a3b3c49014c",
+      "completed_during_recovery": true
+    }
+  },
+  "runtime_note": "Cloud VFS storage is constrained. The usual Linux CAD runner executed in a dedicated rootless container with read-only public CadQuery/OCP runtime libraries; no project workspace, API socket, Git, database, Docker socket or network was mounted. Coordinators used a small equivalent test image with the acceptance gate."
+}

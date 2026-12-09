@@ -181,6 +181,23 @@ impl Store {
                 ));
             }
         }
+        if let Some(goal) = crate::source_edit::SourceGoal::read(&input.goal) {
+            goal.validate()?;
+            let base = input
+                .base_preview_id
+                .as_deref()
+                .ok_or_else(Error::missing)?;
+            if current["state"] != "idle" {
+                return Err(Error::new(409, "agent_busy", "Wait for the active attempt"));
+            }
+            if crate::source_git::source_commit(&tx, base)?.as_deref()
+                != Some(&goal.source_commit_id)
+            {
+                return Err(Error::reference(
+                    "Source commit does not bind the selected preview",
+                ));
+            }
+        }
         let result = self.replace_attempt(&tx, sid, input, None)?;
         tx.commit()?;
         Ok(result)
@@ -428,7 +445,9 @@ impl Store {
             ) && goal.demo.is_some()
         });
         if matches!(kind, "attempt_started" | "attempt_corrected")
-            && (sample_edit || ManualRecessGoal::read(&input.goal).is_some())
+            && (sample_edit
+                || ManualRecessGoal::read(&input.goal).is_some()
+                || crate::source_edit::SourceGoal::read(&input.goal).is_some())
         {
             result["acceptance_event"] = accepted;
         }
@@ -439,9 +458,39 @@ impl Store {
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let a = fence(&tx, aid, input.input_revision, true)?;
+        use crate::source_checkpoint::{
+            SOURCE_CHECKPOINT_SCHEMA, SOURCE_PATCH_SCHEMA, SourcePatchRequest,
+        };
+        use crate::source_edit::SourceGoal;
+        let source_goal =
+            SourceGoal::read(a["goal"].as_str().unwrap()).filter(|goal| goal.text.is_some());
+        if let Some(goal) = source_goal {
+            if input.checkpoint["schema"] != SOURCE_PATCH_SCHEMA || input.progress.is_some() {
+                return Err(Error::invalid(
+                    "Source dialogue requires a typed patch checkpoint",
+                ));
+            }
+            let patch: SourcePatchRequest = serde_json::from_value(input.checkpoint)
+                .map_err(|_| Error::invalid("Malformed source patch checkpoint"))?;
+            self.accept_source_patch(&tx, &a, &goal, patch)?;
+            let result = attempt(&tx, aid)?;
+            tx.commit()?;
+            return Ok(result);
+        }
+        if input.checkpoint["schema"] == SOURCE_CHECKPOINT_SCHEMA
+            || input.checkpoint["schema"] == SOURCE_PATCH_SCHEMA
+        {
+            return Err(Error::invalid(
+                "Only a source dialogue can checkpoint a source patch",
+            ));
+        }
+        if input.checkpoint["schema"] == CLARIFICATION_SCHEMA {
+            return Err(Error::invalid(
+                "Only a clarification event can record this checkpoint",
+            ));
+        }
         if RecessGoal::scripted(a["goal"].as_str().unwrap()).is_some()
             && (input.checkpoint["completed"]["step"] == "archived"
-                || input.checkpoint["schema"] == CLARIFICATION_SCHEMA
                 || ScriptedCheckpoint::archived_preview(&a).is_some())
         {
             return Err(Error::invalid(
@@ -492,6 +541,13 @@ impl Store {
             ));
         }
         if matches!(input.outcome, Outcome::Completed)
+            && crate::source_edit::SourceGoal::read(a["goal"].as_str().unwrap()).is_some()
+        {
+            return Err(Error::invalid(
+                "Source edits complete by archiving their build",
+            ));
+        }
+        if matches!(input.outcome, Outcome::Completed)
             && ManualRecessGoal::read(a["goal"].as_str().unwrap()).is_some()
         {
             return Err(Error::new(
@@ -511,6 +567,15 @@ impl Store {
     }
 
     pub fn add_preview(&self, aid: &str, input: PreviewInput) -> Result<Value> {
+        self.archive_preview(aid, input, false)
+    }
+
+    pub(crate) fn archive_preview(
+        &self,
+        aid: &str,
+        input: PreviewInput,
+        source_build: bool,
+    ) -> Result<Value> {
         let snapshot = crate::snapshot::validate(input.snapshot)?;
         let model = snapshot
             .artifacts
@@ -528,6 +593,13 @@ impl Store {
         // No expensive decoding or parsing inside the transaction. Eligibility and
         // CAD/base association are still checked under the same write lock as commit.
         let a = fence(&tx, aid, input.input_revision, true)?;
+        if crate::source_edit::SourceGoal::read(a["goal"].as_str().unwrap()).is_some()
+            != source_build
+        {
+            return Err(Error::invalid(
+                "Source snapshots must come from the isolated build runner",
+            ));
+        }
         let sid = a["session_id"].as_str().unwrap();
         validate_cad_base(
             &tx,
@@ -767,17 +839,23 @@ impl Store {
             input.input_revision,
             input.clarification.is_some(),
         )?;
+        let source_dialogue = crate::source_edit::SourceGoal::read(a["goal"].as_str().unwrap())
+            .is_some_and(|goal| goal.text.is_some());
         if let Some(need) = input.clarification {
             let scripted_text = RecessGoal::scripted(a["goal"].as_str().unwrap())
                 .is_some_and(|goal| goal.dialogue.is_some() && goal.depth_mm.is_none());
-            if !scripted_text
-                || !a["checkpoint"].is_null()
+            if !(if need.is_source() {
+                source_dialogue
+            } else {
+                scripted_text
+            }) || !a["checkpoint"].is_null()
+                || input.source_tool.is_some()
                 || input.preview_id.is_some()
                 || !matches!(input.stage, Some(ProgressStage::ScriptedReply))
                 || input.message != need.question()
             {
                 return Err(Error::invalid(
-                    "Clarification requires an unresolved scripted text decision",
+                    "Clarification requires a matching unresolved text decision",
                 ));
             }
             let sid = a["session_id"].as_str().unwrap();
@@ -800,6 +878,21 @@ impl Store {
             finish_attempt_as(&tx, aid, sid, "completed", "awaiting_input")?;
             tx.commit()?;
             return Ok(result);
+        }
+        if matches!(
+            input.source_tool,
+            Some(crate::source_edit::SourceObservation::PatchSource { .. })
+        ) {
+            return Err(Error::invalid(
+                "Patch success must be recorded by the checkpoint endpoint",
+            ));
+        }
+        if input.source_tool.is_some() != matches!(input.stage, Some(ProgressStage::SourceTool))
+            || (input.source_tool.is_some() && !source_dialogue)
+        {
+            return Err(Error::invalid(
+                "Source tool results belong to a source dialogue",
+            ));
         }
         if let Some(pid) = &input.preview_id {
             let owner = tx
@@ -831,6 +924,10 @@ impl Store {
                 return Err(Error::invalid(
                     "Scripted progress requires a scripted sample attempt",
                 ));
+            }
+            if let Some(observation) = input.source_tool {
+                payload["source_tool"] = json!(observation);
+                payload["input_revision"] = json!(input.input_revision);
             }
             payload["stage"] = json!(stage);
         }
