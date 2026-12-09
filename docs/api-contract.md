@@ -311,7 +311,9 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 | `POST /v1/sessions/{id}/sample-recess-edits` | `{expected_input_revision, message_id, attachment_id, depth_mm}`。从该会话的持久消息读取附件，核对固定的 B 版 CAD 身份、标注原版本和孔壁。新尝试要求会话闲置。 |
 | `POST /v1/attempts/{id}/correct-sample-recess` | `{input_revision, depth_mm}`。仅限当前仍在运行的样件尝试。API 从原尝试和持久附件确认同一基准与标注。新值应不同于当前目标。 |
 
-两条命令都要求 `0 < depth_mm < 6` 且不同于 B 版的 `1.8` mm。返回 `201` 时，响应为已保存的尝试，包含新 ID 与输入修订。纠偏先在事务内把旧尝试标为 `superseded`，分配新目录和空检查点，追加 `attempt_corrected`。该事件的 `payload.previous_attempt_id` 指向旧尝试。确认旧容器清理后返回回执，随后由监督器启动新容器。CAD 启动后，Agent 经自己的受限 socket 提交 progress，`payload.stage = "cad_build"`。尝试 GET 的 `sample_recess_edit` 返回 `{message_id, attachment_id, depth_mm}`，供 UI 把状态、事件和候选卡放回对应消息。会话 GET 的 `current_preview_id` 只在快照归档时推进。
+两条命令都要求 `0 < depth_mm < 6` 且不同于 B 版的 `1.8` mm。返回 `201` 时，响应为已保存的尝试，包含新 ID、输入修订、`sample_recess_edit` 和原样的 `acceptance_event`。后者是同事务写入会话事件流的 `attempt_started` 或 `attempt_corrected`，包含事件 ID、会话 ID、尝试 ID 和 `payload.input_revision`。尝试 GET 的 `sample_recess_edit` 仍返回 `{message_id, attachment_id, depth_mm}`，供 UI 将事件和候选关联到原消息。浏览器由读侧事件重建同一回执。会话 GET 的 `current_preview_id` 只在快照归档时推进。
+
+纠偏事务将旧尝试标为 `superseded`，分配新目录和空检查点。`attempt_corrected.payload.previous_attempt_id` 指向旧尝试。事务提交后可立即返回 `201`，监督器确认旧容器已清理才启动新容器。启动或清理失败会将已接收的尝试记录为 `failed`。CAD 启动后，Agent 经受限 socket 写入的 `progress` 另有 `payload.stage = "cad_build"`。
 
 - 未配置受管进程返回 `503 agents_disabled`。范围无效或命令附件不匹配返回 `422 bad_input` 或 `422 invalid_reference`，未知消息或尝试返回 `404 not_found`。
 - 会话忙返回 `409 agent_busy`，提交使用旧会话修订返回 `409 revision_conflict`，对已接替或已完成尝试纠偏返回 `409 stale_attempt`。没有该运行实例的受管容器时返回 `409 agent_not_managed`。超时或回执未收到时读会话当前 ID 与尝试，浏览器根据 API 状态更新可用动作。
@@ -345,7 +347,7 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 | `POST /v1/sessions/{id}/parameter-edits` | `{expected_input_revision,base_preview_id,parameter:{parameter_id,value}}`。基准必须属于空闲的目标会话且已声明该参数。 |
 | `POST /v1/attempts/{id}/correct-parameters` | `{input_revision,parameter:{parameter_id,value}}`。路径引用当前运行的手调尝试，继续使用它的原基准。 |
 
-两条写入口都返回 `201` 和新尝试。只接受有限数值，区间 **0.10–5.90 mm** 含端点，步进 **0.01 mm**。无效 ID、范围或步进为 `422 invalid_parameter`，表达式、额外字段或非数字为 `422 bad_input`。等于基准值或正在构建的值返回 `422 parameter_unchanged`，保留已接收的尝试。其他错误包括 `422 parameters_unsupported`、`422 invalid_reference`、`409 revision_conflict`、`409 stale_attempt`、`409 agent_busy` 与 `503 agents_disabled`。
+两条写入口都返回 `201` 和新尝试，使用与[样件孔深命令](#工作台样件孔深命令)相同的 `acceptance_event`、纠偏回执和失败语义。只接受有限数值，区间 **0.10–5.90 mm** 含端点，步进 **0.01 mm**。无效 ID、范围或步进为 `422 invalid_parameter`，表达式、额外字段或非数字为 `422 bad_input`。等于基准值或正在构建的值返回 `422 parameter_unchanged`，保留已接收的尝试。其他错误包括 `422 parameters_unsupported`、`422 invalid_reference`、`409 revision_conflict`、`409 stale_attempt`、`409 agent_busy` 与 `503 agents_disabled`。
 
 手调尝试的响应及查询包含 `parameter_edit: {parameter_id,value,result_preview_id}`。运行、失败和被接替时结果 ID 为空。成功时结果和同一 `input_revision` 的 GLB/BREP 在一个事务归档。校验候选的生成参数与当前目标，拒绝不匹配结果或缺少候选的完成请求，返回 `422 parameter_snapshot_mismatch`。纠偏使用已有 `attempt_corrected` 事件、写入围栏和旧容器清理流程。Agent 的构建进度仍是会话运行事件，手调流程无须创建对话消息或标注。
 

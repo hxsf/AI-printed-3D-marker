@@ -376,8 +376,16 @@ impl Store {
             ),
             None => ("attempt_started", json!({"input_revision":revision})),
         };
-        event(tx, sid, &aid, None, kind, payload)?;
-        attempt(tx, &aid)
+        let accepted = event(tx, sid, &aid, None, kind, payload)?;
+        let mut result = attempt(tx, &aid)?;
+        let sample_edit = serde_json::from_str::<RecessGoal>(&input.goal)
+            .is_ok_and(|goal| goal.command == RECESS_COMMAND && goal.demo.is_some());
+        if matches!(kind, "attempt_started" | "attempt_corrected")
+            && (sample_edit || ManualRecessGoal::read(&input.goal).is_some())
+        {
+            result["acceptance_event"] = accepted;
+        }
+        Ok(result)
     }
 
     pub fn checkpoint(&self, aid: &str, input: Checkpoint) -> Result<Value> {

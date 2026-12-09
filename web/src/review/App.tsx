@@ -957,6 +957,10 @@ export function App() {
       ...(clear ? { selection: null, annotationId: undefined } : {}) })
   }
 
+  const parameterDraft = active?.draftId ? parameters.drafts[active.draftId] : undefined
+  const parameterBuildEvents = parameterDraft?.build
+    ? sessions.find(item => item.id === parameterDraft.sessionId)?.events.filter(event => event.attempt_id === parameterDraft.build?.id) ?? []
+    : []
   const windows: ToolWindow[] = [
     { id: 'chat', title: '对话', icon: MessageSquare, initialSide: 'left', render: () =>
       <Conversation session={session} sessions={sessions} materials={materials} openMaterial={openMaterial} switchSession={setSessionId} previewId={active?.preview.id}
@@ -1006,7 +1010,7 @@ export function App() {
         <AnnotationList annotations={active ? annotations.data : []} error={annotations.error}
           retry={annotations.retry} selected={activeState.annotationId} open={reveal}/></> },
     { id: 'parameters', title: '参数', icon: SlidersHorizontal, initialSide: 'right', render: () =>
-      <ParameterPanel preview={active?.preview} draft={active?.draftId ? parameters.drafts[active.draftId] : undefined}
+      <ParameterPanel preview={active?.preview} draft={parameterDraft} buildEvents={parameterBuildEvents}
         input={active?.draftId ? parameters.inputs[active.draftId] : undefined} open={openParameterDraft}
         prepareSlice={active?.draftId && canSlice(active.preview) ? () => prepareSlice(active.preview) : undefined}
         change={(parameter, text, immediate) => {

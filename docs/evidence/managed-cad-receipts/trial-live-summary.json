@@ -1,0 +1,19 @@
+{
+  "schema": 8,
+  "original_db_inode_preserved": true,
+  "all_sqlite_rows_and_blobs_preserved": true,
+  "restored_and_live_http_archives_match": true,
+  "retained_frozen_slice_files": 57,
+  "retained_queue_items": 2,
+  "retained_releases": 0,
+  "retained_source_commits": 0,
+  "retained_git_files": 0,
+  "same_origin_web_index_matches_release_build": true,
+  "old_model_verified_in_chromium": true,
+  "multipart_parts_panel_loaded": true,
+  "receipt_bundle_loaded": true,
+  "scripted_replay": false,
+  "entry_asset": "/assets/index-CUWYcR6f.js",
+  "web_index_sha256": "88eaf70704bd35a15499b7e39809401cdb85ad3b5b4923c4f054209e99c97324",
+  "browser": "156.0.8078.79"
+}

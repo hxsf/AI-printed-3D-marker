@@ -250,7 +250,7 @@ def scenario(page, args):
     old = reply(start.value, 201)
     assert old["parameter_edit"]["value"] == 2.1
     wait_for_cad(page, old, args.data_dir)
-    expect(panel.get_by_text("正在重建 CAD · 保留上次成功图形")).to_be_visible()
+    expect(panel.get_by_text("已接收 · 启动中", exact=True)).to_be_visible()
     assert_model(model, b["id"])
     assert_depth(section, 1.8)
     wait_for(page, "missing old status response", lambda: waits)

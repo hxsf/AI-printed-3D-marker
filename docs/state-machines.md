@@ -72,6 +72,8 @@ stateDiagram-v2
 
 每一次纠偏产生独立尝试，事件携带前序 ID，旧尝试保留在同一条消息下。进程恢复复制检查点，孔深纠偏按新参数建立计划。冻结的 B 版标注与候选的剖面使用各自的预览 ID。读取失败保留已打开视图并显示重试，刷新后从 API 恢复历史和当前候选。会话当前预览在完成归档前继续指向上一次成功快照。
 
+「已接收 · 启动中」来自尝试写事务中的同一个会话事件。POST 回执和刷新轮询按事件 ID 合并。纠偏先提交新修订，再清理旧容器。清理或启动失败走原有失败事件，旧修订的候选写入仍由事务围栏拦截。
+
 生产 API 正常关停时先停止接收新请求，再终止本进程管理的 Agent。已接受且仍在运行的 CAD 尝试结算为失败，保留上次成功预览。完成的切片及队列按原 ID 恢复。 [单机关停验收](single-host-deployment.md)
 
 ## 手调 CAD 参数
@@ -93,11 +95,15 @@ stateDiagram-v2
 ```mermaid
 stateDiagram-v2
     [*] --> Applied: 从声明版本打开草稿
-    Applied --> Pending: 停顿或提交有效输入
-    Applied --> Applied: 越界或不符合步进，显示错误
-    Pending --> Pending: 新输入接替，等待最新尝试
-    Pending --> Applied: 匹配完成回执，统一换版
-    Pending --> Applied: 失败或旧回执，保留已应用归档
+    Applied --> Submitting: 停顿或提交有效输入
+    Submitting --> Applied: 请求无效或被拒绝，保留已应用归档
+    Submitting --> Accepted: API 提交尝试和接收事件
+    Accepted --> Building: Agent 写入实际 cad_build 进展
+    Accepted --> Submitting: 用户提交新目标
+    Building --> Submitting: 用户提交纠偏
+    Building --> Applied: 匹配完成回执，统一换版
+    Accepted --> Applied: 容器启动失败，保留已应用归档
+    Building --> Applied: 构建失败，保留已应用归档
 ```
 
 在服务端自动恢复时，浏览器沿匹配参数和基准的 `attempt_resumed` 事件续订。更新只朝草稿组应用，原相机、切面位置及观察方向沿用。

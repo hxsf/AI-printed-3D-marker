@@ -1,7 +1,7 @@
 import { useId } from 'react'
 import type { FormEvent } from 'react'
 import { useResource } from '../review/useResource'
-import type { Preview } from '../review/api'
+import type { Preview, SessionEvent } from '../review/api'
 import { previewName } from '../review/names'
 import { readDeclaration } from './api'
 import type { Declaration, Parameter } from './api'
@@ -42,8 +42,9 @@ function ParameterField({ parameter, original, input, buildingValue, change }: {
   </form>
 }
 
-export function ParameterPanel({ preview, draft, input, open, change, prepareSlice }: {
+export function ParameterPanel({ preview, draft, input, buildEvents, open, change, prepareSlice }: {
   preview?: Preview; draft?: ParameterDraft; input?: ParameterInput
+  buildEvents: SessionEvent[]
   open: (preview: Preview, declaration: Declaration) => Promise<void>
   change: (parameter: Parameter, text: string, immediate?: boolean) => void
   prepareSlice?: () => void
@@ -56,16 +57,22 @@ export function ParameterPanel({ preview, draft, input, open, change, prepareSli
   if (!declaration) return <div className="panel-empty" role="status">正在读取参数声明…</div>
   if (!declaration.parameters.length) return <div className="panel-empty">此版本没有可编辑参数</div>
 
+  const progress = buildEvents.find(event => event.payload.stage === 'cad_build')
+  const acceptance = buildEvents.find(event => (event.kind === 'attempt_started' || event.kind === 'attempt_corrected' ||
+    event.kind === 'attempt_resumed') && event.payload.input_revision === draft?.build?.revision)
+  const tracking = !draft?.held && input?.phase !== 'sending' && input?.phase !== 'waiting' ? draft?.build : undefined
   const status = input?.phase === 'waiting' ? '停止输入后重建'
     : input?.phase === 'sending' ? '正在提交 CAD 重建…'
-      : draft?.build && !draft.held ? '正在重建 CAD · 保留上次成功图形' : undefined
+      : tracking ? (progress ? '正在重建 CAD · 保留上次成功图形' : '已接收 · 启动中') : undefined
 
   return <div className="parameter-panel" data-parameter-preview={preview.id} data-draft-id={draft?.id}>
     <header className="parameter-source">
       <strong>{draft ? '参数草稿' : '版本参数'}</strong>
       <small>{previewName(preview)}</small>
     </header>
-    {status && <p className="parameter-progress" role="status">{status}</p>}
+    {status && <p className="parameter-progress" role="status"
+      data-acceptance-event-id={tracking ? acceptance?.id ?? tracking.acceptanceEventId : undefined}
+      data-agent-progress-event-id={tracking ? progress?.id : undefined}>{status}</p>}
     {prepareSlice && <button type="button" className="parameter-open" onClick={prepareSlice}
       disabled={Boolean(status)}>准备已应用版本切片</button>}
     {draft && declaration.manual_rebuild_available ? declaration.parameters.map(parameter =>

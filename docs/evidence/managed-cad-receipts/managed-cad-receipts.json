@@ -1,0 +1,83 @@
+{
+  "status": "passed",
+  "real_llm": false,
+  "browser": "156.0.8078.79",
+  "receipt_from_submit_s": 0.21,
+  "receipt_after_201_s": 0.015,
+  "agent_first_progress_from_submit_s": 23.393,
+  "receipt_event_id": 7,
+  "first_agent_event_id": 9,
+  "rejected_http": 422,
+  "repeat_http": 409,
+  "receipt_survived_reload": true,
+  "added_review_while_running": true,
+  "agent": {
+    "image_id": "sha256:776ca632d428b1cddaafb77b96efc2f7960421162be8730cdc5ba14a0099a6dc",
+    "user": "1000:1000",
+    "mounts": {
+      "/work": true,
+      "/run/marker-agent.sock": false
+    },
+    "network_mode": "none",
+    "read_only_rootfs": true
+  },
+  "correction": {
+    "revisions": [
+      {
+        "attempt_id": "f3dd218d-36dc-4b90-bc0f-ba6e989a7acc",
+        "id": 12,
+        "kind": "attempt_started",
+        "payload": {
+          "input_revision": 4
+        },
+        "preview_id": null,
+        "session_id": "0375743e-6b05-4389-b2dd-d12b931e61f4"
+      },
+      {
+        "attempt_id": "b8019dc0-6669-4d2d-8711-21ded7953005",
+        "id": 14,
+        "kind": "attempt_corrected",
+        "payload": {
+          "input_revision": 5,
+          "previous_attempt_id": "f3dd218d-36dc-4b90-bc0f-ba6e989a7acc"
+        },
+        "preview_id": null,
+        "session_id": "0375743e-6b05-4389-b2dd-d12b931e61f4"
+      },
+      {
+        "attempt_id": "bf0d0651-6139-42f8-b77e-7d429c0b9007",
+        "id": 15,
+        "kind": "attempt_corrected",
+        "payload": {
+          "input_revision": 6,
+          "previous_attempt_id": "b8019dc0-6669-4d2d-8711-21ded7953005"
+        },
+        "preview_id": null,
+        "session_id": "0375743e-6b05-4389-b2dd-d12b931e61f4"
+      }
+    ],
+    "middle": {
+      "receipt_from_submit_s": 19.307,
+      "receipt_after_201_s": 0.03
+    },
+    "latest": {
+      "receipt_from_submit_s": 16.246,
+      "receipt_after_201_s": 0.034
+    },
+    "stale_error": "stale_attempt",
+    "winner_preview_id": "df9f8086-57b1-4972-b1ca-17b04a1553fe",
+    "winner_glb_sha256": "8856ddec8d954a83e61f9f3c752ac7aab525ff8fc4af5de5ad547fa44dfd894a",
+    "exact_depth_mm": 2.6
+  },
+  "parameter_draft": {
+    "receipt_after_201_s": 0.176,
+    "receipt_survived_reload": true,
+    "real_agent_event_id": 22,
+    "applied_mm": 2.8
+  },
+  "post_acceptance_failure": {
+    "attempt_id": "e8a083e3-1379-45eb-a033-201085ded44f",
+    "replacement_id": "7508a4c2-4dce-4c32-af98-4e9b94f73272",
+    "last_successful_preview_preserved": true
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "status": "passed",
+  "browser": "156.0.8078.79",
+  "receipt_from_submit_s": 0.186,
+  "receipt_after_201_s": 0.023,
+  "agent_first_progress_from_submit_s": 19.2,
+  "one_receipt_in_each_density": true,
+  "first_agent_event_id": 9,
+  "receipt_event_id": 7,
+  "receipt_survived_reload": true
+}

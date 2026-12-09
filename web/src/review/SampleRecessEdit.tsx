@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { ChevronDown, GitCompare, Layers2, Printer } from 'lucide-react'
-import { assetUrl, errorMessage, json } from './api'
+import { assetUrl, errorMessage, json, matchesAcceptance } from './api'
 import type { Preview, SessionAttempt, SessionEvent, SessionReview } from './api'
 import { OperationLog, PreviewCard } from './ConversationCards'
 import type { Density } from './ConversationCards'
@@ -20,7 +20,7 @@ function attemptStatus(attempt: SessionAttempt, events: SessionEvent[]) {
     case 'superseded': return '已被接替'
     case 'failed': return '构建失败'
     case 'completed': return '已归档'
-    case 'running': return events.some(event => event.payload.stage === 'cad_build') ? '正在构建' : '已接收'
+    case 'running': return events.some(event => event.payload.stage === 'cad_build') ? '正在构建' : '已接收 · 启动中'
   }
 }
 
@@ -30,24 +30,29 @@ export function SampleRecessEdit({ session, message, attachment, density, previe
   open: (preview: Preview) => void; openSection: (preview: Preview) => void; openDiff: (preview: Preview) => void; prepareSlice?: (preview: Preview) => void; refresh: () => void; readError?: string
 }) {
   const { status, previews } = session
-  const attempts = Object.values(session.attempts)
+  const [receipts, setReceipts] = useState<SessionAttempt[]>([])
+  const unpolled = receipts.filter(item => item.session_id === session.id &&
+    (item.input_revision > status.input_revision ||
+      (item.id === status.current_attempt_id && status.state === 'running' && !session.attempts[item.id])))
+  const newest = unpolled.at(-1)
+  const revision = newest?.input_revision ?? status.input_revision
+  const currentId = newest?.id ?? status.current_attempt_id
+  const attempts = Object.values({ ...Object.fromEntries(unpolled.map(item => [item.id, item])), ...session.attempts })
     .filter(attempt => attempt.sample_recess_edit?.message_id === message.id &&
       attempt.sample_recess_edit.attachment_id === attachment.id)
     .sort((a, b) => a.input_revision - b.input_revision)
-  const active = attempts.find(attempt => attempt.id === status.current_attempt_id && attempt.state === 'running')
+  const active = attempts.find(attempt => attempt.id === currentId && attempt.state === 'running')
   const activeDepth = active?.sample_recess_edit?.depth_mm
   const defaultDepth = activeDepth ?? attempts.at(-1)?.sample_recess_edit?.depth_mm ?? 2.1
   const [depth, setDepth] = useState<string>()
   const [pending, setPending] = useState(false)
-  const [acceptedRevision, setAcceptedRevision] = useState(0)
   const [error, setError] = useState<string>()
   const inFlight = useRef(false)
-  const waiting = pending || acceptedRevision > status.input_revision
   const number = Number(depth ?? defaultDepth)
   const invalid = !(number > 0 && number < 6) || number === 1.8 || number === activeDepth
 
   async function submit() {
-    if (inFlight.current || waiting || invalid || (status.state === 'running' && !active)) return
+    if (inFlight.current || invalid || (status.state === 'running' && !active)) return
     inFlight.current = true
     setPending(true)
     setError(undefined)
@@ -56,8 +61,14 @@ export function SampleRecessEdit({ session, message, attachment, density, previe
         ? await json<SessionAttempt>(`/v1/attempts/${active.id}/correct-sample-recess`, undefined,
           { input_revision: active.input_revision, depth_mm: number })
         : await json<SessionAttempt>(`/v1/sessions/${session.id}/sample-recess-edits`, undefined,
-          { expected_input_revision: status.input_revision, message_id: message.id, attachment_id: attachment.id, depth_mm: number })
-      setAcceptedRevision(receipt.input_revision)
+          { expected_input_revision: revision, message_id: message.id, attachment_id: attachment.id, depth_mm: number })
+      if (receipt.session_id !== session.id || receipt.base_preview_id !== attachment.preview_id ||
+          receipt.input_revision !== revision + 1 || receipt.sample_recess_edit?.message_id !== message.id ||
+          receipt.sample_recess_edit.attachment_id !== attachment.id || receipt.sample_recess_edit.depth_mm !== number ||
+          !matchesAcceptance(receipt.acceptance_event, receipt)) {
+        throw new Error('CAD 接收回执与本次请求不匹配')
+      }
+      setReceipts([...unpolled, receipt])
       setDepth(undefined)
     } catch (error) {
       setError(errorMessage(error))
@@ -74,12 +85,15 @@ export function SampleRecessEdit({ session, message, attachment, density, previe
       {attempts.map(attempt => {
         const events = session.events.filter(event => event.attempt_id === attempt.id)
         const candidate = previews.find(preview => preview.attempt_id === attempt.id)
-        const label = attemptStatus(attempt, events)
+        const acceptance = events.find(event => matchesAcceptance(event, attempt)) ??
+          receipts.find(receipt => receipt.id === attempt.id)?.acceptance_event
+        const label = attempt.state === 'running' && attempt.input_revision < revision
+          ? '已被接替' : attemptStatus(attempt, events)
         return <div className="sample-edit-attempt" key={attempt.id}>
-          <div className="sample-edit-state" role={attempt.id === status.current_attempt_id ? 'status' : undefined}>
+          <div className="sample-edit-state" role={attempt.id === currentId ? 'status' : undefined} data-acceptance-event-id={acceptance?.id}>
             <strong>{attempt.sample_recess_edit?.depth_mm} mm</strong><span>{label}</span>
           </div>
-          <OperationLog events={events} density={density} summary={label}/>
+          <OperationLog events={density === 'detail' ? events : events.filter(event => event.id !== acceptance?.id)} density={density} summary="操作记录"/>
           {candidate && <>
             <PreviewCard preview={candidate} onOpen={() => open(candidate)}
               active={candidate.id === previewId}
@@ -102,12 +116,12 @@ export function SampleRecessEdit({ session, message, attachment, density, previe
             onFocus={event => event.target.select()}
             onChange={event => setDepth(event.target.value)}/>
         </label>
-        <button type="submit" disabled={waiting || invalid || Boolean(readError) || (status.state === 'running' && !active)}>
+        <button type="submit" disabled={pending || invalid || Boolean(readError) || (status.state === 'running' && !active)}>
           {active ? '提交纠偏' : '构建候选'}
         </button>
       </form>
       <small>范围 0–6 mm，不含端点与原孔深 1.8 mm</small>
-      {waiting && <small role="status">等待 API 确认…</small>}
+      {pending && <small role="status">等待 API 确认…</small>}
       {error && <small className="error-text" role="alert">{error}</small>}
     </div>
   </details>

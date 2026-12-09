@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { errorMessage, RequestError } from '../review/api'
+import { errorMessage, matchesAcceptance, RequestError } from '../review/api'
 import type { Preview, SessionAttempt, SessionReview, SessionState } from '../review/api'
 import { usePreference } from '../workbench/preferences'
 import { parseParameter, readParameterAttempt, readParameterSession, submitParameter } from './api'
@@ -11,6 +11,7 @@ interface TrackedBuild {
   token: string
   base: string
   parameter: { parameter_id: string; value: number }
+  acceptanceEventId?: number
 }
 
 export interface ParameterDraft {
@@ -47,7 +48,7 @@ function resumeBinding(session: SessionReview, draft: ParameterDraft, initial: T
     if (event.kind !== 'attempt_resumed' || event.payload.previous_attempt_id !== build.id) continue
     const attempt = session.attempts[event.attempt_id]
     if (!attempt) continue
-    const resumed = { ...build, id: attempt.id, revision: build.revision + 1 }
+    const resumed = { ...build, id: attempt.id, revision: build.revision + 1, acceptanceEventId: event.id }
     if (matches(attempt, draft.sessionId, resumed)) build = resumed
   }
   return build
@@ -177,8 +178,12 @@ export function useParameterWorkspace(sessions: SessionReview[], refresh: () => 
         expected = settled.input_revision + 1
         result = await sendChecked(draft.sessionId, settled, base, parameter)
       }
-      const build = { id: result.id, revision: expected, token: input.token, base, parameter }
-      if (!matches(result, draft.sessionId, build)) throw new Error('重建回执与参数请求不匹配')
+      const acceptance = result.acceptance_event
+      const build = { id: result.id, revision: expected, token: input.token, base, parameter,
+        acceptanceEventId: acceptance?.id }
+      if (!matches(result, draft.sessionId, build) || (acceptance && !matchesAcceptance(acceptance, result))) {
+        throw new Error('重建回执与参数请求不匹配')
+      }
       writeDraft({ ...draftsRef.current[id], build, held: inputsRef.current[id]?.token !== input.token })
       mark(id, input, 'accepted')
     } catch (error) {

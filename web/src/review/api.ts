@@ -76,10 +76,11 @@ export interface Annotation {
 export interface SessionSource { id: string; name: string; fixtureReplay?: boolean }
 export interface SessionEvent {
   id: number
+  session_id: string
   attempt_id: string
   preview_id: string | null
   kind: string
-  payload: { message?: string; outcome?: string; stage?: "cad_build"; previous_attempt_id?: string; material?: PreviewMaterial }
+  payload: { input_revision?: number; message?: string; outcome?: string; stage?: "cad_build"; previous_attempt_id?: string; material?: PreviewMaterial }
 }
 
 export interface SessionAttempt {
@@ -89,8 +90,16 @@ export interface SessionAttempt {
   input_revision: number
   goal: string
   state: 'running' | 'superseded' | 'completed' | 'failed'
+  acceptance_event?: SessionEvent
   parameter_edit?: { parameter_id: string; value: number; result_preview_id: string | null }
   sample_recess_edit?: { message_id: number; attachment_id: string; depth_mm: number }
+}
+
+export function matchesAcceptance(event: SessionEvent | undefined, attempt: SessionAttempt): event is SessionEvent {
+  return Boolean(event && Number.isSafeInteger(event.id) && event.id > 0 &&
+    event.session_id === attempt.session_id && event.attempt_id === attempt.id && event.preview_id === null &&
+    event.payload.input_revision === attempt.input_revision &&
+    (event.kind === 'attempt_started' || event.kind === 'attempt_corrected' || event.kind === 'attempt_resumed'))
 }
 
 export interface SessionState {

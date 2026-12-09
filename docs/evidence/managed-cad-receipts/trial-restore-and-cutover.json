@@ -1,0 +1,12 @@
+{
+  "schema": 8,
+  "unchanged_old_sqlite_rows": true,
+  "git_file_count": 0,
+  "git_commits_verified": 0,
+  "messages": 0,
+  "frozen_slice_blobs": 57,
+  "queue_items": 2,
+  "cutover_started_utc": "2026-12-09T09:32:14Z",
+  "api_and_initial_web_verified_utc": "2026-12-09T09:33:16Z",
+  "final_web_verified_utc": "2026-12-09T09:35:26Z"
+}
