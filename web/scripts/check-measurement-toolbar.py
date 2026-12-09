@@ -346,6 +346,7 @@ def run(page, output):
     expect(cad.focused(page).get_by_label("测量读数")).to_have_attribute("data-phase", "error")
     page.mouse.click(*project(page, (8, 18, 6)))
     expect(cad.focused(page).get_by_label("测量读数")).to_contain_text("请选择可见 CAD 圆边")
+    assert model(page).get_attribute("data-pick-reference") is None
     page.keyboard.press("Escape")
 
     # A/B distance and concentric sections at the same Z using each snapshot's identity.

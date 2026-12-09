@@ -64,7 +64,10 @@ export function useModelMeasurements() {
     if (!hit?.point || hit.reference.kind === 'part' || hit.reference.preview_id !== preview.id ||
         !preview.geometry_refs.some(ref => ref.kind === hit.reference.kind && ref.entity_id === hit.reference.entity_id)) {
       // An empty click leaves a first distance anchor available for the next valid pick.
-      if (isDiameter || !first.current.has(id)) show(id, { phase: 'error', detail: isDiameter ? '请选择可见 CAD 圆边' : '请选择可见 CAD 几何上的位置' })
+      if (isDiameter || !first.current.has(id)) {
+        setPicks(previous => ({ ...previous, [id]: undefined }))
+        show(id, { phase: 'error', detail: isDiameter ? '请选择可见 CAD 圆边' : '请选择可见 CAD 几何上的位置' })
+      }
       return
     }
     const anchor: Anchor = { ...hit, point: hit.point }
@@ -87,10 +90,15 @@ export function useModelMeasurements() {
           { operation: 'measure_circle', edge: anchor.reference }, signal)
         if (signal.aborted) return
         if (!sameReference(preview, anchor.reference, result.reference)) throw new Error('CAD 圆边与请求的引用不一致')
-        show(id, result.status === 'measured' ? {
-          phase: 'diameter', points: [anchor.point], edge: anchor.reference.entity_id,
-          mm: result.diameter_mm, radius: result.radius_mm, closed: result.closed,
-        } : { phase: 'error', detail: '该边没有可确认的圆径' })
+        if (result.status === 'measured') {
+          show(id, {
+            phase: 'diameter', points: [anchor.point], edge: anchor.reference.entity_id,
+            mm: result.diameter_mm, radius: result.radius_mm, closed: result.closed,
+          })
+        } else {
+          setPicks(previous => ({ ...previous, [id]: undefined }))
+          show(id, { phase: 'error', detail: '该边没有可确认的圆径' })
+        }
       } else if (previous) {
         const anchors = [previous, anchor]
         show(id, { phase: 'pending', points: [previous.point, anchor.point] })
@@ -105,7 +113,10 @@ export function useModelMeasurements() {
         show(id, { phase: 'distance', points: [result.points[0].point_mm, result.points[1].point_mm], mm: result.distance_mm })
       }
     } catch (error) {
-      if (!signal.aborted) show(id, { phase: 'error', detail: errorMessage(error) })
+      if (!signal.aborted) {
+        setPicks(previous => ({ ...previous, [id]: undefined }))
+        show(id, { phase: 'error', detail: errorMessage(error) })
+      }
     } finally {
       if (requests.current.get(id) === controller) requests.current.delete(id)
     }

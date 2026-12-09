@@ -616,7 +616,7 @@ export function App() {
             (activeTool.mode === 'measure' && activeTool.method === 'diameter')) {
           measurements.clear(id)
           setSectionInteractions(current => current[id] ? {
-            ...current, [id]: { ...current[id]!, measurement: undefined },
+            ...current, [id]: { ...current[id]!, measurement: undefined, measurementPick: undefined },
           } : current)
         }
         updateView(id, { tool })
