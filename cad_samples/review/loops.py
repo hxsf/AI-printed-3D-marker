@@ -65,11 +65,11 @@ def edge_loops(snapshot, edge_reference=None, face_reference=None):
     identity = manifest["identity"]
     edges, faces = shape.Edges(), shape.Faces()
     target_edge = (
-        lookup_ordinal(edge_reference, identity, "edge", index["edges"], edges)
+        lookup_ordinal(edge_reference, identity, "edge", index["edges"], edges, parts=index.get("parts"))
         if edge_reference is not None else None
     )
     target_face = (
-        lookup_ordinal(face_reference, identity, "face", index["faces"], faces)
+        lookup_ordinal(face_reference, identity, "face", index["faces"], faces, parts=index.get("parts"))
         if face_reference is not None else None
     )
     edge_map = TopTools_IndexedMapOfShape()

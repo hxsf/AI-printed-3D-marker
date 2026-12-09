@@ -1,0 +1,78 @@
+{
+  "browser": "156.0.8078.79",
+  "public_fixture": "base and pin",
+  "session": "97d45036-283d-41cd-ae52-40eec1065e73",
+  "preview_ids": [
+    "c606ecac-2580-4411-94d7-b22abf3733c3",
+    "a381d298-02e8-4a33-a734-bb3b6e67054b"
+  ],
+  "selected_face": "pin/face-0008",
+  "native_circle": {
+    "element_id": "edge-0013",
+    "geometry_sha256": "853f5076993f39eaf7eabf85e38c20b5d5c22d64cec80a6a76fcdce272e7a4c5",
+    "kind": "edge",
+    "model_uid": "public-review-fixture",
+    "part_id": "pin",
+    "preview_id": "preview-423718c12cc7c73d7052aece30f039eb89dbd96d01e80708018dbee25fab75ea",
+    "version": "fixture-v2"
+  },
+  "diameter_mm": 8.0,
+  "section_x_coordinates_mm": [
+    -22.0,
+    -4.0,
+    9.0,
+    17.0
+  ],
+  "section_sha256": "a56e03a22ca755704cf37be83e124cefdae17c0e48298763412cd3b0cbb4451b",
+  "independent_viewers": true,
+  "navigator_read_only": true,
+  "ink_mask_after_restart": [
+    "base"
+  ],
+  "original_stl_sha256": "b7a1e17b88096bfe60953c55c6370a9c7d45a6f2b342433d1b27dfc375a4a09c",
+  "slice_id": "e7263438-c012-4f60-8413-ad299fcb62aa",
+  "queue_id": "9b8b5329-a468-464c-a927-06fd27e0c62f",
+  "input_3mf_x_bounds_mm_by_plate": [
+    [
+      [
+        -22.0,
+        -4.0
+      ],
+      [
+        9.001790046691895,
+        17.0
+      ]
+    ],
+    [
+      [
+        -22.0,
+        -4.0
+      ],
+      [
+        9.001790046691895,
+        17.0
+      ]
+    ]
+  ],
+  "queue_archives": {
+    "effective-config.json": "432d78263a26323b0cf3617071ac5dbaa7ab024fcc363c1df11a66a6315c8c19",
+    "filament.json": "71353ee0c68052c6b7049dc21b8f1b4e7677df354c70931a71fc9772b5442f5e",
+    "input.3mf": "d55dfa453212e3f96a8d309ff44baebc9f2f41f560729b59a254befd478eb692",
+    "job.json": "318868f6529a3a60c90f8b60c00c789f97278855a5970bf27db75d2b808dd75b",
+    "machine.json": "82182efc5be9cda2a66ec044c1637f747bf70112201c2769dc45a3ad14cbb746",
+    "model-settings.xml": "92a5d8125eb87c2307d181546c782a929dd436cc3cafa7faaac3b3df8bf9de5d",
+    "plate_1-input.json": "3afe13ab9d7625d382c547fb2c3efe9b046d9ed0f607595adcdcd26fbfda23b4",
+    "plate_1.gcode": "ec37c250e5a38fa12b0694614c11834937b71b618bea609b3ce46f60f5fa0481",
+    "plate_1.json": "7217a7cad5b19c11cf2779826eede44d8b18bb71e8585888930175a49b080c09",
+    "plate_2-input.json": "debc6ca4f37c5b3dcb89918d770499096d97c22bbcc190ab92f88064efc0c90f",
+    "plate_2.gcode": "e224fa0c5907d515a8664d275c24e9e8588efb96ac61f0869321ea229c37cd39",
+    "plate_2.json": "0b4b04c6621058b728bba9a861b4655eb1e444dbba31d2a28f8a2dd1c8e3c953",
+    "preset-sources.json": "416828433ee32938f4fdbc75245228e25e0460db887d5093579704c6ecd71f69",
+    "process.json": "527085628be077bbae6658caef862118e32a130732b683ace5390a1455e8bf52",
+    "receipt.json": "f1aecbf5c183cd2c9df12d3d1627a55a50c3688bf7583d8009bf203b8109e133",
+    "result.json": "dee5434912f857cc9dd6e85ca4d5eb9ef89428c8805be20b0b722269b5f7cef1",
+    "slice-info.xml": "1f230bb89c5f305dc0f527004bfd6050733d67227c4d4db9eb38e0e9b59e9da4",
+    "slice.log": "d8fa3f36ba29052cbd04983b6efee19ab57a57d3678af198b03a96389b65e3b4",
+    "sliced.3mf": "104d4afd898712fecc8ae55a909897a3fb9f9d6937c3197f55299f6359e85c16"
+  }
+}

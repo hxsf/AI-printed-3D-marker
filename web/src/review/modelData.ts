@@ -1,6 +1,6 @@
 import { Box3, LineSegments, Material, Mesh, Vector3 } from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
-import { loadGlb, loadIndex, RequestError, sameIdentity } from './api'
+import { loadGlb, loadIndex, RequestError, sameIdentity, sameRevision } from './api'
 import type { CadReference, Point, Preview, Reference } from './api'
 import type { SnapKind } from './picking'
 
@@ -39,7 +39,10 @@ export async function loadModel(preview: Preview, signal: AbortSignal) {
   const edges: LineSegments[] = []
   const lookup = new Map<string, Mesh | LineSegments>()
   const apiRefs = new Set(preview.geometry_refs.map(ref => `${ref.kind}/${ref.entity_id}`))
-  let valid = Boolean(scene && scene.children.length === sceneSpecs[sceneIndex].nodes.length)
+  const apiParts = new Set(preview.geometry_refs.filter(ref => ref.kind === 'part').map(ref => ref.entity_id))
+  const parts = new Set(index.parts ?? [identity.part_id])
+  let valid = Boolean(scene && scene.children.length === sceneSpecs[sceneIndex].nodes.length &&
+    apiParts.size === parts.size && [...parts].every(part => apiParts.has(part)))
   const geometries = new Set<Mesh['geometry']>()
   const materials = new Set<Material>()
   for (const source of gltf.scenes) {
@@ -63,10 +66,9 @@ export async function loadModel(preview: Preview, signal: AbortSignal) {
     const mapping = entries.get(sceneSpecs[sceneIndex].nodes[offset])
     const ref = object.userData.cad_reference as CadReference | undefined
     const entity = ref && `${ref.part_id}/${ref.element_id}`
-    if (!ref || !mapping || !entity || !sameIdentity(ref, identity) ||
-        !sameIdentity(mapping, identity) || mapping.element_id !== ref.element_id ||
-        mapping.kind !== kind || ref.kind !== kind || lookup.has(entity) ||
-        !apiRefs.has(`${kind}/${entity}`)) {
+    if (!ref || !mapping || !entity || !sameRevision(ref, identity) || !parts.has(ref.part_id) || !apiRefs.has(`${kind}/${entity}`) ||
+        !sameIdentity(mapping, ref) || mapping.element_id !== ref.element_id ||
+        mapping.kind !== kind || ref.kind !== kind || lookup.has(entity)) {
       valid = false
       return
     }

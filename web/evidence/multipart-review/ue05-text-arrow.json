@@ -1,0 +1,35 @@
+{
+  "browser": "156.0.8078.79",
+  "fixture": "fan-seat-sample",
+  "session": "dabe177e-d6eb-461e-8834-49b822115f81",
+  "original_preview": "f3c766bb-fe02-43c2-bb5a-2d30cff36bef",
+  "switched_preview": "bcd76bc5-3d35-43ac-8110-ebc536da9bdb",
+  "frozen_section_revision": 2,
+  "changed_section_revision": 3,
+  "attachments": [
+    "a1988a9d-e3ac-4297-8d84-da473c6a6415",
+    "6b0bc122-571e-4320-b566-e8f0116f02e3",
+    "03e27a7c-ac58-4c60-a990-8810020a6894",
+    "0d2fa112-5fae-4cf6-b534-d03231438f7d",
+    "76662f85-da5b-4afb-bd0d-f8b12b6c0997"
+  ],
+  "model_native_anchor": {
+    "element_id": "edge-0014",
+    "geometry_sha256": "1581efb0c00b9bce310d56635aec5f9539c12f384d3c2c6336d06e0eece51b47",
+    "kind": "edge",
+    "model_uid": "fan-seat-sample",
+    "part_id": "fan-seat",
+    "preview_id": "preview-70dd110a64b4921f66777bb94611796f786f7d2c5451386444f4381b0f035bff",
+    "version": "b-counterbore"
+  },
+  "section_arrow_anchor": {
+    "edge_ordinal": 12,
+    "endpoint": "end",
+    "kind": "section"
+  },
+  "forged_anchors_rejected": true,
+  "text_focus_and_literal_rendering": true,
+  "live_model_and_section_zoom_changed": true,
+  "same_positions_after_resize_and_restart": true,
+  "cad_requests_on_history_reopen": 0
+}

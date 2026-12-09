@@ -71,7 +71,7 @@ def assert_depth(pane, depth):
     expect(pane.get_by_text(f"实测孔深 {depth:.2f} mm", exact=True)).to_be_visible(timeout=30_000)
 
 
-def freeze_slice(page, api, *, preview, index=1, prepare=None):
+def freeze_slice(page, api, *, preview, index=1, prepare=None, require_support=True):
     chat = page.get_by_role("region", name="对话", exact=True)
     if prepare:
         prepare()
@@ -97,7 +97,7 @@ def freeze_slice(page, api, *, preview, index=1, prepare=None):
     ready = reply(api.get(f"/v1/slices/{sid}"))
     view = page.locator(f'.slice-view[data-slice-id="{sid}"]')
     expect(view).to_have_attribute("data-preview-id", preview["id"])
-    plates = slice_ui.archive_expectations(api, ready)
+    plates = slice_ui.archive_expectations(api, ready, require_support=require_support)
     for number, plate in enumerate(plates, 1):
         panel.get_by_role("button", name=f"盘 {number}", exact=True).click()
         slice_ui.check_path(view.locator("xpath=ancestor::*[@role='tabpanel']"), number, plate)

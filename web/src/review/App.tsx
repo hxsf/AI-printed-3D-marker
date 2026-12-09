@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  Box, ChevronDown, GitCompare, History as HistoryIcon, Layers2, LayoutTemplate, ListOrdered, MessageSquare,
+  Box, Boxes, ChevronDown, GitCompare, History as HistoryIcon, Layers2, LayoutTemplate, ListOrdered, MessageSquare,
   PanelBottom, PanelLeft, PanelRight, RotateCcw, SlidersHorizontal, Tags, Wrench,
 } from 'lucide-react'
 import { ThemeSwitch } from '../theme/ThemeSwitch'
@@ -13,7 +13,7 @@ import { activateTab, closeTab, group, groups, placeTab, resizeSplit } from '../
 import type { EditorTree, Placement } from '../workbench/editorTree'
 import { Menu, ViewportMessage } from '../workbench/controls'
 import { usePreference } from '../workbench/preferences'
-import { assetUrl, checkReference, errorMessage, loadSection, readAnnotations, sameIdentity, saveAnnotation } from './api'
+import { assetUrl, checkReference, errorMessage, loadSection, readAnnotations, matchesCadReference, sameIdentity, saveAnnotation } from './api'
 import type { Annotation, Point, Preview } from './api'
 import { elementName, previewName } from './names'
 import { ModelViewport } from './ModelViewport'
@@ -58,6 +58,7 @@ import { ParameterPanel } from '../parameters/ParameterPanel'
 import { draftId, useParameterWorkspace } from '../parameters/useParameterWorkspace'
 import { archivedDraftCut, cloneDraftCut, cutForRevision, placeDraftViews } from '../parameters/draftViews'
 import type { Declaration } from '../parameters/api'
+import { hiddenPartIds, partOf, PartTree } from './PartTree'
 
 type ContourSource = Extract<AttachmentSource, { kind: 'section_contour' }>
 
@@ -83,6 +84,8 @@ interface ViewState {
   cutId?: string
   loop?: EdgeLoop
   contour?: SectionCapture
+  hiddenParts?: string[]
+  soloPart?: string
 }
 interface EditorLayout { tree: EditorTree; focused: string | null; initialized: boolean }
 interface AnnotationEditor { view: View; selection: Selection; text: string }
@@ -124,10 +127,8 @@ const reviewDock: DockLayout = {
 }
 
 function validLoop(preview: Preview, loop: EdgeLoop) {
-  const identity = preview.cad_identity
-  return Boolean(identity && loop.edge_references.length && loop.edge_references.every(ref =>
-    ref.kind === 'edge' && sameIdentity(ref, identity) &&
-    preview.geometry_refs.some(item => item.kind === 'edge' && item.entity_id === `${ref.part_id}/${ref.element_id}`)))
+  return Boolean(loop.edge_references.length && loop.edge_references.every(ref =>
+    ref.kind === 'edge' && matchesCadReference(preview, ref)))
 }
 
 const loopEntities = (loop?: EdgeLoop) => loop?.edge_references.map(ref => `${ref.part_id}/${ref.element_id}`)
@@ -171,7 +172,7 @@ function ReviewCanvas({ view, state, theme, showArchive, cutTools, operation, ho
   }
   if (view.inkReplay?.frame.kind === 'model') {
     return <ModelViewport key={view.id} preview={view.preview} theme={theme} selection={null} tool={modelDefault}
-      pose={view.inkReplay.frame.pose} inkReplay={view.inkReplay} onViewport={onViewport}/>
+      pose={view.inkReplay.frame.pose} hiddenParts={view.inkReplay.frame.hidden_parts} inkReplay={view.inkReplay} onViewport={onViewport}/>
   }
   const archive = section.data && { id: 'archive', plane: section.data.plane, color: '--section-accent' }
   const visible = cutTools.cuts.filter(cut => cut.visible)
@@ -181,7 +182,7 @@ function ReviewCanvas({ view, state, theme, showArchive, cutTools, operation, ho
     plane: planeBasis({ ...ghost, anchor: hover ?? ghost.anchor }) })
   const dragPlane = operation?.mode === 'drag' ? planes.find(plane => plane.id === cutTools.selected?.id) : undefined
   return <ModelViewport key={view.preview.id} preview={view.preview} theme={theme} tool={tool} pose={state.pose} cutTools={cutTools}
-    selection={state.selection ?? null} measurement={measurement} measurementPick={measurementPick} cancelToken={cancelToken} planes={planes} dragPlane={dragPlane} loopEdges={loopEntities(loop)}
+    selection={state.selection ?? null} measurement={measurement} measurementPick={measurementPick} cancelToken={cancelToken} planes={planes} dragPlane={dragPlane} loopEdges={loopEntities(loop)} hiddenParts={hiddenPartIds(view.preview, state.hiddenParts, state.soloPart)}
     onPick={onPick} onHover={onHover} onPose={pose => onChange({ pose })} onViewport={onViewport} ink={ink}/>
 }
 
@@ -208,7 +209,9 @@ function Navigator({ active, state, theme, aspect, cuts, frame, showArchive }: {
   return <div className="navigator-content">
     <ModelViewport key={active.preview.id} mini preview={active.preview} theme={theme}
       tool={modelDefault} selection={state.selection ?? null} planes={planes}
-      loopEdges={loopEntities(state.loop)} navigator={navigator}/>
+      loopEdges={loopEntities(state.loop)} navigator={navigator}
+      hiddenParts={active.inkReplay?.frame.kind === 'model' ? active.inkReplay.frame.hidden_parts :
+        active.kind === 'model' ? hiddenPartIds(active.preview, state.hiddenParts, state.soloPart) : undefined}/>
     <div className="navigator-caption">
       {active.kind === 'section' ? active.replay?.name ?? inkSection?.name ?? active.supplement?.title ?? active.cut?.name ?? section.data?.plane.equation ?? '归档剖面' : '模型总览'}
       {activeBasis && <small>{active.kind === 'model' ? `${selected?.name} · ` : ''}
@@ -652,6 +655,13 @@ export function App() {
     setInkTextEditor(null)
   }
 
+  function visibilityForReference(preview: Preview, viewId: string, parts: string[]): Partial<ViewState> {
+    const state = viewState[viewId]
+    const hidden = hiddenPartIds(preview, state?.hiddenParts, state?.soloPart)
+    if (!hidden?.some(part => parts.includes(part))) return {}
+    return { hiddenParts: hidden.filter(part => !parts.includes(part)), soloPart: undefined }
+  }
+
   function revealAttachment(item: Attachment) {
     const preview = available.find(preview => preview.id === item.preview_id)
     if (!preview) { setMessage('原标注的预览不可用'); return }
@@ -664,6 +674,7 @@ export function App() {
       const id = openView(preview, 'model')
       chooseOperation(id)
       updateView(id, { loop: source.ring, selection: null, annotationId: undefined,
+        ...visibilityForReference(preview, id, source.ring.edge_references.map(ref => ref.part_id)),
         ...(source.view?.pose ? { pose: source.view.pose } : {}) })
     } else if (source.kind === 'view_ink') {
       const frame = source.frame
@@ -820,7 +831,8 @@ export function App() {
       const saved = original ?? annotationViews[annotation.id]
       chooseOperation(id)
       updateView(id, { loop: undefined, selection: { reference: annotation.reference, point: saved?.point },
-        annotationId: annotation.id, ...(saved?.pose ? { pose: saved.pose } : {}) })
+        annotationId: annotation.id, ...visibilityForReference(preview, id, [partOf(annotation.reference)]),
+        ...(saved?.pose ? { pose: saved.pose } : {}) })
     } catch (error) {
       if (sequence === revealRequest.current) setMessage(errorMessage(error))
     }
@@ -930,6 +942,21 @@ export function App() {
       onFrame={(points, revision) => setFrames(frames => ({ ...frames, [id]: { previewId: view.preview.id, points, revision } }))}/>
   }
 
+  const partView = active?.kind === 'model' && !active.inkReplay && !active.comparison ? active : undefined
+  const visiblePartMask = partView && hiddenPartIds(partView.preview, activeState.hiddenParts, activeState.soloPart)
+
+  function changePartVisibility(view: View, hidden?: string[], solo?: string) {
+    chooseOperation(view.id)
+    setCancellation(view.id)
+    measurements.clear(measurementKey(view))
+    const state = stateFor(view)
+    const selected = state.selection && partOf(state.selection.reference)
+    const next = hiddenPartIds(view.preview, hidden, solo)
+    const clear = selected && next?.includes(selected)
+    updateView(view.id, { hiddenParts: hidden, soloPart: solo, loop: undefined,
+      ...(clear ? { selection: null, annotationId: undefined } : {}) })
+  }
+
   const windows: ToolWindow[] = [
     { id: 'chat', title: '对话', icon: MessageSquare, initialSide: 'left', render: () =>
       <Conversation session={session} sessions={sessions} materials={materials} openMaterial={openMaterial} switchSession={setSessionId} previewId={active?.preview.id}
@@ -955,6 +982,25 @@ export function App() {
       <Navigator active={active} state={activeState} theme={theme} aspect={aspects[active?.id] ?? 1}
         cuts={active ? cutsFor(active) : []} frame={frames[active?.id ?? '']}
         showArchive={Boolean(active && !active.comparison && !active.draftId && hasArchive(active.preview))}/> },
+    { id: 'parts', title: '零件树', icon: Boxes, initialSide: 'right', render: () =>
+      <PartTree preview={partView?.preview} hidden={visiblePartMask} solo={partView && activeState.soloPart}
+        selected={partView && activeState.selection ? partOf(activeState.selection.reference) : undefined}
+        select={part => {
+          if (!partView) return
+          chooseOperation(partView.id)
+          updateView(partView.id, { selection: { reference: { preview_id: partView.preview.id,
+            kind: 'part', entity_id: part }, snap: 'part' }, loop: undefined, annotationId: undefined })
+        }}
+        toggle={part => {
+          if (!partView) return
+          const current = visiblePartMask ?? []
+          const hidden = current.includes(part) ? current.filter(item => item !== part) : [...current, part]
+          changePartVisibility(partView, hidden)
+        }}
+        isolate={part => {
+          if (partView) changePartVisibility(partView, activeState.hiddenParts,
+            part === activeState.soloPart ? undefined : part)
+        }}/> },
     { id: 'annotations', title: '已保存标注', icon: Tags, initialSide: 'right', render: () =>
       <><SnapshotDetails preview={active?.preview}/>
         <AnnotationList annotations={active ? annotations.data : []} error={annotations.error}

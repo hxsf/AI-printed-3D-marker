@@ -7,7 +7,7 @@ import type { CameraPose } from './modelData'
 import type { XY } from './picking'
 
 export type InkTool = 'lasso' | 'brush' | 'text' | 'arrow'
-type InkFrameCapture = { kind: 'model'; pose: CameraPose; glb_sha256: string } |
+type InkFrameCapture = { kind: 'model'; pose: CameraPose; glb_sha256: string; hidden_parts?: string[] } |
   ({ kind: 'section' } & SectionFrameCapture)
 export type InkAnchor = { kind: 'model'; reference: Reference; cad_reference?: CadReference } |
   { kind: 'section'; edge_ordinal: number; endpoint?: 'start' | 'end' }

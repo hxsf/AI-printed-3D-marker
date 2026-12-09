@@ -10,7 +10,7 @@ import re
 from playwright.sync_api import Error, expect, sync_playwright
 
 
-def archive_expectations(api, ready):
+def archive_expectations(api, ready, *, require_support=True):
     result = ready["result"]
     slice_id = ready["job"]["slice_id"]
     plates = []
@@ -25,7 +25,8 @@ def archive_expectations(api, ready):
         plates.append({"sha256": digest, "heights": heights, "extruding_arcs": len(command_arcs),
                        "support": b"; FEATURE: Support\n" in body})
     assert len(plates) == 2 and plates[0]["sha256"] != plates[1]["sha256"]
-    assert plates[1]["extruding_arcs"] > 0 and plates[1]["support"]
+    if require_support:
+        assert plates[1]["extruding_arcs"] > 0 and plates[1]["support"]
     return plates
 
 

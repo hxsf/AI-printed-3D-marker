@@ -1,0 +1,157 @@
+{
+  "browser": "156.0.8078.79",
+  "public_fixture": "base and pin",
+  "session": "eefbbe69-2bcf-4d40-863b-34d211bc599e",
+  "base_height_mm": 6,
+  "flipped_placement": {
+    "bbox_mm": [
+      84.5,
+      122.0,
+      123.5,
+      138.0
+    ],
+    "center_mm": [
+      104.0,
+      130.0
+    ],
+    "estimated_seconds": {
+      "source": "result.json:sliced_plates[].total_predication",
+      "status": "reported",
+      "value": 443.6315612792969
+    },
+    "gcode_artifact": "plate_2.gcode",
+    "height_mm": 6.0,
+    "input_artifact": "plate_2-input.json",
+    "object_name": "marker-75830b39-dc1e-49e6-a82e-8be5cc072fe9-plate-2",
+    "observed_bbox_mm": [
+      84.49999000000001,
+      121.99999000000001,
+      123.49999000000001,
+      137.99999000000003
+    ],
+    "observed_build_transform": [
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      -1.0,
+      0.0,
+      0.0,
+      0.0,
+      -1.0,
+      500.0,
+      130.0,
+      3.0
+    ],
+    "observed_model_bbox_mm": [
+      84.5,
+      122.0,
+      123.5,
+      138.0
+    ],
+    "orientation": "flipped_x",
+    "placement_artifact": "plate_2.json",
+    "plate": 2,
+    "support_filament_g": {
+      "source": "slice-info.xml/result.json: no verified support-only mass",
+      "status": "unavailable",
+      "value": null
+    },
+    "support_used": true,
+    "support_used_source": "slice-info.xml:plate/metadata[@key='support_used']",
+    "total_filament_g": {
+      "source": "result.json:sum(sliced_plates[].filaments[].total_used_g)",
+      "status": "reported",
+      "value": 1.4051533937454224
+    },
+    "transform": [
+      1,
+      0,
+      0,
+      0,
+      -1,
+      0,
+      0,
+      0,
+      -1,
+      502.5,
+      130.0,
+      6.0
+    ],
+    "triangle_count": 428,
+    "warning": ""
+  },
+  "preview_ids": [
+    "de2e0665-3514-4861-9800-160edfdf95e3",
+    "6582499b-cd0c-4c6e-9bd5-974208639959"
+  ],
+  "selected_face": "pin/face-0008",
+  "native_circle": {
+    "element_id": "edge-0013",
+    "geometry_sha256": "853f5076993f39eaf7eabf85e38c20b5d5c22d64cec80a6a76fcdce272e7a4c5",
+    "kind": "edge",
+    "model_uid": "public-review-fixture",
+    "part_id": "pin",
+    "preview_id": "preview-220c4b1d384c07479fb4223c3cd5331d4cb5a8b3c635316a1ef3c6feb674c403",
+    "version": "fixture-v2"
+  },
+  "diameter_mm": 8.0,
+  "section_x_coordinates_mm": [
+    -22.0,
+    -4.0,
+    9.0,
+    17.0
+  ],
+  "section_sha256": "a56e03a22ca755704cf37be83e124cefdae17c0e48298763412cd3b0cbb4451b",
+  "independent_viewers": true,
+  "navigator_read_only": true,
+  "ink_mask_after_restart": [
+    "base"
+  ],
+  "original_stl_sha256": "b7a1e17b88096bfe60953c55c6370a9c7d45a6f2b342433d1b27dfc375a4a09c",
+  "slice_id": "75830b39-dc1e-49e6-a82e-8be5cc072fe9",
+  "queue_id": "e43a83d5-4813-41ed-ae22-2deddadcf212",
+  "input_3mf_x_bounds_mm_by_plate": [
+    [
+      [
+        -22.0,
+        -4.0
+      ],
+      [
+        9.001790046691895,
+        17.0
+      ]
+    ],
+    [
+      [
+        -22.0,
+        -4.0
+      ],
+      [
+        9.001790046691895,
+        17.0
+      ]
+    ]
+  ],
+  "queue_archives": {
+    "effective-config.json": "d879b4ce74e4e881436ff91e61ad82f75994f6239f4eb9ebc94ef72691d944e7",
+    "filament.json": "71353ee0c68052c6b7049dc21b8f1b4e7677df354c70931a71fc9772b5442f5e",
+    "input.3mf": "fbc7db6e5582b43592b038cfa8d21918ee61dc29f4ba144dd93b18ad9653ee8a",
+    "job.json": "7357ae53766b4486a20e19e8976554eb3619e01d49df96537b13b79857bdc840",
+    "machine.json": "4987435f4463f81b5b74523807171f383daa704d240016ad94ee04fbf283d665",
+    "model-settings.xml": "6d45fa35d49a7968790ac905823fcd9fa219c8a7836aa820b28a34d70d860f26",
+    "plate_1-input.json": "55f535f78b8f62b7dab212aea3d5a39d684bba6cb599ef55acdfab638bbede8a",
+    "plate_1.gcode": "11c9d7747e1bdb6d022cd950393d936f61754a19769bd83eaa4b8deaddcc3f6a",
+    "plate_1.json": "4da4b25b243899a1bb3c5296bb1e1ee1e3cf0d79bec8322cbfee1f3836b8ce2b",
+    "plate_2-input.json": "2e0e8ccf9bf1e5b70cb1c4de0b188bb1346e0f6a096b15fee755080bfc3d0f4f",
+    "plate_2.gcode": "36bcb6c8353e09f2793aba47731ef95aa8b02c3c004fcbd53ffa71bb47991849",
+    "plate_2.json": "47dd373f7ebddd3bfef1fdde6922e7c49f3e1085e755e48e505081712e765996",
+    "preset-sources.json": "416828433ee32938f4fdbc75245228e25e0460db887d5093579704c6ecd71f69",
+    "process.json": "527085628be077bbae6658caef862118e32a130732b683ace5390a1455e8bf52",
+    "receipt.json": "0f991b5fb34aaa4e00a5230c3f0ce8319d52343c324f28f109baa77e6aacf2bc",
+    "result.json": "f19fba59bcda705e6cc4f96e63bdd0da4b62f8fd2a8a84747eebb6ea102dbd3f",
+    "slice-info.xml": "0bdd1831d5eaf4e55adcc269de27ed0bf397d04ac8197d269bab20575d1545bc",
+    "slice.log": "ac158345065ffe8611d7886855fb07fb379553d3c4a5937ed8d804246b625c76",
+    "sliced.3mf": "a7b32cb4a29ff85e8fe1c73bc7f6e3ae30ff4140efd12b4964484a7350bf637a"
+  }
+}

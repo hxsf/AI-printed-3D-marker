@@ -152,6 +152,8 @@ API 从 manifest 派生参数，从已校验的 `source/model.py` 派生 `source
 
 `artifacts` 实际返回完整归档清单，包括 manifest、STL/GLB、索引、BREP/STEP、随包剖面和 `source/` 文件；上例仅展示一个条目的形状。下载使用原字节，响应 ETag 为该文件摘要。STL 摘要与 BREP `geometry_sha256`、manifest 摘要是不同值。
 
+多工件快照在 `geometry-index.json` 中声明有序的 `parts` 零件 ID 数组，顺序与 BREP 实体一致。`cad_identity.part_id` 仍标识整份装配。每条面或边引用使用实际所属零件的 `part_id`，其余身份字段与整份装配一致。API 派生零件清单和各自的面、边名称空间。省略 `parts` 的单工件归档继续从原身份派生引用。各 Viewer 的显隐不进入预览、审批或切片请求。
+
 同一 CAD `model_uid + part_id + preview_id` 在整个数据库中不能绑定不同的完整身份或原始 manifest 摘要。重复导入相同包可生成新 API UUID；修改包后复用原 CAD preview ID 返回 `422 snapshot_mismatch`，即使换到另一个会话也一样。
 
 数据库从 schema 1 加性升级到 2，再加性升级到 schema 3 的对话消息表，原预览和标注保持可读。旧预览返回 `binding_status: "legacy_unverified"`、`cad_identity: null`、`snapshot: null`；原 STL、元数据和标注保持可读，`resolve` 返回 `409 unbound_preview`。新绑定预览不能使用未绑定历史预览作 CAD 基准，不会将旧数据冒认为已验证的完整快照。
@@ -290,7 +292,7 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 | `annotation` | 提交 `annotation_id` 和可选 `view`（原模型相机 `pose` 与拾取点 `point`）。API 在该版标注中查找，回执含原标注文字和几何引用。 |
 | `edge_loop` | 提交 `loop_id`、该环的一条 API `edge_id`（`part_id/element_id`）和可选模型 `view`。API 重新解析 CAD 环候选，冻结匹配候选的完整引用。 |
 | `section_contour` | 提交 `section_id`、`revision`、`name`、`plane`、`view`、`brep_sha256`、`edge_ordinal`。平面由模型坐标原点、单位法向和显示 U/V 轴组成，`view` 保存平移、缩放与翻向。API 按冻结平面重新验证截线 BREP 摘要和曲线序号，保存原截线显示数据供历史回放。可选的 `endpoint: "start" \| "end"` 引用同一条非闭合截线的内核端点，省略时继续引用整段截线。 |
-| `view_ink` | `drawing` 为 `lasso` 或 `brush`。 `points` 为原画幅左上到右下的归一化 XY 点列，最多 1024 点。 `aspect` 为捕获时的宽高比。 `frame.kind = "model"` 提交 `pose` 和同版 `glb_sha256`。 `frame.kind = "section"` 提交 `section_id`、`revision`、`name`、`plane`、`view` 和 `brep_sha256`。API 核对冻结 GLB 或重新验证同切面摘要，并随消息保存剖面显示数据。文字与箭头字段见下文。 |
+| `view_ink` | `drawing` 为 `lasso` 或 `brush`。 `points` 为原画幅左上到右下的归一化 XY 点列，最多 1024 点。 `aspect` 为捕获时的宽高比。 `frame.kind = "model"` 提交 `pose` 和同版 `glb_sha256`。捕获时有隐藏零件可提交 `hidden_parts`，每个 ID 需来自该预览已校验的零件清单。历史回放沿用捕获时的显隐。 `frame.kind = "section"` 提交 `section_id`、`revision`、`name`、`plane`、`view` 和 `brep_sha256`。API 核对冻结 GLB 或重新验证同切面摘要，并随消息保存剖面显示数据。文字与箭头字段见下文。 |
 
 `view_ink` 的 `drawing: "text"` 保存一个归一化位置和 1–2048 字节的非空 `text`。 `drawing: "arrow"` 保存两个不同位置，按起点、终点排列。两者可同时给出与点列一一对应的 `anchors`，`null` 槽表示画面坐标。全是画面坐标时省略 `anchors`。模型吸附发送 `{kind:"model",reference:{preview_id,kind,entity_id}}`，API 核对快照并将 `cad_reference` 加入回执。精确剖面吸附发送 `{kind:"section",edge_ordinal,endpoint?}`，API 以原修订的冻结截线核对曲线和端点，保留剖面自身的引用。关联几何和文字内容独立，回放直接使用保存的画面点列，文字按纯文本显示。
 
@@ -406,7 +408,7 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 | `GET /v1/slices/{id}/artifacts/{name}` | 读取 API 原始归档字节和 SHA-256 ETag。成功作业的 `receipt.json` 提供文件清单。文件缺失返回 `404 not_found`，归档文件字节与摘要不符返回 `409 slice_mismatch`。 |
 | `POST /v1/slices/{id}/confirm` | 传查看该结果时保留的 `confirm_with`。成功返回 `200` 和 `id`、`slice_id`、`receipt_sha256`。相同请求可重复，返回原确认。未就绪返回 `409 slice_not_ready`，身份、排序、摘要或归档不符返回 `409 slice_mismatch`。 |
 
-切片请求示例。每个盘放一个已确认的同一零件，最多两盘，顺序即 3MF 盘号。中心坐标以各盘的局部毫米 XY 表示，默认 `upright`，也可绕 X 翻转 180°，实例最低点贴床。API 关闭切片器自动摆放和定向，并检查导出的摆放。超出矩形边界的实际模型由作业拒绝，诊断写入日志。机型、材料、层高及床板固定为 H2C 0.4 mm、Bambu PETG Basic、0.20 mm Standard 和 Textured PEI Plate。每次明确给出支撑开关。
+切片请求示例。每个盘摆放一个同版已审批模型实例，包含归档中的全部工件，最多两盘，顺序即 3MF 盘号。中心坐标以各盘的局部毫米 XY 表示，默认 `upright`，也可绕 X 翻转 180°，实例最低点贴床。API 关闭切片器自动摆放和定向，逐盘比对导出 3MF 中的模型网格、变换及盘身份，单独校验实际首层足迹。实际模型或足迹越界、工件错配或刀路错盘时拒绝归档，诊断写入日志。机型、材料、层高及床板固定为 H2C 0.4 mm、Bambu PETG Basic、0.20 mm Standard 和 Textured PEI Plate。每次明确给出支撑开关。
 
 ```json
 {
@@ -418,7 +420,7 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 }
 ```
 
-`result` 是 API 的同次作业凭证，`receipt.sha256` 基于下载的 `receipt.json` 原字节。凭证绑定作业 ID、审批、源 STL/manifest 和摆放计划，并给出文件名到 `{sha256,byte_length}` 的映射。实际输出含 `sliced.3mf`、每盘独立 G-code、摆放、导出的实际配置、切片器报告、版本与日志。输入含每盘清单 `plate_N-input.json`、本次纯模型 `input.3mf`、解析继承后的三份 JSON 和预设源文件摘要。原 STL 和 manifest 通过审批的 `preview_id` 从预览资产入口下载。
+`result` 是 API 的同次作业凭证，`receipt.sha256` 基于下载的 `receipt.json` 原字节。凭证绑定作业 ID、审批、源 STL/manifest 和摆放计划，并给出文件名到 `{sha256,byte_length}` 的映射。每盘 `observed_model_bbox_mm` 为从导出模型网格和摆放变换核对的盘内 XY 边界。`observed_bbox_mm` 保留原字段含义，记录盘回执中该对象的首层足迹。实际输出含 `sliced.3mf`、每盘独立 G-code、摆放、导出的实际配置、切片器报告、版本与日志。输入含每盘清单 `plate_N-input.json`、本次纯模型 `input.3mf`、解析继承后的三份 JSON 和预设源文件摘要。原 STL 和 manifest 通过审批的 `preview_id` 从预览资产入口下载。
 
 `result.slicer_observations.plates` 中，每盘给出估时（秒）、总用料（克）、支撑使用情况、能核实的支撑用料（克）和切片器警告。指标含 `value`、`status`、`source`，缺少可靠数据时使用 `{"value":null,"status":"unavailable","source":"…"}`。本版切片器报告使用支撑，但不提供经核实的支撑专用质量。报告明确无支撑时，支撑质量记录为 0。时间和质量是切片估算。
 

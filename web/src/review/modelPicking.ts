@@ -31,7 +31,8 @@ export function createModelPicker(data: ModelData, camera: OrthographicCamera) {
   function pick(ndc: Vector2, width: number, height: number, kind?: PickKind) {
     camera.updateMatrixWorld()
     ray.setFromCamera(ndc, camera)
-    const face = ray.intersectObjects(data.faces, false)[0]
+    const faces = data.faces.filter(face => face.visible)
+    const face = ray.intersectObjects(faces, false)[0]
     const makeSelection = (reference: CadReference, point: Vector3, snap: SnapKind): Selection => ({
       reference: {
         preview_id: data.previewId, kind: snap === 'part' ? 'part' : reference.kind,
@@ -56,15 +57,16 @@ export function createModelPicker(data: ModelData, camera: OrthographicCamera) {
         const b = project(1)
         return Math.hypot((a.x - b.x) * width / 2, (a.y - b.y) * height / 2) > 0.5
       }
-      const edges = ray.intersectObjects(data.edges, false)
+      const edges = ray.intersectObjects(data.edges.filter(edge => edge.visible), false)
         .filter(hit => hasVisibleLength(hit.object as LineSegments))
         .map(hit => candidate(hit.object as LineSegments, hit.point, 'edge'))
         .filter(hit => hit.offset <= edgeTolerance)
       const points = kind === 'edge' ? [] : vertices
+        .filter(vertex => vertex.object.visible)
         .map(hit => candidate(hit.object, hit.point, 'vertex')).filter(hit => hit.offset <= pointTolerance)
       const visible = (hit: Candidate) => {
         visibility.setFromCamera(new Vector2(hit.screen.x, hit.screen.y), camera)
-        const covering = visibility.intersectObjects(data.faces, false)[0]
+        const covering = visibility.intersectObjects(faces, false)[0]
         if (covering && hit.depth > covering.distance + depthTolerance) return false
         // An adjacent surface can miss a ray by a tessellation sliver at a silhouette or rim.
         // Resolve coincident projected curves by depth even when that ray misses the surface.

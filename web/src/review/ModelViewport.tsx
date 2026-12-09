@@ -48,11 +48,11 @@ const toolHelp = (tool: ModelTool) => tool.mode === 'move'
   : `${tool.mode === 'mark' ? '标注' : '选择'} · ${{ auto: '点／边／面', point: '几何点', face: '表面', edge: '边', part: '零件' }[tool.kind]}`
 
 export function ModelViewport({
-  preview, pose, theme, tool, selection: requestedSelection, measurement, measurementPick, cancelToken, planes, dragPlane, loopEdges, navigator, cutTools, highlight, onPick, onHover, onPose, onViewport, mini = false, ink, inkReplay,
+  preview, pose, theme, tool, selection: requestedSelection, measurement, measurementPick, cancelToken, planes, dragPlane, loopEdges, hiddenParts, navigator, cutTools, highlight, onPick, onHover, onPose, onViewport, mini = false, ink, inkReplay,
 }: {
   preview: Preview; pose?: CameraPose; theme: string; tool: ModelTool; selection: Selection | null
   measurement?: SceneState['measurement']; measurementPick?: Selection; cancelToken?: number
-  planes?: SceneState['planes']; dragPlane?: SceneState['dragPlane']; loopEdges?: string[]
+  planes?: SceneState['planes']; dragPlane?: SceneState['dragPlane']; loopEdges?: string[]; hiddenParts?: readonly string[]
   navigator?: SceneState['navigator']; mini?: boolean; cutTools?: ModelCutTools
   highlight?: DiffHighlight
   ink?: InkInput; inkReplay?: InkSource
@@ -65,8 +65,8 @@ export function ModelViewport({
       reference.entity_id === requestedSelection.reference.entity_id) ? requestedSelection : null
   const mount = useRef<HTMLDivElement>(null)
   const scene = useRef<SceneHandle | null>(null)
-  const latest = useRef({ pose, tool, selection, measurement, planes, dragPlane, loopEdges, navigator, cutTools, onPick, onHover, onPose, onViewport })
-  latest.current = { pose, tool, selection, measurement, planes, dragPlane, loopEdges, navigator, cutTools, onPick, onHover, onPose, onViewport }
+  const latest = useRef({ pose, tool, selection, measurement, planes, dragPlane, loopEdges, hiddenParts, navigator, cutTools, onPick, onHover, onPose, onViewport })
+  latest.current = { pose, tool, selection, measurement, planes, dragPlane, loopEdges, hiddenParts, navigator, cutTools, onPick, onHover, onPose, onViewport }
   const [result, setResult] = useState<{ state: 'loading' | 'ready' | 'error'; detail?: string }>({ state: 'loading' })
   const [retry, setRetry] = useState(0)
   const [extent, setExtent] = useState<Point>()
@@ -121,8 +121,8 @@ export function ModelViewport({
 
   useEffect(() => { scene.current?.theme() }, [theme])
   useEffect(() => { if (pose) scene.current?.setPose(pose) }, [pose])
-  useEffect(() => { scene.current?.setState({ tool, selection, measurement, planes, dragPlane, loopEdges, navigator }) },
-    [tool, selection, measurement, planes, dragPlane, loopEdges, navigator])
+  useEffect(() => { scene.current?.setState({ tool, selection, measurement, planes, dragPlane, loopEdges, hiddenParts, navigator }) },
+    [tool, selection, measurement, planes, dragPlane, loopEdges, hiddenParts, navigator])
   useEffect(() => { scene.current?.cancel() }, [cancelToken])
 
   const [diffStatus, setDiffStatus] = useState<{ ready?: boolean; error?: string }>({})
@@ -202,8 +202,9 @@ export function ModelViewport({
       <span className="status-source" title={previewName(preview)}>{previewName(preview)}</span>
     </>}>
     <InkFrame input={result.state === 'ready' && glb ? ink : undefined} replay={inkReplay} replayReady={result.state === 'ready'}
-      snap={location => scene.current?.snapAt(location)} frameKey={`${preview.id}/${JSON.stringify(pose)}`} capture={() => scene.current && glb ?
-        { kind: 'model', pose: scene.current.pose(), glb_sha256: glb.sha256 } : undefined}>
+      snap={location => scene.current?.snapAt(location)} frameKey={`${preview.id}/${JSON.stringify(pose)}/${hiddenParts?.join(',') ?? ''}`} capture={() => scene.current && glb ?
+        { kind: 'model', pose: scene.current.pose(), glb_sha256: glb.sha256,
+            hidden_parts: hiddenParts?.length ? [...hiddenParts] : undefined } : undefined}>
       {content}
     </InkFrame>
   </Viewer>

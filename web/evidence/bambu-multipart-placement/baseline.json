@@ -1,0 +1,208 @@
+{
+  "baseline_commit": "66953c2aa9cd8f41f0cbbe226ad9ae1ceb08699a",
+  "slicer": "BambuStudio-02.09.02.62",
+  "original_unequal_stl_sha256": "554d9a3fb2c0f01e4c6057535c8edec211db3c47c78b862c834152e60aca92e7",
+  "baseline_rejection": "Slice unpublished: Plate 2 effective XY differs from the requested placement",
+  "plates": [
+    {
+      "number": 1,
+      "plan": {
+        "bbox_mm": [
+          80.5,
+          102.0,
+          119.5,
+          118.0
+        ],
+        "center_mm": [
+          100,
+          110
+        ],
+        "height_mm": 6.0,
+        "object_name": "marker-heterogeneous-baseline-plate-1",
+        "orientation": "upright",
+        "plate": 1,
+        "transform": [
+          1,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          1,
+          102.5,
+          110.0,
+          -0.0
+        ],
+        "triangle_count": 428
+      },
+      "input_build_transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        102.5,
+        110.0,
+        -0.0
+      ],
+      "input_stl_component_x_bounds_mm": [
+        [
+          -22.0,
+          -4.0
+        ],
+        [
+          9.001790046691895,
+          17.0
+        ]
+      ],
+      "exported_build_transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        100.0,
+        110.0,
+        3.0
+      ],
+      "exported_build_object_id": "2",
+      "reported_model": {
+        "bbox": {
+          "depth": 16.0,
+          "height": 6.0,
+          "width": 39.0,
+          "x": 80.5,
+          "y": 102.0,
+          "z": 0.0
+        },
+        "id": 5,
+        "name": "marker-heterogeneous-baseline-plate-1",
+        "triangle_count": 428
+      },
+      "first_layer_objects": [
+        {
+          "area": 338.2352294921875,
+          "bbox": [
+            80.5,
+            102.00000000000001,
+            119.50000000000001,
+            118.00000000000001
+          ],
+          "id": 45,
+          "layer_height": 0.20000000298023224,
+          "name": "marker-heterogeneous-baseline-plate-1"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "plan": {
+        "bbox_mm": [
+          84.5,
+          122.0,
+          123.5,
+          138.0
+        ],
+        "center_mm": [
+          104,
+          130
+        ],
+        "height_mm": 6.0,
+        "object_name": "marker-heterogeneous-baseline-plate-2",
+        "orientation": "flipped_x",
+        "plate": 2,
+        "transform": [
+          1,
+          0,
+          0,
+          0,
+          -1,
+          0,
+          0,
+          0,
+          -1,
+          502.5,
+          130.0,
+          6.0
+        ],
+        "triangle_count": 428
+      },
+      "input_build_transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        -1.0,
+        0.0,
+        0.0,
+        0.0,
+        -1.0,
+        502.5,
+        130.0,
+        6.0
+      ],
+      "input_stl_component_x_bounds_mm": [
+        [
+          -22.0,
+          -4.0
+        ],
+        [
+          9.001790046691895,
+          17.0
+        ]
+      ],
+      "exported_build_transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        -1.0,
+        0.0,
+        0.0,
+        0.0,
+        -1.0,
+        500.0,
+        130.0,
+        3.0
+      ],
+      "exported_build_object_id": "4",
+      "reported_model": {
+        "bbox": {
+          "depth": 16.0,
+          "height": 6.0,
+          "width": 39.0,
+          "x": 480.5,
+          "y": 122.0,
+          "z": 0.0
+        },
+        "id": 9,
+        "name": "marker-heterogeneous-baseline-plate-2",
+        "triangle_count": 428
+      },
+      "first_layer_objects": [
+        {
+          "area": 50.235164642333984,
+          "bbox": [
+            82.02727,
+            119.21194000000001,
+            123.49999000000001,
+            140.78804000000002
+          ],
+          "id": 46,
+          "layer_height": 0.20000000298023224,
+          "name": "marker-heterogeneous-baseline-plate-2"
+        }
+      ]
+    }
+  ]
+}
