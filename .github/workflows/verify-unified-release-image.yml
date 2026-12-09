@@ -1,0 +1,77 @@
+name: Build the unified release Agent
+on:
+  push:
+    branches: [verify/unified-release-image]
+concurrency:
+  group: verify-unified-release-image
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 8e4d0244c44503a838a1b94b87a5dc1e6a281c6c
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Set up the isolated rootless Docker daemon
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/marker-proof"
+          sudo apt-get update
+          sudo apt-get install -y uidmap slirp4netns
+          if ! command -v dockerd-rootless.sh >/dev/null; then
+            sudo install -d -m 0755 /etc/apt/keyrings
+            curl --fail --silent --show-error --location https://download.docker.com/linux/ubuntu/gpg \
+              | sudo tee /etc/apt/keyrings/marker-docker.asc >/dev/null
+            sudo chmod a+r /etc/apt/keyrings/marker-docker.asc
+            echo 'deb [arch=amd64 signed-by=/etc/apt/keyrings/marker-docker.asc] https://download.docker.com/linux/ubuntu jammy stable' \
+              | sudo tee /etc/apt/sources.list.d/marker-docker.list >/dev/null
+            sudo apt-get update
+            sudo apt-get install -y docker-ce docker-ce-cli docker-buildx-plugin docker-ce-rootless-extras
+          fi
+          grep -q "^$(id -un):" /etc/subuid || sudo usermod --add-subuids 2000000-2065535 "$(id -un)"
+          grep -q "^$(id -un):" /etc/subgid || sudo usermod --add-subgids 2000000-2065535 "$(id -un)"
+          sudo loginctl enable-linger "$(id -un)"
+          sudo systemctl start "user@$(id -u).service"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          export MARKER_DOCKER_SOCKET="$XDG_RUNTIME_DIR/marker-docker.sock"
+          systemd-run --user --unit=marker-rootless-docker --property=Delegate=yes \
+            --setenv="XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" \
+            --setenv="DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" \
+            "$(command -v dockerd-rootless.sh)" --host "unix://$MARKER_DOCKER_SOCKET" \
+            --data-root "$RUNNER_TEMP/marker-docker-data"
+          for attempt in $(seq 1 45); do
+            if docker --host "unix://$MARKER_DOCKER_SOCKET" info --format '{{json .SecurityOptions}}' 2>/dev/null | grep -q 'name=rootless'; then
+              break
+            fi
+            sleep 1
+          done
+          if ! docker --host "unix://$MARKER_DOCKER_SOCKET" info --format '{{.ServerVersion}} {{.Driver}} {{json .SecurityOptions}}' | grep 'name=rootless'; then
+            journalctl --user -u marker-rootless-docker --no-pager -n 100
+            exit 1
+          fi
+          base_image="$(awk '$1 == "FROM" { print $2; exit }' Dockerfile.agent)"
+          docker --host "unix://$MARKER_DOCKER_SOCKET" run --rm --init --network none \
+            --read-only --cap-drop ALL "$base_image" python -c 'print("rootless container started")'
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" >> "$GITHUB_ENV"
+          echo "MARKER_DOCKER_SOCKET=$MARKER_DOCKER_SOCKET" >> "$GITHUB_ENV"
+          echo "MARKER_AGENT_IMAGE=marker-agent:unified-release-check" >> "$GITHUB_ENV"
+      - name: Build the exact candidate with the production release target
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 8e4d0244c44503a838a1b94b87a5dc1e6a281c6c
+          rustup toolchain install 1.96.0 --profile minimal
+          export RUSTUP_TOOLCHAIN=1.96.0
+          ./deploy/workbench build
+          docker --host "unix://$MARKER_DOCKER_SOCKET" run --rm --network none --read-only \
+            --cap-drop ALL --entrypoint python "$MARKER_AGENT_IMAGE" -B -c 'import cadquery'
