@@ -9,7 +9,7 @@ from pathlib import Path
 import struct
 
 
-FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "cad-snapshots"
+SAMPLE_ROOT = Path(__file__).resolve().parents[1] / "artifacts" / "cad-sample"
 VARIANTS = {"v1": "a-countersink", "v2": "b-counterbore"}
 
 
@@ -21,19 +21,20 @@ def decode(content):
     return base64.b64decode(content, validate=True)
 
 
-def fixture_dir(variant="v1"):
-    return FIXTURES / VARIANTS[variant]
+def fixture_dir(variant="v1", *, sample_root=SAMPLE_ROOT):
+    return sample_root / VARIANTS[variant]
 
 
-def bundle(variant="v1"):
-    directory = fixture_dir(variant)
+def bundle(variant="v1", *, sample_root=SAMPLE_ROOT):
+    directory = fixture_dir(variant, sample_root=sample_root)
+    source_dir = sample_root / "source"
     manifest_bytes = (directory / "manifest.json").read_bytes()
     manifest = json.loads(manifest_bytes)
-    source_inventory = json.loads((FIXTURES / "source" / "inventory.json").read_bytes())
+    source_inventory = json.loads((source_dir / "inventory.json").read_bytes())
     return {
         "manifest_base64": encode(manifest_bytes),
         "artifacts": {name: encode((directory / name).read_bytes()) for name in manifest["artifacts"]},
-        "source_files": {name: encode((FIXTURES / "source" / name).read_bytes())
+        "source_files": {name: encode((source_dir / name).read_bytes())
                          for name in [*source_inventory, "inventory.json"]},
     }
 

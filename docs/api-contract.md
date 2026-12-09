@@ -60,7 +60,7 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/resolve" \
 
 停止 API 后用同一 `--data-dir` 启动，A/B 预览、标注、下载和 `resolve` 继续可用，不需要本地身份映射表。`resolve` 返回归档的索引定位信息，并不调用 CAD 内核。
 
-假 Agent 使用 [`fixtures/cad-snapshots/`](../fixtures/cad-snapshots/README.md) 中 PR #6 的原始真实 CAD 快照，`v1` 为 A、`v2` 为 B。它在 API 分配的本次执行目录写入资产，再经 HTTP 提交完整字节包，不访问 SQLite。`--wait-stdin` 在提交前打印 `READY` 并等待一行输入，供验收控制旧执行晚到。它不会生成新的 CAD，也没有恢复逻辑。
+假 Agent 使用 [`artifacts/cad-sample/`](../artifacts/cad-sample/pair.json) 中 PR #6 的原始真实 CAD 快照，`v1` 为 A、`v2` 为 B。它在 API 分配的本次执行目录写入资产，再经 HTTP 提交完整字节包，不访问 SQLite。`--wait-stdin` 在提交前打印 `READY` 并等待一行输入，供验收控制旧执行晚到。它不会生成新的 CAD，也没有恢复逻辑。
 
 ## 从分离字段改为完整快照
 
@@ -94,7 +94,7 @@ import base64, json, pathlib, sys, urllib.request
 api, attempt_id = sys.argv[1:]
 with urllib.request.urlopen(f"{api}/v1/attempts/{attempt_id}") as response:
     attempt = json.load(response)
-root = pathlib.Path("fixtures/cad-snapshots")
+root = pathlib.Path("artifacts/cad-sample")
 snapshot = root / "a-countersink"
 manifest_bytes = (snapshot / "manifest.json").read_bytes()
 manifest = json.loads(manifest_bytes)

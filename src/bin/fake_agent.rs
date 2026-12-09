@@ -17,7 +17,7 @@ macro_rules! snapshot_files {
             (
                 "manifest.json",
                 include_bytes!(concat!(
-                    "../../fixtures/cad-snapshots/",
+                    "../../artifacts/cad-sample/",
                     $variant,
                     "/manifest.json"
                 )) as &[u8],
@@ -25,7 +25,7 @@ macro_rules! snapshot_files {
             (
                 "geometry-index.json",
                 include_bytes!(concat!(
-                    "../../fixtures/cad-snapshots/",
+                    "../../artifacts/cad-sample/",
                     $variant,
                     "/geometry-index.json"
                 )) as &[u8],
@@ -33,7 +33,7 @@ macro_rules! snapshot_files {
             (
                 "model.brep",
                 include_bytes!(concat!(
-                    "../../fixtures/cad-snapshots/",
+                    "../../artifacts/cad-sample/",
                     $variant,
                     "/model.brep"
                 )) as &[u8],
@@ -41,7 +41,7 @@ macro_rules! snapshot_files {
             (
                 "model.glb",
                 include_bytes!(concat!(
-                    "../../fixtures/cad-snapshots/",
+                    "../../artifacts/cad-sample/",
                     $variant,
                     "/model.glb"
                 )) as &[u8],
@@ -49,7 +49,7 @@ macro_rules! snapshot_files {
             (
                 "model.step",
                 include_bytes!(concat!(
-                    "../../fixtures/cad-snapshots/",
+                    "../../artifacts/cad-sample/",
                     $variant,
                     "/model.step"
                 )) as &[u8],
@@ -57,7 +57,7 @@ macro_rules! snapshot_files {
             (
                 "model.stl",
                 include_bytes!(concat!(
-                    "../../fixtures/cad-snapshots/",
+                    "../../artifacts/cad-sample/",
                     $variant,
                     "/model.stl"
                 )) as &[u8],
@@ -65,7 +65,7 @@ macro_rules! snapshot_files {
             (
                 "references/edge.json",
                 include_bytes!(concat!(
-                    "../../fixtures/cad-snapshots/",
+                    "../../artifacts/cad-sample/",
                     $variant,
                     "/references/edge.json"
                 )) as &[u8],
@@ -73,7 +73,7 @@ macro_rules! snapshot_files {
             (
                 "references/face.json",
                 include_bytes!(concat!(
-                    "../../fixtures/cad-snapshots/",
+                    "../../artifacts/cad-sample/",
                     $variant,
                     "/references/face.json"
                 )) as &[u8],
@@ -81,7 +81,7 @@ macro_rules! snapshot_files {
             (
                 "section.brep",
                 include_bytes!(concat!(
-                    "../../fixtures/cad-snapshots/",
+                    "../../artifacts/cad-sample/",
                     $variant,
                     "/section.brep"
                 )) as &[u8],
@@ -89,7 +89,7 @@ macro_rules! snapshot_files {
             (
                 "section.json",
                 include_bytes!(concat!(
-                    "../../fixtures/cad-snapshots/",
+                    "../../artifacts/cad-sample/",
                     $variant,
                     "/section.json"
                 )) as &[u8],
@@ -97,7 +97,7 @@ macro_rules! snapshot_files {
             (
                 "section.svg",
                 include_bytes!(concat!(
-                    "../../fixtures/cad-snapshots/",
+                    "../../artifacts/cad-sample/",
                     $variant,
                     "/section.svg"
                 )) as &[u8],
@@ -111,35 +111,35 @@ const V2: &[(&str, &[u8])] = snapshot_files!("b-counterbore");
 const SOURCE_FILES: &[(&str, &[u8])] = &[
     (
         "__init__.py",
-        include_bytes!("../../fixtures/cad-snapshots/source/__init__.py"),
+        include_bytes!("../../artifacts/cad-sample/source/__init__.py"),
     ),
     (
         "__main__.py",
-        include_bytes!("../../fixtures/cad-snapshots/source/__main__.py"),
+        include_bytes!("../../artifacts/cad-sample/source/__main__.py"),
     ),
     (
         "generate.py",
-        include_bytes!("../../fixtures/cad-snapshots/source/generate.py"),
+        include_bytes!("../../artifacts/cad-sample/source/generate.py"),
     ),
     (
         "inventory.json",
-        include_bytes!("../../fixtures/cad-snapshots/source/inventory.json"),
+        include_bytes!("../../artifacts/cad-sample/source/inventory.json"),
     ),
     (
         "mesh.py",
-        include_bytes!("../../fixtures/cad-snapshots/source/mesh.py"),
+        include_bytes!("../../artifacts/cad-sample/source/mesh.py"),
     ),
     (
         "model.py",
-        include_bytes!("../../fixtures/cad-snapshots/source/model.py"),
+        include_bytes!("../../artifacts/cad-sample/source/model.py"),
     ),
     (
         "requirements.txt",
-        include_bytes!("../../fixtures/cad-snapshots/source/requirements.txt"),
+        include_bytes!("../../artifacts/cad-sample/source/requirements.txt"),
     ),
     (
         "snapshot.py",
-        include_bytes!("../../fixtures/cad-snapshots/source/snapshot.py"),
+        include_bytes!("../../artifacts/cad-sample/source/snapshot.py"),
     ),
 ];
 

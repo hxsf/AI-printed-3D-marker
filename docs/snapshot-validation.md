@@ -4,7 +4,7 @@
 
 ## 输入来自可信的本地 CAD producer
 
-当前只接受 `cad-sample-snapshot/v1`，对应 [PR #6](https://github.com/hxsf/AI-printed-3D-marker/pull/6) 固定提交 `0a31123fa74c23202051e2809b6166e795d484ad` 的导出布局。仓库内 [`fixtures/cad-snapshots/`](../fixtures/cad-snapshots/README.md) 保存原始 A/B 快照及源码，假 Agent 原样提交，不执行 CAD。
+当前只接受 `cad-sample-snapshot/v1`，对应 [PR #6](https://github.com/hxsf/AI-printed-3D-marker/pull/6) 固定提交 `0a31123fa74c23202051e2809b6166e795d484ad` 的导出布局。仓库内 [`artifacts/cad-sample/`](../artifacts/cad-sample/pair.json) 保存原始 A/B 快照及源码，假 Agent 原样提交，不执行 CAD。
 
 “可信”是本地部署对 producer 的信任前提。API 不验证生产者签名、来源证明或 CAD 几何语义。SHA-256 能验证上传字节是否与给定 manifest 一致，不能证明 manifest 诚实，也不能证明一段 Python 确实生成了这些几何。若调用方同时重写文件和清单来伪造一致包，仍需可信构建链或 CAD 内核验证来识别；不能把 `binding_status: "bound"` 解读为可制造性认证。
 
@@ -67,7 +67,7 @@ API 仍自行分配会话 `model_uid` 和预览 UUID；CAD producer 的完整身
 
 ```sh
 cargo build --locked --bins
-python3 -m pip install -r fixtures/cad-snapshots/source/requirements.txt 'playwright==1.62.0'
+python3 -m pip install -r artifacts/cad-sample/source/requirements.txt 'playwright==1.62.0'
 npm ci --prefix tests/browser
 SNAPSHOT_EVIDENCE=$(mktemp -d)
 python3 tests/snapshot_consumer.py --bin-dir target/debug --output "$SNAPSHOT_EVIDENCE"

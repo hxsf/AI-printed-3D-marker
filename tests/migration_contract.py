@@ -73,7 +73,7 @@ def main():
             request("GET", "/v1/previews/legacy-preview/model.glb", status=404)
             attempt = request("POST", "/v1/sessions/legacy-session/attempts", {
                 "expected_input_revision": 1, "base_preview_id": "legacy-preview", "goal": "no fabricated CAD base"}, status=201)
-            fixtures = ROOT / "fixtures/cad-snapshots"
+            fixtures = ROOT / "artifacts/cad-sample"
             snapshot = fixtures / "b-counterbore"
             manifest = json.loads((snapshot / "manifest.json").read_bytes())
             payload = {"input_revision": attempt["input_revision"], "snapshot": {
