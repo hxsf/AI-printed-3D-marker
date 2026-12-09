@@ -1,4 +1,4 @@
-"""Query exact sections and CAD edge loops in a versioned sample snapshot."""
+"""Read exact geometry from a versioned CAD sample snapshot."""
 
 import argparse
 import json
@@ -9,6 +9,7 @@ from OCP.Standard import Standard_Failure
 
 from .direction import PickUnresolved, pick_direction
 from .loops import edge_loops
+from .measurement import measure_circle, measure_distance
 from .section import section
 
 
@@ -42,6 +43,14 @@ def main():
     pick.add_argument("--point", type=float, nargs=3, metavar=("X", "Y", "Z"), required=True)
     pick.add_argument("--max-distance-mm", type=float, required=True)
 
+    distance = subcommands.add_parser("measure-distance", help="Measure between two CAD picks")
+    distance.add_argument("--snapshot", type=Path, required=True)
+    distance.add_argument("--points", type=Path, required=True, help="Two versioned CAD picks as JSON")
+
+    circle = subcommands.add_parser("measure-circle", help="Read an analytic CAD edge diameter")
+    circle.add_argument("--snapshot", type=Path, required=True)
+    circle.add_argument("--edge", type=Path, required=True, help="Versioned CAD edge reference JSON")
+
     args = parser.parse_args()
     try:
         if args.command == "section":
@@ -50,9 +59,13 @@ def main():
         elif args.command == "edge-loops":
             result = edge_loops(args.snapshot, read_reference(args.edge) if args.edge else None,
                                 read_reference(args.face) if args.face else None)
-        else:
+        elif args.command == "pick-direction":
             result = pick_direction(args.snapshot, read_reference(args.reference),
                                     args.point, args.max_distance_mm)
+        elif args.command == "measure-distance":
+            result = measure_distance(args.snapshot, json.loads(args.points.read_text()))
+        else:
+            result = measure_circle(args.snapshot, read_reference(args.edge))
     except (ValueError, OSError, KeyError, IndexError, RuntimeError, Standard_Failure) as error:
         failure = {"status": "error", "message": str(error)}
         if isinstance(error, PickUnresolved):

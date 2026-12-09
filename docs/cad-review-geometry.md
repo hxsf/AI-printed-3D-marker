@@ -104,7 +104,7 @@ PR #11 从 PR #6 分支验证了当时的 `build` 入口。集成分支保留 PR
 
 ## 通过 Rust API 验收
 
-从仓库根目录运行。HTTP 验收启动真实 Rust API 与假 Agent，从固定样件导入 A/B，然后覆盖两次 Agent 的暂存 BREP、manifest 和索引，确认查询仍可从 SQLite 复现。测试回读 API 返回的截线 BREP，并在同一数据目录重启 API 后复跑两版的三种查询。完整请求形状见 [HTTP 契约](api-contract.md#实时-cad-查询)。
+从仓库根目录运行。HTTP 验收启动真实 Rust API 与假 Agent，从固定样件导入 A/B，然后覆盖两次 Agent 的暂存 BREP、manifest 和索引，确认查询仍可从 SQLite 复现。测试回读 API 返回的截线 BREP，并在同一数据目录重启 API 后复跑两版的 CAD 查询。完整请求形状见 [HTTP 契约](api-contract.md#实时-cad-查询)。
 
 ```sh
 python3 -m venv .venv
@@ -127,3 +127,19 @@ cargo test --locked --all-targets
 | 修订与重启 | 先查询更新的切面修订，再查较旧修订，各自返回原参数与身份。重启后重算 A/B 的剖面、方向和边环，共 6 次结果与重启前一致。会话、归档、标注及事件的读回内容一致。 |
 
 [机器实测记录](evidence/m1-cad-review-http.json)来自 `tests/cad_review_http.py`。此验收覆盖可信本机、单零件和已导入快照。正式 Web 接线、浏览器对晚到响应的调度、参照对齐、结果持久化及大模型负载仍待验证。
+
+
+## 只读 CAD 测量
+
+沿用上面的 `python tests/cad_review_http.py`。验收通过 HTTP 导入仓库固定 A/B 的完整归档，并覆盖 Agent 暂存，再从同版本的归档 OpenCascade BREP 提取测量。CLI 的真实分段圆弧用例复用内核拆分后的 A 样件。
+
+| 用例 | 读数或响应 |
+| --- | --- |
+| 3D 两点吸附到 A/B 的顶面孔口 | 各测得 7.00 mm。输入点刻意略偏离孔口，结果返回实际圆边上的点。 |
+| B 的真实边端点到面内点 | 测得 5.00 mm，吸附端点为 `[-24,24,6]`，面内点为 `[-20,21,6]`。 |
+| A/B 3D 孔口和派生圆弧 | 两版原生孔口的半径为 3.50 mm，直径为 7.00 mm。派生真实圆弧也报告解析圆直径 7.00 mm，其 `closed` 为 false。 |
+| A/B 同位 `Z = 5.1 mm` 剖面 | 孔轮廓直径分别为 5.20 mm 和 7.00 mm。基于同次框架投影精确直线端点，两版分别测得 48.00 mm。 |
+| 非圆或缺少几何 | 3D 直边为 `unsupported`。斜切返回原生椭圆和长、短半轴。空剖面无轮廓，缺少 CAD 绑定的历史 STL 返回 `409 unbound_preview`。 |
+| 无效选择 | 缺一个或两个拾取、网格 ID、跨版引用、超距以及圆轴上的非唯一拾取均拒绝。 |
+
+测量通过相同的 CAD worker 与预览归档接口完成。HTTP 验收重启后复查数值及身份，同时核对同一会话、预览、事件、标注及归档字节。Web 工具栏、读数高亮、Esc 和分屏状态仍待界面验收。 [HTTP 契约](api-contract.md#测量点和剖面读数) · [实测 JSON](evidence/cad-measurement-http.json)

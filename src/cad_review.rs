@@ -82,7 +82,7 @@ struct Job {
     identity: Value,
     input: CadReviewInput,
     args: Vec<OsString>,
-    picked_reference: Option<Value>,
+    native_references: Vec<Value>,
 }
 
 fn push_vector(args: &mut Vec<OsString>, name: &str, vector: &[f64; 3]) {
@@ -96,7 +96,7 @@ impl Job {
         let archive = store.cad_snapshot(&preview_id)?;
         let scratch = tempfile::Builder::new().prefix("marker-cad-").tempdir()?;
         let mut args = Vec::new();
-        let mut picked_reference = None;
+        let mut native_references = Vec::new();
         match &input {
             Section {
                 section_id,
@@ -148,7 +148,7 @@ impl Job {
                     max_distance_mm.to_string().into(),
                 ]);
                 push_vector(&mut args, "--point", point_mm);
-                picked_reference = Some(native);
+                native_references.push(native);
             }
             EdgeLoops { edge, face } => {
                 if edge.is_none() && face.is_none() {
@@ -174,6 +174,42 @@ impl Job {
                     }
                 }
             }
+            MeasureDistance { points } => {
+                let mut picks = Vec::with_capacity(2);
+                for pick in points {
+                    if pick.max_distance_mm <= 0.0 {
+                        return Err(Error::invalid("Max pick distance must be positive"));
+                    }
+                    let native =
+                        store.resolve_reference(&preview_id, pick.reference.clone())?["cad_reference"]
+                            .clone();
+                    picks.push(json!({"reference": native, "point_mm": pick.point_mm,
+                                      "max_distance_mm": pick.max_distance_mm}));
+                    native_references.push(native);
+                }
+                let path = scratch.path().join("points.json");
+                fs::write(&path, serde_json::to_vec(&picks)?)?;
+                args.extend([
+                    "measure-distance".into(),
+                    "--points".into(),
+                    path.into_os_string(),
+                ]);
+            }
+            MeasureCircle { edge } => {
+                if edge.kind != EntityKind::Edge {
+                    return Err(Error::reference("Circle measurements require a CAD edge"));
+                }
+                let native =
+                    store.resolve_reference(&preview_id, edge.clone())?["cad_reference"].clone();
+                let path = scratch.path().join("edge.json");
+                fs::write(&path, serde_json::to_vec(&native)?)?;
+                args.extend([
+                    "measure-circle".into(),
+                    "--edge".into(),
+                    path.into_os_string(),
+                ]);
+                native_references.push(native);
+            }
         }
         let snapshot = scratch.path().join("snapshot");
         for (name, content) in archive.files {
@@ -189,7 +225,7 @@ impl Job {
             identity: archive.identity,
             input,
             args,
-            picked_reference,
+            native_references,
         })
     }
 
@@ -198,16 +234,21 @@ impl Job {
         if !success {
             if let Ok(bytes) = read_limited(&scratch.join("stderr.log")) {
                 let diagnostic = String::from_utf8_lossy(&bytes);
-                if matches!(self.input, CadReviewInput::PickDirection { .. })
-                    && diagnostic.lines().last().is_some_and(|line| {
-                        serde_json::from_str::<Value>(line)
-                            .is_ok_and(|failure| failure["code"] == "pick_unresolved")
-                    })
-                {
+                if matches!(
+                    self.input,
+                    CadReviewInput::PickDirection { .. } | CadReviewInput::MeasureDistance { .. }
+                ) && diagnostic.lines().last().is_some_and(|line| {
+                    serde_json::from_str::<Value>(line)
+                        .is_ok_and(|failure| failure["code"] == "pick_unresolved")
+                }) {
                     return Err(Error::new(
                         422,
                         "pick_unresolved",
-                        "No unique CAD interior point within the requested pick distance",
+                        if matches!(self.input, CadReviewInput::PickDirection { .. }) {
+                            "No unique CAD interior point within the requested pick distance"
+                        } else {
+                            "No unique CAD point within the requested pick distance"
+                        },
                     ));
                 }
                 eprintln!(
@@ -251,7 +292,7 @@ impl Job {
             CadReviewInput::PickDirection { .. } => {
                 if result["schema"] != "cad-pick-direction/v1"
                     || status != "resolved"
-                    || Some(&result["reference"]) != self.picked_reference.as_ref()
+                    || Some(&result["reference"]) != self.native_references.first()
                 {
                     return Err(worker_error());
                 }
@@ -264,9 +305,64 @@ impl Job {
                     return Err(worker_error());
                 }
             }
+            CadReviewInput::MeasureDistance { .. } => {
+                let points = result["points"].as_array().ok_or_else(worker_error)?;
+                if result["schema"] != "cad-distance-measurement/v1"
+                    || result["identity"] != self.identity
+                    || result["units"] != "mm"
+                    || status != "measured"
+                    || points.len() != self.native_references.len()
+                    || !points
+                        .iter()
+                        .zip(&self.native_references)
+                        .all(|(anchor, reference)| {
+                            &anchor["reference"] == reference
+                                && is_point(&anchor["point_mm"])
+                                && is_point(&anchor["pick_mm"])
+                                && anchor["snap_distance_mm"]
+                                    .as_f64()
+                                    .is_some_and(|mm| mm >= 0.0)
+                        })
+                    || !result["distance_mm"].as_f64().is_some_and(|mm| mm >= 0.0)
+                {
+                    return Err(worker_error());
+                }
+            }
+            CadReviewInput::MeasureCircle { .. } => {
+                let dimensions_valid = match status {
+                    "measured" => {
+                        result["geometry_type"] == "CIRCLE"
+                            && result["closed"].is_boolean()
+                            && is_point(&result["centre_mm"])
+                            && result["radius_mm"].as_f64().is_some_and(|mm| mm > 0.0)
+                            && result["diameter_mm"].as_f64().is_some_and(|mm| mm > 0.0)
+                    }
+                    "unsupported" => {
+                        result["geometry_type"].is_string()
+                            && result["geometry_type"] != "CIRCLE"
+                            && result.get("radius_mm").is_none()
+                            && result.get("diameter_mm").is_none()
+                    }
+                    _ => false,
+                };
+                if result["schema"] != "cad-circle-measurement/v1"
+                    || result["identity"] != self.identity
+                    || result["units"] != "mm"
+                    || Some(&result["reference"]) != self.native_references.first()
+                    || !dimensions_valid
+                {
+                    return Err(worker_error());
+                }
+            }
         }
         Ok(json!({"preview_id": self.preview_id, "cad_identity": self.identity, "result": result}))
     }
+}
+
+fn is_point(value: &Value) -> bool {
+    value.as_array().is_some_and(|coords| {
+        coords.len() == 3 && coords.iter().all(|coordinate| coordinate.is_number())
+    })
 }
 
 fn read_limited(path: &Path) -> Result<Vec<u8>> {

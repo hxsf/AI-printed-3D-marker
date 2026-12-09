@@ -112,6 +112,14 @@ pub struct GeometryReference {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MeasurementPick {
+    pub reference: GeometryReference,
+    pub point_mm: [f64; 3],
+    pub max_distance_mm: f64,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CadReviewInput {
     Section {
@@ -128,6 +136,12 @@ pub enum CadReviewInput {
     EdgeLoops {
         edge: Option<GeometryReference>,
         face: Option<GeometryReference>,
+    },
+    MeasureDistance {
+        points: [MeasurementPick; 2],
+    },
+    MeasureCircle {
+        edge: GeometryReference,
     },
 }
 

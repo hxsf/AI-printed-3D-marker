@@ -29,3 +29,15 @@ def lookup_ordinal(reference, identity, kind, entries, elements):
                 return ordinal
             break
     raise ValueError("Unknown or malformed geometry reference")
+
+
+def lookup_element(reference, identity, index, shape):
+    kind = reference.get("kind")
+    if kind == "face":
+        collection, elements = "faces", shape.Faces()
+    elif kind == "edge":
+        collection, elements = "edges", shape.Edges()
+    else:
+        raise ValueError("Expected a CAD face or edge reference")
+    ordinal = lookup_ordinal(reference, identity, kind, index[collection], elements)
+    return elements[ordinal - 1]

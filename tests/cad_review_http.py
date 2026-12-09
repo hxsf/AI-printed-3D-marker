@@ -203,6 +203,7 @@ def verify(client):
     ):
         review(b, payload, 422, "invalid_reference")
     review(b, {"operation": "edge_loops"}, 422, "bad_input")
+    measurement = verify_measurements(client, a, b, review, section_body, restart_queries)
     assert read_state() == before
 
     client.stop(client.api)
@@ -217,10 +218,104 @@ def verify(client):
                                       "max_nearest_line_endpoint_shift_mm": endpoint_shift},
         "section_statuses": ["intersected", on["status"], empty["status"], contact["status"]],
         "a_b_face_normals": normals, "b_rim_tangent": tangent["direction"],
+        "measurements": measurement,
         "a_b_top_loops": [6, 6], "a_b_shared_edge_candidates": [2, 2],
         "replayed_after_restart": len(restart_queries),
         "session_preview_events_annotations_and_archive_unchanged": True,
     }))
+
+
+def measurement_pick(preview, kind, ordinal, coordinates, tolerance=0.05):
+    return {"reference": ref(preview, kind, ordinal), "point_mm": coordinates, "max_distance_mm": tolerance}
+
+
+def verify_measurements(client, a, b, review, section_body, restart_queries):
+    top_diameters, snapped_distances, section_diameters, section_endpoint_distances = [], [], [], []
+    for preview, section_diameter in ((a, 5.2), (b, 7.0)):
+        circle = {"operation": "measure_circle", "edge": ref(preview, "edge", 14)}
+        measured = review(preview, circle)
+        assert measured["status"] == "measured" and measured["closed"] is True
+        assert measured["geometry_type"] == "CIRCLE" and measured["units"] == "mm"
+        assert measured["centre_mm"] == [18, 18, 6] and measured["radius_mm"] == 3.5
+        assert measured["reference"]["geometry_sha256"] == preview["cad_identity"]["geometry_sha256"]
+        assert measured["diameter_mm"] == 7
+        restart_queries.append((preview, circle, measured))
+        top_diameters.append(measured["diameter_mm"])
+
+        picks = [measurement_pick(preview, "edge", 14, point)
+                 for point in ([20.49, 20.49, 6], [15.51, 15.51, 6])]
+        distance = {"operation": "measure_distance", "points": picks}
+        result = review(preview, distance)
+        assert result["status"] == "measured" and result["units"] == "mm"
+        first, second = result["points"]
+        assert math.isclose(result["distance_mm"], 7, abs_tol=1e-10)
+        assert math.isclose(math.dist(first["point_mm"], second["point_mm"]), result["distance_mm"])
+        assert all(anchor["reference"] == measured["reference"] for anchor in result["points"])
+        assert 0 < first["snap_distance_mm"] < 0.05 and 0 < second["snap_distance_mm"] < 0.05
+        assert first["pick_mm"] == picks[0]["point_mm"] and second["pick_mm"] == picks[1]["point_mm"]
+        restart_queries.append((preview, distance, result))
+        snapped_distances.append(result["distance_mm"])
+
+        # Use only the exact points and analytic radii from the current section revision.
+        cut = review(preview, section_body("measure-horizontal", 9, [0, 0, 5.1], [0, 0, 1]))
+        assert cut["identity"] == preview["cad_identity"] and cut["status"] == "intersected"
+        rim, = (edge for edge in cut["edges"] if edge["geometry_type"] == "CIRCLE"
+                and math.dist(edge["centre_mm"], [18, 18, 5.1]) < 1e-7)
+        assert rim["closed"] and math.isclose(2 * rim["radius_mm"], section_diameter)
+        section_diameters.append(2 * rim["radius_mm"])
+        boundary, *_ = [edge for edge in cut["edges"] if edge["geometry_type"] == "LINE"]
+        frame = cut["plane"]
+
+        def to_uv(point):
+            offset = [p - o for p, o in zip(point, frame["origin"], strict=True)]
+            return [math.fsum(a * b for a, b in zip(offset, frame[axis], strict=True))
+                    for axis in ("horizontal_axis", "vertical_axis")]
+
+        endpoint_distance = math.dist(to_uv(boundary["start_mm"]), to_uv(boundary["end_mm"]))
+        assert math.isclose(endpoint_distance, 48, abs_tol=1e-9)
+        section_endpoint_distances.append(endpoint_distance)
+
+    # Project to a real trimmed edge endpoint and a CAD face interior in one query.
+    edge_end = measurement_pick(b, "edge", 2, [-24.02, 24.02, 6.01])
+    face_interior = measurement_pick(b, "face", 3, [-20, 21, 6.02])
+    result = review(b, {"operation": "measure_distance", "points": [edge_end, face_interior]})
+    assert [point["point_mm"] for point in result["points"]] == [[-24, 24, 6], [-20, 21, 6]]
+    assert math.isclose(result["distance_mm"], 5, abs_tol=1e-8)
+
+    line = review(b, {"operation": "measure_circle", "edge": ref(b, "edge", 2)})
+    assert line["status"] == "unsupported" and line["geometry_type"] == "LINE"
+    assert "radius_mm" not in line and "diameter_mm" not in line
+    oblique = review(b, section_body("measure-oblique", 4, [0, 0, 3], [0.025, -0.03, 1]))
+    ellipses = [edge for edge in oblique["edges"] if edge["geometry_type"] == "ELLIPSE"]
+    assert len(ellipses) == 5
+    assert all("radius_mm" not in edge and "diameter_mm" not in edge for edge in ellipses)
+    empty = review(b, section_body("measure-oblique", 5, [0, 0, 7], [0, 0, 1]))
+    assert empty["status"] == "empty" and not empty["edges"] and empty["brep"] is None
+
+    for reference in (ref(a, "edge", 14), ref(b, "face", 11), ref(b, "edge", 999)):
+        review(b, {"operation": "measure_circle", "edge": reference}, 422, "invalid_reference")
+    invalid_picks = [
+        {**edge_end, "reference": ref(a, "edge", 2)},
+        {**edge_end, "reference": {**ref(b, "edge", 2), "entity_id": "triangle-42"}},
+        {**edge_end, "max_distance_mm": 0},
+        {**edge_end, "point_mm": [-24, 24, 60]},
+        measurement_pick(b, "edge", 14, [18, 18, 6], tolerance=4),
+    ]
+    for pick, code in zip(invalid_picks, ("invalid_reference", "invalid_reference", "bad_input",
+                                          "pick_unresolved", "pick_unresolved"), strict=True):
+        review(b, {"operation": "measure_distance", "points": [pick, face_interior]}, 422, code)
+    path = f"/v1/previews/{b['id']}/cad-review"
+    for points in ([], [edge_end]):
+        error = client.request("POST", path, {"operation": "measure_distance", "points": points}, 422)
+        assert error["error"]["code"] == "bad_input"
+
+    return {"3d_circle_diameters_mm": top_diameters, "3d_snapped_distances_mm": snapped_distances,
+            "3d_endpoint_to_face_mm": result["distance_mm"],
+            "section_z_5_1_diameters_mm": section_diameters,
+            "section_z_5_1_endpoint_distances_mm": section_endpoint_distances,
+            "non_circular_3d": line["geometry_type"], "oblique_ellipses_without_diameter": len(ellipses),
+            "empty_section_has_no_contour": True, "circle_axis_pick_rejected": True,
+            "missing_pick_mesh_reference_cross_preview_and_out_of_range_rejected": True}
 
 
 if __name__ == "__main__":

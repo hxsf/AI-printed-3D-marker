@@ -288,3 +288,10 @@ class CadReviewAcceptance(unittest.TestCase):
         arc_entries = [entry for entry in index["edges"] if entry["reference"] in ring["edge_references"]]
         self.assertEqual({entry["description"]["geometry_type"] for entry in arc_entries}, {"CIRCLE"})
         self.assertAlmostEqual(sum(entry["description"]["length_mm"] for entry in arc_entries), 2 * math.pi * 3.5)
+        measured = self.run_review("measure-circle", snapshot, "--edge", arc_path)
+        self.assertEqual(measured["status"], "measured")
+        self.assertEqual(measured["geometry_type"], "CIRCLE")
+        self.assertFalse(measured["closed"])
+        self.assertEqual(measured["reference"], arc["reference"])
+        self.assertAlmostEqual(measured["radius_mm"], 3.5)
+        self.assertAlmostEqual(measured["diameter_mm"], 7.0)

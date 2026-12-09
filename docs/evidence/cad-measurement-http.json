@@ -1,0 +1,30 @@
+{
+  "status": "passed",
+  "cadquery": "2.7.0",
+  "measurements": {
+    "3d_circle_diameters_mm": [
+      7.0,
+      7.0
+    ],
+    "3d_snapped_distances_mm": [
+      6.999999999999997,
+      6.999999999999997
+    ],
+    "3d_endpoint_to_face_mm": 5.0,
+    "section_z_5_1_diameters_mm": [
+      5.199999999999998,
+      7.0
+    ],
+    "section_z_5_1_endpoint_distances_mm": [
+      48.0,
+      48.0
+    ],
+    "non_circular_3d": "LINE",
+    "oblique_ellipses_without_diameter": 5,
+    "empty_section_has_no_contour": true,
+    "circle_axis_pick_rejected": true,
+    "missing_pick_mesh_reference_cross_preview_and_out_of_range_rejected": true
+  },
+  "replayed_after_restart": 10,
+  "session_preview_events_annotations_and_archive_unchanged": true
+}

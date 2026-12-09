@@ -78,6 +78,11 @@ def main():
                 "origin_mm": [0, 0, 1], "normal": [0, 0, 1],
             }, status=409)
             assert review["error"]["code"] == "unbound_preview" and review["section_id"] == "old"
+            measurement_pick = {"reference": reference, "point_mm": [0, 0, 0], "max_distance_mm": 0.05}
+            measurement_error = request("POST", "/v1/previews/legacy-preview/cad-review", {
+                "operation": "measure_distance", "points": [measurement_pick, measurement_pick],
+            }, status=409)
+            assert measurement_error["error"]["code"] == "unbound_preview"
             request("GET", "/v1/previews/legacy-preview/model.glb", status=404)
             approval_error = request("POST", "/v1/previews/legacy-preview/approve",
                                      {"manifest_sha256": digest}, status=409)

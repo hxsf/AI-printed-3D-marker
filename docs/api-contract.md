@@ -178,7 +178,7 @@ API 从 manifest 派生参数，从已校验的 `source/model.py` 派生 `source
 | `GET /v1/previews/{id}/geometry-index.json` | 原始索引，`application/json`。 |
 | `GET /v1/previews/{id}/artifacts/{name}` | 按完整名称下载归档字节；支持 `references/face.json`、`source/model.py` 等路径。 |
 | `POST /v1/previews/{id}/resolve` | API `{preview_id,kind,entity_id}`；返回 `{api_reference,cad_reference,locator}`。只接受面或边。 |
-| `POST /v1/previews/{id}/cad-review` | 按 API 预览 ID 对归档 BREP 做精确剖面、拾取方向或边环查询。见[实时 CAD 查询](#实时-cad-查询)。 |
+| `POST /v1/previews/{id}/cad-review` | 按 API 预览 ID 对归档 BREP 做精确剖面、拾取方向、边环或测量查询。见[实时 CAD 查询](#实时-cad-查询)。 |
 | `POST /v1/previews/{id}/annotations` | `{reference:{preview_id,kind,entity_id},text}`；`201` 带 ID 的标注。 |
 | `GET /v1/previews/{id}/annotations` | 该预览的标注数组。 |
 | `POST /v1/sessions/{id}/messages` | 原子追加用户文字与选中的附件，新建返回 `201`，同载荷重放返回 `200`。 |
@@ -208,8 +208,10 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 | `section` | `section_id` 为非空稳定字符串（最多 128 字节），`revision` 为非负的 JavaScript 安全整数。`origin_mm` 和非零 `normal` 各有三个数。 | `cad-plane-section/v1`。沿用 `section_id`、`revision`，`plane` 返回归一化后的法向和二维坐标系。`edges` 包含真实曲线属性和 `display_polyline_uv_mm`。`isolated_points_mm` 给出孤立接触点。存在精确截线或接触点 BREP 时，`brep` 为 `{sha256,byte_length,data_base64}`，否则为 `null`。 |
 | `pick_direction` | `reference` 为该 API 预览的 `{preview_id,kind,entity_id}`，`kind` 取 `face` 或 `edge`。`point_mm` 有三个数，`max_distance_mm` 为正数。 | `cad-pick-direction/v1`。`resolved` 返回原生引用、输入和投影点、距离、单位 `direction` 与 `direction_kind`（`face_normal` 或 `edge_tangent`）。 |
 | `edge_loops` | `edge` 和 `face` 都使用 API 引用，分别要求 `kind` 为 `edge` 或 `face`，至少提供一个。 | `cad-edge-loops/v1`。候选保留 `loop_id`、按环顺序的原生 CAD 边引用和相关面。只给面返回 `listed` 或 `not_found`。给出边后返回 `resolved`、`ambiguous` 或 `not_found`。按面限定可缩小共享边的候选。 |
+| `measure_distance` | `points` 固定两个。每个点提交一个同版面或边 `reference`、CAD 坐标 `point_mm` 和正的 `max_distance_mm`。 | `cad-distance-measurement/v1`，`status:"measured"`。返回按请求顺序的两个原生引用、输入点、吸附点及每次吸附的 `snap_distance_mm`，以及吸附点之间的 `distance_mm`。 |
+| `measure_circle` | `edge` 是同版 CAD 边的 API 引用。 | `cad-circle-measurement/v1`。圆或圆弧返回 `measured`、`geometry_type:"CIRCLE"`、`closed`、`centre_mm`、`radius_mm`、`diameter_mm`。其他边返回 `unsupported` 和实际几何类型。 |
 
-三个操作共用成功响应 `{preview_id,cad_identity,result}`。`preview_id` 是 API UUID，`cad_identity.preview_id` 是 producer 身份，`cad_identity.geometry_sha256` 是输入 BREP 摘要。结果中的原生引用可用 `part_id/element_id` 生成 API `entity_id`，配上响应外层的 `preview_id`。
+这些操作共用成功响应 `{preview_id,cad_identity,result}`。`preview_id` 是 API UUID，`cad_identity.preview_id` 是 producer 身份，`cad_identity.geometry_sha256` 是输入 BREP 摘要。结果中的原生引用可用 `part_id/element_id` 生成 API `entity_id`，配上响应外层的 `preview_id`。
 
 `plane.origin`、`horizontal_axis` 和 `vertical_axis` 原样来自 CAD worker。把 `display_polyline_uv_mm` 的 `(u,v)` 还原为模型空间点时，使用 `origin + u × horizontal_axis + v × vertical_axis`。U/V 是本次结果的传输坐标系，UI 相机的平移、缩放和朝向由调用方维护。当归一化法向跨过 `abs(normal.z) = 0.99` 时，参考轴会切换。例如 `normal = (sin θ, 0, cos θ)`，θ 从 8.10° 增至 8.12° 时，返回 U 轴会转 90°，模型截线仍随平面连续变化。需要跨次比较时，先还原到模型空间。
 
@@ -219,12 +221,39 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 | --- | --- |
 | `422 bad_input` | 字段形状或取值无效，例如零法向。 |
 | `422 invalid_reference` | 未知面边、引用种类错误或跨 API 预览。 |
-| `422 pick_unresolved` | 拾取超距或没有唯一的内部投影点。 |
+| `422 pick_unresolved` | 拾取超距，或对应操作没有唯一可用的投影点。 |
 | `409 unbound_preview`、`404 not_found` | 历史 STL 无 CAD 绑定，或指定预览不存在。 |
 | `503 cad_unavailable`、`503 cad_busy` | CAD 进程未配置或启动失败，或两条并发查询已在运行。 |
 | `502 cad_query_failed`、`504 cad_timeout` | CAD 进程或结果校验失败，或执行超过 30 秒。 |
 
 每次查询按请求重新计算。附属结果直接随 HTTP 返回。重启后可基于同一归档重新查询。详细的 A/B、错误及重启复现见 [CAD 查询验收](cad-review-geometry.md#通过-rust-api-验收)。
+
+### 测量点和剖面读数
+
+测量仍通过 `POST /v1/previews/{id}/cad-review`。以下是对公开 B 样件的请求体。实际 `preview_id` 应替换为当前选择所在的 API 预览 UUID。
+
+```json
+{
+  "operation": "measure_distance",
+  "points": [
+    {"reference":{"preview_id":"<B>","kind":"edge","entity_id":"fan-seat/edge-0002"},"point_mm":[-24.02,24.02,6.01],"max_distance_mm":0.05},
+    {"reference":{"preview_id":"<B>","kind":"face","entity_id":"fan-seat/face-0003"},"point_mm":[-20,21,6.02],"max_distance_mm":0.05}
+  ]
+}
+```
+
+```json
+{
+  "operation":"measure_circle",
+  "edge":{"preview_id":"<B>","kind":"edge","entity_id":"fan-seat/edge-0014"}
+}
+```
+
+响应的长度单位为 `mm`。两点距离用内核在指定裁剪面或边上找到的唯一最近点计算。面引用要求投影落于面内，边引用可以吸附到端点。超距、多解或位于圆轴的拾取返回 `422 pick_unresolved`。未凑齐两个选择时没有距离读数，发送缺项请求会返回 `422 bad_input`。同版有效的非圆形边返回 HTTP 200 的 `unsupported`，没有半径或直径字段。圆弧的 `closed` 为 false，读数是该圆弧所在解析圆的直径。
+
+剖面沿用当前 `section` 结果。保存本次 `preview_id`、`cad_identity`、`section_id` 和 `revision` 一起核对从哪个剖面选择几何。两点使用实际修剪曲线的 `start_mm`、`end_mm` 按需投影到当次平面，再得到毫米距离。圆直径用 `geometry_type == "CIRCLE"` 的 `radius_mm × 2`。椭圆只保留长、短半轴。剖面为空、只有孤立点接触或只有重合面的描述时，没有可选圆轮廓。展示折线用于绘制，像素长度和网格位置不参与精确读数。
+
+调用方在确认选择后提交 3D 查询。剖面已经提供测量所需数据，读数可以由调用方计算。换版或切面变化时按响应身份丢弃旧结果。HTTP 验收和具体读数见 [CAD 测量复跑](cad-review-geometry.md#只读-cad-测量)。
 
 ## 对话消息与附件
 

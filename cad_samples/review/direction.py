@@ -8,7 +8,7 @@ from OCP.BRepGProp import BRepGProp_Face
 from OCP.gp import gp_Pnt, gp_Vec
 
 from ..snapshot import load_snapshot
-from .references import lookup_ordinal
+from .references import lookup_element
 from .section import finite_vector
 
 
@@ -16,27 +16,28 @@ class PickUnresolved(ValueError):
     """A valid pick that cannot be resolved on the specified CAD entity."""
 
 
-def pick_direction(snapshot, reference, point, max_distance_mm):
+def closest_point(element, point, max_distance_mm):
     pick = finite_vector(point, "Pick point")
     if not math.isfinite(max_distance_mm) or max_distance_mm <= 0:
         raise ValueError("Max pick distance must be finite and positive")
-    manifest, index, shape = load_snapshot(snapshot)
-    identity = manifest["identity"]
-    kind = reference.get("kind")
-    if kind not in ("face", "edge"):
-        raise ValueError("Expected a CAD face or edge reference")
-    elements, entries = (shape.Faces(), index["faces"]) if kind == "face" else (shape.Edges(), index["edges"])
-    ordinal = lookup_ordinal(reference, identity, kind, entries, elements)
-    element = elements[ordinal - 1]
-
     vertex = cq.Vertex.makeVertex(*pick.toTuple())
     closest = BRepExtrema_DistShapeShape(vertex.wrapped, element.wrapped)
     if not closest.IsDone():
         raise RuntimeError("CAD pick projection failed")
     if closest.NbSolution() == 0 or closest.Value() > max_distance_mm:
         raise PickUnresolved("No CAD point on the referenced element within the pick distance")
+    if closest.NbSolution() != 1:
+        raise PickUnresolved("Pick does not resolve to one nearest point on the referenced element")
+    return pick, closest
+
+
+def pick_direction(snapshot, reference, point, max_distance_mm):
+    manifest, index, shape = load_snapshot(snapshot)
+    element = lookup_element(reference, manifest["identity"], index, shape)
+    kind = reference["kind"]
+    pick, closest = closest_point(element, point, max_distance_mm)
     support = BRepExtrema_IsInFace if kind == "face" else BRepExtrema_IsOnEdge
-    if closest.NbSolution() != 1 or closest.SupportTypeShape2(1) != support:
+    if closest.SupportTypeShape2(1) != support:
         raise PickUnresolved("Pick does not resolve to a unique interior point of the referenced element")
 
     if kind == "face":
