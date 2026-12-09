@@ -50,7 +50,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let supervisor = match agent_image {
         Some(image) => Some(
-            AgentSupervisor::open(store.clone(), docker_socket, image)
+            AgentSupervisor::open(store.clone(), docker_socket, image, cad_python.clone())
                 .await
                 .map_err(|error| error.message)?,
         ),

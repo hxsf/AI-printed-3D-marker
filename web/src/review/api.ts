@@ -1,3 +1,5 @@
+import type { PreviewMaterial } from './previewMaterials'
+
 export type Point = [number, number, number]
 export type EntityKind = 'face' | 'edge' | 'part'
 
@@ -73,7 +75,7 @@ export interface SessionEvent {
   attempt_id: string
   preview_id: string | null
   kind: string
-  payload: { message?: string; outcome?: string; stage?: "cad_build"; previous_attempt_id?: string }
+  payload: { message?: string; outcome?: string; stage?: "cad_build"; previous_attempt_id?: string; material?: PreviewMaterial }
 }
 
 export interface SessionAttempt {
@@ -229,6 +231,10 @@ function requireAsset(preview: Preview, name: string) {
 export async function loadVerifiedArtifact(preview: Preview, name: string, signal: AbortSignal) {
   const path = requireAsset(preview, name)
   const artifact = preview.snapshot!.artifacts.find(item => item.name === name)!
+  return loadVerifiedBytes(path, artifact, signal)
+}
+
+export async function loadVerifiedBytes(path: string, artifact: { byte_length: number; sha256: string }, signal: AbortSignal) {
   const bytes = await (await request(path, signal)).arrayBuffer()
   const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
     byte => byte.toString(16).padStart(2, '0')).join('')

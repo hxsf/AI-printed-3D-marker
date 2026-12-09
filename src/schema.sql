@@ -147,4 +147,21 @@ CREATE TABLE IF NOT EXISTS conversation_messages (
     UNIQUE(session_id,submission_id)
 );
 CREATE INDEX IF NOT EXISTS conversation_messages_session ON conversation_messages(session_id,id);
-PRAGMA user_version=5;
+CREATE TABLE IF NOT EXISTS preview_supplements (
+    preview_id TEXT NOT NULL REFERENCES preview_snapshots(preview_id),
+    id TEXT NOT NULL,
+    event_id INTEGER NOT NULL UNIQUE REFERENCES events(id),
+    request_sha256 TEXT NOT NULL,
+    content BLOB,
+    sha256 TEXT,
+    media_type TEXT,
+    PRIMARY KEY(preview_id,id),
+    CHECK((content IS NULL AND sha256 IS NULL AND media_type IS NULL)
+       OR (content IS NOT NULL AND sha256 IS NOT NULL AND media_type IS NOT NULL AND media_type IN ('image/png','application/json')))
+);
+CREATE INDEX IF NOT EXISTS preview_supplements_submission ON preview_supplements(id);
+CREATE TRIGGER IF NOT EXISTS immutable_preview_supplement_update BEFORE UPDATE ON preview_supplements
+BEGIN SELECT RAISE(ABORT,'Preview supplements are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_preview_supplement_delete BEFORE DELETE ON preview_supplements
+BEGIN SELECT RAISE(ABORT,'Preview supplements are immutable'); END;
+PRAGMA user_version=6;

@@ -1,6 +1,7 @@
 //! Single-host lifecycle of managed CAD Agent containers.
 use crate::{
     api::agent_socket_router,
+    cad_review::CadWorker,
     contract::{
         CorrectParameterEdit, CorrectRecessEdit, FinishAttempt, Outcome, ResumeAttempt,
         StartAttempt,
@@ -182,7 +183,12 @@ struct AgentSocket {
 }
 
 impl AgentSocket {
-    fn bind(store: Arc<Store>, directory: &Path, attempt: &Value) -> Result<Self> {
+    fn bind(
+        store: Arc<Store>,
+        cad: Option<Arc<CadWorker>>,
+        directory: &Path,
+        attempt: &Value,
+    ) -> Result<Self> {
         let id = attempt["id"].as_str().unwrap();
         let base = attempt["base_preview_id"].as_str().unwrap();
         let path = directory.join(format!("{id}.sock"));
@@ -191,7 +197,7 @@ impl AgentSocket {
             let _ = fs::remove_file(&path);
             return Err(error.into());
         }
-        let router = agent_socket_router(store, id, base);
+        let router = agent_socket_router(store, cad, id, base);
         let task = tokio::spawn(async move {
             if let Err(error) = axum::serve(listener, router).await {
                 eprintln!("Agent socket: {error}");
@@ -230,6 +236,7 @@ enum Exit {
 
 pub struct AgentSupervisor {
     store: Arc<Store>,
+    cad: Option<Arc<CadWorker>>,
     docker: Docker,
     socket_dir: PathBuf,
     _lock: File,
@@ -239,7 +246,16 @@ pub struct AgentSupervisor {
 }
 
 impl AgentSupervisor {
-    pub async fn open(store: Arc<Store>, socket: PathBuf, image: String) -> Result<Arc<Self>> {
+    pub(crate) fn cad_worker(&self) -> Option<Arc<CadWorker>> {
+        self.cad.clone()
+    }
+
+    pub async fn open(
+        store: Arc<Store>,
+        socket: PathBuf,
+        image: String,
+        cad_python: Option<PathBuf>,
+    ) -> Result<Arc<Self>> {
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
@@ -302,6 +318,7 @@ impl AgentSupervisor {
         let (shutdown, _) = watch::channel(false);
         Ok(Arc::new(Self {
             store,
+            cad: cad_python.map(CadWorker::new).map(Arc::new),
             docker,
             socket_dir,
             _lock: lock,
@@ -439,7 +456,12 @@ impl AgentSupervisor {
                 return true;
             }
             let name = format!("marker-agent-{id}");
-            let socket = match AgentSocket::bind(self.store.clone(), &self.socket_dir, &attempt) {
+            let socket = match AgentSocket::bind(
+                self.store.clone(),
+                self.cad_worker(),
+                &self.socket_dir,
+                &attempt,
+            ) {
                 Ok(socket) => socket,
                 Err(error) => {
                     eprintln!("Could not bind Agent socket: {}", error.message);

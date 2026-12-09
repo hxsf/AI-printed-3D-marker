@@ -119,12 +119,30 @@ flowchart LR
 - API 保存 manifest、模型、索引、源码等全部原始字节，核对清单的字节数和 SHA-256，不把暂存路径或硬链接当快照。返回成功前已提交事务；后续暂存变化不影响下载。
 - 标注的 `reference.preview_id` 必须与请求路径一致，`kind + entity_id` 必须出现在该版派生清单中；面/边 ID 使用 `part_id/element_id`。新版复用相同局部编号也不能接收旧版 API 引用，历史标注保持原绑定。
 - `resolve` 从已归档索引返回原始完整 CAD reference 和 locator，不需要本地 sidecar，不改写 CAD preview ID；它不调用 CAD 内核或执行跨版拓扑映射。
-- 不提供覆盖预览、资产或身份关联的接口。补充文字追加事件，可绑定具体预览，但不修改快照。
+- 不提供覆盖预览、资产或身份关联的接口。候选补充材料有独立追加状态，写入时绑定具体预览。
 - 文件/索引/GLB 的绑定校验依赖可信 producer 的 manifest，不能代替 CAD 几何语义、尺寸或可打印性验证。完整信任边界见[快照校验](snapshot-validation.md)。
 
 schema 1 历史快照在升级后保留 `legacy_unverified` 状态；模型、元数据和标注仍可读，`resolve` 返回 `409 unbound_preview`。升级不把旧预览转成 `bound`；需要新执行提交完整包来创建新的绑定预览。
 
 HTTP 验收覆盖 A+A、B+B 完整包、混装拒绝、原生引用解析与升级保留；同步屏障让旧假 Agent 明确晚于新版提交，检查旧预览与检查点被拒绝，通过实际下载核对资产字节；另外覆盖另一会话和 API 重启读回。详细步骤见[契约验收](api-contract.md#可复现验收)。
+
+## 候选补充材料
+
+```mermaid
+stateDiagram-v2
+    [*] --> Requested
+    Requested --> Rejected: 候选未归档 / 错配 / 围栏过期
+    Requested --> Replay: 同 UUID 与相同载荷
+    Requested --> Preparing: 初次提交
+    Preparing --> Rejected: 无效媒体 / 剖切失败 / 围栏失效
+    Preparing --> Replay: 并发请求已提交同一材料
+    Preparing --> Appended: 一次事务保存素材与事件
+    Appended --> [*]
+    Rejected --> [*]
+    Replay --> [*]
+```
+
+仍为当前且修订匹配的 `running` 和 `completed` 尝试可追加。相同 UUID 的同内容重试返回同一个事件 ID；改内容或目标会拒绝。切换尝试后写入失效，已保存的材料继续按旧预览回放。材料写入不推进会话、尝试状态或审批流程。
 
 ## 附属 CAD 查询
 
