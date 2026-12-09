@@ -7,3 +7,8 @@
 
 - [API / Agent 架构图](architecture.md)：状态所有权、进程和目录边界。
 - [状态机](state-machines.md)：会话、执行、发布与入队的转换和不变量。
+- [模型预览与审查](model-review.md)：必备 3D 产物、增量补充、版本对比和正式交付。
+- [会话续接与模型 Git 分叉](session-and-forks.md)：续接与分叉的区别、数据边界和验收场景；本阶段不做合并。
+- [Web 审查交接](web-review-handoff.md)：首个可演示增量、真剖面用例和依赖。
+- [剖面工具交互](section-interaction.md)：法向、参照对齐、多切面与精调。
+- [对话与标注附件](chat-and-annotation.md)：三档操作详情、标注工具与消息附件。
