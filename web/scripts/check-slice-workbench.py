@@ -191,9 +191,20 @@ def exercise(page, output, prepare=None, *, preview_id=None, open_source=None):
     page.mouse.up(button="right")
     check_path(left, 2, plates[1], 18)
     pane_id = left.get_attribute("id").removeprefix("viewer-")
-    pose = page.evaluate("""id => JSON.parse(localStorage.getItem('marker-workbench/slice-view-state-v1'))
-        [id].views['2'].pose""", pane_id)
+    def camera_pose():
+        return page.evaluate("""id => JSON.parse(localStorage.getItem('marker-workbench/slice-view-state-v1'))
+            [id].views['2'].pose""", pane_id)
+
+    pose = camera_pose()
     assert len(pose["position"]) == 3
+    page.mouse.move(*canvas_center)
+    page.mouse.down(button="right")
+    page.mouse.move(canvas_center[0] - 70, canvas_center[1] + 25, steps=10)
+    page.keyboard.press("Escape")
+    page.mouse.up(button="right")
+    assert camera_pose() == pose
+    check_path(left, 2, plates[1], 18)
+    check_path(right, 1, plates[0])
     page.screenshot(path=str(output / "ue08-dark.png"))
     page.get_by_role("button", name="亮色主题").click()
     right.get_by_role("slider").focus()

@@ -356,8 +356,13 @@ export function App() {
 
   useEffect(() => {
     function escape(event: KeyboardEvent) {
-      if (event.key !== 'Escape' || event.defaultPrevented || !active || annotationEditor || inkTextEditor || loopChoice ||
+      if (event.key !== 'Escape' || event.defaultPrevented || annotationEditor || inkTextEditor || loopChoice ||
           (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])'))) return
+      if (activeSlice) {
+        setCancellation(focusedId)
+        return
+      }
+      if (!active) return
       const id = active.id
       measurements.clear(measurementKey(active))
       setCancellation(id)
@@ -883,8 +888,8 @@ export function App() {
         chooseOperation(active.id)
         openView(active.preview, 'section', cut)
       }}
-      archiveReady={Boolean(active && assetUrl(active.preview, 'section.json'))}
-      openArchive={() => { if (active) openView(active.preview, 'section') }} onLift={lift} onEnd={end}/>
+      archiveReady={Boolean(active?.kind === 'model' && assetUrl(active.preview, 'section.json'))}
+      openArchive={() => { if (active?.kind === 'model') openView(active.preview, 'section') }} onLift={lift} onEnd={end}/>
   }
 
   function hasArchive(preview: Preview) {
@@ -898,7 +903,8 @@ export function App() {
 
   function renderView(id: string) {
     if (slice.tabs[id]) return <SliceViewer key={id} id={id} reference={slice.tabs[id]} state={slice.states[id]}
-      theme={theme} change={(plate, patch) => slice.changePlate(id, plate, patch)} report={slice.report}
+      theme={theme} cancelToken={cancelTokens[id]}
+      change={(plate, patch) => slice.changePlate(id, plate, patch)} report={slice.report}
       openResult={() => openSliceDock('slice-result')}/>
     const view = views[id]
     if (!view) return null
