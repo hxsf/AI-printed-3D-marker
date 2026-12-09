@@ -61,11 +61,13 @@ export async function readDiff(pair: DiffPair, signal: AbortSignal): Promise<Dif
       !diff.before || !diff.after || !sameIdentity(before, diff.before) || !sameIdentity(after, diff.after) ||
       !Array.isArray(diff.changes)) throw invalid()
 
+  const containsPart = (preview: Preview, part: string) =>
+    preview.geometry_refs.some(ref => ref.kind === 'part' && ref.entity_id === part)
   const rows: DiffHighlight[] = []
   const ids = new Set<string>()
   for (const change of diff.changes) {
     if (typeof change.change_id !== 'string' || ids.has(change.change_id) ||
-        change.part_id !== before.part_id || change.part_id !== after.part_id ||
+        (!containsPart(base, change.part_id) || !containsPart(candidate, change.part_id)) ||
         !['modified', 'added', 'removed'].includes(change.type) || !change.regions) throw invalid()
     ids.add(change.change_id)
     if (change.location_status !== 'confirmed-by-kernel') return null
@@ -73,10 +75,13 @@ export async function readDiff(pair: DiffPair, signal: AbortSignal): Promise<Dif
       const region = change.regions[side]
       if (region === null) continue
       const { min, max } = region?.bbox_mm ?? {}
-      const expected = `${side}/model.glb`
+      const legacy = `${side}/model.glb`
+      const scoped = /^solid-difference-[1-9][0-9]*$/.test(change.change_id) &&
+        region?.glb === `${change.change_id}/${side}/model.glb`
+      const expected = scoped ? region!.glb : legacy
       const declared = diff.artifacts?.[expected]
       const archived = candidate.snapshot?.artifacts.find(item => item.name === `diff/${expected}`)
-      if (!region || region.glb !== expected || !(region.volume_mm3 > 0 && Number.isFinite(region.volume_mm3)) ||
+      if (!region || (!scoped && diff.changes.length !== 1) || region.glb !== expected || !(region.volume_mm3 > 0 && Number.isFinite(region.volume_mm3)) ||
           !min || !max || min.length !== 3 || max.length !== 3 ||
           !min.every((value, i) => Number.isFinite(value) && Number.isFinite(max[i]) && value <= max[i]) ||
           !declared || !archived || declared.sha256 !== archived.sha256 || declared.bytes !== archived.byte_length) {
@@ -106,6 +111,10 @@ export async function loadDiffRegion(highlight: DiffHighlight, signal: AbortSign
   const extras = document.asset?.extras
   const identity = extras?.identity
   if (identity?.kind !== 'difference-region' || identity.region_id !== side ||
+      (identity.part_id !== highlight.change.part_id &&
+        !(identity.part_id === undefined && pair.base.cad_identity?.part_id === highlight.change.part_id &&
+          pair.candidate.cad_identity?.part_id === highlight.change.part_id)) ||
+      (region.glb !== `${side}/model.glb` && identity.change_id !== highlight.change.change_id) ||
       identity.before_preview_id !== pair.base.cad_identity?.preview_id ||
       identity.after_preview_id !== pair.candidate.cad_identity?.preview_id ||
       extras.cad_units !== 'mm' || extras.gltf_units !== 'm' || extras.gltf_up_axis !== 'Y' || extras.cad_up_axis !== 'Z' ||

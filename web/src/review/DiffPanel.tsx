@@ -44,6 +44,10 @@ export function DiffPanel({ candidate, previews, selected, openRegion, openSecti
                     onClick={() => openRegion(row)}>
                     <span className="diff-marker" data-side={row.side}>{diffSideName[row.side]}</span>
                     <span>{row.region.volume_mm3.toFixed(3)} mm³</span>
+                    {candidate.cad_identity?.part_id !== change.part_id && <small>
+                      {row.region.bbox_mm.min.map((min, axis) =>
+                        `${'XYZ'[axis]} ${min.toFixed(2)}–${row.region.bbox_mm.max[axis].toFixed(2)}`).join(' · ')} mm
+                    </small>}
                   </button>)}
                 </div>
               })}

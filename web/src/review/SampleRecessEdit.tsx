@@ -20,7 +20,7 @@ function attemptStatus(attempt: SessionAttempt, events: SessionEvent[]) {
     case 'superseded': return '已被接替'
     case 'failed': return '构建失败'
     case 'completed': return '已归档'
-    case 'running': return events.some(event => event.payload.stage === 'cad_build') ? '正在构建' : '已接收 · 启动中'
+    case 'running': return attempt.sample_recess_edit?.archived_preview_id ? '已归档 · 补充剖面中' : events.some(event => event.payload.stage === 'cad_build') ? '正在构建' : '已接收 · 启动中'
   }
 }
 
@@ -90,10 +90,11 @@ export function SampleRecessEdit({ session, message, attachment, density, previe
         const label = attempt.state === 'running' && attempt.input_revision < revision
           ? '已被接替' : attemptStatus(attempt, events)
         return <div className="sample-edit-attempt" key={attempt.id}>
+          {attempt.sample_recess_edit?.scripted_replay && <small>本地脚本回放 · 未接入真实 LLM</small>}
           <div className="sample-edit-state" role={attempt.id === currentId ? 'status' : undefined} data-acceptance-event-id={acceptance?.id}>
             <strong>{attempt.sample_recess_edit?.depth_mm} mm</strong><span>{label}</span>
           </div>
-          <OperationLog events={density === 'detail' ? events : events.filter(event => event.id !== acceptance?.id)} density={density} summary="操作记录"/>
+          <OperationLog events={density === 'detail' ? events : events.filter(event => event.id !== acceptance?.id)} density={attempt.sample_recess_edit?.scripted_replay && density === "brief" ? "summary" : density} summary="操作记录"/>
           {candidate && <>
             <PreviewCard preview={candidate} onOpen={() => open(candidate)}
               active={candidate.id === previewId}

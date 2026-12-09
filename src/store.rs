@@ -167,6 +167,20 @@ impl Store {
                 ));
             }
         }
+        if let Some(goal) = RecessGoal::scripted(&input.goal) {
+            validate_demo_depth(goal.depth_mm)?;
+            let demo = goal
+                .demo
+                .ok_or_else(|| Error::reference("A saved sample annotation is required"))?;
+            let (base, expected) = recess_goal(&tx, sid, demo, goal.depth_mm)?;
+            if input.base_preview_id.as_deref() != Some(&base)
+                || expected.annotation_id != goal.annotation_id
+            {
+                return Err(Error::reference(
+                    "Scripted replay must use its saved public sample annotation",
+                ));
+            }
+        }
         let result = self.replace_attempt(&tx, sid, input, None)?;
         tx.commit()?;
         Ok(result)
@@ -176,6 +190,7 @@ impl Store {
         &self,
         sid: &str,
         input: StartRecessEdit,
+        scripted: bool,
     ) -> Result<StartAttempt> {
         validate_demo_depth(input.depth_mm)?;
         let conn = self.connection()?;
@@ -190,7 +205,10 @@ impl Store {
             message_id: input.message_id,
             attachment_id: input.attachment_id,
         };
-        let (base, goal) = recess_goal(&conn, sid, source, input.depth_mm)?;
+        let (base, mut goal) = recess_goal(&conn, sid, source, input.depth_mm)?;
+        if scripted {
+            goal.command = SCRIPTED_RECESS_COMMAND.into();
+        }
         Ok(StartAttempt {
             expected_input_revision: input.expected_input_revision,
             base_preview_id: Some(base),
@@ -205,7 +223,12 @@ impl Store {
         let previous = fence(&tx, aid, input.input_revision, true)?;
         let goal: RecessGoal = serde_json::from_str(previous["goal"].as_str().unwrap())
             .ok()
-            .filter(|goal: &RecessGoal| goal.command == RECESS_COMMAND && goal.demo.is_some())
+            .filter(|goal: &RecessGoal| {
+                matches!(
+                    goal.command.as_str(),
+                    RECESS_COMMAND | SCRIPTED_RECESS_COMMAND
+                ) && goal.demo.is_some()
+            })
             .ok_or_else(|| {
                 Error::invalid("Only the sample recess edit supports depth correction")
             })?;
@@ -215,7 +238,8 @@ impl Store {
             ));
         }
         let sid = previous["session_id"].as_str().unwrap();
-        let (base, corrected) = recess_goal(&tx, sid, goal.demo.unwrap(), input.depth_mm)?;
+        let (base, mut corrected) = recess_goal(&tx, sid, goal.demo.unwrap(), input.depth_mm)?;
+        corrected.command = goal.command;
         if previous["base_preview_id"] != base || goal.annotation_id != corrected.annotation_id {
             return Err(Error::reference(
                 "The attempt does not match its saved sample annotation",
@@ -378,8 +402,12 @@ impl Store {
         };
         let accepted = event(tx, sid, &aid, None, kind, payload)?;
         let mut result = attempt(tx, &aid)?;
-        let sample_edit = serde_json::from_str::<RecessGoal>(&input.goal)
-            .is_ok_and(|goal| goal.command == RECESS_COMMAND && goal.demo.is_some());
+        let sample_edit = serde_json::from_str::<RecessGoal>(&input.goal).is_ok_and(|goal| {
+            matches!(
+                goal.command.as_str(),
+                RECESS_COMMAND | SCRIPTED_RECESS_COMMAND
+            ) && goal.demo.is_some()
+        });
         if matches!(kind, "attempt_started" | "attempt_corrected")
             && (sample_edit || ManualRecessGoal::read(&input.goal).is_some())
         {
@@ -392,6 +420,29 @@ impl Store {
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let a = fence(&tx, aid, input.input_revision, true)?;
+        if RecessGoal::scripted(a["goal"].as_str().unwrap()).is_some()
+            && (input.checkpoint["completed"]["step"] == "archived"
+                || ScriptedCheckpoint::archived_preview(&a).is_some())
+        {
+            return Err(Error::invalid(
+                "Only snapshot archival records the scripted preview checkpoint",
+            ));
+        }
+        let mut payload = json!({"input_revision":input.input_revision});
+        if let Some(progress) = input.progress {
+            text(&progress.message, "message", 32_768)?;
+            if !matches!(
+                progress.stage,
+                ProgressStage::ScriptedReply | ProgressStage::ScriptedTool
+            ) || RecessGoal::scripted(a["goal"].as_str().unwrap()).is_none()
+            {
+                return Err(Error::invalid(
+                    "Checkpoint progress requires a scripted sample attempt",
+                ));
+            }
+            payload["stage"] = json!(progress.stage);
+            payload["message"] = json!(progress.message);
+        }
         tx.execute(
             "UPDATE attempts SET checkpoint=?1 WHERE id=?2",
             params![input.checkpoint.to_string(), aid],
@@ -402,7 +453,7 @@ impl Store {
             aid,
             None,
             "checkpoint",
-            json!({"input_revision":input.input_revision}),
+            payload,
         )?;
         let result = attempt(&tx, aid)?;
         tx.commit()?;
@@ -413,6 +464,13 @@ impl Store {
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let a = fence(&tx, aid, input.input_revision, true)?;
+        if matches!(input.outcome, Outcome::Completed)
+            && RecessGoal::scripted(a["goal"].as_str().unwrap()).is_some()
+        {
+            return Err(Error::invalid(
+                "Scripted replay completes by saving the promised section",
+            ));
+        }
         if matches!(input.outcome, Outcome::Completed)
             && ManualRecessGoal::read(a["goal"].as_str().unwrap()).is_some()
         {
@@ -460,6 +518,29 @@ impl Store {
         )?;
         crate::parameters::validate_result(&tx, &a, &snapshot, input.complete)?;
         let pid = id();
+        if let Some(goal) = RecessGoal::scripted(a["goal"].as_str().unwrap()) {
+            let saved = serde_json::from_value::<ScriptedCheckpoint>(a["checkpoint"].clone()).ok();
+            let Some(mut saved) = saved.filter(|saved| {
+                saved.schema == SCRIPTED_CHECKPOINT_SCHEMA
+                    && a["base_preview_id"] == saved.base_preview_id
+                    && saved.annotation_id == goal.annotation_id
+                    && saved.depth_mm == goal.depth_mm
+                    && matches!(saved.completed, ScriptedStep::Resolved { .. })
+                    && snapshot.parameters["edited_recess_depth_mm"].as_f64() == Some(goal.depth_mm)
+                    && !input.complete
+            }) else {
+                return Err(Error::invalid(
+                    "Scripted preview requires its resolved checkpoint and matching depth",
+                ));
+            };
+            saved.completed = ScriptedStep::Archived {
+                preview_id: pid.clone(),
+            };
+            tx.execute(
+                "UPDATE attempts SET checkpoint=?1 WHERE id=?2",
+                params![serde_json::to_string(&saved)?, aid],
+            )?;
+        }
         tx.execute("INSERT INTO previews(id,session_id,attempt_id,input_revision,base_preview_id,source_python,parameters,geometry_refs,stl,sha256) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
             params![pid,sid,aid,input.input_revision,a["base_preview_id"].as_str(),snapshot.source_python,snapshot.parameters.to_string(),serde_json::to_string(&snapshot.geometry_refs)?,model.bytes,model.sha256])?;
         tx.execute("INSERT INTO preview_snapshots(preview_id,cad_identity,manifest_sha256) VALUES (?1,?2,?3)",
@@ -680,6 +761,15 @@ impl Store {
         if let Some(stage) = input.stage {
             if input.preview_id.is_some() || a["state"] != "running" {
                 return Err(Error::invalid("A build stage requires a running attempt"));
+            }
+            if matches!(
+                stage,
+                ProgressStage::ScriptedReply | ProgressStage::ScriptedTool
+            ) && RecessGoal::scripted(a["goal"].as_str().unwrap()).is_none()
+            {
+                return Err(Error::invalid(
+                    "Scripted progress requires a scripted sample attempt",
+                ));
             }
             payload["stage"] = json!(stage);
         }
@@ -932,7 +1022,7 @@ pub(crate) fn fence(
     Ok(a)
 }
 
-fn finish_attempt(conn: &Connection, aid: &str, sid: &str, state: &str) -> Result<()> {
+pub(crate) fn finish_attempt(conn: &Connection, aid: &str, sid: &str, state: &str) -> Result<()> {
     conn.execute(
         "UPDATE attempts SET state=?1 WHERE id=?2",
         params![state, aid],

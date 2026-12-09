@@ -129,7 +129,36 @@ def compare(before: Path, after: Path, output: Path) -> dict:
     new_manifest, _, new = load_snapshot(after)
     if old_manifest["identity"]["model_uid"] != new_manifest["identity"]["model_uid"]:
         raise ValueError("Cannot automatically pair different model UIDs")
+    return compare_part(old, new, old_manifest["identity"], new_manifest["identity"], PART_ID, output)
+
+
+def compare_part(old, new, before, after, part_id, output):
+    return compare_parts([(part_id, old, new)], before, after, output)
+
+
+def compare_parts(pairs, before, after, output):
+    """Archive differences for explicitly paired parts with unique stable IDs."""
+    pairs = list(pairs)
+    if len({part for part, _, _ in pairs}) != len(pairs):
+        raise ValueError("Duplicate part identity")
     empty_directory(output)
+    changes = []
+    for i, (part_id, old, new) in enumerate(pairs, 1):
+        change_id = f"solid-difference-{i}"
+        prefix = f"{change_id}/" if len(pairs) > 1 else ""
+        regions = compare_regions(old, new, before, after, part_id, output, prefix, change_id)
+        if any(regions.values()):
+            changes.append({"change_id": change_id, "type": "modified", "part_id": part_id,
+                            "location_status": "confirmed-by-kernel", "regions": regions})
+    result = {"schema": "cad-geometric-diff/v1", "units": "mm", "before": before, "after": after,
+              "method": "OpenCascade exact BREP boolean subtraction in both directions",
+              "volume_tolerance_mm3": 1e-7, "changes": changes,
+              "scope": "Explicitly matched aligned parts", "artifacts": artifacts(output)}
+    write_json(output / "diff.json", result)
+    return result
+
+
+def compare_regions(old, new, before, after, part_id, output, prefix, change_id):
     regions = {}
     for name, delta in (("removed", old.cut(new)), ("added", new.cut(old))):
         solids = [s for s in delta.Solids() if s.Volume() > 1e-7]
@@ -139,30 +168,20 @@ def compare(before: Path, after: Path, output: Path) -> dict:
         geometry = cq.Compound.makeCompound(solids)
         if not geometry.isValid():
             raise ValueError("Invalid kernel difference")
-        target = output / name
-        target.mkdir()
+        target = output / f"{prefix}{name}"
+        target.mkdir(parents=True)
         geometry.exportBrep(str(target / "model.brep"))
-        identity = {"kind": "difference-region", "region_id": name,
-                    "before_preview_id": old_manifest["identity"]["preview_id"],
-                    "after_preview_id": new_manifest["identity"]["preview_id"]}
+        identity = {"kind": "difference-region", "region_id": name, "part_id": part_id,
+                    "before_preview_id": before["preview_id"],
+                    "after_preview_id": after["preview_id"]}
+        if prefix:
+            identity["change_id"] = change_id
         export_meshes(geometry, target, identity)
         regions[name] = {"volume_mm3": sum(s.Volume() for s in solids),
                          "bbox_mm": bbox(cq.Shape.importBrep(str(target / "model.brep"))),
-                         "solid_count": len(solids), "glb": f"{name}/model.glb", "stl": f"{name}/model.stl",
-                         "brep": f"{name}/model.brep"}
-    changes = []
-    if any(regions.values()):
-        changes.append({"change_id": "solid-difference-1", "type": "modified", "part_id": PART_ID,
-                        "location_status": "confirmed-by-kernel", "regions": regions,
-                        "highlight": "Overlay each region GLB in its CAD-aligned position; removed is viewed on before, added on after"})
-    result = {"schema": "cad-geometric-diff/v1", "units": "mm",
-              "before": old_manifest["identity"], "after": new_manifest["identity"],
-              "method": "OpenCascade exact BREP boolean subtraction in both directions",
-              "volume_tolerance_mm3": 1e-7, "changes": changes,
-              "scope": "Single aligned part; no guessed cross-version face correspondence",
-              "artifacts": artifacts(output)}
-    write_json(output / "diff.json", result)
-    return result
+                         "solid_count": len(solids), "glb": f"{prefix}{name}/model.glb", "stl": f"{prefix}{name}/model.stl",
+                         "brep": f"{prefix}{name}/model.brep"}
+    return regions
 
 
 def archive_source(output: Path) -> str:

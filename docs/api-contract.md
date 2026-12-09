@@ -321,7 +321,7 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 
 ## 已归档 CAD 差异
 
-工作台从候选 `snapshot.artifacts` 下载 `diff/diff.json` 与清单指向的 `diff/removed/model.glb` 或 `diff/added/model.glb`。这是原有的按预览归档下载接口。差异清单提供 `cad-geometric-diff/v1`、`before`、`after`、内核确认的区域及其体积、包围盒与资产摘要。阅读方按会话的 `base_preview_id` 解析基准，将清单的两个 CAD 身份与两份冻结预览核对。空 `changes` 表示内核没有检出区域变化；缺少清单表示未提供差异证据。
+工作台从候选 `snapshot.artifacts` 下载 `diff/diff.json` 与清单指向的 `diff/removed/model.glb` 或 `diff/added/model.glb`。这是原有的按预览归档下载接口。差异清单提供 `cad-geometric-diff/v1`、`before`、`after`、内核确认的区域及其体积、包围盒与资产摘要。阅读方按会话的 `base_preview_id` 解析基准，将清单的两个 CAD 身份与两份冻结预览核对。空 `changes` 表示内核没有检出区域变化；缺少清单表示未提供差异证据。 多工件清单以已归档工件 ID 标记每条变更，区域路径使用 `diff/<change_id>/<side>/model.glb`；区域 GLB 同时绑定变更与工件。每一版都必须有对应工件引用。
 
 区域 GLB 由候选的归档资产 URL 下载。浏览器核对字节数与 SHA-256，并检查区域 GLB 内的增删方向、基准和候选 CAD 身份及坐标系。剖面对两个版本使用相同的 `cad-review` 参数。容器、SQLite 和 HTTP 路由由已有契约提供。
 
@@ -519,3 +519,9 @@ cargo test --locked --all-targets
 覆盖完整 A+A、B+B 快照及基准、原始资产下载、面/边解析和重启读回；混装 STL/GLB/索引、无效源码包及旧载荷拒绝且不部分写入；schema 1 数据迁移保留；旧执行晚到、跨版标注、事件回放和并发输入修订冲突。范围与边界见[快照校验](snapshot-validation.md#验证范围)。
 
 上述默认回归使用固定快照。专用云的真实验证见 [M4 队列验收](m4-queue-validation.md)、[M3 切片验收](m3-slice-validation.md)、[CAD 样件验证](cad-samples-validation.md)和 [M2 容器接替](managed-agent-validation.md)。
+
+### 本地样件回放（#60 / #64）
+
+仅在 loopback 实例显式设置 `MARKER_SCRIPTED_REPLAY=1`（API `--scripted-replay`）并配置托管 Agent 与 CAD Python 后，工作台的原样件孔深命令才选择回放。请求使用同一个 `POST /v1/sessions/{id}/sample-recess-edits`，仍要求引用公开 B 样件的已发送孔壁标注。会话和样件尝试返回 `scripted_replay: true`，真实 `201` 附带原有 `acceptance_event`。自由文字依然是评审记录。
+
+首句与工具进展以 `scripted_reply` / `scripted_tool` 阶段持久化。候选入库时，API 在同一事务更新尝试的既有检查点，供 `sample_recess_edit.archived_preview_id` 读侧显示。接替者只可补齐该 UUID 对应的固定精确剖面。补充与完成状态原子提交，同一提交重试返回原事件。不同修订的晚到写入仍返回 `409 stale_attempt`。

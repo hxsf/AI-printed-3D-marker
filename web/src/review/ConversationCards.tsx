@@ -17,7 +17,7 @@ export function OperationLog({ events, density, summary }: {
 }) {
   return <details className="operation-log" key={density} open={density !== 'brief'}>
     <summary><ChevronDown size={14}/>{density === 'brief' ? summary : density === 'summary' ? '操作要点' : '操作记录'}</summary>
-    <ul>{events.filter(event => event.kind !== 'supplement').filter(event => density === 'detail' || event.payload.stage === 'cad_build' || !['checkpoint', 'progress'].includes(event.kind))
+    <ul>{events.filter(event => event.kind !== 'supplement').filter(event => density === 'detail' || ['cad_build', 'scripted_reply', 'scripted_tool'].includes(event.payload.stage ?? '') || !['checkpoint', 'progress'].includes(event.kind))
       .map(event => <li key={event.id}>
         <span>{event.payload.message ?? eventLabels[event.kind] ?? event.kind}</span>
         {event.payload.outcome === 'failed' && <span className="error-text">失败</span>}

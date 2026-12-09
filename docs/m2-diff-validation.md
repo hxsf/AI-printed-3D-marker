@@ -42,3 +42,25 @@ MARKER_API_URL=http://127.0.0.1:3019 web/node_modules/.bin/vite \
 ## 范围
 
 此实现读取候选随附的 `cad-geometric-diff/v1` 归档，支持已有资产覆盖的基准与候选对。任意两版的临时布尔比较、跨零件配对与跨版本面级映射仍属后续工作。比较视图按原快照隔离。刷新后可从历史候选重新打开。
+
+## 已识别工件的区域审查
+
+双工件回归使用公开异高样件。冻结基准与候选共享长方体 base，仅圆柱 pin 的半径从 3 mm 改为 4 mm。归档前对 base 做双向 BREP 布尔差。变化列表显示工件 ID、区域类型、体积和 XYZ 范围。比较标签只叠加归档区域；用标签关闭按钮清除高亮，普通模型的相机、显隐和标注按原视图保留。
+
+区域资产额外记录工件 ID，并与冻结两版的工件及差异清单核对。对多个已配对工件，区域路径按变更 ID 分开。GLB 同时绑定变更 ID、工件 ID 和前后冻结 CAD 身份。未知工件的清单报错，工作台不提供高亮。已有单工件历史路径继续可读。工件配对由生产者明确提供。
+
+### 双工件和 R1 复跑
+
+在独立检出，沿用仓库同源测试所需的 Playwright、Chromium、CAD Python 和本机 Bambu 工具路径。此用例只做预览和差异，没有切片步骤。单侧和双侧用例均由仓库生成公开合成几何。TEST_ROOT 是独立临时文件夹。
+
+~~~sh
+cargo build --locked --release --bin marker-api --bin fake-agent
+npm ci --prefix web
+npm --prefix web run build
+python3 -m cad_samples.multipart_fixture --case r1 --output "$TEST_ROOT/r1"
+python3 -m cad_samples.multipart_fixture --case both --output "$TEST_ROOT/both"
+python3 tests/multipart_diff_browser.py --bin-dir target/release --web-dir web/dist \
+  --r1 "$TEST_ROOT/r1" --both "$TEST_ROOT/both"
+~~~
+
+R1 只应列出 left。左顶层精确新增体积为 64 mm³，right 与 base 在逐工件布尔差中没有区域。双侧样件应列出 left 和 right，点击时分别下载不同 GLB 并在比较标签显示。错误归属用例有完整资产摘要，仍必须拒绝。

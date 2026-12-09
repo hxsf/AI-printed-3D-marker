@@ -44,10 +44,12 @@ case ${1:-help} in
     [[ -S $socket ]] || fail "Rootless Docker socket missing at $socket. Set MARKER_DOCKER_SOCKET."
     [[ -n ${BAMBU_STUDIO:-} ]] || fail "Set BAMBU_STUDIO to the installed Bambu Studio CLI executable."
     [[ -n ${BAMBU_PROFILES:-} ]] || fail "Set BAMBU_PROFILES to the same release's resources/profiles/BBL directory."
+    replay=()
+    if [[ ${MARKER_SCRIPTED_REPLAY:-0} == 1 ]]; then replay+=(--scripted-replay); fi
     umask 077
     exec "$bins/marker-api" --data-dir "$data" --bind "$bind" --web-dir "$web" \
       --cad-python "$python" --docker-socket "$socket" --agent-image "$image" \
-      --bambu-studio "$BAMBU_STUDIO" --bambu-profiles "$BAMBU_PROFILES"
+      --bambu-studio "$BAMBU_STUDIO" --bambu-profiles "$BAMBU_PROFILES" "${replay[@]}"
     ;;
   seed)
     require python3
