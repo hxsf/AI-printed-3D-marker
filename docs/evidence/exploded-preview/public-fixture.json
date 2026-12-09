@@ -1,0 +1,363 @@
+{
+  "cadquery": "2.7.0",
+  "results": [
+    {
+      "identity": {
+        "geometry_sha256": "e2026ba19ec1c4a39ba9bde85920981ca3945b8dc667b2fabf6a495f5e962b06",
+        "model_uid": "public-review-fixture",
+        "part_id": "fixture-assembly",
+        "preview_id": "preview-d1c6e836e4f4ca60414f85c9bcdcc38c149d63e0e9fbd26fd60d783d7e09a629",
+        "version": "fixture-v1"
+      },
+      "sha256": {
+        "manifest.json": "604b0cec4076d2a01dd964e2ad663004e9bc44e4e0e0f700413262487c2e9c2c",
+        "model.brep": "e2026ba19ec1c4a39ba9bde85920981ca3945b8dc667b2fabf6a495f5e962b06",
+        "model.step": "918c8d434f02a2354af982ddc71a845b50add9790ebd40628838fbafd5d8be02",
+        "model.stl": "d8f9d31ad3c91a5cbd2ab22585553da9a32d291b6b835806122a6c80fc3af052",
+        "model.glb": "f46ccf1a6c0cd510d5ceaf897abc075d416e3cdff264b27a797bdacdf95022e5",
+        "geometry-index.json": "f988d6bd5770233f1e54ba8be4f39bc2d48140b2273e8d11b81e7ef9b5906f62"
+      },
+      "index_fields": [
+        "coordinate_system",
+        "edges",
+        "faces",
+        "identity",
+        "parts",
+        "schema",
+        "units"
+      ],
+      "scene_nodes_checked": 24,
+      "glb_scene_has_per_part_transforms_or_grouping": false,
+      "step_occurrence_numbers": [
+        "1",
+        "2"
+      ],
+      "step_occurrence_transform_frames": [
+        [
+          [
+            "(0.,0.,0.)",
+            "(0.,0.,1.)",
+            "(1.,0.,-0.)"
+          ],
+          [
+            "(0.,0.,0.)",
+            "(0.,0.,1.)",
+            "(1.,0.,-0.)"
+          ]
+        ],
+        [
+          [
+            "(0.,0.,0.)",
+            "(0.,0.,1.)",
+            "(1.,0.,-0.)"
+          ],
+          [
+            "(0.,0.,0.)",
+            "(0.,0.,1.)",
+            "(1.,0.,-0.)"
+          ]
+        ]
+      ],
+      "step_solids_match_brep_bounds": true,
+      "step_occurrence_to_review_part_map_in_index": false,
+      "root_bbox_mm": [
+        [
+          -22.0,
+          -8.0,
+          0.0
+        ],
+        [
+          16.0,
+          8.0,
+          6.0
+        ]
+      ],
+      "root_center_of_bounds_mm": [
+        -3.0,
+        0.0,
+        3.0
+      ],
+      "parts": {
+        "base": {
+          "faces": 6,
+          "edges": 12,
+          "brep_bbox_mm": [
+            [
+              -22.0,
+              -8.0,
+              0.0
+            ],
+            [
+              -4.0,
+              8.0,
+              4.0
+            ]
+          ],
+          "indexed_face_union_bbox_mm": [
+            [
+              -22.0,
+              -8.0,
+              0.0
+            ],
+            [
+              -4.0,
+              8.0,
+              4.0
+            ]
+          ],
+          "glb_bbox_converted_to_cad_mm": [
+            [
+              -21.9999999,
+              -8.0000004,
+              0.0
+            ],
+            [
+              -4.0000002,
+              8.0000004,
+              4.0000002
+            ]
+          ],
+          "center_of_bounds_mm": [
+            -13.0,
+            0.0,
+            2.0
+          ],
+          "proposed_visual_delta_at_60_percent_mm": [
+            -6.0,
+            0.0,
+            -0.6
+          ]
+        },
+        "pin": {
+          "faces": 3,
+          "edges": 3,
+          "brep_bbox_mm": [
+            [
+              10.0,
+              -3.0,
+              0.0
+            ],
+            [
+              16.0,
+              3.0,
+              6.0
+            ]
+          ],
+          "indexed_face_union_bbox_mm": [
+            [
+              10.0,
+              -3.0,
+              0.0
+            ],
+            [
+              16.0,
+              3.0,
+              6.0
+            ]
+          ],
+          "glb_bbox_converted_to_cad_mm": [
+            [
+              10.0013427,
+              -2.9996643,
+              0.0
+            ],
+            [
+              16.0000008,
+              2.9996643,
+              6.0000001
+            ]
+          ],
+          "center_of_bounds_mm": [
+            13.0,
+            0.0,
+            3.0
+          ],
+          "proposed_visual_delta_at_60_percent_mm": [
+            9.6,
+            0.0,
+            0.0
+          ]
+        }
+      }
+    },
+    {
+      "identity": {
+        "geometry_sha256": "7501be437754b79f37765b8f0a82a6459870c6f84788a81d20b8f4cbe970e82a",
+        "model_uid": "public-review-fixture",
+        "part_id": "fixture-assembly",
+        "preview_id": "preview-004167ef8de2a901290fc2894bdcf738a18ff3602aeffe120021e3fb86dd6bc9",
+        "version": "fixture-v2"
+      },
+      "sha256": {
+        "manifest.json": "aa781dd3e62a3c03ed26c51a9e0cd3e25bc949b879684593138c9e6839935c9c",
+        "model.brep": "7501be437754b79f37765b8f0a82a6459870c6f84788a81d20b8f4cbe970e82a",
+        "model.step": "6e74899d6a7b6a8bc59311d4322dbc57fd315d7016a9f309b2c6ed68fd5fbed5",
+        "model.stl": "554d9a3fb2c0f01e4c6057535c8edec211db3c47c78b862c834152e60aca92e7",
+        "model.glb": "5b86f6589f525ec6bc9bf27f68324d2d5a90cf647066bad8547b28e7adb6132a",
+        "geometry-index.json": "dfbecf270a337a389c24f6ab75d8ebd0ce5236ec9c05cb94e718bf373680e14b"
+      },
+      "index_fields": [
+        "coordinate_system",
+        "edges",
+        "faces",
+        "identity",
+        "parts",
+        "schema",
+        "units"
+      ],
+      "scene_nodes_checked": 24,
+      "glb_scene_has_per_part_transforms_or_grouping": false,
+      "step_occurrence_numbers": [
+        "3",
+        "4"
+      ],
+      "step_occurrence_transform_frames": [
+        [
+          [
+            "(0.,0.,0.)",
+            "(0.,0.,1.)",
+            "(1.,0.,-0.)"
+          ],
+          [
+            "(0.,0.,0.)",
+            "(0.,0.,1.)",
+            "(1.,0.,-0.)"
+          ]
+        ],
+        [
+          [
+            "(0.,0.,0.)",
+            "(0.,0.,1.)",
+            "(1.,0.,-0.)"
+          ],
+          [
+            "(0.,0.,0.)",
+            "(0.,0.,1.)",
+            "(1.,0.,-0.)"
+          ]
+        ]
+      ],
+      "step_solids_match_brep_bounds": true,
+      "step_occurrence_to_review_part_map_in_index": false,
+      "root_bbox_mm": [
+        [
+          -22.0,
+          -8.0,
+          0.0
+        ],
+        [
+          17.0,
+          8.0,
+          6.0
+        ]
+      ],
+      "root_center_of_bounds_mm": [
+        -2.5,
+        0.0,
+        3.0
+      ],
+      "parts": {
+        "base": {
+          "faces": 6,
+          "edges": 12,
+          "brep_bbox_mm": [
+            [
+              -22.0,
+              -8.0,
+              0.0
+            ],
+            [
+              -4.0,
+              8.0,
+              4.0
+            ]
+          ],
+          "indexed_face_union_bbox_mm": [
+            [
+              -22.0,
+              -8.0,
+              0.0
+            ],
+            [
+              -4.0,
+              8.0,
+              4.0
+            ]
+          ],
+          "glb_bbox_converted_to_cad_mm": [
+            [
+              -21.9999999,
+              -8.0000004,
+              0.0
+            ],
+            [
+              -4.0000002,
+              8.0000004,
+              4.0000002
+            ]
+          ],
+          "center_of_bounds_mm": [
+            -13.0,
+            0.0,
+            2.0
+          ],
+          "proposed_visual_delta_at_60_percent_mm": [
+            -6.3,
+            0.0,
+            -0.6
+          ]
+        },
+        "pin": {
+          "faces": 3,
+          "edges": 3,
+          "brep_bbox_mm": [
+            [
+              9.0,
+              -4.0,
+              0.0
+            ],
+            [
+              17.0,
+              4.0,
+              6.0
+            ]
+          ],
+          "indexed_face_union_bbox_mm": [
+            [
+              9.0,
+              -4.0,
+              0.0
+            ],
+            [
+              17.0,
+              4.0,
+              6.0
+            ]
+          ],
+          "glb_bbox_converted_to_cad_mm": [
+            [
+              9.0017905,
+              -3.9995522,
+              0.0
+            ],
+            [
+              17.0000009,
+              3.9995522,
+              6.0000001
+            ]
+          ],
+          "center_of_bounds_mm": [
+            13.0,
+            0.0,
+            3.0
+          ],
+          "proposed_visual_delta_at_60_percent_mm": [
+            9.3,
+            0.0,
+            0.0
+          ]
+        }
+      }
+    }
+  ]
+}
