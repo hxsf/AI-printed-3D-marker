@@ -78,7 +78,7 @@ export interface SessionEvent {
   attempt_id: string
   preview_id: string | null
   kind: string
-  payload: { message?: string; outcome?: string; stage?: "cad_build" | "scripted_reply" | "scripted_tool"; previous_attempt_id?: string; material?: PreviewMaterial }
+  payload: { input_revision?: number; message?: string; outcome?: string; stage?: "cad_build" | "scripted_reply" | "scripted_tool"; previous_attempt_id?: string; material?: PreviewMaterial }
 }
 
 export interface SessionAttempt {
@@ -88,8 +88,9 @@ export interface SessionAttempt {
   input_revision: number
   goal: string
   state: 'running' | 'superseded' | 'completed' | 'failed'
+  acceptance_event?: SessionEvent
   parameter_edit?: { parameter_id: string; value: number; result_preview_id: string | null }
-  sample_recess_edit?: { message_id: number; attachment_id: string; depth_mm: number; scripted_replay?: boolean }
+  sample_recess_edit?: { message_id: number; attachment_id: string; depth_mm: number; scripted_replay?: boolean; archived_preview_id?: string }
 }
 
 export interface SessionState {

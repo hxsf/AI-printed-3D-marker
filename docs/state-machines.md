@@ -72,6 +72,8 @@ stateDiagram-v2
 
 每一次纠偏产生独立尝试，事件携带前序 ID，旧尝试保留在同一条消息下。进程恢复复制检查点，孔深纠偏按新参数建立计划。冻结的 B 版标注与候选的剖面使用各自的预览 ID。读取失败保留已打开视图并显示重试，刷新后从 API 恢复历史和当前候选。会话当前预览在完成归档前继续指向上一次成功快照。
 
+「已接收 · 启动中」来自已提交的接收事件。POST 回执和事件轮询使用同一事件 ID。纠偏事务提交后可先显示已接收，监督器仍须确认旧容器移除后才启动接替容器。启动失败通过既有失败状态显示。
+
 生产 API 正常关停时先停止接收新请求，再终止本进程管理的 Agent。已接受且仍在运行的 CAD 尝试结算为失败，保留上次成功预览。完成的切片及队列按原 ID 恢复。 [单机关停验收](single-host-deployment.md)
 
 ## 本地脚本化 Agent 回放
@@ -83,15 +85,18 @@ stateDiagram-v2
     Replied --> Inspected: 冻结 manifest 摘要与读取进展落库
     Inspected --> Resolved: 原生孔壁引用与解析进展落库
     Resolved --> Building: 核对冻结基准并构建真实候选
-    Building --> Archived: 以当前修订提交最终预览和完成状态
-    Archived --> Supplemented: 以同尝试和同预览归属追加精确剖面
+    Building --> Archived: 归档预览与检查点一起写入，预览即可打开
+    Archived --> Supplemented: 同一事务追加剖面并完成当前尝试
     Building --> Replaced: 受管容器异常退出或被替换
     Replaced --> Resolved: API 复制已保存的步骤到新尝试
+    Archived --> ResumingSection: Agent 在补充期间退出
+    ResumingSection --> Archived: 新尝试继承归档 UUID，只续做剖面
     Building --> Corrected: 用户提交新孔深，旧尝试失效
+    Archived --> Corrected: 以新修订接收纠偏，保留先前的冻结预览
     Corrected --> Received: 新修订从空检查点开始
 ```
 
-接替可读取 `acknowledged`、`inspected` 或 `resolved` 三种已提交步骤，接着执行下一步。图中以构建期间容器退出为例。自动接替继续沿用监督器的一次重试限制。纠偏使用同一个事务切换当前尝试与输入修订，旧的对话回复和候选字节写入都返回 `409 stale_attempt`。候选已经归档后，精确剖面作为独立的追加请求保存。若容器在两次提交之间退出，已归档预览仍有效，本轮不会自动补齐剖面。用户的新评审文字仅追加到对话。[浏览器与执行记录](scripted-agent-validation.md)
+接替从 API 保存的 `acknowledged`、`inspected`、`resolved` 或 `archived` 步骤继续。自动接替沿用监督器的一次重试限制。`archived` 步骤指定唯一候选，接替者用当前修订追加固定的精确剖面，候选的原创建尝试与冻结资产保持原值。纠偏的空检查点会放弃前一尝试还未交付的补充任务。旧回复、快照和补充请求返回 `409 stale_attempt`。API 进程停机后自动补交仍在本轮范围之外。[浏览器与执行记录](agent-receipt-recovery-validation.md)
 
 ## 手调 CAD 参数
 

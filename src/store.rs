@@ -400,14 +400,34 @@ impl Store {
             ),
             None => ("attempt_started", json!({"input_revision":revision})),
         };
-        event(tx, sid, &aid, None, kind, payload)?;
-        attempt(tx, &aid)
+        let accepted = event(tx, sid, &aid, None, kind, payload)?;
+        let mut result = attempt(tx, &aid)?;
+        if matches!(kind, "attempt_started" | "attempt_corrected")
+            && serde_json::from_str::<RecessGoal>(&input.goal).is_ok_and(|goal| {
+                goal.demo.is_some()
+                    && matches!(
+                        goal.command.as_str(),
+                        RECESS_COMMAND | SCRIPTED_RECESS_COMMAND
+                    )
+            })
+        {
+            result["acceptance_event"] = accepted;
+        }
+        Ok(result)
     }
 
     pub fn checkpoint(&self, aid: &str, input: Checkpoint) -> Result<Value> {
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let a = fence(&tx, aid, input.input_revision, true)?;
+        if RecessGoal::scripted(a["goal"].as_str().unwrap()).is_some()
+            && (input.checkpoint["completed"]["step"] == "archived"
+                || ScriptedCheckpoint::archived_preview(&a).is_some())
+        {
+            return Err(Error::invalid(
+                "Only snapshot archival records the scripted preview checkpoint",
+            ));
+        }
         let mut payload = json!({"input_revision":input.input_revision});
         if let Some(progress) = input.progress {
             text(&progress.message, "message", 32_768)?;
@@ -444,6 +464,13 @@ impl Store {
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let a = fence(&tx, aid, input.input_revision, true)?;
+        if matches!(input.outcome, Outcome::Completed)
+            && RecessGoal::scripted(a["goal"].as_str().unwrap()).is_some()
+        {
+            return Err(Error::invalid(
+                "Scripted replay completes by saving the promised section",
+            ));
+        }
         if matches!(input.outcome, Outcome::Completed)
             && ManualRecessGoal::read(a["goal"].as_str().unwrap()).is_some()
         {
@@ -491,6 +518,29 @@ impl Store {
         )?;
         crate::parameters::validate_result(&tx, &a, &snapshot, input.complete)?;
         let pid = id();
+        if let Some(goal) = RecessGoal::scripted(a["goal"].as_str().unwrap()) {
+            let saved = serde_json::from_value::<ScriptedCheckpoint>(a["checkpoint"].clone()).ok();
+            let Some(mut saved) = saved.filter(|saved| {
+                saved.schema == SCRIPTED_CHECKPOINT_SCHEMA
+                    && a["base_preview_id"] == saved.base_preview_id
+                    && saved.annotation_id == goal.annotation_id
+                    && saved.depth_mm == goal.depth_mm
+                    && matches!(saved.completed, ScriptedStep::Resolved { .. })
+                    && snapshot.parameters["edited_recess_depth_mm"].as_f64() == Some(goal.depth_mm)
+                    && !input.complete
+            }) else {
+                return Err(Error::invalid(
+                    "Scripted preview requires its resolved checkpoint and matching depth",
+                ));
+            };
+            saved.completed = ScriptedStep::Archived {
+                preview_id: pid.clone(),
+            };
+            tx.execute(
+                "UPDATE attempts SET checkpoint=?1 WHERE id=?2",
+                params![serde_json::to_string(&saved)?, aid],
+            )?;
+        }
         tx.execute("INSERT INTO previews(id,session_id,attempt_id,input_revision,base_preview_id,source_python,parameters,geometry_refs,stl,sha256) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
             params![pid,sid,aid,input.input_revision,a["base_preview_id"].as_str(),snapshot.source_python,snapshot.parameters.to_string(),serde_json::to_string(&snapshot.geometry_refs)?,model.bytes,model.sha256])?;
         tx.execute("INSERT INTO preview_snapshots(preview_id,cad_identity,manifest_sha256) VALUES (?1,?2,?3)",
@@ -972,7 +1022,7 @@ pub(crate) fn fence(
     Ok(a)
 }
 
-fn finish_attempt(conn: &Connection, aid: &str, sid: &str, state: &str) -> Result<()> {
+pub(crate) fn finish_attempt(conn: &Connection, aid: &str, sid: &str, state: &str) -> Result<()> {
     conn.execute(
         "UPDATE attempts SET state=?1 WHERE id=?2",
         params![state, aid],

@@ -332,7 +332,7 @@ struct Replacement {
 enum Exit {
     Stopped,
     Unplanned(Option<String>),
-    Replace(Value, oneshot::Sender<Result<Value>>),
+    Replace(Value, Option<oneshot::Sender<Result<Value>>>),
 }
 
 pub struct AgentSupervisor {
@@ -617,13 +617,18 @@ impl AgentSupervisor {
                         }
                         // Install the fence before terminating any process. A queued
                         // upload can complete only if it won this transaction race.
+                        let eager_receipt = matches!(request.input, ReplacementInput::Correct(_));
                         let replacement = match request.input {
                             ReplacementInput::Resume(input) => self.store.resume_attempt(id, input),
                             ReplacementInput::Correct(input) => self.store.correct_recess_edit(id, input),
                             ReplacementInput::CorrectParameters(input) => self.store.correct_parameter_edit(id, input),
                         };
                         match replacement {
-                            Ok(next) => break Exit::Replace(next, request.response),
+                            Ok(next) if eager_receipt => {
+                                let _ = request.response.send(Ok(next.clone()));
+                                break Exit::Replace(next, None);
+                            }
+                            Ok(next) => break Exit::Replace(next, Some(request.response)),
                             Err(error) => { let _ = request.response.send(Err(error)); }
                         }
                     }
@@ -648,7 +653,7 @@ impl AgentSupervisor {
                 Exit::Stopped => (None, None, None),
                 Exit::Replace(next, response) => {
                     retried = false;
-                    (Some(next), Some(response), None)
+                    (Some(next), response, None)
                 }
                 Exit::Unplanned(code) => {
                     let mut next = None;
