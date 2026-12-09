@@ -32,7 +32,7 @@
 
 只放宽线性偏差时，三角形、STL 及 GLB 字节数完全相同。角向 0.24 rad 的包过了 HTTP 入口，GLB 在解码校验首先触及单文件 4 MiB 限制，且实测 STL 超过独立的 2 MiB 限制，解码合计也超过 8 MiB。后两道限制在该请求中未执行到，分别有 [#89 的独立边界实测](cad-source-scale-benchmark.md#http-预览归档的实际边界)。角向 0.28 rad 档较基线少 56.5% 三角形和 43.5% 解码字节，解码总量余量为 459,767 字节，索引距独立 1 MiB 上限仅余 71,398 字节。将线性偏差再放宽到 0.10 mm 在 0.32 rad 档只额外省 2,112 字节 GLB，圆角线误差从约 0.00315 增到 0.00684 mm。
 
-HTTP 与 CAD runner stdout 有各自的 12 MiB 入口。此次实际验证直接 HTTP 上传、持久化下载和精确 CAD Review。受管 Agent 全链路、浏览器视觉、正式审批和切片、打印未参与试验。本地 API 使用 #89 的调试构建复用快照校验与归档，其中含计时日志。其后到 #90 的改动只涉及试验脚本和文档。本地磁盘紧张时，剖面工作进程解包曾遇到 `ENOSPC`。复跑在测量和核验归档后将独立测试库的 SQLite WAL 刷回主文件，为剖面的临时副本释放空间，未改动快照内容或 API 限额。
+HTTP 与 CAD runner stdout 有各自的 12 MiB 入口。上表验证直接 HTTP 上传、持久化下载和精确 CAD Review。本地 API 使用 #89 的调试构建复用快照校验与归档，其中含计时日志。其后到 #90 的改动只涉及试验脚本和文档。本地磁盘紧张时，剖面工作进程解包曾遇到 `ENOSPC`。复跑在测量和核验归档后将独立测试库的 SQLite WAL 刷回主文件，为剖面的临时副本释放空间，未改动快照内容或 API 限额。
 
 ## 复跑
 
@@ -43,4 +43,29 @@ cargo build --locked --bin marker-api
 PYTHONPATH="$PWD" OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
   python3 tests/cad_mesh_tolerance_benchmark.py \
   --evidence /tmp/cad-mesh-tolerance-benchmark.json
+```
+
+## 受管 Agent 的 84→192 孔对照
+
+用同一份公开 84 孔源码在两个隔离的本地 API 数据目录中建立历史候选。每次通过 `/source-edits` 应用唯一补丁 `DENSE_HOLES = 84` → `DENSE_HOLES = 192`，由 API 启动同一正常 Agent 协调进程和 rootless Docker CAD runner。两张测试 runner 镜像分别保留默认角向参数和显式选择 0.28 rad。测试镜像中的探针从 `stderr` 记录阶段和计划的 stdout JSON 字节。正常 stdout、源码修订检查、快照校验和 Git 归档仍走原路径。
+
+| 测试镜像 | runner JSON B | STL B | GLB B | 索引 B | API 解码归档 B | 实际结果 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 0.05 mm / 0.12 rad | 18,718,027（计划） | 4,203,084 | 7,658,168 | 977,389 | — | `source_build_failed`，当前仍为原 84 孔候选 |
+| 0.05 mm / 0.28 rad | 10,572,079（完整输出） | 1,829,084 | 3,922,920 | 977,178 | 7,928,911 | `completed`，新增 192 孔候选 |
+
+默认档完成 CAD 重算和网格导出，计划输出超出 runner 独立的 12 MiB 读取上限。Agent 记录 `source_build_failed`，原候选仍为唯一历史版本，下载的全部原文件和绑定的 Git commit 保持一致。0.28 rad 档的 stdout 完整写出，经 API 校验和归档后成为当前候选。试验通过 `/source-version` 和 API 的实际 Git 对象核对父提交指向原 84 孔源码，`source/model.py` 只有那一行替换。逐文件核对新旧归档下载大小和 SHA-256，并从新版索引确认 192 个孔壁、36,580 个三角形。对已归档候选在 `Y=-70 mm` 做精确剖面，孔壁坐标为 `X=-92.6/-87.4 mm`，孔径为 5.2 mm，原始 BREP 与剖面 BREP 的 SHA-256 均与 #91 直接上传试验一致。[受管执行证据](evidence/cad-managed-mesh-tolerance.json)
+
+成功档索引距 1 MiB 仅余 **71,398 B（约 69.7 KiB）**，runner stdout 距 12 MiB 余 2,010,833 B。这组结果仅覆盖该拓扑和内核版本。面和边更多时，即使进一步减三角形，索引仍可能先超限。试验未验证其他模型、浏览器视觉质量或制造精度，未触发正式审批、切片和打印。0.28 rad 只在测试镜像中选择。
+
+复跑使用有足够空间的本机 rootless Docker。宿主 Python 需能导入 CadQuery 2.7.0。测试脚本基于本地 release 创建两张临时 runner 镜像及一张 Agent 协调镜像，试验结束后清理临时标签和数据目录。此处的运行记录因 Cloud VFS 空间受限，使用 #89 的轻量测试镜像、只读挂载的同版公开 CadQuery/OCP 运行时、#87 原 Agent 二进制及 #89 仅加计时的 API 构建。首轮 Docker 创建容器遇到 `ENOSPC`，释放可重建的 Rust 增量编译缓存后复跑。该环境故障未计入默认档对照。
+
+```sh
+cargo build --locked --release --bins
+docker --host=unix:///var/run/docker.sock build -f Dockerfile.agent \
+  --target release -t marker-agent:local-mesh-test .
+PYTHONPATH="$PWD" OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+  python3 tests/cad_managed_mesh_tolerance.py \
+  --bin-dir target/release --runner-base marker-agent:local-mesh-test \
+  --evidence /tmp/cad-managed-mesh-tolerance.json
 ```

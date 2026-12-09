@@ -1,0 +1,239 @@
+{
+  "image_ids": {
+    "angle_028": "sha256:f5c2740cbb8b3ed4581e77e13b1362af40f384c5b81b89cb185ce4a0fabb080c",
+    "coordinator": "sha256:d506ad54c5fa12a913176765bd1ccf87f32c5f9674189a30571d08866517c01b",
+    "default": "sha256:7415818dac7d8986e1fc3ed05c9f2d994696196a2edc762316c1509db24d4ee2"
+  },
+  "runner_sources": {
+    "angle_028": {
+      "bytes": 4261,
+      "sha256": "2c9572773c6da05d6e390ab680192934a987b54d6cdf3ff28ed0d69cd5286a7a"
+    },
+    "default": {
+      "bytes": 4261,
+      "sha256": "86bc12dfac26e48c48de1ed99291a796d2290f3c69640a190bc7d796e0bbdb7c"
+    }
+  },
+  "runs": {
+    "angle_028": {
+      "acceptance_event_id": 4,
+      "attempt_id": "e4a49e39-417b-4a93-9daf-3f46d280f3fc",
+      "candidate_holes": 192,
+      "current_preview_id": "11a552d4-5b63-47ff-b390-f9df66a7f542",
+      "decoded_bytes": 7928911,
+      "edges": 744,
+      "faces": 256,
+      "files": {
+        "geometry-index.json": {
+          "bytes": 977178,
+          "sha256": "e4969369c14e05a26cf68085b3e05879e166a9b111734d4cd124a1e637475030"
+        },
+        "manifest.json": {
+          "bytes": 1745,
+          "sha256": "d1f8a6fc88d8cfe9312dcb16fdc416507ca4fbacbd6c0cde33c3e79bbeeedae2"
+        },
+        "model.brep": {
+          "bytes": 219953,
+          "sha256": "76857bf82e0ff5142bd0927467435cd5a4aeb551d28970f67e4ba2c5bdefef4d"
+        },
+        "model.glb": {
+          "bytes": 3922920,
+          "sha256": "79cd7a4fc3346d1801b8f75a64fb9e4ac5e9175a306a6fea345b75566cc9e830"
+        },
+        "model.step": {
+          "bytes": 976305,
+          "sha256": "a45eb9c55f7b824a8233b7b455f49b04e18b5b659180201a3ae3847e073db324"
+        },
+        "model.stl": {
+          "bytes": 1829084,
+          "sha256": "aa2aef2e39bdc4c1b8ea7da753ee2d5b59fb37e8ed9dfe6e3787c5155f16d3b6"
+        },
+        "source/inventory.json": {
+          "bytes": 124,
+          "sha256": "b8f3f0658ce5286fe134d885d40469cff2189c702e977842688c62aae56acbd7"
+        },
+        "source/model.py": {
+          "bytes": 1602,
+          "sha256": "c5bd5382627e5fced1ab39ab36919b593738b017dba660f1c5f0aea2d6020478"
+        }
+      },
+      "git": {
+        "commit": "bbf96e261bd82381f08fb1ef42ce24b2b152297c",
+        "model_py": {
+          "bytes": 1602,
+          "sha256": "c5bd5382627e5fced1ab39ab36919b593738b017dba660f1c5f0aea2d6020478"
+        },
+        "parent_commit": "ea8dfd191690d88d5bf81e73584fb56c71804fa6"
+      },
+      "index_headroom_bytes": 71398,
+      "manifest_meshing": {
+        "angular_deflection_radians": 0.28,
+        "linear_deflection_mm": 0.05
+      },
+      "preview_ids": [
+        "11a552d4-5b63-47ff-b390-f9df66a7f542",
+        "2bd607d3-28cd-41c9-97b4-e9eb582d7ed3"
+      ],
+      "runner": {
+        "artifacts_bytes": {
+          "geometry-index.json": 977178,
+          "model.brep": 219953,
+          "model.glb": 3922920,
+          "model.step": 976305,
+          "model.stl": 1829084
+        },
+        "runner_stdout_bytes": 10572079,
+        "seconds": {
+          "brep_step": 0.11816806400020141,
+          "cad": 0.742752219999602,
+          "encode": 0.014803602999563736,
+          "index_manifest": 0.3860900670006231,
+          "mesh": 4.370646888999545,
+          "source": 0.0016947789999903762
+        }
+      },
+      "runner_stdout_seconds": 0.06224890500016045,
+      "seconds_to_terminal": 9.831881085000532,
+      "section": {
+        "hole_diameter_mm": 5.2,
+        "section_brep_sha256": "0426d2fbadee0b195e5b255189ccb7072c430abf9595d90b8cc593091cdb47a2",
+        "wall_x_mm": [
+          -92.6,
+          -87.4
+        ],
+        "y_mm": -70.0
+      },
+      "seed_download_unchanged": true,
+      "seed_files": {
+        "geometry-index.json": {
+          "bytes": 556203,
+          "sha256": "5a1754f33b08cc519971f7a31e8db1fdbfcab7e66ea3f309058911552203289a"
+        },
+        "manifest.json": {
+          "bytes": 1385,
+          "sha256": "6e744e7bad377480f3e1a1e412ae84851a7fe4178e60674a6f9281a5e1a6cb01"
+        },
+        "model.brep": {
+          "bytes": 121502,
+          "sha256": "0663f3608e6c0de18ae744121f331b5f45ea8fe9a3723764582fc223613f1520"
+        },
+        "model.glb": {
+          "bytes": 3635720,
+          "sha256": "9d7859bda83bbd8f72209e674faf50be2b0501158cd65c58834ec220e393a54c"
+        },
+        "model.step": {
+          "bytes": 545832,
+          "sha256": "9a8a0b8293f39cd1264585f89d7074b193b8ebdb894e924ac2d94296a43d4c36"
+        },
+        "model.stl": {
+          "bytes": 1913484,
+          "sha256": "f332a12f671533c96a32e3ca2ae6bb5060f06af0467252d658bd47d1a5f88021"
+        },
+        "source/inventory.json": {
+          "bytes": 124,
+          "sha256": "0d42137d64d218c0bf4213379ee52596a6d0d3518d33eff3a73255a0f1e7d15d"
+        },
+        "source/model.py": {
+          "bytes": 1601,
+          "sha256": "3555ed60763b8102b93e690024dba36b47544447a7bf70db480bc5436e44994e"
+        }
+      },
+      "seed_git": {
+        "commit": "ea8dfd191690d88d5bf81e73584fb56c71804fa6",
+        "model_py": {
+          "bytes": 1601,
+          "sha256": "3555ed60763b8102b93e690024dba36b47544447a7bf70db480bc5436e44994e"
+        },
+        "parent_commit": null
+      },
+      "seed_holes": 84,
+      "seed_preview_id": "2bd607d3-28cd-41c9-97b4-e9eb582d7ed3",
+      "session_id": "35effe2e-4939-4917-8d97-844a9210c702",
+      "state": "completed",
+      "triangles": 36580
+    },
+    "default": {
+      "acceptance_event_id": 4,
+      "api_diagnostic": "marker-agent-b05ff9f5-dc01-4540-8478-96c03533bc3d exited 2: {\"body\":{\"error\":{\"code\":\"source_build_failed\",\"message\":\"Isolated CAD runner failed to return a snapshot\"}},\"plan_source\":\"versioned_source\",\"status\":422} ",
+      "attempt_id": "b05ff9f5-dc01-4540-8478-96c03533bc3d",
+      "current_preview_id": "6b80993c-794e-4e4a-91bd-dbe84e9b86c1",
+      "preview_ids": [
+        "6b80993c-794e-4e4a-91bd-dbe84e9b86c1"
+      ],
+      "runner": {
+        "artifacts_bytes": {
+          "geometry-index.json": 977389,
+          "model.brep": 219953,
+          "model.glb": 7658168,
+          "model.step": 976305,
+          "model.stl": 4203084
+        },
+        "runner_stdout_bytes": 18718027,
+        "seconds": {
+          "brep_step": 0.10937057299997832,
+          "cad": 0.7509802409995245,
+          "encode": 0.02601960600077291,
+          "index_manifest": 0.3915653489993929,
+          "mesh": 13.764055684000596,
+          "source": 0.0011973520004175953
+        }
+      },
+      "seconds_to_terminal": 18.23641661900001,
+      "seed_download_unchanged": true,
+      "seed_files": {
+        "geometry-index.json": {
+          "bytes": 556203,
+          "sha256": "4d9f22c9c251f85bc5b3ec393d0988ed2c4bb2e0073f465266a94a0407c8fa2a"
+        },
+        "manifest.json": {
+          "bytes": 1385,
+          "sha256": "6d298b866384f1ab42e97e0b53a8a8a8fe6668741aa45a83fafd1357bdcfc5f6"
+        },
+        "model.brep": {
+          "bytes": 121502,
+          "sha256": "0663f3608e6c0de18ae744121f331b5f45ea8fe9a3723764582fc223613f1520"
+        },
+        "model.glb": {
+          "bytes": 3635720,
+          "sha256": "d2e024e434490554d3a8db43f2a48b2c243fbbf0fa4bebac6c01bc698aabdeab"
+        },
+        "model.step": {
+          "bytes": 545832,
+          "sha256": "92122d1a1af89c6565cc6afbeb3e86be1c802979e33dd5abcd6a89dbe78f28f6"
+        },
+        "model.stl": {
+          "bytes": 1913484,
+          "sha256": "f332a12f671533c96a32e3ca2ae6bb5060f06af0467252d658bd47d1a5f88021"
+        },
+        "source/inventory.json": {
+          "bytes": 124,
+          "sha256": "0d42137d64d218c0bf4213379ee52596a6d0d3518d33eff3a73255a0f1e7d15d"
+        },
+        "source/model.py": {
+          "bytes": 1601,
+          "sha256": "3555ed60763b8102b93e690024dba36b47544447a7bf70db480bc5436e44994e"
+        }
+      },
+      "seed_git": {
+        "commit": "8f3fcd4d5313628433be1dffca59be48a2449b6d",
+        "model_py": {
+          "bytes": 1601,
+          "sha256": "3555ed60763b8102b93e690024dba36b47544447a7bf70db480bc5436e44994e"
+        },
+        "parent_commit": null
+      },
+      "seed_holes": 84,
+      "seed_preview_id": "6b80993c-794e-4e4a-91bd-dbe84e9b86c1",
+      "session_id": "2cb168c6-1984-4335-9693-893bd1ab61a5",
+      "state": "failed"
+    }
+  },
+  "runtime_note": "Rootless Docker VFS, lightweight test bases with the #87 unchanged Agent binary and read-only mounted public CadQuery 2.7.0 / OCP runtime. #89 API build contains timing-only probes. No LLM.",
+  "source_edit": {
+    "after": "DENSE_HOLES = 192",
+    "before": "DENSE_HOLES = 84",
+    "kind": "replace",
+    "path": "model.py"
+  },
+  "stdout_limit_bytes": 12582912
+}
