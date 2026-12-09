@@ -12,7 +12,10 @@ flowchart LR
     Validate -->|"同一事务检查当前执行与 CAD 基准"| Store["API 独占 SQLite"]
     Store --> State["会话、执行、检查点、标注、事件"]
     Store --> Snapshots["不可变资产字节 + 原始 CAD 身份 + API 预览关联"]
-    Client["HTTP 客户端 · 浏览器验收脚本"] <-->|"下载、标注、resolve"| API
+    Client["HTTP 客户端 · Web 与验收脚本"] <-->|"下载、标注、resolve 与 CAD 查询"| API
+    Snapshots -->|"按固定预览 ID 读取归档"| ReviewScratch["API 私有 · 单次 CAD 查询暂存"]
+    ReviewScratch --> Review["可信 cad_samples.review · 独立 Python / OCP 进程"]
+    Review -->|"剖面、方向或边环"| API
     Docker["后续 · 每会话 Docker 与真实 Agent"] -.-> API
     Docker -.-> Tools["CAD / 切片 worker"]
 ```
@@ -23,6 +26,7 @@ flowchart LR
 - **CAD producer** 负责正确生成并冻结同一构建的 manifest、模型、索引、源代码与派生证据。当前 API 假设 producer 可信，检查清单一致性与受支持的文件结构；不会证明 producer 身份、重新执行源代码或核验 CAD 几何语义。
 - **Agent** 通过 HTTP 读取输入、提交检查点、完整快照和文字，不访问数据库。当前假 Agent 为一次验收启动一个进程，使用 PR #6 固定资产；未来真实 Agent 应按会话复用。进程监控、取消、恢复和调度未实现。
 - **执行目录** 由 API 按会话/尝试分配。请求传入原始文件字节和包内相对名称，不接受宿主机文件路径。目录内容是可变暂存；接受后重写暂存模型、索引或源码不会改变已归档结果。
+- **CAD 查询** 由 API 从 SQLite 读取指定预览的归档清单和模型资产，单独暂存后调用仓库内 `cad_samples.review`。进程只接收 API 暂存的输入和本次查询参数，归档中的 Python 源不执行。查询结束后清理暂存文件，结果随 HTTP 返回。查询计算期间不持有 SQLite 锁，结果不写入候选或事件。运行环境仍为可信本机进程。
 - **浏览器** 从某个 API 预览读取 GLB/STL 和索引。面/边标注显式绑定预览 UUID 与 `part_id/element_id`；`resolve` 从同一快照取出完整 CAD reference 和索引定位信息。无需外部 sidecar，也不猜测跨版本面/边映射。正式工作台将采用 Three.js + WebGL 2，本地完成显示、拾取、基础测量和标注交互。顶点、边环、剖面轮廓和对话附件的产品设计见[标注规格](chat-and-annotation.md)。
 - **Docker 与工具** 仍按每会话隔离规划。API/宿主机拥有 Docker 管理接口，Agent 只获得当前执行目录写访问和输入只读访问，不挂载 SQLite、其他会话目录或 Docker socket。当前本机进程边界不代表操作系统权限或容器资源配额隔离已验证。
 

@@ -38,6 +38,8 @@ def read_line(process, timeout=15):
 
 
 class HttpContract(unittest.TestCase):
+    api_args = ()
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="marker-http-contract-")
         self.addCleanup(self.temp.cleanup)
@@ -66,7 +68,8 @@ class HttpContract(unittest.TestCase):
     def start_api(self):
         self.api = subprocess.Popen(
             [str(BIN_DIR / "marker-api"), "--data-dir", str(self.data_dir),
-             "--bind", "127.0.0.1:0"],
+             "--bind", "127.0.0.1:0", *self.api_args],
+            cwd=ROOT,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         self.processes.append(self.api)
@@ -188,6 +191,15 @@ class HttpContract(unittest.TestCase):
         self.assertEqual(resolved, {"api_reference": api_reference, "cad_reference": cad_reference,
                                     "locator": expected_entry})
         return api_reference
+
+    def test_cad_review_reports_missing_worker(self):
+        request = {"operation": "section", "section_id": "cut", "revision": 7,
+                   "origin_mm": [0, 0, 5.1], "normal": [0, 0, 1]}
+        response = self.request("POST", "/v1/previews/selected/cad-review", request, expected=503)
+        self.assertEqual(response["error"]["code"], "cad_unavailable")
+        self.assertEqual(response["status"], "error")
+        self.assertEqual((response["preview_id"], response["section_id"], response["revision"]),
+                         ("selected", "cut", 7))
 
     def reject_snapshot_without_effects(self, attempt, payload, codes):
         session_path = f"/v1/sessions/{attempt['session_id']}"

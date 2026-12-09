@@ -9,6 +9,11 @@ pub struct Store {
     root: PathBuf,
 }
 
+pub(crate) struct CadSnapshot {
+    pub identity: Value,
+    pub files: Vec<(String, Vec<u8>)>,
+}
+
 #[derive(Debug)]
 pub struct Error {
     pub status: u16,
@@ -19,7 +24,7 @@ pub struct Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
-    fn new(status: u16, code: &'static str, message: impl Into<String>) -> Self {
+    pub(crate) fn new(status: u16, code: &'static str, message: impl Into<String>) -> Self {
         Self {
             status,
             code,
@@ -34,10 +39,10 @@ impl Error {
     fn missing() -> Self {
         Self::new(404, "not_found", "Resource not found")
     }
-    fn invalid(message: impl Into<String>) -> Self {
+    pub(crate) fn invalid(message: impl Into<String>) -> Self {
         Self::new(422, "bad_input", message)
     }
-    fn reference(message: impl Into<String>) -> Self {
+    pub(crate) fn reference(message: impl Into<String>) -> Self {
         Self::new(422, "invalid_reference", message)
     }
 }
@@ -311,6 +316,36 @@ impl Store {
             "SELECT content,sha256,media_type FROM snapshot_artifacts WHERE preview_id=?1 AND name=?2",
             params![pid,name], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
             .optional()?.ok_or_else(Error::missing)
+    }
+
+    pub(crate) fn cad_snapshot(&self, pid: &str) -> Result<CadSnapshot> {
+        let conn = self.connection()?;
+        let Some((identity, _)) = snapshot_binding(&conn, pid)? else {
+            let exists = conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM previews WHERE id=?1)",
+                [pid],
+                |row| row.get::<_, bool>(0),
+            )?;
+            return Err(if exists {
+                Error::new(
+                    409,
+                    "unbound_preview",
+                    "Legacy preview has no verified CAD snapshot binding",
+                )
+            } else {
+                Error::missing()
+            });
+        };
+        // The CAD CLI verifies every manifest artifact. The archived source tree
+        // is a separate namespace and is never staged as executable code.
+        let mut stmt = conn.prepare(
+            "SELECT name,content FROM snapshot_artifacts WHERE preview_id=?1 AND name NOT LIKE 'source/%'
+             UNION ALL SELECT 'model.stl',stl FROM previews WHERE id=?1",
+        )?;
+        let files = stmt
+            .query_map([pid], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(CadSnapshot { identity, files })
     }
 
     pub fn resolve_reference(&self, pid: &str, reference: GeometryReference) -> Result<Value> {

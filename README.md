@@ -13,7 +13,7 @@
 
 ## 运行 M1 API
 
-当前代码提供独立的 Rust API 和假 Agent，以 SQLite 保存会话、执行、完整 CAD 候选快照及标注。假 Agent 提交仓库内从 [PR #6](https://github.com/hxsf/AI-printed-3D-marker/pull/6) 固定的真实 CAD A/B 快照；API 绑定 GLB/STL、几何索引、完整源码包与原始 CAD 身份，校验后统一归档。它不执行 CAD 或付费 LLM；正式 Web 和真实 Agent 恢复尚未实现。
+当前代码提供独立的 Rust API 和假 Agent，以 SQLite 保存会话、执行、完整 CAD 候选快照及标注。假 Agent 提交仓库内从 [PR #6](https://github.com/hxsf/AI-printed-3D-marker/pull/6) 固定的真实 CAD A/B 快照。API 绑定 GLB/STL、几何索引、完整源码包与原始 CAD 身份，校验后统一归档。配置 CAD worker 后，API 可按归档预览查询精确剖面、拾取方向和边环。[启动与复现](docs/cad-review-geometry.md#通过-rust-api-验收)
 
 需要 Rust stable、C 编译器；`cargo test` 内的 HTTP 验收另需 Python 3。SQLite 随 Rust 依赖编译，不需要单独启动数据库服务。
 

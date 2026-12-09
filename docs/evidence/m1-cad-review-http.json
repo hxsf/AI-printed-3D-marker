@@ -1,0 +1,84 @@
+{
+    "status": "passed",
+    "cadquery": "2.7.0",
+    "z_5_1_radii_mm": [
+        2.599999999999999,
+        3.5
+    ],
+    "oblique_ellipses": 5,
+    "transport_frame_threshold": {
+        "frames": [
+            {
+                "angle_deg": 8.1,
+                "origin_mm": [
+                    2.0,
+                    -3.0,
+                    3.0
+                ],
+                "horizontal_axis": [
+                    -0.9900236577165575,
+                    0.0,
+                    0.14090123193758267
+                ],
+                "vertical_axis": [
+                    0.0,
+                    0.9999999999999998,
+                    -0.0
+                ]
+            },
+            {
+                "angle_deg": 8.12,
+                "origin_mm": [
+                    2.0,
+                    -3.0,
+                    3.0
+                ],
+                "horizontal_axis": [
+                    0.0,
+                    -1.0,
+                    0.0
+                ],
+                "vertical_axis": [
+                    -0.9899744135935181,
+                    0.0,
+                    0.14124680679636656
+                ]
+            }
+        ],
+        "horizontal_axis_dot": 0.0,
+        "max_nearest_line_endpoint_shift_mm": 0.05517344771909619
+    },
+    "section_statuses": [
+        "intersected",
+        "coincident",
+        "empty",
+        "contact"
+    ],
+    "a_b_face_normals": [
+        [
+            -0.6123724357102526,
+            -0.35355339056823176,
+            0.7071067811865475
+        ],
+        [
+            -0.8660254038330881,
+            -0.4999999999157367,
+            0.0
+        ]
+    ],
+    "b_rim_tangent": [
+        -0.7071067811865475,
+        0.7071067811865476,
+        0.0
+    ],
+    "a_b_top_loops": [
+        6,
+        6
+    ],
+    "a_b_shared_edge_candidates": [
+        2,
+        2
+    ],
+    "replayed_after_restart": 6,
+    "session_preview_events_annotations_and_archive_unchanged": true
+}
