@@ -109,3 +109,20 @@ python3 tests/source_dialogue_http.py --recover-after-patch --socket /path/to/ro
 ```
 
 故障注入覆盖 API 保持在线时的单次自动接替。此轮验收在 Cloud 使用等效的小型协调镜像，CAD 容器只读挂载公共运行库。 [恢复验收记录](evidence/source-dialogue-recovery-http.json)
+
+### 对话工作台合流复跑
+
+在合流工作树用 `cargo build --locked --release --bins` 和 `npm --prefix web run build` 构建同一份 API、Agent 与 Web。用 `Dockerfile.agent` 的 `release` 和 `source-recovery-acceptance` 两个目标构建镜像，均使用 `target/release/cad-agent`。对话回归直接使用完整 `release` 镜像，`--release-cad` 跳过仅存在于验收镜像的 STEP 暂停，继续核对归档检查点、冻结孔壁和精确剖面。源码故障注入把小镜像仅作为协调 Agent，两个会话的 CAD runner 都使用完整 `release` 镜像。
+
+```sh
+export MARKER_AGENT_IMAGE=marker-agent:versioned-source
+export MARKER_WEB_DIR="$PWD/web/dist"
+PYTHONPATH="$PWD:$PWD/web/scripts" python3 tests/workbench_clarification_browser.py \
+  --release-cad --scratch-parent /tmp --output /tmp/marker-dialogue-release
+"$MARKER_CAD_PYTHON" tests/source_dialogue_http.py --bin-dir target/release \
+  --socket "$MARKER_DOCKER_SOCKET" --image "$MARKER_AGENT_IMAGE" \
+  --source-agent-image marker-agent:source-recovery-acceptance --recover-after-patch \
+  --evidence /tmp/marker-source-recovery.json
+```
+
+两项测试分别启动临时 loopback 实例。对 SOURCE runner 检查实际镜像 ID、无宿主挂载、`NetworkMode=none` 与只读根目录。对恢复测试核对旧修订的写入拒绝、主会话唯一归档以及另一会话按原进程和修订完成。

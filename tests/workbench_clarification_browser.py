@@ -54,7 +54,7 @@ def post_to(page, path, action):
     return received.value
 
 
-def scenario(page, deployment, output, cleanup=None):
+def scenario(page, deployment, output, cleanup=None, *, release_cad=False):
     api = page.request
     sid = result(api.get("/workbench-sessions.json"))["sessions"][0]["id"]
     root = f"/v1/sessions/{sid}"
@@ -162,11 +162,13 @@ def scenario(page, deployment, output, cleanup=None):
     assert accepted["input_revision"] == asking["input_revision"] + 1
     assert accepted["sample_recess_edit"]["clarification_of"] == asking["id"]
     assert json.loads(accepted["goal"])["dialogue"]["reference"] == wall
-    gated = gate(deployment, lambda aid: result(api.get(f"/v1/attempts/{aid}")), accepted)
-    checkpoint = result(api.get(f'/v1/attempts/{accepted["id"]}'))["checkpoint"]
-    assert checkpoint["depth_mm"] == 2.6
-    assert checkpoint["completed"]["manifest_sha256"] == base["snapshot"]["manifest_sha256"]
-    (gated / "release-cad").touch()
+    attempt_path = f'/v1/attempts/{accepted["id"]}'
+    if not release_cad:
+        gated = gate(deployment, lambda aid: result(api.get(f"/v1/attempts/{aid}")), accepted)
+        checkpoint = result(api.get(attempt_path))["checkpoint"]
+        assert checkpoint["depth_mm"] == 2.6
+        assert checkpoint["completed"]["manifest_sha256"] == base["snapshot"]["manifest_sha256"]
+        (gated / "release-cad").touch()
 
     model = button(row, "打开预览 候选 · 孔深 2.6 mm")
     expect(model).to_be_visible(timeout=95_000)
@@ -174,6 +176,11 @@ def scenario(page, deployment, output, cleanup=None):
     preview = result(api.get(f'/v1/previews/{current["current_preview_id"]}'))
     assert result(api.get(root + "/previews")) == [*originals, preview]
     assert preview["attempt_id"] == accepted["id"] and preview["base_preview_id"] == base["id"]
+    if release_cad:
+        checkpoint = result(api.get(attempt_path))["checkpoint"]
+        assert checkpoint["base_preview_id"] == base["id"] and checkpoint["annotation_id"] == annotation["id"]
+        assert checkpoint["depth_mm"] == 2.6 and checkpoint["completed"] == {"step": "archived", "preview_id": preview["id"]}
+        assert result(api.get(f'/v1/previews/{base["id"]}'))["snapshot"] == base["snapshot"]
     assert result(api.get(f'/v1/previews/{base["id"]}/annotations')) == [annotation]
     expect(reply).to_be_visible()
     expect(button(turn, "补答")).to_have_count(0)
@@ -196,7 +203,8 @@ def scenario(page, deployment, output, cleanup=None):
     assert len([url for url in posts if url.endswith(message_path)]) == 2
     report = {"receipt_click_to_render_ms": receipt_ms, "question_visible_in_brief": True,
               "previews_added_before_answer": 0, "frozen_wall_reused": True, "same_question": True,
-              "candidate_previews": 1, "exact_depth_mm": round(edge["length_mm"], 2)}
+              "candidate_previews": 1, "exact_depth_mm": round(edge["length_mm"], 2),
+              "cad_step_gate": not release_cad}
     if cleanup:
         assert len([url for url in posts if url.endswith(submit_path)]) == 3
         report["busy_recovery"] = {"responses": [409, 201], "same_payload": True, "saved_answers": 1,
@@ -209,6 +217,7 @@ def main():
     parser.add_argument("--scratch-parent", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--hold-question-cleanup", action="store_true")
+    parser.add_argument("--release-cad", action="store_true", help="Use the uninstrumented CAD release image")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="hxask-", dir=args.scratch_parent) as scratch, sync_playwright() as pw:
@@ -225,7 +234,7 @@ def main():
             record_web_crypto(context)
             page = context.new_page()
             try:
-                report = scenario(page, deployment, args.output, cleanup)
+                report = scenario(page, deployment, args.output, cleanup, release_cad=args.release_cad)
                 (args.output / "clarification.json").write_text(json.dumps(report, indent=2) + "\n")
             except Exception:
                 page.screenshot(path=args.output / "failure.png", animations="disabled")
