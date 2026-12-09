@@ -28,12 +28,7 @@
 
 当前顺序由 `script` 固定。入口可替换决策函数，执行器仍验证基准、深度、动作和观察结果的匹配。驱动最多处理八轮，成功顺序是首句确认、以下四项工具、结束。两类回复都从 API 事件读取；Agent 日志和容器工作目录不是记录来源。
 
-| 实际工具 | 输入、动作和结果 | 触发与可恢复断点 |
-| --- | --- | --- |
-| `InspectBase` | 读冻结基准的预览元数据与 manifest SHA-256，检查绑定和公开样件资格。 | 首句和决定值存为 `acknowledged` 后运行，把摘要写入 `inspected`。 |
-| `ResolveFace` | 从基准读取指定标注，经 API `resolve` 把冻结引用转换为 CAD part、element 和版本身份。 | `inspected` 后运行，把原生引用和 manifest 摘要写入 `resolved`。 |
-| `BuildPreview` | 使用基准、摘要、解析后的孔壁和深度。将归档资产暂存，校验摘要，用镜像内受信的 CadQuery 生产代码重建，得到源码包、BREP、STEP、GLB、STL、几何索引和内核差异。 | `resolved` 后运行。API 验证完整快照，固定 Git 来源、更新当前候选并在同次归档事务记录 `archived(preview_id)`。检查点已归档时直接使用该 UUID。 |
-| `AttachSection` | 使用已归档候选 UUID 与固定切面 `origin=[0,18,0]`、`normal=[0,-1,0]`。由 API 的 CAD worker 从候选 BREP 求精确剖面。 | `archived` 后运行。候选 UUID 也是幂等提交键。API 将剖面、事件和完成状态一次保存。 |
+逐个工具的输入、输出、失败和当前接线见 [Agent 工具契约](agent-tools.md)。
 
 Agent 可读本次尝试及其冻结基准的归档和标注，可通过私有 Unix socket 写本尝试的事件、检查点、快照和所属候选的补充材料。可用 HTTP 路径由 API 按尝试和基准固定。工作台的量测、交互剖面、边环、标签和版本切换是应用能力，未列入上述本地工具循环。保存消息、审批、切片、正式发布、入队及 Git 操作也不在 Agent 工具库内。
 
