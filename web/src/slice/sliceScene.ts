@@ -89,10 +89,31 @@ export function createSliceScene(host: HTMLDivElement, path: Toolpath, center: [
     for (const { role, geometry } of meshes) geometry.setDrawRange(0, end[role])
     render()
   }
-  function savePose() {
-    onPose({
+  function readPose(): CameraPose {
+    return {
       position: camera.position.toArray() as Point, target: controls.target.toArray() as Point, zoom: camera.zoom,
-    })
+    }
+  }
+  function savePose() { onPose(readPose()) }
+
+  let gesture: { id: number; pose: CameraPose } | undefined
+  function beginGesture(event: PointerEvent) {
+    if (event.isPrimary) gesture = { id: event.pointerId, pose: readPose() }
+  }
+  function endGesture(event: PointerEvent) {
+    if (gesture?.id === event.pointerId) gesture = undefined
+  }
+  function cancelGesture() {
+    const active = gesture
+    if (!active || !canvas.hasPointerCapture(active.id)) return
+    canvas.dispatchEvent(new PointerEvent('pointercancel', { pointerId: active.id }))
+    camera.position.fromArray(active.pose.position)
+    controls.target.fromArray(active.pose.target)
+    camera.zoom = active.pose.zoom
+    camera.updateProjectionMatrix()
+    controls.update()
+    onPose(active.pose)
+    render()
   }
   function lost(event: Event) {
     event.preventDefault()
@@ -100,6 +121,9 @@ export function createSliceScene(host: HTMLDivElement, path: Toolpath, center: [
   }
 
   canvas.addEventListener('webglcontextlost', lost)
+  canvas.addEventListener('pointerdown', beginGesture)
+  canvas.addEventListener('pointerup', endGesture)
+  canvas.addEventListener('pointercancel', endGesture)
   controls.addEventListener('change', render)
   controls.addEventListener('end', savePose)
   const observer = new ResizeObserver(resize)
@@ -107,10 +131,13 @@ export function createSliceScene(host: HTMLDivElement, path: Toolpath, center: [
   theme()
   resize()
 
-  return { setLayer, theme, setMotion: (motion: Motion) => setOrbitMotion(controls, motion), dispose: () => {
+  return { setLayer, theme, cancelGesture, setMotion: (motion: Motion) => setOrbitMotion(controls, motion), dispose: () => {
     observer.disconnect()
     controls.dispose()
     canvas.removeEventListener('webglcontextlost', lost)
+    canvas.removeEventListener('pointerdown', beginGesture)
+    canvas.removeEventListener('pointerup', endGesture)
+    canvas.removeEventListener('pointercancel', endGesture)
     for (const { geometry, material } of meshes) { geometry.dispose(); material.dispose() }
     grid.dispose()
     renderer.dispose()

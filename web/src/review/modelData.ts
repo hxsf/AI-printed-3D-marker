@@ -1,7 +1,8 @@
-import { Box3, LineSegments, Material, Mesh, Vector3 } from 'three'
+import { Box3, LineSegments, Material, Matrix4, Mesh, Vector3 } from 'three'
+import type { Object3D } from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { loadGlb, loadIndex, RequestError, sameIdentity, sameRevision } from './api'
-import type { CadReference, Point, Preview, Reference } from './api'
+import type { CadReference, GeometryIndex, Point, Preview, Reference } from './api'
 import type { SnapKind } from './picking'
 
 export interface Selection {
@@ -19,7 +20,61 @@ export interface CameraPose {
 export const cadToWorld = ([x, y, z]: Point) => new Vector3(x / 1000, z / 1000, -y / 1000)
 export const worldToCad = ({ x, y, z }: Vector3): Point => [1000 * x, -1000 * z, 1000 * y]
 
-export async function loadModel(preview: Preview, signal: AbortSignal) {
+type Placement = { object: Object3D; origin: Vector3; offset: Vector3 }
+type ExplosionGeometry = { placements: Placement[]; reason?: never } | { reason: string; placements?: never }
+
+// Match the flat CAD exporter within its mesh deflection and floating-point conversion.
+const boundsTolerance = 0.00006
+const unsupportedGeometry = { reason: '此模型的零件归属或包围盒无法验证' }
+
+function explodedGeometry(index: GeometryIndex, objects: ReadonlyMap<string, Object3D>): ExplosionGeometry {
+  const ids = index.parts
+  if (!ids || ids.length < 2) return { reason: '需要带有独立标识的多工件模型' }
+  if (index.units !== 'mm' || new Set(ids).size !== ids.length) return unsupportedGeometry
+  const entries = [...index.faces, ...index.edges]
+  if (entries.length !== objects.size || new Set(entries.map(entry => entry.glb_node)).size !== entries.length) return unsupportedGeometry
+
+  const parts = new Map(ids.map(id => [id, { cad: new Box3(), mesh: new Box3(), edges: new Box3(), objects: [] as Object3D[] }]))
+  for (const entry of entries) {
+    const ref = entry.reference
+    const part = parts.get(ref.part_id)
+    const object = objects.get(`${ref.part_id}/${ref.element_id}`)
+    if (!part || !object || object.children.length || object.type !== (ref.kind === 'face' ? 'Mesh' : 'LineSegments')) return unsupportedGeometry
+    const box = new Box3().setFromObject(object, true)
+    if (box.isEmpty() || ![...box.min.toArray(), ...box.max.toArray()].every(Number.isFinite)) return unsupportedGeometry
+    part.objects.push(object)
+    if (ref.kind !== 'face') { part.edges.union(box); continue }
+
+    const bounds = entry.description?.bbox_mm
+    if (!bounds || !Array.isArray(bounds.min) || !Array.isArray(bounds.max) || bounds.min.length !== 3 || bounds.max.length !== 3 ||
+        !bounds.min.every((value, axis) => Number.isFinite(value) && Number.isFinite(bounds.max[axis]) && value <= bounds.max[axis])) return unsupportedGeometry
+    part.cad.expandByPoint(cadToWorld(bounds.min)).expandByPoint(cadToWorld(bounds.max))
+    part.mesh.union(box)
+  }
+
+  const assembly = new Box3()
+  const centers: Vector3[] = []
+  const placements: Placement[] = []
+  for (const { cad, mesh, edges } of parts.values()) {
+    const padded = cad.clone().expandByScalar(boundsTolerance)
+    if (cad.isEmpty() || mesh.isEmpty() || !padded.containsBox(mesh) || (!edges.isEmpty() && !padded.containsBox(edges)) ||
+        !mesh.clone().expandByScalar(boundsTolerance).containsBox(cad)) return unsupportedGeometry
+    assembly.union(cad)
+  }
+  const center = assembly.getCenter(new Vector3())
+  for (const { cad, objects } of parts.values()) {
+    const partCenter = cad.getCenter(new Vector3())
+    if (centers.some(other => other.distanceToSquared(partCenter) <= 1e-18)) return { reason: '零件中心重合，无法确定各自的展开方向' }
+    centers.push(partCenter)
+    const offset = partCenter.clone().sub(center)
+    for (const object of objects) {
+      placements.push({ object, origin: object.position.clone(), offset })
+    }
+  }
+  return { placements }
+}
+
+export async function loadModel(preview: Preview, signal: AbortSignal, checkExplosion = false) {
   const invalid = () => new RequestError('invalid_reference', 'GLB、几何索引和预览的 CAD 引用不一致')
   const identity = preview.cad_identity
   if (!identity) throw new Error('此历史预览未绑定 GLB 和 CAD 几何索引')
@@ -84,7 +139,14 @@ export async function loadModel(preview: Preview, signal: AbortSignal) {
   faces.forEach(face => bounds.expandByObject(face))
   const center = bounds.getCenter(new Vector3())
   const extent = bounds.getSize(new Vector3())
-  return { faces, edges, edgeTypes, lookup, identity, previewId: preview.id, bounds, center, extent, dispose }
+  let explosion: ExplosionGeometry | undefined
+  if (checkExplosion) {
+    scene.updateMatrixWorld(true)
+    explosion = scene.matrixWorld.equals(new Matrix4()) &&
+      lookup.size === preview.geometry_refs.filter(ref => ref.kind === 'face' || ref.kind === 'edge').length
+      ? explodedGeometry(index, lookup) : unsupportedGeometry
+  }
+  return { faces, edges, edgeTypes, lookup, identity, previewId: preview.id, bounds, center, extent, explosion, dispose }
 }
 
 export type ModelData = Awaited<ReturnType<typeof loadModel>>

@@ -18,8 +18,8 @@ export interface SliceViewInfo { archive?: SliceArchive; verifiedKey?: string; e
 
 const roleLabels = { wall: '轮廓', fill: '填充', support: '支撑', other: '其他挤出' }
 
-function ToolpathCanvas({ path, plate, state, motion, theme, change, rendered }: {
-  path: Toolpath; plate: Plate; state?: PlateView; motion: Motion; theme: Theme
+function ToolpathCanvas({ path, plate, state, motion, theme, cancelToken, change, rendered }: {
+  path: Toolpath; plate: Plate; state?: PlateView; motion: Motion; theme: Theme; cancelToken?: number
   change: (update: PlateView) => void; rendered: (ready: boolean) => void
 }) {
   const host = useRef<HTMLDivElement>(null)
@@ -58,6 +58,7 @@ function ToolpathCanvas({ path, plate, state, motion, theme, change, rendered }:
   useEffect(() => { scene.current?.theme() }, [theme, retry])
   useEffect(() => { scene.current?.setLayer(layer) }, [layer, path, retry])
   useEffect(() => { scene.current?.setMotion(motion) }, [motion, path, plate, retry])
+  useEffect(() => { if (cancelToken) scene.current?.cancelGesture() }, [cancelToken])
 
   return <>
     <div className="slice-canvas" ref={host} data-arc-moves={path.arcMoves}
@@ -83,8 +84,8 @@ function ToolpathCanvas({ path, plate, state, motion, theme, change, rendered }:
   </>
 }
 
-export function SliceViewer({ id, reference, theme, state, change, report, openResult }: {
-  id: string; reference: SliceReference; theme: Theme; state?: SliceViewState
+export function SliceViewer({ id, reference, theme, state, cancelToken, change, report, openResult }: {
+  id: string; reference: SliceReference; theme: Theme; state?: SliceViewState; cancelToken?: number
   change: (plate: number, state: PlateView) => void
   report: (id: string, info: SliceViewInfo) => void
   openResult: () => void
@@ -113,7 +114,7 @@ export function SliceViewer({ id, reference, theme, state, change, report, openR
         : !ready ? <ViewportMessage title="等待切片归档…"/>
         : path.error ? <ViewportMessage title="无法读取该盘刀路" detail={path.error} action={path.retry}/>
         : !path.data || !plate ? <ViewportMessage title="正在校验并读取刀路…"/>
-        : <ToolpathCanvas key={key} path={path.data} plate={plate} theme={theme}
+        : <ToolpathCanvas key={key} path={path.data} plate={plate} theme={theme} cancelToken={cancelToken}
             state={state?.views?.[plate.plate]} motion={state?.motion ?? 'auto'} change={update => change(plate.plate, update)}
             rendered={value => setRenderedKey(value ? key : current => current === key ? undefined : current)}/>}
     </div>

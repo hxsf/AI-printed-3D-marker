@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Box, Crosshair, Move, Scan, ZoomIn } from 'lucide-react'
 import type { Point, Preview } from './api'
 import { errorMessage } from './api'
@@ -48,7 +48,7 @@ const toolHelp = (tool: ModelTool) => tool.mode === 'move'
   : `${tool.mode === 'mark' ? '标注' : '选择'} · ${{ auto: '点／边／面', point: '几何点', face: '表面', edge: '边', part: '零件' }[tool.kind]}`
 
 export function ModelViewport({
-  preview, pose, theme, tool, selection: requestedSelection, measurement, measurementPick, cancelToken, planes, dragPlane, loopEdges, hiddenParts, navigator, cutTools, highlight, onPick, onHover, onPose, onViewport, mini = false, ink, inkReplay,
+  preview, pose, theme, tool, selection: requestedSelection, measurement, measurementPick, cancelToken, planes, dragPlane, loopEdges, hiddenParts, navigator, cutTools, highlight, onPick, onHover, onPose, onViewport, mini = false, ink, inkReplay, explosion, reportExplosion, onGesture,
 }: {
   preview: Preview; pose?: CameraPose; theme: string; tool: ModelTool; selection: Selection | null
   measurement?: SceneState['measurement']; measurementPick?: Selection; cancelToken?: number
@@ -56,6 +56,7 @@ export function ModelViewport({
   navigator?: SceneState['navigator']; mini?: boolean; cutTools?: ModelCutTools
   highlight?: DiffHighlight
   ink?: InkInput; inkReplay?: InkSource
+  explosion?: number; reportExplosion?: (reason: string | null) => void; onGesture?: (held: boolean) => void
   onHover?: (point?: Point) => void
   onPick?: (selection: Selection | null) => void; onPose?: (pose: CameraPose) => void
   onViewport?: (aspect: number) => void
@@ -65,8 +66,8 @@ export function ModelViewport({
       reference.entity_id === requestedSelection.reference.entity_id) ? requestedSelection : null
   const mount = useRef<HTMLDivElement>(null)
   const scene = useRef<SceneHandle | null>(null)
-  const latest = useRef({ pose, tool, selection, measurement, planes, dragPlane, loopEdges, hiddenParts, navigator, cutTools, onPick, onHover, onPose, onViewport })
-  latest.current = { pose, tool, selection, measurement, planes, dragPlane, loopEdges, hiddenParts, navigator, cutTools, onPick, onHover, onPose, onViewport }
+  const latest = useRef({ pose, tool, selection, measurement, planes, dragPlane, loopEdges, hiddenParts, navigator, cutTools, onPick, onHover, onPose, onViewport, explosion, reportExplosion, onGesture })
+  latest.current = { pose, tool, selection, measurement, planes, dragPlane, loopEdges, hiddenParts, navigator, cutTools, onPick, onHover, onPose, onViewport, explosion, reportExplosion, onGesture }
   const [result, setResult] = useState<{ state: 'loading' | 'ready' | 'error'; detail?: string }>({ state: 'loading' })
   const [retry, setRetry] = useState(0)
   const [extent, setExtent] = useState<Point>()
@@ -75,6 +76,28 @@ export function ModelViewport({
   const [handles, setHandles] = useState<HandlePosition>()
   const [hover, setHover] = useState<Selection | null>(null)
   const [marks, setMarks] = useState<SceneMarks>({ measurement: [] })
+  const pointer = useRef<number>(undefined)
+
+  useEffect(() => {
+    if (!onGesture) return
+    function release(event?: PointerEvent) {
+      if (pointer.current === undefined || (event && event.pointerId !== pointer.current)) return
+      pointer.current = undefined
+      latest.current.onGesture?.(false)
+    }
+    const blur = () => release()
+    window.addEventListener('pointerup', release, true)
+    window.addEventListener('pointercancel', release, true)
+    window.addEventListener('lostpointercapture', release, true)
+    window.addEventListener('blur', blur)
+    return () => {
+      window.removeEventListener('pointerup', release, true)
+      window.removeEventListener('pointercancel', release, true)
+      window.removeEventListener('lostpointercapture', release, true)
+      window.removeEventListener('blur', blur)
+      release()
+    }
+  }, [Boolean(onGesture)])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -82,7 +105,7 @@ export function ModelViewport({
     setResult({ state: 'loading' })
     setCursor(undefined)
     setHover(null)
-    loadModel(preview, controller.signal).then(data => {
+    loadModel(preview, controller.signal, Boolean(latest.current.reportExplosion)).then(data => {
       disposeModel = data.dispose
       if (controller.signal.aborted || !mount.current) {
         data.dispose()
@@ -102,14 +125,21 @@ export function ModelViewport({
         onViewport: aspect => latest.current.onViewport?.(aspect),
         onCursor: setCursor,
         onHandles: setHandles,
-        onLost: () => setResult({ state: 'error', detail: 'WebGL 2 图形上下文已丢失' }),
+        onLost: () => {
+          latest.current.reportExplosion?.('模型画布暂不可用')
+          setResult({ state: 'error', detail: 'WebGL 2 图形上下文已丢失' })
+        },
         onRendered: vectors => { if (!mini) setAxes(vectors) },
       })
       scene.current.setState(latest.current)
+      latest.current.reportExplosion?.(data.explosion?.reason ?? null)
       setExtent([data.extent.x * 1000, data.extent.z * 1000, data.extent.y * 1000])
       setResult({ state: 'ready' })
     }).catch(error => {
-      if (!controller.signal.aborted) setResult({ state: 'error', detail: errorMessage(error) })
+      if (!controller.signal.aborted) {
+        latest.current.reportExplosion?.('无法验证当前模型的展开数据')
+        setResult({ state: 'error', detail: errorMessage(error) })
+      }
     })
     return () => {
       controller.abort()
@@ -121,8 +151,8 @@ export function ModelViewport({
 
   useEffect(() => { scene.current?.theme() }, [theme])
   useEffect(() => { if (pose) scene.current?.setPose(pose) }, [pose])
-  useEffect(() => { scene.current?.setState({ tool, selection, measurement, planes, dragPlane, loopEdges, hiddenParts, navigator }) },
-    [tool, selection, measurement, planes, dragPlane, loopEdges, hiddenParts, navigator])
+  useLayoutEffect(() => { scene.current?.setState({ tool, selection, measurement, planes, dragPlane, loopEdges, hiddenParts, navigator, explosion }) },
+    [tool, selection, measurement, planes, dragPlane, loopEdges, hiddenParts, navigator, explosion])
   useEffect(() => { scene.current?.cancel() }, [cancelToken])
 
   const [diffStatus, setDiffStatus] = useState<{ ready?: boolean; error?: string }>({})
@@ -153,11 +183,11 @@ export function ModelViewport({
 
   const confirmed = tool.mode === 'measure' ? measurementPick : selection
   const visiblePick = hover ?? confirmed
-  const readout = visiblePick?.point ?? cursor
+  const readout = explosion ? undefined : visiblePick?.point ?? cursor
   const [first, second] = marks.measurement
   const glb = preview.snapshot?.artifacts.find(item => item.name === 'model.glb')
   const content = <div className={`model-stage ${mini ? 'model-mini' : ''}`} data-state={result.state}>
-    <div className="model-canvas" data-preview-id={preview.id} ref={mount}
+    <div className="model-canvas" data-preview-id={preview.id} data-explosion={explosion} ref={mount}
       data-hover-reference={hover?.reference.entity_id} data-hover-anchor={hover?.point?.join(',')} data-hover-kind={hover?.snap}
       data-pick-reference={confirmed?.reference.entity_id} data-pick-anchor={confirmed?.point?.join(',')} data-pick-kind={confirmed?.snap}/>
     {result.state === 'loading' && <ViewportMessage title="正在加载模型…"/>}
@@ -182,11 +212,16 @@ export function ModelViewport({
 
   const MotionIcon = tool.mode === 'move' && tool.motion === 'pan' ? Move :
     tool.mode === 'move' && tool.motion === 'zoom' ? ZoomIn : Crosshair
-  return <Viewer
+  return <Viewer onPointerDownCapture={onGesture && (event => {
+    if (!event.isPrimary) return
+    pointer.current = event.pointerId
+    onGesture(true)
+  })}
     controls={<>
       <IconButton label="适合窗口" disabled={result.state !== 'ready' || Boolean(inkReplay)} onClick={() => scene.current?.fit()}><Scan size={16}/></IconButton>
       <IconButton label="顶视图" disabled={result.state !== 'ready' || Boolean(inkReplay)} onClick={() => scene.current?.top()}><Box size={16}/></IconButton>
       <span className="viewer-help"><MotionIcon size={13}/>{inkReplay ? '原视图笔迹回放' : toolHelp(tool)}</span>
+      {Boolean(explosion) && <span className="explosion-indicator">爆炸预览 · {explosion}%</span>}
       {highlight && <span className="diff-marker" data-side={highlight.side}>{diffSideName[highlight.side]}区域</span>}
       {cutTools && <CutSelector {...cutTools}/>}
     </>}
@@ -198,10 +233,10 @@ export function ModelViewport({
         {visiblePick ? `${visiblePick.snap ? `${snapLabel[visiblePick.snap]} · ` : ''}${elementName(visiblePick.reference)}` : '未选中几何'}
       </span>}
       {result.state === 'ready' && <span className="coordinates">{readout ? readout.map((v, i) =>
-        `${'XYZ'[i]} ${v.toFixed(2)}`).join('  ·  ') + ' mm' : extent?.map(v => Number(v.toFixed(2))).join(' × ') + ' mm'}</span>}
+        `${'XYZ'[i]} ${v.toFixed(2)}`).join('  ·  ') + ' mm' : `${explosion ? '原模型尺寸 · ' : ''}${extent?.map(v => Number(v.toFixed(2))).join(' × ')} mm`}</span>}
       <span className="status-source" title={previewName(preview)}>{previewName(preview)}</span>
     </>}>
-    <InkFrame input={result.state === 'ready' && glb ? ink : undefined} replay={inkReplay} replayReady={result.state === 'ready'}
+    <InkFrame input={!explosion && result.state === 'ready' && glb ? ink : undefined} replay={inkReplay} replayReady={result.state === 'ready'}
       snap={location => scene.current?.snapAt(location)} frameKey={`${preview.id}/${JSON.stringify(pose)}/${hiddenParts?.join(',') ?? ''}`} capture={() => scene.current && glb ?
         { kind: 'model', pose: scene.current.pose(), glb_sha256: glb.sha256,
             hidden_parts: hiddenParts?.length ? [...hiddenParts] : undefined } : undefined}>

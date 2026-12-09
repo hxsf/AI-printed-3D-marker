@@ -25,13 +25,14 @@ export interface CadReference extends CadIdentity {
 interface Locator {
   element_id: string
   glb_node: number
-  description?: { geometry_type: string }
+  description?: { geometry_type: string; bbox_mm?: { min: Point; max: Point } }
   reference: CadReference
 }
 
 export interface GeometryIndex {
   schema: 'cad-geometry-index/v1'
   identity: CadIdentity
+  units?: string
   parts?: string[]
   faces: Locator[]
   edges: Locator[]

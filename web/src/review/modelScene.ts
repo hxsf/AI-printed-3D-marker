@@ -33,6 +33,7 @@ export interface SceneState {
   dragPlane?: ScenePlane
   loopEdges?: string[]
   hiddenParts?: readonly string[]
+  explosion?: number
   navigator?: { pose?: CameraPose; aspect: number; section?: boolean; frame?: Point[] }
 }
 
@@ -373,6 +374,17 @@ export function createModelScene({
   function setState(next: SceneState) {
     const previous = state
     state = next
+    const explosion = next.explosion ?? 0
+    const changedExplosion = explosion !== (previous.explosion ?? 0)
+    if (changedExplosion && data.explosion?.placements) {
+      for (const { object, origin, offset } of data.explosion.placements) {
+        object.position.copy(origin).addScaledVector(offset, explosion / 100)
+        object.updateMatrixWorld(true)
+      }
+      showHover(null)
+      onCursor(undefined)
+      down = undefined
+    }
     if (next.planes !== previous.planes) setPlanes(next.planes ?? [])
     if (next.navigator !== previous.navigator) updateNavigator(next.navigator)
     if (next.tool !== previous.tool) {
@@ -392,7 +404,7 @@ export function createModelScene({
       if (hovering) onSnap(null)
       hovering = null
     }
-    if (changedVisibility || next.selection !== previous.selection || next.loopEdges !== previous.loopEdges ||
+    if (changedExplosion || changedVisibility || next.selection !== previous.selection || next.loopEdges !== previous.loopEdges ||
         next.measurement !== previous.measurement) paintGeometry()
     draw()
   }
@@ -402,11 +414,11 @@ export function createModelScene({
   function pickAt(x: number, y: number, kind = pickKind(state.tool)) {
     const rect = renderer.domElement.getBoundingClientRect()
     ndc.set((x - rect.left) / rect.width * 2 - 1, -(y - rect.top) / rect.height * 2 + 1)
-    return picker.pick(ndc, width, height, kind)
+    return picker.pick(ndc, width, height, kind, Boolean(state.explosion))
   }
 
   function snapAt([x, y]: XY) {
-    if (!width || !height) return
+    if (state.explosion || !width || !height) return
     const { selection } = pickAt(x, y, 'auto')
     if (!selection?.point || selection.reference.kind === 'part') return
     const rect = renderer.domElement.getBoundingClientRect()
@@ -454,7 +466,7 @@ export function createModelScene({
     if (event.buttons || !width || !height) return
     const { selection, face } = pickAt(event.clientX, event.clientY)
     showHover(previewSelection(selection))
-    onCursor(selection?.point ?? (state.tool.mode === 'move' && face ? worldToCad(face.point) : undefined))
+    onCursor(state.explosion ? undefined : selection?.point ?? (state.tool.mode === 'move' && face ? worldToCad(face.point) : undefined))
   }
 
   function pointerLeave() {

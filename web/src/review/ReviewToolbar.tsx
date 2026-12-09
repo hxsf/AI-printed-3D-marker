@@ -38,7 +38,7 @@ const DiameterIcon: Icon = props => <CadIcon {...props} symbol="diameter"/>
 
 export function ReviewToolbar({ active, density, setTool, sectionReady, openSection, archiveReady, openArchive,
   cut, setCutMode, newCut, shortcutEnabled, onLift, onEnd }: {
-  active?: { kind: 'model' | 'section' | 'slice'; tool: ModelTool; cad: boolean; writable: boolean; sectionMark: boolean; ink: boolean }
+  active?: { kind: 'model' | 'section' | 'slice'; tool: ModelTool; cad: boolean; writable: boolean; sectionMark: boolean; ink: boolean; exploded?: boolean }
   density: ToolbarLayout
   setTool: (tool: ModelTool) => void
   sectionReady: boolean; openSection: () => void
@@ -57,7 +57,7 @@ export function ReviewToolbar({ active, density, setTool, sectionReady, openSect
   const editableModel = Boolean(isModel && active?.writable)
   const canMarkModel = editableModel && cad
   const canMarkSection = Boolean(active?.sectionMark)
-  const unavailable = '当前视图没有此工具所需的可用几何'
+  const unavailable = active?.exploded ? '复位后可使用精确 CAD 工具' : '当前视图没有此工具所需的可用几何'
   const motion = (value: Motion, label: string, icon: Icon, key?: string, help?: string): Command => ({
     id: `move-${value}`, label, icon, available: Boolean(active && (value !== 'orbit' || rotates)),
     current: tool?.mode === 'move' && tool.motion === value,
@@ -67,7 +67,7 @@ export function ReviewToolbar({ active, density, setTool, sectionReady, openSect
   const pick = (mode: 'pick' | 'mark', kind: PickKind, label: string, icon: Icon, key?: string): Command => ({
     id: `${mode}-${kind}`, label, icon, key,
     available: mode === 'mark' ? canMarkModel || (canMarkSection && kind !== 'face') :
-      cad && ((kind !== 'face' && kind !== 'part') || isModel),
+      (kind === 'part' && Boolean(active?.exploded)) || (cad && ((kind !== 'face' && kind !== 'part') || isModel)),
     current: tool?.mode === mode && tool.kind === kind,
     run: () => setTool({ mode, kind }),
   })

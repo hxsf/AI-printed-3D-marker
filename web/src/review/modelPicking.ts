@@ -28,11 +28,18 @@ export function createModelPicker(data: ModelData, camera: OrthographicCamera) {
     }))
   })
 
-  function pick(ndc: Vector2, width: number, height: number, kind?: PickKind) {
+  function pick(ndc: Vector2, width: number, height: number, kind?: PickKind, referenceOnly = false) {
     camera.updateMatrixWorld()
     ray.setFromCamera(ndc, camera)
     const faces = data.faces.filter(face => face.visible)
     const face = ray.intersectObjects(faces, false)[0]
+    if (referenceOnly) {
+      const cad = face?.object.userData.cad_reference as CadReference | undefined
+      const selection: Selection | null = kind === 'part' && cad ? {
+        reference: { preview_id: data.previewId, kind: 'part', entity_id: cad.part_id }, snap: 'part',
+      } : null
+      return { face, selection }
+    }
     const makeSelection = (reference: CadReference, point: Vector3, snap: SnapKind): Selection => ({
       reference: {
         preview_id: data.previewId, kind: snap === 'part' ? 'part' : reference.kind,

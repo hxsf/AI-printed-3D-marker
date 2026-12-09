@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from 'react'
-import type { DragEvent, ReactNode } from 'react'
+import type { DragEvent, PointerEventHandler, ReactNode } from 'react'
 import { Ellipsis, PanelBottom, PanelRight, X } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { IconButton, Menu, ResizeHandle } from './controls'
@@ -126,10 +126,11 @@ export function Editors({ tree, tabs, focused, labels, activate, close, move, re
   return <div className="editors">{node(tree)}</div>
 }
 
-export function Viewer({ controls, status, children }: {
+export function Viewer({ controls, status, onPointerDownCapture, children }: {
   controls?: ReactNode; status?: ReactNode; children: ReactNode
+  onPointerDownCapture?: PointerEventHandler<HTMLDivElement>
 }) {
-  return <div className="viewer">
+  return <div className="viewer" onPointerDownCapture={onPointerDownCapture}>
     {controls && <div className="viewer-controls">{controls}</div>}
     <div className="viewer-content">{children}</div>
     {status && <div className="viewer-status">{status}</div>}
