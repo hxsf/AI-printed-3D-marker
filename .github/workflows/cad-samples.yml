@@ -25,11 +25,12 @@ jobs:
           cache-dependency-path: cad_samples/requirements.txt
       - run: python -m pip install -r cad_samples/requirements.txt
       - run: python -m unittest discover -s tests -v
-      - name: Verify the Rust HTTP CAD queries with the real kernel
+      - name: Verify exact CAD queries, edits and Agent recovery over HTTP
         run: |
           rustup toolchain install 1.96.0 --profile minimal
           cargo +1.96.0 build --locked --bins
           python tests/cad_review_http.py
+          python tests/m2_agent_http.py
       - name: Verify archived sample inventories and references
         run: |
           python -m cad_samples resolve --snapshot artifacts/cad-sample/a-countersink --reference artifacts/cad-sample/a-countersink/references/face.json

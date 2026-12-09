@@ -1,4 +1,5 @@
 use crate::{
+    agent_supervisor::AgentSupervisor,
     cad_review::CadWorker,
     contract::*,
     conversation::{self, MessageInput},
@@ -9,7 +10,8 @@ use axum::{
     extract::{
         DefaultBodyLimit, FromRequest, Path, Query, Request, State, rejection::JsonRejection,
     },
-    http::{StatusCode, header},
+    http::{Method, StatusCode, header},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -49,15 +51,18 @@ where
 }
 
 pub fn router(store: Arc<Store>) -> Router {
-    router_with_cad(store, None)
+    router_with_options(store, None, None)
 }
 
-pub fn router_with_cad(store: Arc<Store>, python: Option<PathBuf>) -> Router {
+pub fn router_with_options(
+    store: Arc<Store>, python: Option<PathBuf>, supervisor: Option<Arc<AgentSupervisor>>,
+) -> Router {
     Router::new()
         .route("/health", get(|| async { Json(json!({"status":"ok"})) }))
         .route("/v1/sessions", post(create_session))
         .route("/v1/sessions/{id}", get(read_session))
         .route("/v1/sessions/{id}/attempts", post(start_attempt))
+        .route("/v1/sessions/{id}/managed-attempts", post(start_managed))
         .route("/v1/sessions/{id}/previews", get(list_previews))
         .route("/v1/sessions/{id}/events", get(list_events))
         .route(
@@ -66,6 +71,8 @@ pub fn router_with_cad(store: Arc<Store>, python: Option<PathBuf>) -> Router {
         )
         .route("/v1/attempts/{id}", get(read_attempt))
         .route("/v1/attempts/{id}/checkpoint", post(checkpoint))
+        .route("/v1/attempts/{id}/resume", post(resume_attempt))
+        .route("/v1/attempts/{id}/replace-agent", post(replace_managed))
         .route("/v1/attempts/{id}/finish", post(finish))
         .route("/v1/attempts/{id}/previews", post(add_preview))
         .route("/v1/attempts/{id}/events", post(append_event))
@@ -91,7 +98,43 @@ pub fn router_with_cad(store: Arc<Store>, python: Option<PathBuf>) -> Router {
         })
         .layer(DefaultBodyLimit::max(12 * 1024 * 1024))
         .layer(Extension(python.map(CadWorker::new).map(Arc::new)))
+        .layer(Extension(supervisor))
         .with_state(store)
+}
+
+pub(crate) fn agent_socket_router(store: Arc<Store>, attempt_id: &str, base_id: &str) -> Router {
+    let attempt = format!("/v1/attempts/{attempt_id}");
+    let base = format!("/v1/previews/{base_id}");
+    let artifacts = format!("{base}/artifacts/");
+    let annotations = format!("{base}/annotations");
+    let resolve = format!("{base}/resolve");
+    let checkpoint = format!("{attempt}/checkpoint");
+    let previews = format!("{attempt}/previews");
+    router(store).layer(middleware::from_fn(move |request: Request, next: Next| {
+        let path = request.uri().path();
+        let allowed = match *request.method() {
+            Method::GET => {
+                path == attempt
+                    || path == base
+                    || path == annotations
+                    || path.starts_with(&artifacts)
+            }
+            Method::POST => path == checkpoint || path == previews || path == resolve,
+            _ => false,
+        };
+        async move {
+            if allowed {
+                next.run(request).await
+            } else {
+                Error::new(
+                    403,
+                    "agent_scope",
+                    "Route is outside this Agent's attempt and base preview",
+                )
+                .into_response()
+            }
+        }
+    }))
 }
 
 pub(crate) async fn run<T, F>(store: Arc<Store>, operation: F) -> Result<T>
@@ -133,12 +176,47 @@ async fn start_attempt(
         Json(run(s, move |s| s.start_attempt(&id, input)).await?),
     ))
 }
+async fn start_managed(
+    Extension(supervisor): Extension<Option<Arc<AgentSupervisor>>>,
+    Path(id): Path<String>,
+    Body(input): Body<StartAttempt>,
+) -> Result<impl IntoResponse> {
+    let supervisor = supervisor
+        .ok_or_else(|| Error::new(503, "agents_disabled", "Managed Agents are not configured"))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(supervisor.start(id, input).await?),
+    ))
+}
+
+async fn replace_managed(
+    Extension(supervisor): Extension<Option<Arc<AgentSupervisor>>>,
+    Path(id): Path<String>,
+    Body(input): Body<ResumeAttempt>,
+) -> Result<impl IntoResponse> {
+    let supervisor = supervisor
+        .ok_or_else(|| Error::new(503, "agents_disabled", "Managed Agents are not configured"))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(supervisor.replace(id, input).await?),
+    ))
+}
 async fn checkpoint(
     State(s): State<Arc<Store>>,
     Path(id): Path<String>,
     Body(input): Body<Checkpoint>,
 ) -> Result<Json<Value>> {
     Ok(Json(run(s, move |s| s.checkpoint(&id, input)).await?))
+}
+async fn resume_attempt(
+    State(s): State<Arc<Store>>,
+    Path(id): Path<String>,
+    Body(input): Body<ResumeAttempt>,
+) -> Result<impl IntoResponse> {
+    Ok((
+        StatusCode::CREATED,
+        Json(run(s, move |s| s.resume_attempt(&id, input)).await?),
+    ))
 }
 async fn finish(
     State(s): State<Arc<Store>>,

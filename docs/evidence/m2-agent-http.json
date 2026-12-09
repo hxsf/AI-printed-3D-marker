@@ -1,0 +1,36 @@
+{
+    "status": "passed",
+    "cadquery": "2.7.0",
+    "hole_centre_mm": [
+        18,
+        18
+    ],
+    "depth_mm": [
+        1.8,
+        2.4
+    ],
+    "removed_volume_mm3": 17.643184342560293,
+    "bounds_mm": [
+        [
+            14.5,
+            14.5,
+            3.6
+        ],
+        [
+            21.5,
+            21.5,
+            4.2
+        ]
+    ],
+    "archive_source_replay": "all candidate files equal",
+    "late_checkpoint": 409,
+    "late_real_upload": 409,
+    "late_archive_unchanged": true,
+    "version_mismatch_rejected": true,
+    "process_killed_after_build_before_publish": true,
+    "independent_agent_built_and_completed_during_downtime": true,
+    "replacement_plan_source": "api_checkpoint",
+    "replacement_depth_mm": 2.8,
+    "recovered_manifest_matches_discarded_build": true,
+    "recovered_checkpoint_after_api_restart": true
+}

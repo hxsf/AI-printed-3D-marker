@@ -1,3 +1,4 @@
+pub mod agent_supervisor;
 pub mod api;
 mod cad_review;
 pub mod contract;

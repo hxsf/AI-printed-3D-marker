@@ -12,6 +12,10 @@ path = "src/bin/api.rs"
 name = "fake-agent"
 path = "src/bin/fake_agent.rs"
 
+[[bin]]
+name = "cad-agent"
+path = "src/bin/cad_agent.rs"
+
 [dependencies]
 axum = "0.8"
 base64 = "0.22"
@@ -22,5 +26,5 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"
 stl_io = "0.10"
 tempfile = "3"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "process", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "process", "signal", "sync", "time"] }
 uuid = { version = "1", features = ["v4"] }

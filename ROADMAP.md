@@ -17,6 +17,9 @@
 
 验收出口：根据同一处标注生成新候选预览，能用变化列表和 3D 高亮核对一处实际几何修改。用户途中修改要求后，旧执行不能更新当前结果或改写已归档产物。重启一个 Agent 后从 API 检查点恢复，另一会话不受干扰。
 
+- [#13 真实 CAD 修改、旧执行拒绝与 Agent 断点恢复](https://github.com/hxsf/AI-printed-3D-marker/issues/13)
+- [#16 按会话隔离 Agent 并由 API 自动接替](https://github.com/hxsf/AI-printed-3D-marker/issues/16)
+
 ## M3 · 真实切片与结果确认
 
 验收出口：对已评审的模型版本实际切片，记录 H2C 0.4 mm / PETG Basic / 0.20 mm Standard 的时间、用料和支撑；切片产物与配置可追溯，正式交付绑定用户确认的具体预览和切片结果。

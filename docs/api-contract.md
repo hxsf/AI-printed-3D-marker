@@ -164,10 +164,13 @@ API 从 manifest 派生参数，从已校验的 `source/model.py` 派生 `source
 | --- | --- |
 | `POST /v1/sessions` | `{}`；`201` 新会话，修订号为 `0`。 |
 | `GET /v1/sessions/{id}` | 会话状态、当前执行、当前预览与当前检查点。 |
+| `POST /v1/sessions/{id}/managed-attempts` | 请求同普通尝试。返回 `201`，由 API 在后台启动容器。 |
 | `POST /v1/sessions/{id}/attempts` | `expected_input_revision`、`base_preview_id`、`goal`；`201` 执行及 `workspace_path`。 |
 | `GET /v1/attempts/{id}` | 执行输入、状态与检查点。 |
 | `POST /v1/attempts/{id}/checkpoint` | `input_revision`、`checkpoint`；返回更新后的执行。 |
-| `POST /v1/attempts/{id}/previews` | `input_revision` 与完整 `snapshot`；`201` 冻结的预览。 |
+| `POST /v1/attempts/{id}/replace-agent` | `input_revision`。为当前受管 Agent 创建接替尝试并终止旧容器，返回新尝试。 |
+| `POST /v1/attempts/{id}/resume` | `input_revision`。返回 `201` 和复制了检查点的新执行。 |
+| `POST /v1/attempts/{id}/previews` | `input_revision`、完整 `snapshot`、可选 `complete`（默认 false）。返回 `201` 和冻结的预览。 |
 | `GET /v1/sessions/{id}/previews` | 按创建顺序返回历史预览数组。 |
 | `GET /v1/previews/{id}` | 一个预览的元数据、绑定身份与资产清单。 |
 | `GET /v1/previews/{id}/model.stl` | 原始 STL，`model/stl`；保留旧路径。 |
@@ -186,7 +189,7 @@ API 从 manifest 派生参数，从已校验的 `source/model.py` 派生 `source
 
 标注支持 `part`、`face`、`edge`，必须在该版派生清单中存在。`resolve` 支持 `face`、`edge`，返回的 `cad_reference` 是原始完整引用，`locator` 是原始索引条目；不把同名面/边自动跨版重绑。请求的 API `preview_id` 必须与路径一致。
 
-文字进度可在预览前发送，补充说明可在预览后绑定该执行的某份预览。事件类型为 `progress`、`supplement`，以及 API 产生的 `attempt_started`、`checkpoint`、`preview`、`attempt_finished`。保存最后收到的 ID 后，以 `after` 继续读取直至空数组。同一会话的事件 ID 不保证连续。随完整快照导入的剖面可以下载，实时 CAD 查询直接返回辅助结果。把图片或新剖面保存为预览附件属于后续任务。
+文字进度可在预览前发送，补充说明可在预览后绑定该执行的某份预览。事件类型为 `progress`、`supplement`，以及 API 产生的 `attempt_started`、`attempt_resumed`、`checkpoint`、`preview`、`attempt_finished`。保存最后收到的 ID 后，以 `after` 继续读取直至空数组。同一会话的事件 ID 不保证连续。随完整快照导入的剖面可以下载，实时 CAD 查询直接返回辅助结果。把图片或新剖面保存为预览附件属于后续任务。
 
 ## 实时 CAD 查询
 
@@ -241,7 +244,11 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 
 开始新尝试先比较 `expected_input_revision`。每次 Agent 写入在 SQLite 事务内核对当前执行 ID 和输入修订号；预览、检查点、结束还要求 `running`，文字允许在仍为当前的 `completed` 执行上追加。新快照校验后，CAD 基准关联、所有字节、预览、当前指针和事件在同一事务提交。旧执行晚到不能覆盖新版或已归档资产。
 
-新尝试保留旧预览，直到新快照提交才移动当前指针；客户端应检查预览的 `input_revision`。新尝试不自动沿用旧检查点，真实恢复策略仍属 M2。POST 没有幂等键；网络结果不确定时先读取预览列表和事件，不要假定重试会复用 ID。
+新尝试保留旧预览，直到新快照提交才移动当前指针。客户端应检查预览的 `input_revision`。普通新目标从空检查点开始。POST 没有幂等键，网络结果不确定时可先读会话、预览和事件。
+
+`POST /v1/attempts/{id}/resume` 用于已停掉的 Agent，由操作者提交旧执行的 `input_revision`。API 在事务内验证该执行仍是当前 `running` 尝试并且存在检查点。API 把原目标、基准和检查点复制到新 ID，分配新目录，递增修订号并使旧尝试失效。原候选指针保持指向上次成功归档的预览。事件 `attempt_resumed` 的 `payload.previous_attempt_id` 指向被接替的尝试。原执行已结束、已被接替或修订不匹配时返回 `409 stale_attempt`，无检查点时返回 `409 no_checkpoint`。如果响应丢失，读取会话的当前执行以判断接替是否成功。
+
+成功提交预览时传 `"complete":true`，可在归档资产、更新当前指针和追加 `preview` 事件的同一事务内终结执行，并追加 `attempt_finished`。该执行随后处于 `completed`，会话为 `idle`。这让 Agent 的最后一次发布只有完整提交或未提交两种可观察结果。省略 `complete` 时仍允许继续追加预览。具体的计划检查点和恢复命令见 [M2 Agent 验收](m2-agent-validation.md)。
 
 | 限制 | 上限 |
 | --- | --- |
@@ -259,7 +266,8 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 | 状态 / 错误码 | 含义 |
 | --- | --- |
 | `409 revision_conflict` | 创建执行时输入修订号过期。 |
-| `409 stale_attempt` | 执行不再有资格写入。 |
+| `409 stale_attempt` | 执行不再有资格写入或被接替。 |
+| `409 no_checkpoint` | 当前尝试尚无可复制的检查点。 |
 | `409 unbound_preview` | 历史预览没有 CAD 快照绑定，不能解析。 |
 | `422 snapshot_mismatch` | 文件摘要/集合、索引身份、GLB 映射或 CAD 基准不一致。 |
 | `422 invalid_snapshot` | 不支持的 profile、结构、路径、格式或快照大小。 |
@@ -268,6 +276,14 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 | `422 bad_input` | 旧的分离载荷、未知字段、空值或不符合请求结构。 |
 | `400` / `413` / `415 bad_input` | JSON/游标语法、HTTP 大小上限、内容类型错误。 |
 | `404 not_found` | 资源或该预览中的资产不存在。 |
+
+## 受管理的 Agent
+
+启用 `--agent-image IMAGE` 后，`POST /v1/sessions/{id}/managed-attempts` 接收普通尝试的请求形状。基准预览必填。返回 `201` 代表已登记执行，容器随后启动。一个会话有受管尝试在运行、启动或清理时，再次创建受管尝试返回 `409 agent_busy`。普通尝试仍可用于导入 PR #6 的固定样件。
+
+对当前运行的受管尝试调用 `POST /v1/attempts/{id}/replace-agent`，发送 `{"input_revision":N}`。成功时 API 安装替代尝试的写入围栏，等待旧容器移除并返回 `201` 和新尝试，新容器在后台启动。失败语义沿用 `stale_attempt` 和 `no_checkpoint`。观察到容器意外退出时，API 核对尝试状态与检查点并使旧尝试失效。旧容器清理完成后至多自动接替一次。没有检查点、恢复后再次异常、或者启动失败时，该尝试进入 `failed`。清理无法确认时停止该会话的受管启动并记录错误，API 重启时核对该数据目录的容器。未配置管理功能时受管入口返回 `503 agents_disabled`。
+
+容器通过独立 Unix socket 读取自己的尝试和明确的基准。其他 HTTP 路径在该 socket 上返回 `403 agent_scope`。管理员仍通过普通 API 访问会话与历史。见 [rootless Docker 复现](managed-agent-validation.md)。
 
 ## 可复现验收
 
