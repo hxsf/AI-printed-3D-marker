@@ -182,7 +182,9 @@ export function SliceResult({ reference, info, state, select, compare, queued, o
 const grams = (value: number) => `${value.toFixed(2)} g`
 const queueState = { pending: '待打印', cancelled: '已取消', blocked: '归档异常' }
 
-export function PrintQueue({ revision, selected }: { revision: number; selected?: string }) {
+export function PrintQueue({ revision, selected, namePreview }: {
+  revision: number; selected?: string; namePreview: (previewId: string) => string | undefined
+}) {
   const [after, setAfter] = useState<number[]>([0])
   const page = after.at(-1)!
   const queue = useResource(`queue/${page}/${revision}`, signal => readQueue(page, signal))
@@ -213,7 +215,11 @@ export function PrintQueue({ revision, selected }: { revision: number; selected?
       : <ul className="queue-items">{queue.data.items.map(item => <li key={item.id}
         data-queue-id={item.id} data-selected={item.id === selected || undefined}>
         <header><strong>#{item.sequence} · {queueState[item.state]}</strong></header>
-        <small title={item.binding.selection.slice_id}>{item.binding.cad_identity.version} · 切片 {item.binding.selection.slice_id.slice(0, 8)}</small>
+        <small title={item.binding.approval.preview_id}>
+          {namePreview(item.binding.approval.preview_id) ??
+            `${item.binding.cad_identity.version} · ${item.binding.approval.preview_id.slice(0, 8)}`}
+          {' · 切片 '}{item.binding.selection.slice_id.slice(0, 8)}
+        </small>
         {item.archive.error && <p role="alert" className="error-text">{item.archive.error.message}</p>}
         {item.archive.status === 'verified' && <details>
           <summary>下载归档</summary>

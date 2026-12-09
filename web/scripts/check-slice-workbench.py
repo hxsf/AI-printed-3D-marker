@@ -268,7 +268,10 @@ def exercise(page, output, prepare=None, *, preview_id=None, open_source=None):
     item = queued.value.json()
     assert item["id"] == accepted[0]["id"] and writes[-1][1] == selection
     queue = page.get_by_role("region", name="本机待打印队列", exact=True)
-    expect(queue.locator(f'[data-queue-id="{item["id"]}"]')).to_be_visible()
+    row = queue.locator(f'[data-queue-id="{item["id"]}"]')
+    expect(row).to_be_visible()
+    expected_source = preview_id or ready["job"]["approval"]["preview_id"]
+    expect(row.locator("small").first).to_have_attribute("title", expected_source)
     matching = [entry for entry in api.get("/v1/print-queue?limit=20").json()["items"]
                 if entry["binding"]["selection"]["slice_id"] == slice_id]
     assert matching == [item]
@@ -277,7 +280,7 @@ def exercise(page, output, prepare=None, *, preview_id=None, open_source=None):
     assert len(writes) == 5 and not errors, errors
     page.screenshot(path=str(output / "ue08-queue.png"))
 
-    result = {"case": "UE-08", "status": "passed", "chromium": browser.version,
+    result = {"case": "UE-08", "status": "passed", "chromium": page.context.browser.version,
               "slice_id": slice_id, "confirmation_id": confirmation["id"], "queue_id": item["id"],
               "receipt_sha256": confirmation["receipt_sha256"], "plates": plates,
               "pointer_drag_layer": dragged, "split_layers_restored_on_reload": [18, 1],

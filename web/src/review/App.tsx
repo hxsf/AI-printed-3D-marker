@@ -251,6 +251,10 @@ export function App() {
   const focusedId = hasView(editors.focused) ? editors.focused! : first ?? ''
   const active = views[focusedId]
   const activeSlice = slice.tabs[focusedId]
+  const nameArchivedPreview = (id: string) => {
+    const preview = available.find(item => item.id === id)
+    return preview && previewName(preview)
+  }
   const sliceSource = activeSlice && available.find(preview => preview.id === activeSlice.previewId &&
     preview.session_id === activeSlice.sessionId)
   const activeState = viewState[active?.id] ?? {}
@@ -753,10 +757,8 @@ export function App() {
           if (canSlice(preview)) setSliceHandoff({ sessionId: preview.session_id, previewId: preview.id })
         }} refreshProject={data.retry} readError={data.error}
         draft={conversation.draft} messages={conversation.messages} status={conversation.status}
-        send={conversation.send} namePreview={id => {
-          const preview = available.find(preview => preview.id === id)
-          return preview ? previewName(preview) : '原预览不可用'
-        }} historyError={conversation.historyError} retryHistory={conversation.retryHistory}
+        send={conversation.send} namePreview={id => nameArchivedPreview(id) ?? '原预览不可用'}
+        historyError={conversation.historyError} retryHistory={conversation.retryHistory}
         changeDraft={update => { if (session) updateDraft(session.id, update) }}
         sliceControls={session && <SliceConversation key={session.id} session={session} created={slice.remember}
           handoff={sliceHandoff?.sessionId === session.id ? sliceHandoff : undefined}
@@ -780,7 +782,7 @@ export function App() {
         compare={() => { if (activeSlice) openSlice(activeSlice, true) }} queued={showPrintQueue}
         openSource={sliceSource ? () => openView(sliceSource, 'model') : undefined}/> },
     { id: 'print-queue', title: '本机待打印队列', icon: ListOrdered, initialSide: 'right', render: () =>
-      <PrintQueue {...slice.queue}/> },
+      <PrintQueue {...slice.queue} namePreview={nameArchivedPreview}/> },
     { id: 'toolbar', title: '公共工具栏', icon: Wrench, initialSide: 'bottom', render: () => toolbar() },
   ]
 

@@ -367,7 +367,6 @@ class MVP(QueueHTTP):
 
         def open_source(panel):
             button(panel, "打开来源模型").click()
-            cad.focus_model(page, label)
             expect(measurement.model(page)).to_have_attribute("data-preview-id", winner_id)
             expect(cad.focused(page).get_by_label("测量读数")).to_contain_text("Ø7.00 mm")
 
