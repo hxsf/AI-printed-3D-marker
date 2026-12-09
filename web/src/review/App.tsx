@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  Box, Boxes, ChevronDown, GitCompare, History as HistoryIcon, Layers2, LayoutTemplate, ListOrdered, MessageSquare,
+  Box, Boxes, ChevronDown, GitCompare, History as HistoryIcon, Layers2, LayoutTemplate, ListOrdered, Maximize2, MessageSquare,
   PanelBottom, PanelLeft, PanelRight, RotateCcw, SlidersHorizontal, Tags, Wrench,
 } from 'lucide-react'
 import { ThemeSwitch } from '../theme/ThemeSwitch'
@@ -100,6 +100,18 @@ interface CutOperation {
 }
 interface SectionFrame { previewId: string; points: Point[] | null; revision?: number }
 interface LoopChoice { view: View; candidates: EdgeLoop[]; hovered?: EdgeLoop }
+interface ExplosionView { binding: string; reason: string | null; amount: number; tool?: ModelTool }
+
+function explosionBinding(view: View) {
+  return `${view.preview.id}/${view.preview.cad_identity?.geometry_sha256 ?? ''}`
+}
+
+function plainModel(view?: View): view is View {
+  return view?.kind === 'model' && !view.inkReplay && !view.comparison
+}
+
+const inspectionTool = (tool: ModelTool) => tool.mode === 'move' || (tool.mode === 'pick' && tool.kind === 'part')
+const explosionNotice = '复位后可测量、剖切和标注'
 
 const defaultTool = (kind?: ViewKind) => kind === 'section' ? sectionDefault : modelDefault
 const viewId = (previewId: string, kind: ViewKind) => `${kind}-${previewId}`
@@ -140,7 +152,7 @@ function scenePlanes(cuts: CutPlane[], activeId?: string, archive?: ScenePlane):
   return archive ? [archive, ...planes] : planes
 }
 
-function ReviewCanvas({ view, state, theme, showArchive, cutTools, operation, hover, loop, measurement, measurementPick, sectionInteraction, cancelToken, onChange, onPick, onContour, onSectionInteraction, onHover, onViewport, onFrame, ink }: {
+function ReviewCanvas({ view, state, theme, showArchive, cutTools, operation, hover, loop, measurement, measurementPick, sectionInteraction, cancelToken, onChange, onPick, onContour, onSectionInteraction, onHover, onViewport, onFrame, ink, explosion, reportExplosion, onGesture }: {
   view: View; state: ViewState; theme: Theme; showArchive: boolean; ink?: InkInput
   cutTools: ModelCutTools; operation?: CutOperation; hover?: Point; loop?: EdgeLoop
   onChange: (change: Partial<ViewState>) => void; onPick: (selection: Selection | null) => void
@@ -149,6 +161,7 @@ function ReviewCanvas({ view, state, theme, showArchive, cutTools, operation, ho
   onSectionInteraction: (value: SectionInteraction) => void
   onHover: (point?: Point) => void; onViewport: (ratio: number) => void
   onFrame: (points: Point[] | null, revision?: number) => void
+  explosion: number; reportExplosion?: (reason: string | null) => void; onGesture?: (held: boolean) => void
 }) {
   const section = useResource(!view.cut && !view.replay && !view.inkReplay && !view.supplement && (view.kind === 'section' || showArchive) ? view.preview.id : undefined,
     signal => loadSection(view.preview, signal))
@@ -181,13 +194,16 @@ function ReviewCanvas({ view, state, theme, showArchive, cutTools, operation, ho
   if (ghost) planes.push({ id: ghost.id, color: ghost.color, selected: true,
     plane: planeBasis({ ...ghost, anchor: hover ?? ghost.anchor }) })
   const dragPlane = operation?.mode === 'drag' ? planes.find(plane => plane.id === cutTools.selected?.id) : undefined
-  return <ModelViewport key={view.preview.id} preview={view.preview} theme={theme} tool={tool} pose={state.pose} cutTools={cutTools}
-    selection={state.selection ?? null} measurement={measurement} measurementPick={measurementPick} cancelToken={cancelToken} planes={planes} dragPlane={dragPlane} loopEdges={loopEntities(loop)} hiddenParts={hiddenPartIds(view.preview, state.hiddenParts, state.soloPart)}
+  return <ModelViewport key={view.preview.id} preview={view.preview} theme={theme} tool={tool} pose={state.pose}
+    cutTools={explosion ? undefined : cutTools} selection={!explosion || state.selection?.reference.kind === 'part' ? state.selection ?? null : null}
+    measurement={explosion ? undefined : measurement} measurementPick={explosion ? undefined : measurementPick} cancelToken={cancelToken}
+    planes={explosion ? undefined : planes} dragPlane={explosion ? undefined : dragPlane} loopEdges={explosion ? undefined : loopEntities(loop)}
+    hiddenParts={hiddenPartIds(view.preview, state.hiddenParts, state.soloPart)} explosion={explosion} reportExplosion={reportExplosion} onGesture={onGesture}
     onPick={onPick} onHover={onHover} onPose={pose => onChange({ pose })} onViewport={onViewport} ink={ink}/>
 }
 
-function Navigator({ active, state, theme, aspect, cuts, frame, showArchive }: {
-  active?: View; state: ViewState; theme: Theme; aspect: number; cuts: CutPlane[]; frame?: SectionFrame; showArchive: boolean
+function Navigator({ active, state, theme, aspect, cuts, frame, showArchive, exploded }: {
+  active?: View; state: ViewState; theme: Theme; aspect: number; cuts: CutPlane[]; frame?: SectionFrame; showArchive: boolean; exploded: boolean
 }) {
   const section = useResource(active && !active.cut && !active.replay && !active.supplement && showArchive ? active.preview.id : undefined,
     signal => loadSection(active!.preview, signal))
@@ -213,7 +229,7 @@ function Navigator({ active, state, theme, aspect, cuts, frame, showArchive }: {
       hiddenParts={active.inkReplay?.frame.kind === 'model' ? active.inkReplay.frame.hidden_parts :
         active.kind === 'model' ? hiddenPartIds(active.preview, state.hiddenParts, state.soloPart) : undefined}/>
     <div className="navigator-caption">
-      {active.kind === 'section' ? active.replay?.name ?? inkSection?.name ?? active.supplement?.title ?? active.cut?.name ?? section.data?.plane.equation ?? '归档剖面' : '模型总览'}
+      {active.kind === 'section' ? active.replay?.name ?? inkSection?.name ?? active.supplement?.title ?? active.cut?.name ?? section.data?.plane.equation ?? '归档剖面' : exploded ? '原始总览' : '模型总览'}
       {activeBasis && <small>{active.kind === 'model' ? `${selected?.name} · ` : ''}
         {activeBasis.origin.map((value, i) => `${'XYZ'[i]} ${value.toFixed(2)}`).join(' · ')} mm</small>}
       <small>{previewName(active.preview)}</small>
@@ -230,6 +246,9 @@ export function App() {
   const [editors, setEditors] = usePreference<EditorLayout>('editors-v1',
     { tree: group('primary'), focused: null, initialized: false })
   const [viewState, setViewState] = usePreference<Record<string, ViewState>>('views-v1', {})
+  const [explosions, setExplosions] = useState<Record<string, ExplosionView>>({})
+  const [heldView, setHeldView] = useState<string>()
+  const explosionOpen = dock.open.includes('explosion')
   const [cuts, setCuts] = usePreference<Record<string, CutPlane>>('cut-planes-v1', {})
   const measurements = useModelMeasurements()
   const [sectionInteractions, setSectionInteractions] = useState<Record<string, SectionInteraction | undefined>>({})
@@ -325,7 +344,8 @@ export function App() {
   const sliceSource = activeSlice && available.find(preview => preview.id === activeSlice.previewId &&
     preview.session_id === activeSlice.sessionId)
   const activeState = stateFor(active)
-  const activeTool = activeState.tool ?? defaultTool(active?.kind)
+  const activeExplosion = explosionFor(active)
+  const activeTool = viewTool(active, activeState)
   const annotations = useResource(active?.preview.id, signal => readAnnotations(active.preview.id, signal), annotationRevision)
   const toolbarDocked = Object.values(dock.slots).some(list => list.includes('toolbar'))
 
@@ -364,6 +384,7 @@ export function App() {
       }
       if (!active) return
       const id = active.id
+      if (activeExplosion?.amount) { setCancellation(id); return }
       measurements.clear(measurementKey(active))
       setCancellation(id)
       setSectionInteractions(current => {
@@ -379,6 +400,59 @@ export function App() {
     document.addEventListener('keydown', escape)
     return () => document.removeEventListener('keydown', escape)
   })
+
+  useEffect(() => {
+    setExplosions(current => {
+      let next = current
+      for (const [id, entry] of Object.entries(current)) {
+        const view = views[id]
+        if (!view || entry.binding !== explosionBinding(view) || !panes.some(pane => pane.tabs.includes(id))) {
+          if (next === current) next = { ...current }
+          delete next[id]
+        } else if (!explosionOpen && entry.amount) {
+          if (next === current) next = { ...current }
+          next[id] = { ...entry, amount: 0, tool: undefined }
+        }
+      }
+      return next
+    })
+  })
+
+  function explosionFor(view?: View) {
+    if (!explosionOpen || !plainModel(view)) return undefined
+    const entry = explosions[view.id]
+    return entry?.binding === explosionBinding(view) ? entry : undefined
+  }
+
+  function viewTool(view: View | undefined, state: ViewState): ModelTool {
+    const current = state.tool ?? defaultTool(view?.kind)
+    const exploded = explosionFor(view)
+    if (!exploded?.amount) return current
+    return exploded.tool ?? (inspectionTool(current) ? current : { mode: 'move', motion: 'auto' })
+  }
+
+  function reportExplosion(view: View, reason: string | null) {
+    const binding = explosionBinding(view)
+    const currentView = visibleBindings.current[view.id]
+    if (!currentView || binding !== explosionBinding(currentView)) return
+    setExplosions(current => {
+      const entry = current[view.id]
+      if (entry?.binding === binding && entry.reason === reason) return current
+      return { ...current, [view.id]: { binding, reason, amount: 0 } }
+    })
+  }
+
+  function resetExplosion(id: string) {
+    setExplosions(current => current[id]?.amount ? { ...current, [id]: { ...current[id], amount: 0, tool: undefined } } : current)
+  }
+
+  function changeDock(update: (layout: DockLayout) => DockLayout) {
+    setDock(layout => {
+      const next = update(layout)
+      return next.open.includes('explosion') && next.slots.right.includes('navigator') && next.floating.includes('navigator')
+        ? { ...next, floating: next.floating.filter(id => id !== 'navigator') } : next
+    })
+  }
 
   function setCancellation(id: string) {
     setCancelTokens(tokens => ({ ...tokens, [id]: (tokens[id] ?? 0) + 1 }))
@@ -567,6 +641,7 @@ export function App() {
   }
 
   function openSampleSection(preview: Preview) {
+    if (active?.preview.id === preview.id && activeExplosion?.amount) { setMessage(explosionNotice); return }
     const id = `sample-recess-${preview.id}`
     const cut = cuts[id] ?? {
       ...createCut(preview.id, 0, [0, 18, 0], presets.XZ),
@@ -677,6 +752,7 @@ export function App() {
     } else if (source.kind === 'edge_loop') {
       if (!validLoop(preview, source.ring)) { setMessage('原边环的几何引用不可用'); return }
       const id = openView(preview, 'model')
+      resetExplosion(id)
       chooseOperation(id)
       updateView(id, { loop: source.ring, selection: null, annotationId: undefined,
         ...visibilityForReference(preview, id, source.ring.edge_references.map(ref => ref.part_id)),
@@ -722,6 +798,14 @@ export function App() {
   }
 
   async function pick(view: View, selection: Selection | null) {
+    if (explosionFor(view)?.amount) {
+      const ref = selection?.reference
+      if (!selection || (ref?.preview_id === view.preview.id && ref.kind === 'part' && !selection.point &&
+          view.preview.geometry_refs.some(part => part.kind === 'part' && part.entity_id === ref.entity_id))) {
+        updateView(view.id, { selection, annotationId: undefined, loop: undefined })
+      }
+      return
+    }
     const tool = stateFor(view).tool ?? defaultTool(view.kind)
     if (tool.mode === 'ink') return
     const operation = operations[view.id]?.previewId === view.preview.id ? operations[view.id] : undefined
@@ -833,6 +917,7 @@ export function App() {
       await checkReference(preview, annotation.reference)
       if (sequence !== revealRequest.current) return
       const id = openView(preview, 'model')
+      resetExplosion(id)
       const saved = original ?? annotationViews[annotation.id]
       chooseOperation(id)
       updateView(id, { loop: undefined, selection: { reference: annotation.reference, point: saved?.point },
@@ -849,9 +934,10 @@ export function App() {
 
   function toolbar(lift?: Parameters<typeof ReviewToolbar>[0]['onLift'], end?: () => void) {
     if (active?.comparison || active?.inkReplay) return null
-    const cut = active && selectedCut(active)
+    const exploded = Boolean(activeExplosion?.amount)
+    const cut = !exploded && active ? selectedCut(active) : undefined
     return <ReviewToolbar active={active ? { kind: active.kind, tool: activeTool,
-      cad: active.preview.binding_status === 'bound', writable: !active.replay, ink: canInk(active),
+      cad: !exploded && active.preview.binding_status === 'bound', writable: !active.replay, ink: !exploded && canInk(active), exploded,
       sectionMark: active.kind === 'section' && !active.replay && !active.supplement && active.preview.binding_status === 'bound',
     } : activeSlice ? { kind: 'slice', tool: { mode: 'move', motion: slice.states[focusedId]?.motion ?? 'auto' },
       cad: false, writable: false, sectionMark: false, ink: false,
@@ -863,6 +949,10 @@ export function App() {
         }
         if (!active) return
         const id = active.id
+        if (exploded) {
+          if (inspectionTool(tool)) setExplosions(current => ({ ...current, [id]: { ...current[id], tool } }))
+          return
+        }
         chooseOperation(id)
         if (tool.mode === 'measure' && (tool.method === 'diameter') !==
             (activeTool.mode === 'measure' && activeTool.method === 'diameter')) {
@@ -874,10 +964,10 @@ export function App() {
         updateView(id, { tool })
         setMessage('')
       }}
-      cut={active && operations[active.id]?.previewId === active.preview.id ? operations[active.id] : undefined}
-      setCutMode={(mode, relation, kind) => { if (active) setCutMode(active, mode, relation, kind) }}
+      cut={!exploded && active && operations[active.id]?.previewId === active.preview.id ? operations[active.id] : undefined}
+      setCutMode={(mode, relation, kind) => { if (active && !exploded) setCutMode(active, mode, relation, kind) }}
       newCut={() => {
-        if (!active) return
+        if (!active || exploded) return
         newCut(active)
         chooseOperation(active.id, { mode: 'coordinates' })
         updateView(active.id, { tool: modelDefault })
@@ -888,8 +978,8 @@ export function App() {
         chooseOperation(active.id)
         openView(active.preview, 'section', cut)
       }}
-      archiveReady={Boolean(active?.kind === 'model' && assetUrl(active.preview, 'section.json'))}
-      openArchive={() => { if (active?.kind === 'model') openView(active.preview, 'section') }} onLift={lift} onEnd={end}/>
+      archiveReady={Boolean(!exploded && active?.kind === 'model' && assetUrl(active.preview, 'section.json'))}
+      openArchive={() => { if (!exploded && active?.kind === 'model') openView(active.preview, 'section') }} onLift={lift} onEnd={end}/>
   }
 
   function hasArchive(preview: Preview) {
@@ -917,8 +1007,9 @@ export function App() {
       return <ModelViewport key={id} preview={view.preview} theme={theme} tool={{ mode: 'move', motion: 'orbit' }}
         selection={null} pose={state.pose} highlight={comparison.highlight} onPose={pose => updateView(id, { pose })}/>
     }
+    const explosion = explosionFor(view)?.amount ?? 0
     const cut = selectedCut(view)
-    const operation = operations[id]?.previewId === view.preview.id ? operations[id] : undefined
+    const operation = !explosion && operations[id]?.previewId === view.preview.id ? operations[id] : undefined
     const prompt = operation?.mode === 'auto' ? '点定锚 · 边定方向 · 面定切平面'
       : operation?.mode === 'surface' ? '点选表面以贴合 CAD 切平面'
       : operation?.mode === 'normal-face' ? operation.pending ? '点选可见几何以吸附锚点' : '点选表面以确定法向'
@@ -931,12 +1022,14 @@ export function App() {
       adjust: patch => { if (cut) changeCut(cut.id, patch) },
       dismiss: () => chooseOperation(id),
     }
-    const tool = state.tool
-    const ink = focusedId === id && canInk(view) && tool?.mode === 'ink'
+    const tool = viewTool(view, state)
+    const ink = !explosion && focusedId === id && canInk(view) && tool.mode === 'ink'
       ? { drawing: tool.drawing, cancelToken: cancelTokens[id], complete: (capture: InkCapture, show: ShowInk) => completeInk(view, capture, show),
           hasDraft: (attachmentId: string) => conversation.hasDraftAttachment(view.preview.session_id, attachmentId) }
       : undefined
-    return <ReviewCanvas key={id} ink={ink} view={view} state={state} theme={theme} showArchive={!view.draftId && hasArchive(view.preview)}
+    return <ReviewCanvas key={id} ink={ink} view={view} state={{ ...state, tool }} theme={theme} showArchive={!explosion && !view.draftId && hasArchive(view.preview)}
+      explosion={explosion} reportExplosion={plainModel(view) ? reason => reportExplosion(view, reason) : undefined}
+      onGesture={plainModel(view) && explosionOpen ? held => setHeldView(current => held ? id : current === id ? undefined : current) : undefined}
       cutTools={cutTools} operation={operation} hover={hoverPoints[id]}
       loop={loopChoice?.view.id === id && loopChoice.view.preview.id === view.preview.id ? loopChoice.hovered : state.loop}
       measurement={measurements.results[measurementKey(view)]} measurementPick={measurements.picks[measurementKey(view)]} sectionInteraction={sectionInteractions[id]} cancelToken={cancelTokens[id]}
@@ -948,8 +1041,25 @@ export function App() {
       onFrame={(points, revision) => setFrames(frames => ({ ...frames, [id]: { previewId: view.preview.id, points, revision } }))}/>
   }
 
-  const partView = active?.kind === 'model' && !active.inkReplay && !active.comparison ? active : undefined
+  const partView = plainModel(active) ? active : undefined
   const visiblePartMask = partView && hiddenPartIds(partView.preview, activeState.hiddenParts, activeState.soloPart)
+  const explosionBusy = heldView === active?.id || Boolean(inkTextEditor || annotationEditor || loopChoice ||
+    (active && operations[active.id]?.previewId === active.preview.id && operations[active.id]?.pending))
+
+  function changeExplosion(amount: number) {
+    if (!active || !activeExplosion || activeExplosion.reason !== null || explosionBusy) return
+    if (!Number.isInteger(amount) || amount < 0 || amount > 100) return
+    if (!amount) { resetExplosion(active.id); return }
+    if (!activeExplosion.amount) {
+      cadRequests.current.get(active.id)?.abort()
+      setMessage('')
+    }
+    setExplosions(current => {
+      const entry = current[active.id]
+      return entry?.binding === activeExplosion.binding && entry.reason === null
+        ? { ...current, [active.id]: { ...entry, amount } } : current
+    })
+  }
 
   function changePartVisibility(view: View, hidden?: string[], solo?: string) {
     chooseOperation(view.id)
@@ -984,11 +1094,11 @@ export function App() {
     { id: 'diff', title: '变更审查', icon: GitCompare, initialSide: 'right', render: () =>
       <DiffPanel candidate={active?.comparison?.highlight.pair.candidate ?? active?.preview} previews={available}
         selected={active?.comparison?.highlight} openRegion={openDiffRegion} openSections={openPairedSections}/> },
-    { id: 'navigator', title: '导航器', icon: Box, initialSide: 'right', render: () =>
-      <Navigator active={active} state={activeState} theme={theme} aspect={aspects[active?.id] ?? 1}
+    { id: 'navigator', title: '导航器', icon: Box, initialSide: 'right', collapsible: true, render: () =>
+      <Navigator active={active} state={activeState} theme={theme} aspect={aspects[active?.id] ?? 1} exploded={Boolean(activeExplosion?.amount)}
         cuts={active ? cutsFor(active) : []} frame={frames[active?.id ?? '']}
         showArchive={Boolean(active && !active.comparison && !active.draftId && hasArchive(active.preview))}/> },
-    { id: 'parts', title: '零件树', icon: Boxes, initialSide: 'right', render: () =>
+    { id: 'parts', title: '零件树', icon: Boxes, initialSide: 'right', collapsible: true, render: () =>
       <PartTree preview={partView?.preview} hidden={visiblePartMask} solo={partView && activeState.soloPart}
         selected={partView && activeState.selection ? partOf(activeState.selection.reference) : undefined}
         select={part => {
@@ -1007,6 +1117,21 @@ export function App() {
           if (partView) changePartVisibility(partView, activeState.hiddenParts,
             part === activeState.soloPart ? undefined : part)
         }}/> },
+    { id: 'explosion', title: '爆炸预览', icon: Maximize2, initialSide: 'right', collapsible: true, render: () => {
+      const amount = activeExplosion?.amount ?? 0
+      const reason = !partView ? '在当前窗格打开普通 3D 模型' : !activeExplosion ? '正在验证当前模型的展开数据' : activeExplosion.reason
+      return <div className="explosion-panel">
+        {partView && <small title={previewName(partView.preview)}>{previewName(partView.preview)}</small>}
+        <div className="explosion-range"><label htmlFor="explosion-amount">展开量</label><output htmlFor="explosion-amount">{amount}%</output>
+          <input id="explosion-amount" type="range" aria-valuetext={`${amount}%`} min={0} max={100} step={1}
+            value={amount} disabled={Boolean(reason) || explosionBusy} onChange={event => changeExplosion(event.target.valueAsNumber)}/>
+        </div>
+        <div className="explosion-actions">
+          <span role="status">{reason ?? (explosionBusy ? '结束当前操作后可调整展开量' : amount ? explosionNotice : '原始位置')}</span>
+          <button type="button" onClick={() => changeExplosion(0)} disabled={!amount || explosionBusy}>复位</button>
+        </div>
+      </div>
+    } },
     { id: 'annotations', title: '已保存标注', icon: Tags, initialSide: 'right', render: () =>
       <><SnapshotDetails preview={active?.preview}/>
         <AnnotationList annotations={active ? annotations.data : []} error={annotations.error}
@@ -1097,7 +1222,7 @@ export function App() {
         </Menu>
       </div>
     </header>
-    <Dock windows={windows} layout={dock} change={setDock}>
+    <Dock windows={windows} layout={dock} change={changeDock}>
       {(lift, end) => <>
         {dock.open.includes('toolbar') && !toolbarDocked && toolbar(event => lift(event, 'toolbar'), end)}
         {data.error && !data.data ? <div className="workspace-error"><ViewportMessage title="无法打开工作台" detail={data.error} action={data.retry}/></div>

@@ -65,6 +65,15 @@
 .navigator-content { padding: 6px; }
 .navigator-caption { padding: 6px 6px 2px; display: grid; gap: 2px; font-size: 12px; }
 .navigator-caption small { color: var(--muted); }
+.explosion-panel { display: grid; gap: 8px; padding: 4px 13px 12px; font-size: 12px; }
+.explosion-panel small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.explosion-range { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 5px; }
+.explosion-panel output { font-variant-numeric: tabular-nums; }
+.explosion-panel input { grid-column: 1 / -1; width: 100%; margin: 0; accent-color: var(--accent); }
+.explosion-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.explosion-actions span { color: var(--muted); }
+.explosion-actions button { padding: 3px 7px; flex: none; }
+.explosion-indicator { flex: none; font-size: 11px; border: 1px solid var(--accent-outline); border-radius: 4px; padding: 2px 5px; background: var(--accent-surface); }
 .model-stage, .model-canvas { position: absolute; inset: 0; }
 .model-canvas { touch-action: none; }
 .model-canvas canvas { display: block; }

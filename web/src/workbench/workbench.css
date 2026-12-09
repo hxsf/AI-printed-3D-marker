@@ -119,6 +119,10 @@ textarea { resize: none; }
 .tool-window + .tool-window { border-top: 1px solid var(--line); }
 .dock-bottom .tool-window + .tool-window { border-top: 0; border-left: 1px solid var(--line); }
 .tool-window[data-tool="toolbar"] { flex: 0 0 auto; }
+.dock-right .dock-stack:has(> [data-collapsible]) { overflow-y: auto; }
+.dock-right .tool-window[data-collapsible] { min-height: 138px; }
+.dock-right .tool-window[data-tool="explosion"], .tool-window[data-collapsed] { flex: 0 0 auto; min-height: 0; }
+.dock-right .tool-window[data-collapsed] { min-height: 0; }
 .dock-bottom .tool-window[data-tool="toolbar"] { flex: 1; }
 .dock-bottom .tool-window .menu-popover { top: auto; bottom: calc(100% + 6px); }
 .tool-window-header {

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { DragEvent, ReactNode } from 'react'
-import { Grip, Pin, Plus, X } from 'lucide-react'
+import { ChevronDown, ChevronRight, Grip, Pin, Plus, X } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { IconButton, Menu, ResizeHandle } from './controls'
 
@@ -13,6 +13,7 @@ export interface ToolWindow {
   title: string
   icon: LucideIcon
   initialSide: Side
+  collapsible?: boolean
   render: () => ReactNode
 }
 
@@ -20,6 +21,7 @@ export interface DockLayout {
   slots: Record<Side, string[]>
   open: string[]
   floating: string[]
+  collapsed?: string[]
   sizes: Record<Side, number>
 }
 
@@ -86,16 +88,24 @@ export function Dock({ windows, layout, change, children }: {
 
   function panel(id: string, side: Side, floating = false) {
     const tool = tools.get(id)!
-    return <section key={id} data-tool={id} className={`tool-window ${floating ? 'tool-floating' : ''}`} aria-label={tool.title}>
+    const collapsed = Boolean(tool.collapsible && layout.collapsed?.includes(id))
+    const content = `tool-content-${id}`
+    return <section key={id} data-tool={id} data-collapsible={tool.collapsible || undefined} data-collapsed={collapsed || undefined}
+      className={`tool-window ${floating ? 'tool-floating' : ''}`} aria-label={tool.title}>
       <header className="tool-window-header" draggable onDragStart={event => start(event, id)} onDragEnd={end}
         {...target(side, id)}>
         <strong>{tool.title}</strong>
         <div className="window-actions">
+          {tool.collapsible && <IconButton label={`${collapsed ? '展开' : '折叠'}${tool.title}`} aria-expanded={!collapsed}
+            aria-controls={content} onClick={() => change(layout => ({ ...layout, collapsed: collapsed
+              ? layout.collapsed?.filter(item => item !== id) : [...(layout.collapsed ?? []), id] }))}>
+            {collapsed ? <ChevronRight size={15}/> : <ChevronDown size={15}/>}
+          </IconButton>}
           {floating && <IconButton label={`钉住${tool.title}`} onClick={() => move(id, side)}><Pin size={15}/></IconButton>}
           <IconButton label={`关闭${tool.title}`} onClick={() => toggle(id)}><X size={15}/></IconButton>
         </div>
       </header>
-      <div className="tool-window-content">{tool.render()}</div>
+      <div className="tool-window-content" id={content} hidden={collapsed}>{!collapsed && tool.render()}</div>
     </section>
   }
 

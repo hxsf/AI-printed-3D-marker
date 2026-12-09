@@ -6,6 +6,7 @@ from hashlib import sha256
 from importlib import import_module
 from io import BytesIO
 import json
+from math import dist
 from pathlib import Path
 import re
 import struct
@@ -62,7 +63,172 @@ def both_parts_on_each_plate(api, queued, stl):
     return part_bounds
 
 
-def scenario(browser, deploy, output, fixture_dir):
+def set_explosion(slider, percent):
+    rect = slider.bounding_box()
+    slider.click(position={"x": rect["width"] * percent / 100, "y": rect["height"] / 2})
+    delta = percent - int(slider.input_value())
+    for _ in range(abs(delta)):
+        slider.press("ArrowRight" if delta > 0 else "ArrowLeft")
+    expect(slider).to_have_value(str(percent))
+
+
+def canvas_pixels(page, canvas):
+    # Ignore the editor focus ring when comparing the rendered model and grid.
+    rect = canvas.bounding_box()
+    return page.screenshot(clip={"x": rect["x"] + 2, "y": rect["y"] + 2,
+        "width": rect["width"] - 4, "height": rect["height"] - 4})
+
+
+def explode_panels(page, output, a, b, model_a, model_b, a_tab, b_tab, parts, navigator):
+    toolbar = page.get_by_role("toolbar", name="公共工具栏")
+    cad.choose(page, "添加控件", "爆炸预览")
+    panel = page.get_by_role("region", name="爆炸预览", exact=True)
+    amount = panel.get_by_role("slider", name="展开量")
+    right = page.locator(".dock-right .dock-stack")
+    expect(right.locator(":scope > [data-tool]")).to_have_count(3)
+    assert set(right.locator(":scope > [data-tool]").evaluate_all("nodes => nodes.map(node => node.dataset.tool)")) == {
+        "navigator", "parts", "explosion",
+    }
+    canvas_a = visibility(model_a, a["id"], ["base", "pin"])
+    canvas_b = visibility(model_b, b["id"], ["base", "pin"])
+    button(model_b, "顶视图").click()
+    pose = measure_ui.pose(page)
+    page.mouse.move(4, 50)
+    original = canvas_pixels(page, canvas_b)
+    measure = model_b.get_by_label("测量读数")
+    cad.choose(page, "测量", "孔径")
+    cad.response_to(page, "measure_circle", lambda: page.mouse.click(*top_point(page, 17, 0)))
+    expect(measure).to_contain_text("Ø8.00 mm")
+
+    requests = []
+    page.on("request", lambda request: requests.append(request.url) if request.method == "POST" else None)
+    set_explosion(amount, 60)
+    expect(canvas_b).to_have_attribute("data-explosion", "60")
+    expect(canvas_a).to_have_attribute("data-explosion", "0")
+    expect(navigator).to_contain_text("原始总览")
+    expect(navigator.locator(".model-canvas")).not_to_have_attribute("data-explosion", "60")
+    expect(measure).to_have_count(0)
+    assert measure_ui.pose(page) == pose
+    expect(button(toolbar, "测量")).to_be_disabled()
+    expect(button(toolbar, "标注")).to_be_disabled()
+    expect(button(toolbar, "剖面")).to_be_disabled()
+    for key in "vmas":
+        canvas_b.locator("canvas").focus()
+        page.keyboard.press(key)
+    page.mouse.click(*top_point(page, 22.3, 0))
+    expect(canvas_b).to_have_attribute("data-tool", "auto")
+    assert not requests, requests
+
+    cad.choose(page, "选择", "零件")
+    page.mouse.click(*top_point(page, 13, 0))
+    expect(canvas_b).not_to_have_attribute("data-pick-reference", "pin")
+    page.mouse.click(*top_point(page, 22.3, 0))
+    expect(canvas_b).to_have_attribute("data-pick-reference", "pin")
+    expect(canvas_b).to_have_attribute("data-selected-part", "pin")
+    assert canvas_b.get_attribute("data-pick-anchor") is None
+    assert not requests, requests
+    page.mouse.move(*top_point(page, 22.3, 0))
+    page.mouse.down()
+    expect(amount).to_be_disabled()
+    page.mouse.up()
+    expect(amount).to_be_enabled()
+    amount.press("End")
+    expect(canvas_b).to_have_attribute("data-explosion", "100")
+    page.mouse.click(*top_point(page, 22.3, 0))
+    expect(canvas_b).not_to_have_attribute("data-pick-reference", "pin")
+    page.mouse.click(*top_point(page, 26.5, 0))
+    expect(canvas_b).to_have_attribute("data-pick-reference", "pin")
+    set_explosion(amount, 60)
+
+    a_tab.click()
+    expect(amount).to_have_value("0")
+    expect(button(toolbar, "测量")).to_be_enabled()
+    set_explosion(amount, 35)
+    expect(canvas_a).to_have_attribute("data-explosion", "35")
+    expect(canvas_b).to_have_attribute("data-explosion", "60")
+    b_tab.click()
+
+    # Clear the explicit part pick before comparing with the original measured image.
+    page.mouse.click(*top_point(page, 2, 15))
+    button(panel, "复位").click()
+    expect(canvas_b).to_have_attribute("data-explosion", "0")
+    expect(canvas_a).to_have_attribute("data-explosion", "35")
+    expect(measure).to_contain_text("Ø8.00 mm")
+    restored = measure_ui.pose(page)
+    assert dist(pose["position"], restored["position"]) < 1e-10, (pose, restored)
+    assert dist(pose["target"], restored["target"]) < 1e-10 and pose["zoom"] == restored["zoom"]
+    native = cad.response_to(page, "measure_circle", lambda: page.mouse.click(*top_point(page, 17, 0)))
+    assert native["reference"]["part_id"] == "pin" and abs(native["diameter_mm"] - 8) < 1e-7
+    expect(measure).to_contain_text("Ø8.00 mm")
+    canvas_b.locator("canvas").focus()
+    page.keyboard.press("Escape")
+    expect(measure).to_have_count(0)
+    expect(canvas_b).to_have_attribute("data-highlighted-edges", "0")
+    b_tab.click()
+    page.mouse.move(4, 50)
+    after = canvas_pixels(page, canvas_b)
+    if after != original:
+        (output / "reset-before.png").write_bytes(original)
+        (output / "reset-after.png").write_bytes(after)
+    assert after == original, "The neutral 0% canvas changed after restoring the same pose"
+    set_explosion(amount, 60)
+
+    button(parts, "隐藏 pin").click()
+    visibility(model_b, b["id"], ["base"])
+    visibility(model_a, a["id"], ["base", "pin"])
+    button(parts, "独看 base").click()
+    expect(canvas_b).to_have_attribute("data-explosion", "60")
+    button(parts, "恢复显隐 base").click()
+    button(parts, "显示 pin").click()
+    visibility(model_b, b["id"], ["base", "pin"])
+    visibility(navigator, b["id"], ["base", "pin"])
+    page.mouse.move(4, 50)
+    assert canvas_b.screenshot() != original
+    page.screenshot(path=output / "explosion-viewers.jpg", type="jpeg", quality=78, animations="disabled")
+
+    button(panel, "折叠爆炸预览").click()
+    expect(amount).not_to_be_visible()
+    expect(model_b.get_by_text("爆炸预览 · 60%", exact=True)).to_be_visible()
+    expect(button(toolbar, "测量")).to_be_disabled()
+    button(navigator, "折叠导航器").click()
+    expect(navigator.locator("canvas")).to_have_count(0)
+    button(parts, "关闭零件树").click()
+    expect(parts).to_have_count(0)
+    expect(canvas_b).to_have_attribute("data-explosion", "60")
+    button(page, "零件树").click()
+    button(parts, "折叠零件树").click()
+    expect(button(parts, "展开零件树")).to_be_visible()
+    button(parts, "展开零件树").click()
+    button(navigator, "展开导航器").click()
+    button(navigator, "关闭导航器").click()
+    expect(navigator).to_have_count(0)
+    expect(canvas_b).to_have_attribute("data-explosion", "60")
+    button(page, "导航器").click()
+    button(panel, "展开爆炸预览").click()
+    expect(amount).to_have_value("60")
+    page.set_viewport_size({"width": 1660, "height": 370})
+    assert right.evaluate("node => node.scrollHeight > node.clientHeight")
+    assert navigator.evaluate("node => !node.classList.contains('tool-floating')")
+    page.set_viewport_size({"width": 1660, "height": 980})
+
+    button(panel, "关闭爆炸预览").click()
+    expect(panel).to_have_count(0)
+    expect(canvas_a).to_have_attribute("data-explosion", "0")
+    expect(canvas_b).to_have_attribute("data-explosion", "0")
+    expect(parts).to_be_visible()
+    expect(navigator).to_be_visible()
+    button(page, "爆炸预览").click()
+    expect(amount).to_have_value("0")
+    set_explosion(amount, 60)
+    page.reload()
+    expect(amount).to_have_value("0")
+    expect(canvas_b).to_have_attribute("data-explosion", "0")
+    return {"panels": 3, "split_percentages": [35, 60], "pin_hits_at_60_and_100_percent_x_mm": [22.3, 26.5],
+            "cad_posts_while_testing_exploded_tools": 0, "pose_and_canvas_equal_after_reset": True,
+            "close_reset_both_viewers": True, "refresh_reset": True}
+
+
+def scenario(browser, deploy, output, fixture_dir, *, explosion=False):
     url = deploy.start("original")
     sid, (a, b) = multipart.seed(url, fixture_dir)
     context = browser.new_context(base_url=url, viewport={"width": 1660, "height": 980})
@@ -89,6 +255,7 @@ def scenario(browser, deploy, output, fixture_dir):
     cad.choose(page, "添加控件", "零件树")
     parts = page.get_by_role("region", name="零件树", exact=True)
     navigator = page.get_by_role("region", name="导航器", exact=True)
+    explosion_report = explode_panels(page, output, a, b, model_a, model_b, a_tab, b_tab, parts, navigator) if explosion else None
 
     button(parts, "pin").click()
     expect(button(parts, "pin")).to_have_attribute("aria-pressed", "true")
@@ -180,12 +347,20 @@ def scenario(browser, deploy, output, fixture_dir):
     assert section["status"] == "intersected" and section["identity"] == b["cad_identity"]
     section_xs = [point[0] for edge in section["edges"] for point in (edge["start_mm"], edge["end_mm"])]
     assert {round(x, 4) for x in section_xs} == {-22, -4, 9, 17}
+    if explosion:
+        expect(page.get_by_role("region", name="爆炸预览", exact=True).get_by_role("slider")).to_be_disabled()
 
     b_tab.click()
     button(parts, "显示 base").click()
     button(parts, "隐藏 pin").click()
     visibility(model_b, b["id"], ["base"])
+    if explosion:
+        set_explosion(page.get_by_role("region", name="爆炸预览", exact=True).get_by_role("slider"), 60)
+        expect(canvas_b).to_have_attribute("data-explosion", "60")
+        visibility(model_b, b["id"], ["base"])
     sliced, queued = workbench.freeze_slice(page, api, preview=b, require_support=False)
+    if explosion:
+        expect(page.get_by_role("region", name="爆炸预览", exact=True).get_by_role("slider")).to_be_disabled()
     placement = sliced["result"]["slicer_observations"]["plates"][1]
     assert all(abs(a - b) < 0.001 for a, b in zip(placement["observed_model_bbox_mm"], placement["bbox_mm"]))
     if b["parameters"]["base_height_mm"] == 4:
@@ -201,6 +376,9 @@ def scenario(browser, deploy, output, fixture_dir):
     history_message = page.get_by_role("article", name="已发送消息", exact=True)
     button(history_message, face_caption).click()
     live = visibility(cad.focused(page), b["id"], ["base", "pin"])
+    if explosion:
+        expect(live).to_have_attribute("data-explosion", "0")
+        explosion_report.update(sliced_while_exploded_with_pin_hidden=True, historical_annotation_reset=True)
     expect(live).to_have_attribute("data-pick-reference", native_id)
     expect(live).to_have_attribute("data-selected-faces", "1")
     visibility(model_a, a["id"], ["base", "pin"])
@@ -231,6 +409,7 @@ def scenario(browser, deploy, output, fixture_dir):
         "ink_mask_after_restart": ["base"], "original_stl_sha256": stl_digest,
         "slice_id": sliced["job"]["slice_id"], "queue_id": queued["id"],
         "input_3mf_x_bounds_mm_by_plate": plate_bounds, "queue_archives": archives,
+        **({"explosion": explosion_report} if explosion_report else {}),
     }
 
 
