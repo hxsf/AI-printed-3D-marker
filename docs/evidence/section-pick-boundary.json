@@ -1,0 +1,190 @@
+{
+  "source": "PR #9 9b6bd9fcb15e460d2083430fd52bfea6d4373bd7 archival GLBs; matching PR #6 snapshot BREP bytes",
+  "A": {
+    "part_snapshot": {
+      "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+      "model_uid": "fan-seat-sample",
+      "part_id": "fan-seat",
+      "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+      "version": "a-countersink"
+    },
+    "glb_sha256": "4ec7df6bbb60ee3d8a47daa4c515d1220447e7956d72dbef05fbe0a30ae23584",
+    "azimuth_cases": {
+      "30": {
+        "face": "face-0011",
+        "mesh_point_mm": [
+          20.247821067,
+          19.297780098,
+          5.1
+        ],
+        "exact_ray_point_mm": [
+          20.25166605,
+          19.3,
+          5.1
+        ],
+        "exact_inward_unit_normal": [
+          0.612372436,
+          0.353553391,
+          -0.707106781
+        ],
+        "mesh_to_surface_mm": 0.003139415,
+        "projection_to_exact_ray_point_mm": 0.003139415,
+        "facet_to_exact_normal_deg": 0.40357696,
+        "oriented_plane_offset_mm": 15.61889792
+      },
+      "34": {
+        "face": "face-0011",
+        "mesh_point_mm": [
+          20.155413875,
+          19.453845016,
+          5.1
+        ],
+        "exact_ray_point_mm": [
+          20.155497689,
+          19.453901549,
+          5.1
+        ],
+        "exact_inward_unit_normal": [
+          0.586218089,
+          0.395409094,
+          -0.707106781
+        ],
+        "mesh_to_surface_mm": 0.000071487,
+        "projection_to_exact_ray_point_mm": 0.000071487,
+        "facet_to_exact_normal_deg": 2.37624348,
+        "oriented_plane_offset_mm": 15.901522349
+      },
+      "60": {
+        "face": "face-0011",
+        "mesh_point_mm": [
+          19.298731015,
+          20.249468104,
+          5.1
+        ],
+        "exact_ray_point_mm": [
+          19.3,
+          20.25166605,
+          5.1
+        ],
+        "exact_inward_unit_normal": [
+          0.353553391,
+          0.612372436,
+          -0.707106781
+        ],
+        "mesh_to_surface_mm": 0.001794615,
+        "projection_to_exact_ray_point_mm": 0.001794615,
+        "facet_to_exact_normal_deg": 1.60247947,
+        "oriented_plane_offset_mm": 15.61889792
+      }
+    },
+    "top_face": "face-0003",
+    "offset_results": {
+      "inside_at_5.5": {
+        "LINE": 4,
+        "CIRCLE": 5
+      },
+      "coincident_at_6.0": {
+        "LINE": 4,
+        "CIRCLE": 5
+      },
+      "outside_at_6.5": {}
+    },
+    "normal_reversal_same_exact_circles_and_lines": true
+  },
+  "B": {
+    "part_snapshot": {
+      "geometry_sha256": "1581efb0c00b9bce310d56635aec5f9539c12f384d3c2c6336d06e0eece51b47",
+      "model_uid": "fan-seat-sample",
+      "part_id": "fan-seat",
+      "preview_id": "preview-70dd110a64b4921f66777bb94611796f786f7d2c5451386444f4381b0f035bff",
+      "version": "b-counterbore"
+    },
+    "glb_sha256": "11e8433727c000be51b58a082d689099ff8ad50a37622c8ee3ea094fc2a77b2f",
+    "azimuth_cases": {
+      "30": {
+        "face": "face-0011",
+        "mesh_point_mm": [
+          21.030071438,
+          19.74941256,
+          5.1
+        ],
+        "exact_ray_point_mm": [
+          21.031088913,
+          19.75,
+          5.1
+        ],
+        "exact_inward_unit_normal": [
+          0.866025404,
+          0.5,
+          0
+        ],
+        "mesh_to_surface_mm": 0.00117488,
+        "projection_to_exact_ray_point_mm": 0,
+        "facet_to_exact_normal_deg": 0.8570382,
+        "oriented_plane_offset_mm": 28.088457268
+      },
+      "34": {
+        "face": "face-0011",
+        "mesh_point_mm": [
+          20.90123475,
+          19.956907549,
+          5.1
+        ],
+        "exact_ray_point_mm": [
+          20.901631504,
+          19.957175162,
+          5.1
+        ],
+        "exact_inward_unit_normal": [
+          0.829037573,
+          0.559192903,
+          0
+        ],
+        "mesh_to_surface_mm": 0.000478571,
+        "projection_to_exact_ray_point_mm": 0,
+        "facet_to_exact_normal_deg": 1.42862704,
+        "oriented_plane_offset_mm": 28.488148568
+      },
+      "60": {
+        "face": "face-0011",
+        "mesh_point_mm": [
+          19.749216705,
+          21.029732207,
+          5.1
+        ],
+        "exact_ray_point_mm": [
+          19.75,
+          21.031088913,
+          5.1
+        ],
+        "exact_inward_unit_normal": [
+          0.5,
+          0.866025404,
+          0
+        ],
+        "mesh_to_surface_mm": 0.001566589,
+        "projection_to_exact_ray_point_mm": 0,
+        "facet_to_exact_normal_deg": 0.00005808,
+        "oriented_plane_offset_mm": 28.088457268
+      }
+    },
+    "top_face": "face-0003",
+    "offset_results": {
+      "inside_at_5.5": {
+        "LINE": 4,
+        "CIRCLE": 5
+      },
+      "coincident_at_6.0": {
+        "LINE": 4,
+        "CIRCLE": 5
+      },
+      "outside_at_6.5": {}
+    },
+    "normal_reversal_same_exact_circles_and_lines": true
+  },
+  "limits": [
+    "CadQuery 2.7.0 / cadquery-ocp 7.8.1.1.post1 / OpenCascade BRepAlgoAPI_Section",
+    "直接在归档 GLB 上做射线求交，再用对应 BREP 定位；不是产品浏览器操作",
+    "仅验证指定归档样件；未实现通用 CAD 剖切 API 或界面"
+  ]
+}
