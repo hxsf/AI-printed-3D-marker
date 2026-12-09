@@ -56,7 +56,7 @@ export function CutFineControls({ cut, change, axis, setAxis, step, setStep }: C
   axis: number; setAxis: (axis: number) => void; step: number; setStep: (step: number) => void
 }) {
   const changeAngle = (value: number) => change({ angles: replace(cut.angles, axis, value) })
-  return <div className="cut-fine">
+  return <div className="cut-fine" data-avoid-floating-tools>
     <label>偏移 <NumberField label="法向偏移（mm）" value={cut.offset} change={offset => change({ offset })} step={step}/><small>mm</small></label>
     <input type="range" aria-label="法向偏移滑块" min={Math.min(-100, cut.offset)} max={Math.max(100, cut.offset)} step={step}
       value={cut.offset} onChange={event => change({ offset: event.currentTarget.valueAsNumber })}/>
