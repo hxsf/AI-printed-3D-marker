@@ -1,0 +1,66 @@
+{
+  "after": {
+    "geometry_sha256": "1581efb0c00b9bce310d56635aec5f9539c12f384d3c2c6336d06e0eece51b47",
+    "model_uid": "fan-seat-sample",
+    "part_id": "fan-seat",
+    "preview_id": "preview-70dd110a64b4921f66777bb94611796f786f7d2c5451386444f4381b0f035bff",
+    "version": "b-counterbore"
+  },
+  "artifacts": {
+    "removed/model.brep": {
+      "bytes": 2238,
+      "sha256": "023c05bee34a1d4b185cde196ad11bf9cfa7102a489ce8348de7de13979f34a0"
+    },
+    "removed/model.glb": {
+      "bytes": 81012,
+      "sha256": "a8c107840728b2a64ced356bc023cf281e9426c0b2272be0dbe51b1351bc0a6e"
+    },
+    "removed/model.stl": {
+      "bytes": 47484,
+      "sha256": "9f11d6c3e2b685ad5bc21084e3407c316cc42c3cb9ebe4c5a088c7ee1bf55b8c"
+    }
+  },
+  "before": {
+    "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+    "model_uid": "fan-seat-sample",
+    "part_id": "fan-seat",
+    "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+    "version": "a-countersink"
+  },
+  "changes": [
+    {
+      "change_id": "solid-difference-1",
+      "highlight": "Overlay each region GLB in its CAD-aligned position; removed is viewed on before, added on after",
+      "location_status": "confirmed-by-kernel",
+      "part_id": "fan-seat",
+      "regions": {
+        "added": null,
+        "removed": {
+          "bbox_mm": {
+            "max": [
+              21.5,
+              21.5,
+              6.0
+            ],
+            "min": [
+              14.5,
+              14.5,
+              4.199999999999999
+            ]
+          },
+          "brep": "removed/model.brep",
+          "glb": "removed/model.glb",
+          "solid_count": 1,
+          "stl": "removed/model.stl",
+          "volume_mm3": 29.518404573129747
+        }
+      },
+      "type": "modified"
+    }
+  ],
+  "method": "OpenCascade exact BREP boolean subtraction in both directions",
+  "schema": "cad-geometric-diff/v1",
+  "scope": "Single aligned part; no guessed cross-version face correspondence",
+  "units": "mm",
+  "volume_tolerance_mm3": 1e-07
+}

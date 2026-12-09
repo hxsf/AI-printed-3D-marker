@@ -1,0 +1,115 @@
+{
+  "artifacts": {
+    "geometry-index.json": {
+      "bytes": 49505,
+      "sha256": "e7d2e519fc82a2a651401ca029b05d885f59a3ecd90894563b5d267a6b474d9c"
+    },
+    "model.brep": {
+      "bytes": 10463,
+      "sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54"
+    },
+    "model.glb": {
+      "bytes": 377804,
+      "sha256": "4ec7df6bbb60ee3d8a47daa4c515d1220447e7956d72dbef05fbe0a30ae23584"
+    },
+    "model.step": {
+      "bytes": 43352,
+      "sha256": "fd840fb8bbd4794e96b1ae726d15f66b3df6daf4038670751054d334502c68ac"
+    },
+    "model.stl": {
+      "bytes": 212284,
+      "sha256": "dfbbe1f80ab484f1c5b714bd39aadcd928b01c2a5002698d351016948971ffb6"
+    },
+    "references/edge.json": {
+      "bytes": 320,
+      "sha256": "770f319d8a80cba9b058dbc1acee23f705109d301fbaddad3f47595bcbaba25b"
+    },
+    "references/face.json": {
+      "bytes": 320,
+      "sha256": "69cdd21e1531203ce1bdaa3875ca7e220898c31f2324de13c79aabb2dd0800e2"
+    },
+    "section.brep": {
+      "bytes": 3670,
+      "sha256": "9f70f3baabab659c8516ddaaec96428b86e175bbe2b7e0fddcf599af0442a78f"
+    },
+    "section.json": {
+      "bytes": 4272,
+      "sha256": "2ea029190d8994f88502ea03652943f6ee81e3948423523e49c3fed217a26bbc"
+    },
+    "section.svg": {
+      "bytes": 1161,
+      "sha256": "be5934e61a950d901664f5ebfbeda6e48675d7d6683789f482dc9446631e335f"
+    }
+  },
+  "base_preview_id": null,
+  "bbox_mm": {
+    "max": [
+      24.0,
+      24.0,
+      6.0
+    ],
+    "min": [
+      -24.0,
+      -24.0,
+      0.0
+    ]
+  },
+  "identity": {
+    "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+    "model_uid": "fan-seat-sample",
+    "part_id": "fan-seat",
+    "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+    "version": "a-countersink"
+  },
+  "kernel": {
+    "cadquery": "2.7.0",
+    "cadquery-ocp": "7.8.1.1.post1"
+  },
+  "meshing": {
+    "angular_deflection_radians": 0.12,
+    "linear_deflection_mm": 0.05
+  },
+  "parameters": {
+    "edited_hole": [
+      18.0,
+      18.0
+    ],
+    "edited_recess": "conical",
+    "fan_opening_radius": 13.0,
+    "hole_centres": [
+      [
+        -18.0,
+        -18.0
+      ],
+      [
+        -18.0,
+        18.0
+      ],
+      [
+        18.0,
+        -18.0
+      ],
+      [
+        18.0,
+        18.0
+      ]
+    ],
+    "hole_radius": 1.7,
+    "recess_depth": 1.8,
+    "recess_radius": 3.5,
+    "thickness": 6.0,
+    "units": "mm",
+    "width": 48.0
+  },
+  "schema": "cad-sample-snapshot/v1",
+  "source": {
+    "path": "../source",
+    "sha256": "b7d38f70cf055d436dd95472f06336ed5588d390ad4630c4eefd6cba54b920c6"
+  },
+  "units": {
+    "CAD": "mm",
+    "GLB": "m",
+    "STL": "mm"
+  },
+  "volume_mm3": 10326.879588988757
+}

@@ -1,0 +1,28 @@
+{
+  "change_count": 1,
+  "diff": "diff/diff.json",
+  "model_uid": "fan-seat-sample",
+  "schema": "cad-sample-pair/v1",
+  "snapshots": [
+    {
+      "identity": {
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "path": "a-countersink"
+    },
+    {
+      "identity": {
+        "geometry_sha256": "1581efb0c00b9bce310d56635aec5f9539c12f384d3c2c6336d06e0eece51b47",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-70dd110a64b4921f66777bb94611796f786f7d2c5451386444f4381b0f035bff",
+        "version": "b-counterbore"
+      },
+      "path": "b-counterbore"
+    }
+  ]
+}

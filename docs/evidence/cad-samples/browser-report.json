@@ -1,0 +1,215 @@
+{
+  "models": [
+    {
+      "path": "a-countersink",
+      "face_meshes": 15,
+      "edge_primitives": 35
+    },
+    {
+      "path": "b-counterbore",
+      "face_meshes": 16,
+      "edge_primitives": 36
+    }
+  ],
+  "picks": [
+    {
+      "action": "raycast-countersink",
+      "reference": {
+        "element_id": "face-0011",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "face",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "point_cad_mm": [
+        20.6,
+        18,
+        5.099999833644871
+      ]
+    },
+    {
+      "action": "raycast-counterbore",
+      "reference": {
+        "element_id": "face-0011",
+        "geometry_sha256": "1581efb0c00b9bce310d56635aec5f9539c12f384d3c2c6336d06e0eece51b47",
+        "kind": "face",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-70dd110a64b4921f66777bb94611796f786f7d2c5451386444f4381b0f035bff",
+        "version": "b-counterbore"
+      },
+      "point_cad_mm": [
+        21.500000706961078,
+        18,
+        5.1
+      ]
+    },
+    {
+      "action": "raycast-hole-rim",
+      "reference": {
+        "element_id": "edge-0014",
+        "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+        "version": "a-countersink"
+      },
+      "point_cad_mm": [
+        21.50000068177131,
+        18.000000040460048,
+        6.000000052154064
+      ]
+    }
+  ],
+  "overlay": {
+    "change_id": "solid-difference-1",
+    "before_version": "a-countersink",
+    "bbox_mm": {
+      "min": [
+        14.50156606733799,
+        14.5003916695714,
+        4.19999985024333
+      ],
+      "max": [
+        21.5000007301569,
+        21.49960771203041,
+        6.000000052154064
+      ]
+    },
+    "source": "removed/model.glb",
+    "volume_mm3": 29.518404573129747
+  },
+  "renderer": "WebGL2",
+  "orbit_drag": {
+    "camera_before": [
+      0.014999999999999996,
+      0.115,
+      0.07499999999999998
+    ],
+    "camera_after": [
+      -0.024650692628184364,
+      0.12339538604396391,
+      0.05722327848164372
+    ]
+  },
+  "screen_pointer_reference": {
+    "element_id": "face-0011",
+    "geometry_sha256": "32da61725abd89a1177f2476acba2a2c4726db550536dcb022059a0b0ae2fa54",
+    "kind": "face",
+    "model_uid": "fan-seat-sample",
+    "part_id": "fan-seat",
+    "preview_id": "preview-25e5fbf525e7d068e79949290ae83a29a73c19e638343d9de454812a8ae43ff1",
+    "version": "a-countersink"
+  },
+  "gltf_validation": [
+    {
+      "path": "/workspace/AI-printed-3D-marker/artifacts/cad-sample/a-countersink/model.glb",
+      "issues": {
+        "numErrors": 0,
+        "numWarnings": 0,
+        "numInfos": 0,
+        "numHints": 0,
+        "messages": [],
+        "truncated": false
+      },
+      "info": {
+        "version": "2.0",
+        "generator": "cad_samples.mesh",
+        "resources": [
+          {
+            "pointer": "/buffers/0",
+            "mimeType": "application/gltf-buffer",
+            "storage": "glb",
+            "byteLength": 323880
+          }
+        ],
+        "animationCount": 0,
+        "materialCount": 2,
+        "hasMorphTargets": false,
+        "hasSkins": false,
+        "hasTextures": false,
+        "hasDefaultScene": true,
+        "drawCallCount": 50,
+        "totalVertexCount": 14258,
+        "totalTriangleCount": 4244,
+        "maxUVs": 0,
+        "maxInfluences": 0,
+        "maxAttributes": 2
+      }
+    },
+    {
+      "path": "/workspace/AI-printed-3D-marker/artifacts/cad-sample/b-counterbore/model.glb",
+      "issues": {
+        "numErrors": 0,
+        "numWarnings": 0,
+        "numInfos": 0,
+        "numHints": 0,
+        "messages": [],
+        "truncated": false
+      },
+      "info": {
+        "version": "2.0",
+        "generator": "cad_samples.mesh",
+        "resources": [
+          {
+            "pointer": "/buffers/0",
+            "mimeType": "application/gltf-buffer",
+            "storage": "glb",
+            "byteLength": 317376
+          }
+        ],
+        "animationCount": 0,
+        "materialCount": 2,
+        "hasMorphTargets": false,
+        "hasSkins": false,
+        "hasTextures": false,
+        "hasDefaultScene": true,
+        "drawCallCount": 52,
+        "totalVertexCount": 14040,
+        "totalTriangleCount": 4136,
+        "maxUVs": 0,
+        "maxInfluences": 0,
+        "maxAttributes": 2
+      }
+    },
+    {
+      "path": "/workspace/AI-printed-3D-marker/artifacts/cad-sample/diff/removed/model.glb",
+      "issues": {
+        "numErrors": 0,
+        "numWarnings": 0,
+        "numInfos": 0,
+        "numHints": 0,
+        "messages": [],
+        "truncated": false
+      },
+      "info": {
+        "version": "2.0",
+        "generator": "cad_samples.mesh",
+        "resources": [
+          {
+            "pointer": "/buffers/0",
+            "mimeType": "application/gltf-buffer",
+            "storage": "glb",
+            "byteLength": 72120
+          }
+        ],
+        "animationCount": 0,
+        "materialCount": 2,
+        "hasMorphTargets": false,
+        "hasSkins": false,
+        "hasTextures": false,
+        "hasDefaultScene": true,
+        "drawCallCount": 8,
+        "totalVertexCount": 3166,
+        "totalTriangleCount": 948,
+        "maxUVs": 0,
+        "maxInfluences": 0,
+        "maxAttributes": 2
+      }
+    }
+  ],
+  "browser_version": "156.0.8078.79"
+}

@@ -3,4 +3,5 @@
 *.step -text -diff
 *.glb binary
 *.stl binary
+artifacts/** -text linguist-generated=true
 fixtures/cad-snapshots/** -text linguist-generated=true

@@ -8,6 +8,7 @@
 - [MVP 范围与架构](docs/mvp.md)：已确定的产品与技术边界。
 - [M1 API 契约与验证](docs/api-contract.md)：模型预览、版本标注、执行隔离和 HTTP 示例。
 - [协作规则](AGENTS.md)：贡献者和 Agent 如何推进任务。
+- [CAD 样件与预览](docs/cad-samples.md)：成对样件、真实 GLB/STL、内核剖面、版本化面边索引与复跑命令。
 
 ## 运行 M1 API
 
