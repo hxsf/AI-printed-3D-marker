@@ -1,0 +1,244 @@
+{
+  "experiment": "local preview re-encoding, not a snapshot format",
+  "cadquery": "2.7.0",
+  "linear_deflection_mm": 0.05,
+  "angular_deflection_rad": 0.12,
+  "trays": [
+    {
+      "holes": 66,
+      "cad_identity": {
+        "geometry_sha256": "a7abd0499465db7e7f070a1947d38e9cc634271538ae9092db714f23d9c98a16",
+        "model_uid": "public-scale-tray",
+        "part_id": "tray",
+        "preview_id": "preview-594305c8a53ce0aa8d81e35c97ecdf5fb2b92ca53c2a8eea4058a3071175addc",
+        "version": "ordinary"
+      },
+      "frozen_files": {
+        "geometry-index.json": {
+          "bytes": 487116,
+          "sha256": "e7332af61ce6429846229b840ca682f2abfdbf81ef38cd799be365038b1656d5"
+        },
+        "manifest.json": {
+          "bytes": 1679,
+          "sha256": "042564d456ca255ad3c5fa2384e7e88243266b9ca3ad4e60d7f59940d9cb6f73"
+        },
+        "model.brep": {
+          "bytes": 104671,
+          "sha256": "a7abd0499465db7e7f070a1947d38e9cc634271538ae9092db714f23d9c98a16"
+        },
+        "model.glb": {
+          "bytes": 2968308,
+          "sha256": "ba6441029d099a9be909328f796d30b4229f911c1430ae0f2fb11515152e1e0e"
+        },
+        "model.step": {
+          "bytes": 474015,
+          "sha256": "f5658d4f44ddea5ee08b3bdd9fd5819f2686b6b37cc1e6a676f252875e0ba29d"
+        },
+        "model.stl": {
+          "bytes": 1531884,
+          "sha256": "ffa716157e1f597a53756a2ce9175c0cac9d46231c3a9679e50bc328d870ecc1"
+        }
+      },
+      "faces": 130,
+      "edges": 366,
+      "triangles": 30636,
+      "stl_ranges_and_expanded_glb_match": true,
+      "all_face_and_edge_references_match": true,
+      "raycast": {
+        "probe_count": 49,
+        "face_hits": 24,
+        "face_and_stl_triangle_ordinals_match": true
+      },
+      "exact_section": {
+        "y_mm": -67,
+        "files": {
+          "section.brep": {
+            "bytes": 7613,
+            "sha256": "ee50434a9221ca300342380fe06eff51c5301a1f5c734085055c7b0f09dcf714"
+          },
+          "section.json": {
+            "bytes": 25823,
+            "sha256": "03f5c544b30873102b6a6e9cbe1bf0723a0367910029389a77c11f5844472cac"
+          }
+        },
+        "unchanged": true
+      },
+      "legacy": {
+        "first_view_bytes": 2968308,
+        "all_preview_bytes": 2968308,
+        "stock_export_glb_and_stl": {
+          "samples_s": [
+            4.309429,
+            3.585001,
+            3.419062
+          ],
+          "median_s": 3.585001
+        }
+      },
+      "indexed": {
+        "files": {
+          "indexed.glb": {
+            "bytes": 2294268,
+            "sha256": "d2f28e0d5f1814fb1b78bc9c7d25005bf5f1e8a75389d171a3fab4c15dd615cf"
+          }
+        },
+        "first_view_bytes": 2294268,
+        "all_preview_bytes": 2294268,
+        "prototype_encode": {
+          "samples_s": [
+            0.163338,
+            0.047639,
+            0.04821
+          ],
+          "median_s": 0.04821
+        },
+        "legacy_export_plus_prototype_s": 3.633211
+      },
+      "indexed_split": {
+        "files": {
+          "edges.glb": {
+            "bytes": 611424,
+            "sha256": "5d04ff74ca4f6f4574ebcf6aef9ea7e3333603b3799ab0e0c3dd49c0e3fafe64"
+          },
+          "faces.glb": {
+            "bytes": 1682396,
+            "sha256": "f0a24b42612b70357c4c5521e0bbf5c084332a9db4db69097cc4e9a35653322b"
+          },
+          "preview-map.json": {
+            "bytes": 4012,
+            "sha256": "0c599757171d6b8be7b92ff282ca76648771e3260da7d5186a01439ec2e799a9"
+          }
+        },
+        "first_view_bytes": 1686408,
+        "all_preview_bytes": 2297832,
+        "prototype_encode": {
+          "samples_s": [
+            0.140236,
+            0.055435,
+            0.048989
+          ],
+          "median_s": 0.055435
+        },
+        "legacy_export_plus_prototype_s": 3.640436
+      }
+    },
+    {
+      "holes": 192,
+      "cad_identity": {
+        "geometry_sha256": "76857bf82e0ff5142bd0927467435cd5a4aeb551d28970f67e4ba2c5bdefef4d",
+        "model_uid": "public-scale-tray",
+        "part_id": "tray",
+        "preview_id": "preview-d8a88efa967f6c74c4b5b7f413a9a46c3ee6796470364511e5b8eedfa9f7aa39",
+        "version": "dense"
+      },
+      "frozen_files": {
+        "geometry-index.json": {
+          "bytes": 977389,
+          "sha256": "567a7e495d442427caf57a79ecf06551b6d972c6b116d158c3e9e518bc4518ff"
+        },
+        "manifest.json": {
+          "bytes": 1675,
+          "sha256": "c6b2eb0a6311f218875d4b550e3dfeb73886f61dc14034347d852d0ad6896784"
+        },
+        "model.brep": {
+          "bytes": 219953,
+          "sha256": "76857bf82e0ff5142bd0927467435cd5a4aeb551d28970f67e4ba2c5bdefef4d"
+        },
+        "model.glb": {
+          "bytes": 7658168,
+          "sha256": "b3f282a3ff582fae2d6c3062832671b9d08bb6b7bc85f3c5eee36935da055444"
+        },
+        "model.step": {
+          "bytes": 976305,
+          "sha256": "e62b371e70af4d1ec916c75af055883d52cd2ba8cbe7e6dbab8f8ce132ecfa98"
+        },
+        "model.stl": {
+          "bytes": 4203084,
+          "sha256": "e81658e532047d6758b2a095548ef4d316d25ee3740e28cb85cfc7ce68bd1a5c"
+        }
+      },
+      "faces": 256,
+      "edges": 744,
+      "triangles": 84060,
+      "stl_ranges_and_expanded_glb_match": true,
+      "all_face_and_edge_references_match": true,
+      "raycast": {
+        "probe_count": 49,
+        "face_hits": 33,
+        "face_and_stl_triangle_ordinals_match": true
+      },
+      "exact_section": {
+        "y_mm": -70,
+        "files": {
+          "section.brep": {
+            "bytes": 10619,
+            "sha256": "0426d2fbadee0b195e5b255189ccb7072c430abf9595d90b8cc593091cdb47a2"
+          },
+          "section.json": {
+            "bytes": 35436,
+            "sha256": "f5dc6c8330042f826f769659b63833fbcb15e14376d88bdce64735c70b4ead93"
+          }
+        },
+        "unchanged": true
+      },
+      "legacy": {
+        "first_view_bytes": 7658168,
+        "all_preview_bytes": 7658168,
+        "stock_export_glb_and_stl": {
+          "samples_s": [
+            13.434169,
+            11.92177,
+            11.707449
+          ],
+          "median_s": 11.92177
+        }
+      },
+      "indexed": {
+        "files": {
+          "indexed.glb": {
+            "bytes": 5827924,
+            "sha256": "d84a9635eafce1dd73a867c30c5e3b31f94b995aebbfe107ce2facb0d2668f21"
+          }
+        },
+        "first_view_bytes": 5827924,
+        "all_preview_bytes": 5827924,
+        "prototype_encode": {
+          "samples_s": [
+            0.156009,
+            0.125927,
+            0.130299
+          ],
+          "median_s": 0.130299
+        },
+        "legacy_export_plus_prototype_s": 12.052069
+      },
+      "indexed_split": {
+        "files": {
+          "edges.glb": {
+            "bytes": 1309768,
+            "sha256": "5744becd2f8e003f9c355720f5582f212ae367f4728eb3c683c87e33f05d1b6f"
+          },
+          "faces.glb": {
+            "bytes": 4515816,
+            "sha256": "2346b0ddc161308cdd584a53139dbf9c8bf40469cdff8d0d562b89039b718c71"
+          },
+          "preview-map.json": {
+            "bytes": 7789,
+            "sha256": "468debc2946982f93b30235ca5884092e5e012f018ca1ede5d7a9432a632d305"
+          }
+        },
+        "first_view_bytes": 4523605,
+        "all_preview_bytes": 5833373,
+        "prototype_encode": {
+          "samples_s": [
+            0.129657,
+            0.128365,
+            0.131948
+          ],
+          "median_s": 0.129657
+        },
+        "legacy_export_plus_prototype_s": 12.051427
+      }
+    }
+  ]
+}
