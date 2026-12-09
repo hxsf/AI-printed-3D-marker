@@ -41,7 +41,8 @@ def persistent_files(data):
 def check_schema(before, after):
     _, old_schema, old_rows = before
     version, schema, rows = after
-    assert version == 8 and FEATURES | {"preview_source_commits"} <= rows.keys()
+    assert version == 9 and FEATURES | {"preview_source_commits", "source_branches",
+                                          "source_branch_attempt_heads", "source_branch_preview_parents"} <= rows.keys()
     assert all(schema.get(name) == sql for name, sql in old_schema.items())
     assert all(rows.get(name) == contents for name, contents in old_rows.items())
     assert all(not contents for name, contents in rows.items() if name not in old_rows)

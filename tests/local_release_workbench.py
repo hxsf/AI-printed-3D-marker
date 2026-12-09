@@ -194,7 +194,7 @@ def exercise(browser, deploy, baseline, baseline_data=None):
         seed_schema5(deploy, baseline)
     url = deploy.start("publish-cold-start")
     deploy.env["MARKER_BIND"] = url.removeprefix("http://")
-    assert version_of(deploy.data) == 8
+    assert version_of(deploy.data) == 9
     if baseline_data:
         check_schema(before, inspect(deploy.data))
     context = browser.new_context(base_url=url, viewport={"width": 1500, "height": 960}, accept_downloads=True)
@@ -367,7 +367,7 @@ def exercise(browser, deploy, baseline, baseline_data=None):
         damaged.stop()
 
     return {
-        "status": "passed", "chromium": browser.version, "schema": 8,
+        "status": "passed", "chromium": browser.version, "schema": 9,
         "upgraded_from_schema": 7 if baseline_data else 5 if baseline else None,
         "legacy_release_ids": [item["id"] for item in legacy],
         "c1_git": c1_git, "c2_git": c2_git, "offline_restore_verified": True,

@@ -61,17 +61,19 @@ pub(crate) fn archived_sources(
 
 struct SourceTree {
     uid: String,
+    repository_uid: String,
     parent: Option<String>,
     files: BTreeMap<String, Vec<u8>>,
 }
 
 fn source_tree(conn: &Connection, preview: &str) -> Result<SourceTree> {
-    let (session, uid, base, parameters, digest, manifest): (String, String, Option<String>, String, String, Vec<u8>) = conn.query_row(
-        "SELECT p.session_id,s.model_uid,p.base_preview_id,p.parameters,b.manifest_sha256,a.content
+    let (session, uid, repository_uid, base, parameters, digest, manifest): (String, String, String, Option<String>, String, String, Vec<u8>) = conn.query_row(
+        "SELECT p.session_id,s.model_uid,COALESCE(branch.repository_uid,s.model_uid),p.base_preview_id,p.parameters,b.manifest_sha256,a.content
          FROM previews p JOIN sessions s ON s.id=p.session_id
+         LEFT JOIN source_branches branch ON branch.session_id=s.id
          JOIN preview_snapshots b ON b.preview_id=p.id
          JOIN snapshot_artifacts a ON a.preview_id=p.id AND a.name='manifest.json' WHERE p.id=?1",
-        [preview], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+        [preview], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
     ).optional()?.ok_or_else(Error::missing)?;
     if hash(&manifest) != digest {
         return Err(git_error("CAD manifest does not match the frozen SHA-256"));
@@ -102,11 +104,23 @@ fn source_tree(conn: &Connection, preview: &str) -> Result<SourceTree> {
             "manifest_sha256": digest, "source_bundle_sha256": declared,
         }))?,
     );
-    let parent = match base {
+    let branch_parent = conn
+        .query_row(
+            "SELECT parent_preview_id FROM source_branch_preview_parents WHERE preview_id=?1",
+            [preview],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    let parent = match branch_parent.or(base) {
         Some(base) => source_commit(conn, &base)?,
         None => None,
     };
-    Ok(SourceTree { uid, parent, files })
+    Ok(SourceTree {
+        uid,
+        repository_uid,
+        parent,
+        files,
+    })
 }
 
 fn valid_oid(value: &str) -> bool {
@@ -331,9 +345,76 @@ impl Repository {
 
 pub(crate) fn archive(root: &Path, conn: &Connection, preview: &str) -> Result<String> {
     let source = source_tree(conn, preview)?;
-    let repo = Repository::at(root, &source.uid)?;
+    let repo = Repository::at(root, &source.repository_uid)?;
     repo.init()?;
     repo.write_commit(preview, &source)
+}
+
+pub(crate) fn branch_ref(session: &str) -> String {
+    format!("refs/heads/marker/{session}")
+}
+
+pub(crate) fn project_branch(
+    root: &Path,
+    repository: &str,
+    session: &str,
+    synced: Option<&str>,
+    desired: &str,
+) -> Result<()> {
+    if !Uuid::parse_str(session).is_ok_and(|id| id.to_string() == session)
+        || !valid_oid(desired)
+        || synced.is_some_and(|oid| !valid_oid(oid))
+    {
+        return Err(git_error("Invalid local branch identity"));
+    }
+    let repo = Repository::at(root, repository)?;
+    let name = branch_ref(session);
+    let listing = repo.run(
+        &[
+            "for-each-ref",
+            "--format=%(refname) %(objectname) %(symref)",
+            &name,
+        ],
+        None,
+        None,
+    )?;
+    let listing = std::str::from_utf8(&listing).map_err(git_error)?;
+    let mut actual = None;
+    for line in listing.lines() {
+        if let Some((reference, contents)) = line.split_once(' ')
+            && reference == name
+        {
+            let (oid, symbolic) = contents
+                .split_once(' ')
+                .ok_or_else(|| git_error("Invalid Git branch ref"))?;
+            if !symbolic.is_empty() || !valid_oid(oid) {
+                return Err(git_error("Expected a direct Git branch ref"));
+            }
+            actual = Some(oid);
+        }
+    }
+    if actual == Some(desired) {
+        return Ok(());
+    }
+    if actual != synced {
+        return Err(Error::new(
+            409,
+            "source_branch_conflict",
+            "The local Git branch differs from the API's recorded head",
+        ));
+    }
+    repo.run(
+        &[
+            "update-ref",
+            "--no-deref",
+            &name,
+            desired,
+            synced.unwrap_or("0000000000000000000000000000000000000000"),
+        ],
+        None,
+        None,
+    )?;
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -360,7 +441,7 @@ pub(crate) fn verified_source(
         return Ok(None);
     };
     let source = source_tree(conn, preview)?;
-    let repo = Repository::at(root, &source.uid)?;
+    let repo = Repository::at(root, &source.repository_uid)?;
     repo.verify(preview, &commit, &source)?;
     Ok(Some(SourceVersion {
         source_commit_id: commit,

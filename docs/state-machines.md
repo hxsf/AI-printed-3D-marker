@@ -29,7 +29,7 @@ stateDiagram-v2
     failed --> [*]
 ```
 
-新尝试提交 `expected_input_revision`；它必须与会话一致，防止两个客户端同时把同一旧输入当成最新输入。基准预览必须属于该会话，且由调用方明确选择；API 不用“最新”替代指定基准。导入完整 CAD 快照时，还需核对 manifest 的 CAD 基准与该 API 基准保存的原始 CAD preview ID 相同；没有 CAD 绑定的旧预览不能作为新完整快照的 CAD 基准。
+新尝试提交 `expected_input_revision`；它必须与会话一致，防止两个客户端同时把同一旧输入当成最新输入。基准由调用方明确选择，须属于该会话或是其已登记的分叉起点。已登记分支还要求基准是当前头。导入完整 CAD 快照时，系统核对 manifest 的 CAD 基准与该 API 基准保存的原始 CAD preview ID。该基准须已有 CAD 绑定。
 
 所有 Agent 写入在 SQLite 事务内同时检查：尝试属于目标会话、`current_attempt_id` 仍匹配、请求 `input_revision` 与会话及执行一致。预览、检查点和结束操作还要求执行处于 `running`。不满足时返回 `409 stale_attempt`，不更新当前指针、检查点或事件。文字消息可以在当前尝试完成后继续追加；更换执行后仍会拒绝旧尝试。
 
@@ -148,6 +148,21 @@ flowchart LR
 ```
 
 迟到尝试在 Git 写入前被围栏拒绝。Git 写成功后若 SQLite 回滚，私有引用可留作诊断，API 历史以已提交的 SQLite 登记为准。进程重启后，API 在读取源码清单或交付归档时重新校验已登记的 Git 源。发现缺失时拒绝源码校验和正式下载，迁移不会为旧预览创建提交。 [失败路径复现](cad-source-git-validation.md)
+
+## 明确分叉与 Git 头恢复
+
+```mermaid
+stateDiagram-v2
+    [*] --> Verified: 核对选定的归档源 commit
+    Verified --> Recorded: SQLite 登记新会话与分支起点
+    Recorded --> Synced: 从已同步头对照推进 Git 引用
+    Synced --> Recorded: 当前尝试按预期头归档后提交
+    Recorded --> Recorded: 中断后在启动或后续请求重试
+    Recorded --> Diverged: Git 头与两个已记录值均不同
+    Diverged --> Recorded: 恢复 Git 引用至上个同步头
+```
+
+来源首次登记时，来源的当前版本成为原分支头。分叉请求单独记录冻结起点和请求 UUID。旧标注、产物和来源会话的当前指针沿用原记录。预览写入若在 SQLite 提交前失败，Git 分支头保持原值。提交后如有中断，API 允许 Git 头等于已记录的旧值或新值。遇到第三个值时停止推进该分支，历史预览仍可从原归档读取。 [分叉验收](session-and-forks.md)
 
 ## 候选补充材料
 

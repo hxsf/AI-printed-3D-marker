@@ -11,7 +11,7 @@ import tempfile
 
 from playwright.sync_api import expect, sync_playwright
 
-from combined_schema_migration import check_http, digest_file, inspect, persistent_files
+from combined_schema_migration import check_http, check_schema, digest_file, inspect, persistent_files
 from local_release_workbench import (bytes_at, confirm, download, history, publish, publish_ui,
                                      rebuild, request_for, sha, slice_job, source_digests, verify_git_source)
 from m3_slice_http import PLAN
@@ -38,12 +38,14 @@ def git_files(data):
 def rehearse_trial_backup(playwright, backup, workspace, output):
     backup = backup.resolve()
     before, git, files = inspect(backup), git_files(backup), persistent_files(backup)
-    assert before[0] == 8
+    assert before[0] in (8, 9)
     restored = Deployment(workspace / "trial-restored", output)
     copytree(backup, restored.data)
     try:
         url = restored.start("trial-restored")
-        assert inspect(restored.data) == before and git_files(restored.data) == git
+        after = inspect(restored.data)
+        check_schema(before, after)
+        assert git_files(restored.data) == git
         assert digest_file(restored.data / "workbench-sessions.json") == files["workbench-sessions.json"]
         state = check_http(playwright, url, restored.data, before[2], True)
         api = playwright.request.new_context(base_url=url)
@@ -54,7 +56,7 @@ def rehearse_trial_backup(playwright, backup, workspace, output):
         finally:
             api.dispose()
         assert persistent_files(backup) == files and git_files(backup) == git
-        return {"schema": before[0], "unchanged_old_sqlite_rows": True, "git_file_count": len(git),
+        return {"schema": after[0], "unchanged_old_sqlite_rows": True, "git_file_count": len(git),
                 "git_commits_verified": len(before[2]["preview_source_commits"]),
                 "messages": len(before[2]["conversation_messages"]),
                 "frozen_slice_blobs": len(before[2]["slice_artifacts"]), **state}
@@ -202,7 +204,8 @@ def scenario(playwright, browser, workspace, output, baseline):
 
     try:
         url = deploy.start("integrated-production")
-        assert inspect(deploy.data) == prior and git_files(deploy.data) == pins
+        check_schema(prior, inspect(deploy.data))
+        assert git_files(deploy.data) == pins
         cx = browser.new_context(base_url=url, viewport={"width": 1640, "height": 960}, accept_downloads=True)
         page, api = cx.new_page(), cx.request
         page.goto("/")
@@ -293,7 +296,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--baseline-api", type=Path, help="Production marker-api from the pinned #56 checkout")
-    mode.add_argument("--trial-backup", type=Path, help="Stopped schema 8 directory to restore read-only from a copy")
+    mode.add_argument("--trial-backup", type=Path, help="Stopped schema 8 or 9 directory to restore read-only from a copy")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--scratch-parent", type=Path, default=Path("/tmp"))
     parser.add_argument("--chromium", default="/usr/bin/chromium")
