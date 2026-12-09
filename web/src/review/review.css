@@ -160,3 +160,18 @@
 .attachment-chip button:not(.icon-button) { display: flex; align-items: baseline; gap: 5px; }
 .attachment-chip button > span { overflow: hidden; text-overflow: ellipsis; }
 .attachment-origin { flex: none; font-size: 10px; color: var(--muted); }
+
+.sample-edit { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.sample-edit > summary { display: flex; align-items: center; gap: 5px; padding: 8px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.sample-edit:not([open]) > summary svg { rotate: -90deg; }
+.sample-edit-body, .sample-edit-attempt { display: grid; gap: 6px; }
+.sample-edit-body { padding: 0 8px 8px; }
+.sample-edit-body > small { color: var(--muted); font-size: 11px; }
+.sample-edit-attempt { border-top: 1px solid var(--line); padding-top: 7px; }
+.sample-edit-state, .sample-edit-controls { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+.sample-edit-state span { color: var(--muted); }
+.sample-edit-controls label { display: flex; align-items: center; gap: 5px; }
+.sample-edit-controls input { width: 62px; padding: 4px; }
+.sample-edit-controls button, .sample-section-button { padding: 5px 8px; font-size: 12px; }
+.sample-section-button { display: flex; align-items: center; justify-content: center; gap: 5px; }
+.section-edge[data-measured] { stroke: var(--section-accent); stroke-width: 2.5px; }

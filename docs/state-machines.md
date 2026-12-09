@@ -46,13 +46,31 @@ stateDiagram-v2
     Launching --> Failed: 创建或启动失败
     Running --> Cleaning: 完成、失败、停止或容器异常退出
     Running --> Cleaning: 显式接替，事务先更新写入围栏
-    Cleaning --> Launching: 确认清理，启动继承检查点的新尝试
+    Cleaning --> Launching: 确认清理，启动接替尝试
     Cleaning --> Failed: 无检查点或一次自动接替后仍失败
     Cleaning --> Blocked: 无法确认旧容器的移除
     Cleaning --> [*]: 完成或已由其他目标接管
 ```
 
 监督器等待容器退出。意外退出被观察到后，API 在事务中复制当前尝试的持久检查点并让旧尝试失效。显式接替也先更新写入围栏。新进程使用新的尝试 ID、修订和目录。两种路径均须确认旧容器移除后才启动接替者。一个受管理的会话若由普通尝试抢先接管，监督器清理失效容器。未能确认清理时保留会话占位，避免并行启动另一容器。运行范围与验证见 [rootless Docker 验收](managed-agent-validation.md)。
+
+## 工作台样件命令与纠偏
+
+```mermaid
+stateDiagram-v2
+    [*] --> Attached: 对话回执已保存原 B 版孔壁附件
+    Attached --> Accepted: 命令入库，推进输入修订
+    Accepted --> Building: Agent 启动 CAD 子进程并写入 cad_build 事件
+    Accepted --> Failed: 受管启动失败
+    Building --> Failed: 构建失败且无法恢复
+    Building --> Archived: 当前尝试事务归档并完成
+    Building --> Superseded: 修正孔深，事务内切换写入围栏
+    Accepted --> Superseded: 排队或准备阶段也可修正
+    Superseded --> Accepted: 新尝试用原附件和基准重建计划
+    Archived --> Reviewed: 显式打开候选的 3D 或精确剖面
+```
+
+每一次纠偏产生独立尝试，事件携带前序 ID，旧尝试保留在同一条消息下。进程恢复复制检查点，孔深纠偏按新参数建立计划。冻结的 B 版标注与候选的剖面使用各自的预览 ID。读取失败保留已打开视图并显示重试，刷新后从 API 恢复历史和当前候选。会话当前预览在完成归档前继续指向上一次成功快照。
 
 ## 预览与标注不变量
 

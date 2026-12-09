@@ -1,12 +1,14 @@
 import { useEffect, useRef } from 'react'
-import { Box, Check, ChevronDown, FileText, GitCommitHorizontal, MessageSquare, Play, Send, X } from 'lucide-react'
+import { Check, FileText, GitCommitHorizontal, MessageSquare, Send, X } from 'lucide-react'
 import type { Annotation, Preview, SessionReview } from './api'
 import { elementName, previewName } from './names'
 import { IconButton } from '../workbench/controls'
 import { attachmentLabel, draftAttachment } from './conversation'
 import type { Attachment, Draft, Message } from './conversation'
+import { OperationLog, PreviewCard } from './ConversationCards'
+import type { Density } from './ConversationCards'
+import { isSampleWall, SampleRecessEdit } from './SampleRecessEdit'
 
-export type Density = 'brief' | 'summary' | 'detail'
 function AttachmentChip({ item, reveal, edit, origin }: {
   item: Attachment
   origin: string
@@ -26,17 +28,8 @@ function AttachmentChip({ item, reveal, edit, origin }: {
 
 const densityOptions: [Density, string][] = [['brief', '简洁'], ['summary', '要点'], ['detail', '详尽']]
 
-function PreviewCard({ preview, onOpen, active }: { preview: Preview; onOpen: () => void; active: boolean }) {
-  return <button type="button" className="preview-card" data-current={active || undefined}
-    aria-label={`打开预览 ${previewName(preview)}`} onClick={onOpen}>
-    <span className="preview-symbol"><Box size={21} strokeWidth={1.55}/></span>
-    <span>{previewName(preview)}<small>查看预览</small></span>
-    <Play className="preview-play" size={14}/>
-  </button>
-}
-
 export function Conversation({
-  session, sessions, switchSession, previewId, density, setDensity, open, reveal, draft, changeDraft, messages, send, status, historyError, retryHistory, namePreview,
+  session, sessions, switchSession, previewId, density, setDensity, open, reveal, draft, changeDraft, messages, send, status, historyError, retryHistory, namePreview, openSection, refreshProject, readError,
 }: {
   session?: SessionReview; sessions: SessionReview[]; switchSession: (id: string) => void
   previewId?: string; density: Density; setDensity: (density: Density) => void
@@ -45,17 +38,14 @@ export function Conversation({
   messages: Message[]; send: () => void; status?: { sending?: boolean; error?: string }
   historyError?: string; retryHistory: () => void
   namePreview: (id: string) => string
+  openSection: (preview: Preview) => void; refreshProject: () => void; readError?: string
 }) {
   const scroll = useRef<HTMLDivElement>(null)
   const newest = messages.at(-1)?.id
   useEffect(() => {
     if (newest && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
   }, [newest, session?.id])
-  const turnIds = session ? Object.keys(session.goals) : []
-  const eventLabels: Record<string, string> = {
-    attempt_started: '开始执行', checkpoint: '保存检查点', preview: '归档模型预览',
-    attempt_finished: '执行结束', progress: '进展', supplement: '补充说明',
-  }
+  const turns = Object.values(session?.attempts ?? {}).filter(attempt => !attempt.sample_recess_edit)
   return <div className="conversation">
     {sessions.length > 1 && <label className="session-select">当前会话
       <select value={session?.id ?? ''} onChange={event => switchSession(event.target.value)}>
@@ -68,22 +58,16 @@ export function Conversation({
     </div>
     <div className="conversation-scroll" ref={scroll}>
       {session?.fixtureReplay && <div className="fixture-label"><MessageSquare size={13}/>公开样件回放</div>}
-      {!turnIds.length && !messages.length && !historyError && <div className="panel-empty">暂无对话记录</div>}
-      {turnIds.map(id => {
+      {!turns.length && !messages.length && !historyError && <div className="panel-empty">暂无对话记录</div>}
+      {turns.map(attempt => {
+        const { id } = attempt
         const events = session?.events.filter(event => event.attempt_id === id) ?? []
         const previews = session?.previews.filter(preview => preview.attempt_id === id) ?? []
         const outcome = events.find(event => event.kind === 'attempt_finished')?.payload.outcome
         return <article className="turn" key={id}>
-          <div className="conversation-user">{session?.goals[id]}</div>
-          <details className="operation-log" key={density} open={density !== 'brief'}>
-            <summary><ChevronDown size={14}/>{density === 'brief'
-              ? outcome === 'failed' ? '执行失败' : previews.length ? '预览已归档' : '执行记录'
-              : density === 'summary' ? '操作要点' : '操作记录'}</summary>
-            <ul>{events.filter(event => density === 'detail' || ['attempt_started', 'preview', 'attempt_finished'].includes(event.kind))
-              .map(event => <li key={event.id}><span>{eventLabels[event.kind] ?? event.kind}</span>
-                {event.payload.outcome === 'failed' && <span className="error-text">失败</span>}
-                {density === 'detail' && <small>#{event.id}</small>}</li>)}</ul>
-          </details>
+          <div className="conversation-user">{attempt.goal}</div>
+          <OperationLog events={events} density={density}
+            summary={outcome === 'failed' ? '执行失败' : previews.length ? '预览已归档' : '执行记录'}/>
           {events.map(event => {
             if (event.payload.message) {
               return <div className="conversation-reply" key={event.id}>{event.payload.message}</div>
@@ -102,7 +86,13 @@ export function Conversation({
         {message.attachments.length > 0 && <div className="attachment-list sent-attachments" aria-label="已发送附件">
           {message.attachments.map(item => <AttachmentChip key={item.id} item={item} reveal={reveal} origin={namePreview(item.preview_id)}/>)}
         </div>}
+        {session?.status.sample_recess_edit_available && message.attachments
+          .filter(item => isSampleWall(item, session.previews))
+          .map(item => <SampleRecessEdit key={item.id} session={session} message={message} attachment={item}
+            density={density} previewId={previewId} open={open} openSection={openSection} refresh={refreshProject}
+            readError={readError}/>)}
       </article>)}
+      {readError && session && <div className="panel-empty" role="alert">无法更新执行状态 <button type="button" onClick={refreshProject}>重试</button></div>}
       {historyError && <div className="panel-empty" role="alert">无法读取消息记录 <button type="button" onClick={retryHistory}>重试</button></div>}
     </div>
     <div className="conversation-draft">

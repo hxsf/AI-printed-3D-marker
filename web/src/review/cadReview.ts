@@ -12,7 +12,8 @@ export interface ExactSection {
   plane: PlaneBasis
   status: 'intersected' | 'coincident' | 'empty' | 'contact'
   brep: { sha256: string } | null
-  edges: { brep_edge_ordinal: number; display_polyline_uv_mm: [number, number][] }[]
+  edges: { brep_edge_ordinal: number; display_polyline_uv_mm: [number, number][];
+    geometry_type: string; start_mm: Point; end_mm: Point; length_mm: number }[]
   isolated_points_mm: Point[]
   coincident_faces: CadReference[]
 }

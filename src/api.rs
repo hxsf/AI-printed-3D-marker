@@ -55,7 +55,9 @@ pub fn router(store: Arc<Store>) -> Router {
 }
 
 pub fn router_with_options(
-    store: Arc<Store>, python: Option<PathBuf>, supervisor: Option<Arc<AgentSupervisor>>,
+    store: Arc<Store>,
+    python: Option<PathBuf>,
+    supervisor: Option<Arc<AgentSupervisor>>,
 ) -> Router {
     Router::new()
         .route("/health", get(|| async { Json(json!({"status":"ok"})) }))
@@ -63,6 +65,14 @@ pub fn router_with_options(
         .route("/v1/sessions/{id}", get(read_session))
         .route("/v1/sessions/{id}/attempts", post(start_attempt))
         .route("/v1/sessions/{id}/managed-attempts", post(start_managed))
+        .route(
+            "/v1/sessions/{id}/sample-recess-edits",
+            post(start_recess_edit),
+        )
+        .route(
+            "/v1/attempts/{id}/correct-sample-recess",
+            post(correct_recess_edit),
+        )
         .route("/v1/sessions/{id}/previews", get(list_previews))
         .route("/v1/sessions/{id}/events", get(list_events))
         .route(
@@ -109,6 +119,7 @@ pub(crate) fn agent_socket_router(store: Arc<Store>, attempt_id: &str, base_id: 
     let annotations = format!("{base}/annotations");
     let resolve = format!("{base}/resolve");
     let checkpoint = format!("{attempt}/checkpoint");
+    let events = format!("{attempt}/events");
     let previews = format!("{attempt}/previews");
     router(store).layer(middleware::from_fn(move |request: Request, next: Next| {
         let path = request.uri().path();
@@ -119,7 +130,9 @@ pub(crate) fn agent_socket_router(store: Arc<Store>, attempt_id: &str, base_id: 
                     || path == annotations
                     || path.starts_with(&artifacts)
             }
-            Method::POST => path == checkpoint || path == previews || path == resolve,
+            Method::POST => {
+                path == checkpoint || path == previews || path == resolve || path == events
+            }
             _ => false,
         };
         async move {
@@ -160,11 +173,32 @@ async fn create_session(
         Json(run(s, Store::create_session).await?),
     ))
 }
-async fn read_session(State(s): State<Arc<Store>>, Path(id): Path<String>) -> Result<Json<Value>> {
-    Ok(Json(run(s, move |s| s.session(&id)).await?))
+async fn read_session(
+    State(s): State<Arc<Store>>,
+    Extension(supervisor): Extension<Option<Arc<AgentSupervisor>>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    let mut session = run(s, move |s| s.session(&id)).await?;
+    if supervisor.is_some() {
+        session["sample_recess_edit_available"] = json!(true);
+    }
+    Ok(Json(session))
 }
 async fn read_attempt(State(s): State<Arc<Store>>, Path(id): Path<String>) -> Result<Json<Value>> {
-    Ok(Json(run(s, move |s| s.attempt(&id)).await?))
+    let mut attempt = run(s, move |s| s.attempt(&id)).await?;
+    if let Some(goal) = attempt["goal"]
+        .as_str()
+        .and_then(|goal| serde_json::from_str::<RecessGoal>(goal).ok())
+        && goal.command == RECESS_COMMAND
+        && let Some(source) = goal.demo
+    {
+        attempt["sample_recess_edit"] = json!({
+            "message_id": source.message_id,
+            "attachment_id": source.attachment_id,
+            "depth_mm": goal.depth_mm,
+        });
+    }
+    Ok(Json(attempt))
 }
 async fn start_attempt(
     State(s): State<Arc<Store>>,
@@ -186,6 +220,32 @@ async fn start_managed(
     Ok((
         StatusCode::CREATED,
         Json(supervisor.start(id, input).await?),
+    ))
+}
+
+async fn start_recess_edit(
+    State(s): State<Arc<Store>>,
+    Extension(supervisor): Extension<Option<Arc<AgentSupervisor>>>,
+    Path(id): Path<String>,
+    Body(input): Body<StartRecessEdit>,
+) -> Result<impl IntoResponse> {
+    let supervisor = supervisor
+        .ok_or_else(|| Error::new(503, "agents_disabled", "Managed Agents are not configured"))?;
+    let sid = id.clone();
+    let goal = run(s, move |s| s.recess_edit_goal(&sid, input)).await?;
+    Ok((StatusCode::CREATED, Json(supervisor.start(id, goal).await?)))
+}
+
+async fn correct_recess_edit(
+    Extension(supervisor): Extension<Option<Arc<AgentSupervisor>>>,
+    Path(id): Path<String>,
+    Body(input): Body<CorrectRecessEdit>,
+) -> Result<impl IntoResponse> {
+    let supervisor = supervisor
+        .ok_or_else(|| Error::new(503, "agents_disabled", "Managed Agents are not configured"))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(supervisor.correct(id, input).await?),
     ))
 }
 

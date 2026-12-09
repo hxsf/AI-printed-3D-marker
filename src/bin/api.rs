@@ -42,19 +42,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => None,
     };
     println!("LISTENING http://{}", listener.local_addr()?);
-    axum::serve(listener, api::router_with_options(store, cad_python, supervisor.clone()))
-        .with_graceful_shutdown(async move {
-            let mut terminate =
-                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                    .expect("install SIGTERM handler");
-            tokio::select! {
-                _ = terminate.recv() => {},
-                _ = tokio::signal::ctrl_c() => {},
-            }
-            if let Some(supervisor) = supervisor {
-                supervisor.stop().await;
-            }
-        })
-        .await?;
+    axum::serve(
+        listener,
+        api::router_with_options(store, cad_python, supervisor.clone()),
+    )
+    .with_graceful_shutdown(async move {
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                .expect("install SIGTERM handler");
+        tokio::select! {
+            _ = terminate.recv() => {},
+            _ = tokio::signal::ctrl_c() => {},
+        }
+        if let Some(supervisor) = supervisor {
+            supervisor.stop().await;
+        }
+    })
+    .await?;
     Ok(())
 }

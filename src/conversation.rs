@@ -180,6 +180,27 @@ pub(crate) fn list(store: &Store, sid: &str, after: i64) -> Result<Vec<Value>> {
         .collect::<std::result::Result<Vec<_>, _>>()?)
 }
 
+pub(crate) fn saved_attachment(
+    conn: &Connection,
+    sid: &str,
+    message_id: i64,
+    attachment_id: &str,
+) -> Result<Value> {
+    let attachments = conn
+        .query_row(
+            "SELECT attachments FROM conversation_messages WHERE session_id=?1 AND id=?2",
+            params![sid, message_id],
+            |row| parse(row.get(0)?),
+        )
+        .optional()?
+        .ok_or_else(Error::missing)?;
+    let attachments: Vec<Value> = serde_json::from_value(attachments)?;
+    attachments
+        .into_iter()
+        .find(|item| item["id"] == attachment_id)
+        .ok_or_else(|| Error::reference("Attachment is absent from the saved message"))
+}
+
 fn validate_input(input: &MessageInput) -> Result<()> {
     if Uuid::parse_str(&input.submission_id).is_err()
         || input.text.len() > 32_768

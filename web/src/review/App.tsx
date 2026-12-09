@@ -13,7 +13,7 @@ import { activateTab, closeTab, group, groups, placeTab, resizeSplit } from '../
 import type { EditorTree, Placement } from '../workbench/editorTree'
 import { Menu, ViewportMessage } from '../workbench/controls'
 import { usePreference } from '../workbench/preferences'
-import { assetUrl, checkReference, errorMessage, loadProject, loadSection, readAnnotations, sameIdentity, saveAnnotation } from './api'
+import { assetUrl, checkReference, errorMessage, loadSection, readAnnotations, sameIdentity, saveAnnotation } from './api'
 import type { Annotation, Point, Preview } from './api'
 import { elementName, previewName } from './names'
 import { ModelViewport } from './ModelViewport'
@@ -23,9 +23,10 @@ import { ExactSectionViewport, SectionReplayViewport, SectionViewport } from './
 import { sectionHome } from './sectionDrawing'
 import type { SectionViewState } from './sectionDrawing'
 import { AnnotationList, Conversation, History, SnapshotDetails } from './ReviewPanels'
-import type { Density } from './ReviewPanels'
+import type { Density } from './ConversationCards'
 import { ReviewToolbar } from './ReviewToolbar'
 import { useResource } from './useResource'
+import { useReviewProject } from './useReviewProject'
 import { adjustCut, alignedNormal, createCut, cutNormal, planeBasis, presets } from './cutPlanes'
 import type { CutMode, CutPlane } from './cutPlanes'
 import type { CutPatch } from './CutControls'
@@ -192,7 +193,7 @@ export function App() {
   const [aspects, setAspects] = useState<Record<string, number>>({})
   const revealRequest = useRef(0)
 
-  const data = useResource('project', loadProject)
+  const data = useReviewProject()
   const sessions = data.data?.sessions ?? []
   const session = sessions.find(session => session.id === sessionId) ?? sessions[0]
   const available = sessions.flatMap(session => session.previews)
@@ -301,6 +302,20 @@ export function App() {
     setCuts(cuts => ({ ...cuts, [cut.id]: cut }))
     updateView(view.id, { cutId: cut.id })
     return cut
+  }
+
+  function openSampleSection(preview: Preview) {
+    const id = `sample-recess-${preview.id}`
+    const cut = cuts[id] ?? {
+      ...createCut(preview.id, 0, [0, 18, 0], presets.XZ),
+      id, name: '孔位 · Y = 18 mm',
+      verticalMeasure: { xMm: 21.5, topMm: 6, label: '实测孔深' },
+    }
+    setCuts(planes => planes[id] ? planes : { ...planes, [id]: cut })
+    const model = viewId(preview.id, 'model')
+    updateView(model, { cutId: id })
+    openView(preview, 'model')
+    openView(preview, 'section', cut)
   }
 
   function selectedCut(view: View) {
@@ -559,6 +574,7 @@ export function App() {
     { id: 'chat', title: '对话', icon: MessageSquare, initialSide: 'left', render: () =>
       <Conversation session={session} sessions={sessions} switchSession={setSessionId} previewId={active?.preview.id}
         density={density} setDensity={setDensity} open={preview => openView(preview, 'model')} reveal={revealAttachment}
+        openSection={openSampleSection} refreshProject={data.retry} readError={data.error}
         draft={conversation.draft} messages={conversation.messages} status={conversation.status}
         send={conversation.send} namePreview={id => {
           const preview = available.find(preview => preview.id === id)
@@ -629,7 +645,7 @@ export function App() {
     <Dock windows={windows} layout={dock} change={setDock}>
       {(lift, end) => <>
         {dock.open.includes('toolbar') && !toolbarDocked && toolbar(event => lift(event, 'toolbar'), end)}
-        {data.error ? <div className="workspace-error"><ViewportMessage title="无法打开工作台" detail={data.error} action={data.retry}/></div>
+        {data.error && !data.data ? <div className="workspace-error"><ViewportMessage title="无法打开工作台" detail={data.error} action={data.retry}/></div>
           : !data.data ? <div className="workspace-error"><ViewportMessage title="正在读取评审会话…"/></div>
           : <Editors tree={editors.tree} tabs={tabs} focused={active?.id ?? null} labels={labels}
             activate={focus}

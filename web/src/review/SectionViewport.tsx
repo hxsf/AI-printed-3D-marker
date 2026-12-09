@@ -50,6 +50,16 @@ export function SectionReplayViewport({ capture, preview, ...props }: Pick<ViewP
     timedOut={state.phase === 'timeout'}/>
 }
 
+function verticalMeasure(section?: ExactSection, cut?: CutPlane) {
+  const target = cut?.verticalMeasure
+  if (!target || cut.revision !== 0 || section?.status !== 'intersected') return
+  const close = (a: number, b: number) => Math.abs(a - b) < 1e-7
+  const matches = section.edges.filter(({ geometry_type, start_mm: a, end_mm: b }) =>
+    geometry_type === 'LINE' && close(a[0], target.xMm) && close(b[0], target.xMm) &&
+    close(a[1], b[1]) && close(Math.max(a[2], b[2]), target.topMm))
+  if (matches.length === 1) return { label: target.label, edge: matches[0] }
+}
+
 export function SectionViewport({ id, section, cut, adjust, error, timedOut, retry, view, change, motion, source, onViewport, onFrame, replay, selectContour, selectedContour }: ViewProps & {
   cut?: CutPlane; adjust?: (patch: CutPatch) => void; section?: Section | ExactSection; timedOut?: boolean; replay?: SectionCapture
 }) {
@@ -65,6 +75,7 @@ export function SectionViewport({ id, section, cut, adjust, error, timedOut, ret
   }, [drawing, display, view, aspect, revision])
   const exact = section?.schema === 'cad-plane-section/v1' ? section : undefined
   const status = exact?.status
+  const measurement = verticalMeasure(exact, cut)
   const selected = selectedContour && selectedContour.brep_sha256 === exact?.brep?.sha256 && selectedContour?.revision === revision
     ? selectedContour.edge_ordinal : undefined
   const svg = useRef<SVGSVGElement>(null)
@@ -143,7 +154,8 @@ export function SectionViewport({ id, section, cut, adjust, error, timedOut, ret
           const ordinal = exact?.edges[index].brep_edge_ordinal
           const coordinates = points.map(point => point.join(',')).join(' ')
           return <polyline className="section-edge" key={index} points={coordinates}
-            data-selected={ordinal !== undefined && selected === ordinal || undefined}/>
+            data-selected={ordinal !== undefined && selected === ordinal || undefined}
+            data-measured={measurement && ordinal === measurement.edge.brep_edge_ordinal || undefined}/>
         })}
         {cut && exact?.brep && display && selectContour && paths.map((points, index) => {
           const pick = () => selectContour({
@@ -171,7 +183,9 @@ export function SectionViewport({ id, section, cut, adjust, error, timedOut, ret
 
   const statusText = replay ? '只读剖面回放' : status === 'coincident' ? '切面与 CAD 表面重合' : status === 'contact' ? '仅有点接触'
     : status === 'empty' ? '空剖面' : cut ? '精确 CAD 剖面' : '归档 CAD 剖面'
-  return <Viewer controls={controls} status={<><span>{statusText}</span><span className="status-source">{source}</span></>}>
+  return <Viewer controls={controls} status={<><span>{statusText}</span>
+    {measurement && <strong>{measurement.label} {measurement.edge.length_mm.toFixed(2)} mm</strong>}
+    <span className="status-source">{source}</span></>}>
     <div className="section-stage">
       {selectContour && <div className="section-mark-help">点选剖面轮廓以添加到对话草稿</div>}
       {cut && adjust && <CutFineControls cut={cut} change={adjust} axis={axis}

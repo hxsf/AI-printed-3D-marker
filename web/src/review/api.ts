@@ -40,6 +40,8 @@ export interface Preview {
   binding_status: 'bound' | 'legacy_unverified'
   cad_identity: CadIdentity | null
   base_preview_id: string | null
+  parameters?: { edited_recess_depth_mm?: number }
+  sample_recess_wall?: string
   geometry_refs: Omit<Reference, 'preview_id'>[]
   snapshot: { artifacts: { name: string; download_url: string }[] } | null
 }
@@ -69,13 +71,30 @@ export interface SessionEvent {
   attempt_id: string
   preview_id: string | null
   kind: string
-  payload: { message?: string; goal?: string; outcome?: string }
+  payload: { message?: string; outcome?: string; stage?: "cad_build" }
+}
+
+export interface SessionAttempt {
+  id: string
+  input_revision: number
+  goal: string
+  state: 'running' | 'superseded' | 'completed' | 'failed'
+  sample_recess_edit?: { message_id: number; attachment_id: string; depth_mm: number }
+}
+
+interface SessionState {
+  input_revision: number
+  current_attempt_id: string | null
+  current_preview_id: string | null
+  state: 'idle' | 'running'
+  sample_recess_edit_available?: boolean
 }
 
 export interface SessionReview extends SessionSource {
   previews: Preview[]
   events: SessionEvent[]
-  goals: Record<string, string>
+  attempts: Record<string, SessionAttempt>
+  status: SessionState
 }
 
 export interface ReviewProject { project: string; sessions: SessionReview[] }
@@ -105,37 +124,51 @@ export async function json<T>(path: string, signal?: AbortSignal, body?: unknown
   return (await request(path, signal, body)).json()
 }
 
-export async function loadProject(signal: AbortSignal): Promise<ReviewProject> {
+export async function loadProject(signal: AbortSignal, previous?: ReviewProject): Promise<ReviewProject> {
   const session = new URLSearchParams(location.search).get('session')
-  const catalog = session
+  const catalog = previous ?? (session
     ? { project: 'AI-printed-3D-marker', sessions: [{ id: session, name: '模型评审' }] }
-    : await json<{ project: string; sessions: SessionSource[] }>('/workbench-sessions.json', signal)
+    : await json<{ project: string; sessions: SessionSource[] }>('/workbench-sessions.json', signal))
   if (!Array.isArray(catalog.sessions)) throw new Error('找不到工作台会话配置')
-  return { project: catalog.project, sessions: await Promise.all(catalog.sessions.map(async source => {
-    const root = `/v1/sessions/${encodeURIComponent(source.id)}`
-    const events: SessionEvent[] = []
-    const [previews] = await Promise.all([
-      json<Preview[]>(`${root}/previews`, signal),
-      (async () => {
-        let cursor = 0
-        while (true) {
-          const page = await json<SessionEvent[]>(`${root}/events?after=${cursor}`, signal)
-          events.push(...page)
-          if (page.length < 1000) break
-          cursor = page[page.length - 1].id
-        }
-      })(),
-    ])
-    const attemptIds = [...new Set([
-      ...events.map(event => event.attempt_id),
-      ...previews.map(preview => preview.attempt_id),
-    ])]
-    const goals = Object.fromEntries(await Promise.all(attemptIds.map(async id => {
-      const attempt = await json<{ goal: string }>(`/v1/attempts/${encodeURIComponent(id)}`, signal)
-      return [id, attempt.goal] as const
-    })))
-    return { ...source, previews, events, goals }
-  })) }
+  const sessions = await Promise.all(catalog.sessions.map(source =>
+    loadSession(source, signal, previous?.sessions.find(item => item.id === source.id))))
+  return previous && sessions.every((session, i) => session === previous.sessions[i])
+    ? previous : { project: catalog.project, sessions }
+}
+
+async function loadSession(source: SessionSource, signal: AbortSignal, previous?: SessionReview): Promise<SessionReview> {
+  const root = `/v1/sessions/${encodeURIComponent(source.id)}`
+  const updates: SessionEvent[] = []
+  let cursor = previous?.events.at(-1)?.id ?? 0
+  while (true) {
+    const page = await json<SessionEvent[]>(`${root}/events?after=${cursor}`, signal)
+    updates.push(...page)
+    if (page.length < 1000) break
+    cursor = page[page.length - 1].id
+  }
+  const [status, previews] = await Promise.all([
+    json<SessionState>(root, signal),
+    !previous || updates.some(event => event.kind === 'preview')
+      ? json<Preview[]>(`${root}/previews`, signal).then(fresh => fresh.map(preview =>
+        previous?.previews.find(saved => saved.id === preview.id) ?? preview))
+      : Promise.resolve(previous.previews),
+  ])
+  if (previous && !updates.length &&
+      status.input_revision === previous.status.input_revision && status.state === previous.status.state &&
+      status.current_preview_id === previous.status.current_preview_id &&
+      status.sample_recess_edit_available === previous.status.sample_recess_edit_available &&
+      !Object.values(previous.attempts).some(attempt => attempt.state === 'running' && attempt.id !== status.current_attempt_id)) {
+    return previous
+  }
+  const attemptIds = new Set(updates.map(event => event.attempt_id))
+  if (!previous) previews.forEach(preview => attemptIds.add(preview.attempt_id))
+  for (const attempt of Object.values(previous?.attempts ?? {})) {
+    if (attempt.state === 'running') attemptIds.add(attempt.id)
+  }
+  if (status.current_attempt_id) attemptIds.add(status.current_attempt_id)
+  const attempts = { ...previous?.attempts, ...Object.fromEntries(await Promise.all([...attemptIds].map(async id =>
+    [id, await json<SessionAttempt>(`/v1/attempts/${encodeURIComponent(id)}`, signal)] as const))) }
+  return { ...source, status, previews, attempts, events: [...previous?.events ?? [], ...updates] }
 }
 
 function previewPath(id: string) {

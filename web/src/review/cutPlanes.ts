@@ -23,6 +23,7 @@ export interface CutPlane {
   offset: number
   horizontal: Point
   aligned?: boolean
+  verticalMeasure?: { xMm: number; topMm: number; label: string }
   source?: { reference: Reference; point: Point }
   alignment?: { reference: Reference; relation: 'parallel' | 'perpendicular' }
 }

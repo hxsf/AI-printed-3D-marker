@@ -9,6 +9,41 @@ pub struct StartAttempt {
     pub goal: String,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecessGoal {
+    pub command: String,
+    pub annotation_id: String,
+    pub depth_mm: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub demo: Option<RecessSource>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecessSource {
+    pub message_id: i64,
+    pub attachment_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StartRecessEdit {
+    pub expected_input_revision: i64,
+    pub message_id: i64,
+    pub attachment_id: String,
+    pub depth_mm: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CorrectRecessEdit {
+    pub input_revision: i64,
+    pub depth_mm: f64,
+}
+
+pub const RECESS_COMMAND: &str = "set_recess_depth";
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Checkpoint {
@@ -109,4 +144,12 @@ pub struct EventInput {
     pub input_revision: i64,
     pub preview_id: Option<String>,
     pub message: String,
+    #[serde(default)]
+    pub stage: Option<ProgressStage>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgressStage {
+    CadBuild,
 }

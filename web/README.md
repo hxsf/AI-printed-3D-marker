@@ -65,3 +65,7 @@ python3 web/scripts/check-conversation.py --output /tmp/marker-conversation-evid
 ```
 
 [对话浏览器报告](evidence/conversation-report.json)与[只读剖面回放](evidence/conversation-section-replay.png)记录失败重试、提交回执晚到、原版边环与剖面重启读回。验收注入一次发送失败，随后重试与历史读取使用真实 API。
+
+## 样件演示 · 孔深纠偏
+
+参照 [M2 工作台复现](../docs/m2-workbench-validation.md) 同时启用受管 Agent 和 CAD 查询。在对话回放打开「修订版 · 平底沉孔」，用「选择 → 表面」选择 (18, 18) mm 孔的内侧圆柱壁，添加并发送文字标注。展开发送后的「样件演示 · 修改孔深」。显示「正在构建」后输入新值并「提交纠偏」。候选归档后可打开 3D 和孔位精确剖面，点回历史标注可重访原 B 快照。
