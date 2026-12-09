@@ -1,0 +1,15 @@
+**
+!Dockerfile.agent
+!cad_samples/
+!cad_samples/**
+**/__pycache__/
+!tests/
+!tests/managed_agent_cad_probe.py
+!target/
+target/*
+!target/debug/
+target/debug/*
+!target/debug/cad-agent
+!target/release/
+target/release/*
+!target/release/cad-agent

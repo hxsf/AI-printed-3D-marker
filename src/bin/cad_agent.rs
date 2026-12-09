@@ -75,6 +75,11 @@ fn main() {
         Ok(false) => std::process::exit(2),
         Err(error) => {
             eprintln!("cad-agent: {error}");
+            let mut detail = error.source();
+            while let Some(cause) = detail {
+                eprintln!("  {cause}");
+                detail = cause.source();
+            }
             std::process::exit(1);
         }
     }
@@ -82,6 +87,8 @@ fn main() {
 
 fn run() -> Result<bool> {
     let mut api_url = None;
+    let mut api_socket = None;
+    let mut workspace_override = None;
     let mut attempt_id = None;
     let mut python = "python3".to_owned();
     let mut pause_after = None;
@@ -89,6 +96,16 @@ fn run() -> Result<bool> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--api" => api_url = Some(args.next().ok_or("--api requires a URL")?),
+            "--api-socket" => {
+                api_socket = Some(PathBuf::from(
+                    args.next().ok_or("--api-socket requires a pathname")?,
+                ))
+            }
+            "--workspace" => {
+                workspace_override = Some(PathBuf::from(
+                    args.next().ok_or("--workspace requires a pathname")?,
+                ))
+            }
             "--attempt" => attempt_id = Some(args.next().ok_or("--attempt requires an ID")?),
             "--python" => python = args.next().ok_or("--python requires an interpreter")?,
             "--pause-after" => {
@@ -102,7 +119,7 @@ fn run() -> Result<bool> {
             }
             "--help" | "-h" => {
                 println!(
-                    "cad-agent --api URL --attempt ID [--python PYTHON] [--pause-after planned|built]"
+                    "cad-agent --api URL --attempt ID [--api-socket PATH --workspace PATH] [--python PYTHON] [--pause-after planned|built]"
                 );
                 return Ok(true);
             }
@@ -110,12 +127,16 @@ fn run() -> Result<bool> {
         }
     }
 
+    let mut client = Client::builder().timeout(Duration::from_secs(30));
+    if let Some(socket) = api_socket {
+        client = client.unix_socket(socket);
+    }
     let api = Api {
         url: api_url
             .ok_or("--api is required")?
             .trim_end_matches('/')
             .to_owned(),
-        client: Client::builder().timeout(Duration::from_secs(30)).build()?,
+        client: client.build()?,
     };
     let attempt_path = format!(
         "/v1/attempts/{}",
@@ -185,7 +206,7 @@ fn run() -> Result<bool> {
     };
 
     gate(pause_after.as_deref(), "planned")?;
-    let workspace = attempt.workspace_path;
+    let workspace = workspace_override.unwrap_or(attempt.workspace_path);
     fs::write(workspace.join("plan.json"), serde_json::to_vec(&plan)?)?;
     download_base(&api, &base_path, &workspace.join("base"))?;
     let worker = Command::new(python)

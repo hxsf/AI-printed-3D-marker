@@ -19,7 +19,7 @@ pub struct Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
-    fn new(status: u16, code: &'static str, message: impl Into<String>) -> Self {
+    pub(crate) fn new(status: u16, code: &'static str, message: impl Into<String>) -> Self {
         Self {
             status,
             code,
@@ -76,6 +76,10 @@ fn parse(value: String) -> rusqlite::Result<Value> {
 }
 
 impl Store {
+    pub(crate) fn root(&self) -> &std::path::Path {
+        &self.root
+    }
+
     pub fn open(root: PathBuf) -> Result<Self> {
         std::fs::create_dir_all(&root)?;
         let root = root.canonicalize()?;

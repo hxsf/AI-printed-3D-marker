@@ -164,9 +164,11 @@ API 从 manifest 派生参数，从已校验的 `source/model.py` 派生 `source
 | --- | --- |
 | `POST /v1/sessions` | `{}`；`201` 新会话，修订号为 `0`。 |
 | `GET /v1/sessions/{id}` | 会话状态、当前执行、当前预览与当前检查点。 |
+| `POST /v1/sessions/{id}/managed-attempts` | 请求同普通尝试。返回 `201`，由 API 在后台启动容器。 |
 | `POST /v1/sessions/{id}/attempts` | `expected_input_revision`、`base_preview_id`、`goal`；`201` 执行及 `workspace_path`。 |
 | `GET /v1/attempts/{id}` | 执行输入、状态与检查点。 |
 | `POST /v1/attempts/{id}/checkpoint` | `input_revision`、`checkpoint`；返回更新后的执行。 |
+| `POST /v1/attempts/{id}/replace-agent` | `input_revision`。为当前受管 Agent 创建接替尝试并终止旧容器，返回新尝试。 |
 | `POST /v1/attempts/{id}/resume` | `input_revision`。返回 `201` 和复制了检查点的新执行。 |
 | `POST /v1/attempts/{id}/previews` | `input_revision`、完整 `snapshot`、可选 `complete`（默认 false）。返回 `201` 和冻结的预览。 |
 | `GET /v1/sessions/{id}/previews` | 按创建顺序返回历史预览数组。 |
@@ -222,6 +224,14 @@ API 从 manifest 派生参数，从已校验的 `source/model.py` 派生 `source
 | `422 bad_input` | 旧的分离载荷、未知字段、空值或不符合请求结构。 |
 | `400` / `413` / `415 bad_input` | JSON/游标语法、HTTP 大小上限、内容类型错误。 |
 | `404 not_found` | 资源或该预览中的资产不存在。 |
+
+## 受管理的 Agent
+
+启用 `--agent-image IMAGE` 后，`POST /v1/sessions/{id}/managed-attempts` 接收普通尝试的请求形状。基准预览必填。返回 `201` 代表已登记执行，容器随后启动。一个会话有受管尝试在运行、启动或清理时，再次创建受管尝试返回 `409 agent_busy`。普通尝试仍可用于导入 PR #6 的固定样件。
+
+对当前运行的受管尝试调用 `POST /v1/attempts/{id}/replace-agent`，发送 `{"input_revision":N}`。成功时 API 安装替代尝试的写入围栏，等待旧容器移除并返回 `201` 和新尝试，新容器在后台启动。失败语义沿用 `stale_attempt` 和 `no_checkpoint`。观察到容器意外退出时，API 核对尝试状态与检查点并使旧尝试失效。旧容器清理完成后至多自动接替一次。没有检查点、恢复后再次异常、或者启动失败时，该尝试进入 `failed`。清理无法确认时停止该会话的受管启动并记录错误，API 重启时核对该数据目录的容器。未配置管理功能时受管入口返回 `503 agents_disabled`。
+
+容器通过独立 Unix socket 读取自己的尝试和明确的基准。其他 HTTP 路径在该 socket 上返回 `403 agent_scope`。管理员仍通过普通 API 访问会话与历史。见 [rootless Docker 复现](managed-agent-validation.md)。
 
 ## 可复现验收
 

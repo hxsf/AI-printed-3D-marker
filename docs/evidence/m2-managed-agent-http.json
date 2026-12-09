@@ -1,0 +1,48 @@
+{
+    "status": "passed",
+    "engine": {
+        "security": [
+            "name=seccomp,profile=builtin",
+            "name=rootless",
+            "name=cgroupns"
+        ],
+        "cgroup_driver": "none",
+        "version": "29.9.2"
+    },
+    "session_a_isolation": {
+        "pid_namespace": "pid:[4026532322]",
+        "readonly_root": true,
+        "other_workspace_visible": false,
+        "own_workspace_visible": true,
+        "docker_visible": false,
+        "database_visible": false,
+        "own_http": 200,
+        "foreign_http": 403,
+        "sessions_http": 403
+    },
+    "session_b_isolation": {
+        "pid_namespace": "pid:[4026532397]",
+        "readonly_root": true,
+        "other_workspace_visible": false,
+        "own_workspace_visible": true,
+        "docker_visible": false,
+        "database_visible": false,
+        "own_http": 200,
+        "foreign_http": 403,
+        "sessions_http": 403
+    },
+    "host_process_counts": [
+        4,
+        4,
+        4,
+        4
+    ],
+    "old_host_processes_gone": true,
+    "other_session_completed_with_original_container": true,
+    "operator_replace_during_cad": true,
+    "out_of_band_kill_automatically_recovered": true,
+    "recovered_from_same_checkpoint": true,
+    "old_checkpoint_and_bundle_rejected": true,
+    "candidate_depth_mm": 2.4,
+    "cpu_memory_limits_configured": false
+}

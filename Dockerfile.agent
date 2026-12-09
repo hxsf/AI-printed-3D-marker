@@ -1,0 +1,29 @@
+FROM python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS runtime
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libgl1 libglib2.0-0t64 libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+COPY cad_samples/requirements.txt /tmp/cad-requirements.txt
+RUN --mount=type=secret,id=build_ca \
+    if test -f /run/secrets/build_ca; then export PIP_CERT=/run/secrets/build_ca; fi \
+    && python -m pip install --no-cache-dir -r /tmp/cad-requirements.txt
+ENV XDG_CACHE_HOME=/tmp/cad-cache
+WORKDIR /app
+
+FROM scratch AS agent-files
+ARG AGENT_BINARY=target/release/cad-agent
+COPY --chmod=0755 ${AGENT_BINARY} /cad-agent
+COPY --chmod=0755 cad_samples/ /cad_samples/
+
+FROM runtime AS agent
+RUN --mount=from=agent-files,target=/build \
+    apt-get update && apt-get install -y --no-install-recommends libxrender1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && install -m 0755 /build/cad-agent /usr/local/bin/cad-agent \
+    && cp -a /build/cad_samples /app/ \
+    && python -B -c 'import cadquery'
+ENTRYPOINT ["/usr/local/bin/cad-agent"]
+
+FROM agent AS acceptance
+COPY --chmod=0644 tests/managed_agent_cad_probe.py /usr/local/lib/python3.12/site-packages/sitecustomize.py
+
+FROM agent AS release

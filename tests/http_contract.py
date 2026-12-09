@@ -38,6 +38,10 @@ def read_line(process, timeout=15):
 
 
 class HttpContract(unittest.TestCase):
+    api_args = ()
+    api_stderr = subprocess.PIPE
+    request_timeout = 10
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="marker-http-contract-")
         self.addCleanup(self.temp.cleanup)
@@ -66,8 +70,8 @@ class HttpContract(unittest.TestCase):
     def start_api(self):
         self.api = subprocess.Popen(
             [str(BIN_DIR / "marker-api"), "--data-dir", str(self.data_dir),
-             "--bind", "127.0.0.1:0"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+             "--bind", "127.0.0.1:0", *self.api_args],
+            stdout=subprocess.PIPE, stderr=self.api_stderr, text=True,
         )
         self.processes.append(self.api)
         line = read_line(self.api)
@@ -81,7 +85,7 @@ class HttpContract(unittest.TestCase):
             headers={"Content-Type": "application/json"} if data is not None else {},
         )
         try:
-            response = urllib.request.urlopen(request, timeout=10)
+            response = urllib.request.urlopen(request, timeout=self.request_timeout)
         except urllib.error.HTTPError as error:
             response = error
         with response:

@@ -1,27 +1,56 @@
-use marker_m1::{api, store::Store};
+use marker_m1::{agent_supervisor::AgentSupervisor, api, store::Store};
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut root = PathBuf::from("data");
     let mut bind: SocketAddr = "127.0.0.1:3000".parse()?;
+    let mut agent_image = None;
+    let mut docker_socket = PathBuf::from("/var/run/docker.sock");
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--data-dir" => root = args.next().ok_or("Missing --data-dir value")?.into(),
             "--bind" => bind = args.next().ok_or("Missing --bind value")?.parse()?,
+            "--agent-image" => {
+                agent_image = Some(args.next().ok_or("Missing --agent-image value")?)
+            }
+            "--docker-socket" => {
+                docker_socket = args.next().ok_or("Missing --docker-socket value")?.into()
+            }
             "--help" | "-h" => {
                 println!(
-                    "marker-api [--data-dir DIR] [--bind 127.0.0.1:3000]\nLocal, trusted-client M1 contract API. No authentication or Agent orchestration."
+                    "marker-api [--data-dir DIR] [--bind 127.0.0.1:3000] [--agent-image IMAGE] [--docker-socket PATH]\nLocal, trusted-client API. Managed Agents require a prebuilt image and rootless Docker."
                 );
                 return Ok(());
             }
             _ => return Err(format!("Unknown argument: {arg}").into()),
         }
     }
-    let store = Store::open(root).map_err(|e| e.message)?;
     let listener = tokio::net::TcpListener::bind(bind).await?;
+    let store = Arc::new(Store::open(root).map_err(|e| e.message)?);
+    let supervisor = match agent_image {
+        Some(image) => Some(
+            AgentSupervisor::open(store.clone(), docker_socket, image)
+                .await
+                .map_err(|error| error.message)?,
+        ),
+        None => None,
+    };
     println!("LISTENING http://{}", listener.local_addr()?);
-    axum::serve(listener, api::router(Arc::new(store))).await?;
+    axum::serve(listener, api::router_managed(store, supervisor.clone()))
+        .with_graceful_shutdown(async move {
+            let mut terminate =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                    .expect("install SIGTERM handler");
+            tokio::select! {
+                _ = terminate.recv() => {},
+                _ = tokio::signal::ctrl_c() => {},
+            }
+            if let Some(supervisor) = supervisor {
+                supervisor.stop().await;
+            }
+        })
+        .await?;
     Ok(())
 }
