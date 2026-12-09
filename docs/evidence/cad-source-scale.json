@@ -1,0 +1,390 @@
+{
+  "fixture": "public synthetic rounded perforated tray",
+  "ordinary": {
+    "seed": {
+      "preview": "a57825c3-1dd4-4dc0-a0c9-3b0702d08222",
+      "source_commit": "a47a8d1a5c3621dba362b065e63e309a47ee47cf",
+      "asset_bytes": {
+        "manifest.json": 1388,
+        "geometry-index.json": 487116,
+        "model.brep": 104671,
+        "model.glb": 2968308,
+        "model.step": 474015,
+        "model.stl": 1531884,
+        "source/model.py": 1601,
+        "source/inventory.json": 124
+      },
+      "faces": 130,
+      "edges": 366,
+      "seconds": {
+        "source": 0.001638355000068259,
+        "cad": 0.5122002639991479,
+        "brep_step": 0.09026775800066389,
+        "mesh": 4.487416719999601,
+        "index_manifest": 0.18489071000021795,
+        "encode": 0.010540674999901967
+      }
+    },
+    "rounds": [
+      {
+        "patch": {
+          "before": "\"hole_diameter\": 5.2",
+          "after": "\"hole_diameter\": 5.6"
+        },
+        "receipt_event": 4,
+        "attempt": "43922d35-07dc-4779-b9dc-315db784c64d",
+        "state": "completed",
+        "seconds_submit_to_terminal_poll": 9.047710415999973,
+        "runner": {
+          "seconds": {
+            "source": 0.0015902439999990747,
+            "cad": 0.37710455099932005,
+            "brep_step": 0.05270234199997503,
+            "mesh": 4.09418670300056,
+            "index_manifest": 0.1877132959998562,
+            "encode": 0.011489548000099603,
+            "stdout_json": 0.04727300600006856
+          },
+          "runner_stdout_bytes": 7421403,
+          "artifacts_bytes": {
+            "geometry-index.json": 483633,
+            "model.brep": 104727,
+            "model.glb": 2968172,
+            "model.step": 474015,
+            "model.stl": 1531884
+          }
+        },
+        "assets_bytes": {
+          "geometry-index.json": 483633,
+          "manifest.json": 1749,
+          "model.brep": 104727,
+          "model.glb": 2968172,
+          "model.step": 474015,
+          "source/inventory.json": 124,
+          "source/model.py": 1601,
+          "model.stl": 1531884
+        },
+        "decoded_bytes": 5565905,
+        "api_seconds": {
+          "validation": 0.57662662,
+          "archive": 0.086712113
+        },
+        "preview": "fba3220e-9983-4b37-9397-c2e54a0af54c",
+        "source_commit": "fdf76ff7a96a49161030c78ab63fd3a3cabda291",
+        "parent_commit": "a47a8d1a5c3621dba362b065e63e309a47ee47cf",
+        "exact_dimensions_mm": {
+          "hole_diameter": 5.6,
+          "rib_width": 4.0
+        }
+      },
+      {
+        "patch": {
+          "before": "\"rib_width\": 4.0",
+          "after": "\"rib_width\": 4.5"
+        },
+        "receipt_event": 8,
+        "attempt": "f032fe51-3f28-4788-9b2d-780c3c6be9e1",
+        "state": "completed",
+        "seconds_submit_to_terminal_poll": 8.58999528700042,
+        "runner": {
+          "seconds": {
+            "source": 0.0012544830005936092,
+            "cad": 0.32913512799950695,
+            "brep_step": 0.04211228599979222,
+            "mesh": 4.117935537999983,
+            "index_manifest": 0.20307664800020575,
+            "encode": 0.012935011000081431,
+            "stdout_json": 0.04531803099962417
+          },
+          "runner_stdout_bytes": 7423935,
+          "artifacts_bytes": {
+            "geometry-index.json": 483967,
+            "model.brep": 105649,
+            "model.glb": 2968120,
+            "model.step": 474705,
+            "model.stl": 1531884
+          }
+        },
+        "assets_bytes": {
+          "geometry-index.json": 483967,
+          "manifest.json": 1749,
+          "model.brep": 105649,
+          "model.glb": 2968120,
+          "model.step": 474705,
+          "source/inventory.json": 124,
+          "source/model.py": 1601,
+          "model.stl": 1531884
+        },
+        "decoded_bytes": 5567799,
+        "api_seconds": {
+          "validation": 0.657772034,
+          "archive": 0.080460534
+        },
+        "preview": "d274c44a-2386-4863-9f25-57530d78b0f2",
+        "source_commit": "96f6551dc80c11bc1d5a41dcf95eb627172ba425",
+        "parent_commit": "fdf76ff7a96a49161030c78ab63fd3a3cabda291",
+        "exact_dimensions_mm": {
+          "hole_diameter": 5.6,
+          "rib_width": 4.5
+        }
+      }
+    ]
+  },
+  "dense": {
+    "seed": {
+      "preview": "6131785e-287b-4c9f-9aac-5ec5ec84ef27",
+      "source_commit": "be0e9575ae7ea2ea7b21b6e5f7fbf4a54ae8642e",
+      "asset_bytes": {
+        "manifest.json": 1385,
+        "geometry-index.json": 556203,
+        "model.brep": 121502,
+        "model.glb": 3635720,
+        "model.step": 545832,
+        "model.stl": 1913484,
+        "source/model.py": 1601,
+        "source/inventory.json": 124
+      },
+      "faces": 148,
+      "edges": 420,
+      "seconds": {
+        "source": 0.0006950360002520029,
+        "cad": 0.43963286700000026,
+        "brep_step": 0.05787950000012643,
+        "mesh": 5.256717481000123,
+        "index_manifest": 0.3538284729993393,
+        "encode": 0.017404630000783072
+      }
+    },
+    "rounds": [
+      {
+        "patch": {
+          "before": "DENSE_HOLES = 84",
+          "after": "DENSE_HOLES = 192"
+        },
+        "receipt_event": 15,
+        "attempt": "26759520-fcea-44c0-b856-c59baace2209",
+        "state": "failed",
+        "seconds_submit_to_terminal_poll": 16.46916962599971,
+        "runner": {
+          "seconds": {
+            "source": 0.0012433089996193303,
+            "cad": 0.7837423769997258,
+            "brep_step": 0.10949516600067,
+            "mesh": 12.258161010999174,
+            "index_manifest": 0.38875266700051725,
+            "encode": 0.024820343000101275
+          },
+          "runner_stdout_bytes": 18718027,
+          "artifacts_bytes": {
+            "geometry-index.json": 977389,
+            "model.brep": 219953,
+            "model.glb": 7658168,
+            "model.step": 976305,
+            "model.stl": 4203084
+          }
+        },
+        "preserved_preview": "6131785e-287b-4c9f-9aac-5ec5ec84ef27",
+        "api_diagnostic": "marker-agent-26759520-fcea-44c0-b856-c59baace2209 exited 2: {\"body\":{\"error\":{\"code\":\"source_build_failed\",\"message\":\"Isolated CAD runner failed to return a snapshot\"}},\"plan_source\":\"versioned_source\",\"status\":422} "
+      }
+    ]
+  },
+  "runtime_note": "Cloud VFS storage constrained. Dedicated rootless CAD container used the #87 exporter in a small Linux fixture with read-only public CadQuery 2.7.0/OCP runtime mounts. API was the #87 build with benchmark-only timing lines; coordinator was the unchanged #87 binary. No private model or data.",
+  "http_limits": [
+    {
+      "limit": "binary_stl_2_mib",
+      "accepted": {
+        "request_bytes": 6897616,
+        "decoded_bytes": 5173022,
+        "artifacts_bytes": {
+          "manifest.json": 1328,
+          "geometry-index.json": 17222,
+          "model.brep": 2590,
+          "model.glb": 3039092,
+          "model.step": 15429,
+          "model.stl": 2097134,
+          "source/model.py": 104,
+          "source/inventory.json": 123
+        },
+        "http_status": 201,
+        "archived_preview": "f1ccb4b8-4a43-45b1-9dbf-6adadf177b02"
+      },
+      "rejected": {
+        "request_bytes": 6897780,
+        "decoded_bytes": 5173144,
+        "artifacts_bytes": {
+          "manifest.json": 1328,
+          "geometry-index.json": 17222,
+          "model.brep": 2590,
+          "model.glb": 3039164,
+          "model.step": 15429,
+          "model.stl": 2097184,
+          "source/model.py": 104,
+          "source/inventory.json": 123
+        },
+        "http_status": 422,
+        "error": {
+          "code": "invalid_model",
+          "message": "Expected a nonempty STL with finite, nondegenerate triangles"
+        }
+      }
+    },
+    {
+      "limit": "geometry_index_1_mib",
+      "accepted": {
+        "request_bytes": 1452200,
+        "decoded_bytes": 1088958,
+        "artifacts_bytes": {
+          "manifest.json": 1324,
+          "geometry-index.json": 1048576,
+          "model.brep": 2590,
+          "model.glb": 20128,
+          "model.step": 15429,
+          "model.stl": 684,
+          "source/model.py": 104,
+          "source/inventory.json": 123
+        },
+        "http_status": 201,
+        "archived_preview": "a17eac73-8264-4089-91d8-b0e21d160986"
+      },
+      "rejected": {
+        "request_bytes": 1452200,
+        "decoded_bytes": 1088959,
+        "artifacts_bytes": {
+          "manifest.json": 1324,
+          "geometry-index.json": 1048577,
+          "model.brep": 2590,
+          "model.glb": 20128,
+          "model.step": 15429,
+          "model.stl": 684,
+          "source/model.py": 104,
+          "source/inventory.json": 123
+        },
+        "http_status": 422,
+        "error": {
+          "code": "invalid_snapshot",
+          "message": "Snapshot file exceeds its size limit"
+        }
+      }
+    },
+    {
+      "limit": "general_file_4_mib",
+      "accepted": {
+        "request_bytes": 5669627,
+        "decoded_bytes": 4252012,
+        "artifacts_bytes": {
+          "manifest.json": 1435,
+          "geometry-index.json": 17215,
+          "model.brep": 2590,
+          "model.glb": 20128,
+          "model.step": 15429,
+          "model.stl": 684,
+          "padding.bin": 4194304,
+          "source/model.py": 104,
+          "source/inventory.json": 123
+        },
+        "http_status": 201,
+        "archived_preview": "d750238e-9724-4fb8-ad07-1400472c4bb8"
+      },
+      "rejected": {
+        "request_bytes": 5669627,
+        "decoded_bytes": 4252013,
+        "artifacts_bytes": {
+          "manifest.json": 1435,
+          "geometry-index.json": 17215,
+          "model.brep": 2590,
+          "model.glb": 20128,
+          "model.step": 15429,
+          "model.stl": 684,
+          "padding.bin": 4194305,
+          "source/model.py": 104,
+          "source/inventory.json": 123
+        },
+        "http_status": 422,
+        "error": {
+          "code": "invalid_snapshot",
+          "message": "Snapshot file exceeds its size limit"
+        }
+      }
+    },
+    {
+      "limit": "decoded_total_8_mib",
+      "accepted": {
+        "request_bytes": 11185114,
+        "decoded_bytes": 8388608,
+        "artifacts_bytes": {
+          "manifest.json": 1556,
+          "geometry-index.json": 17215,
+          "model.brep": 2590,
+          "model.glb": 20128,
+          "model.step": 15429,
+          "model.stl": 684,
+          "padding-one.bin": 4194304,
+          "padding-two.bin": 4136475,
+          "source/model.py": 104,
+          "source/inventory.json": 123
+        },
+        "http_status": 201,
+        "archived_preview": "229ac17f-dc8a-426b-85ac-6d010e2e4629"
+      },
+      "rejected": {
+        "request_bytes": 11185118,
+        "decoded_bytes": 8388609,
+        "artifacts_bytes": {
+          "manifest.json": 1556,
+          "geometry-index.json": 17215,
+          "model.brep": 2590,
+          "model.glb": 20128,
+          "model.step": 15429,
+          "model.stl": 684,
+          "padding-one.bin": 4194304,
+          "padding-two.bin": 4136476,
+          "source/model.py": 104,
+          "source/inventory.json": 123
+        },
+        "http_status": 422,
+        "error": {
+          "code": "invalid_snapshot",
+          "message": "Decoded snapshot exceeds 8 MiB"
+        }
+      }
+    },
+    {
+      "limit": "http_json_body_12_mib",
+      "accepted": {
+        "request_bytes": 12582912,
+        "decoded_bytes": 57595,
+        "artifacts_bytes": {
+          "manifest.json": 1322,
+          "geometry-index.json": 17215,
+          "model.brep": 2590,
+          "model.glb": 20128,
+          "model.step": 15429,
+          "model.stl": 684,
+          "source/model.py": 104,
+          "source/inventory.json": 123
+        },
+        "http_status": 201,
+        "archived_preview": "081a5e93-8696-4dbb-89ba-9eb338c8801d"
+      },
+      "rejected": {
+        "request_bytes": 12582913,
+        "decoded_bytes": 57595,
+        "artifacts_bytes": {
+          "manifest.json": 1322,
+          "geometry-index.json": 17215,
+          "model.brep": 2590,
+          "model.glb": 20128,
+          "model.step": 15429,
+          "model.stl": 684,
+          "source/model.py": 104,
+          "source/inventory.json": 123
+        },
+        "http_status": 413,
+        "error": {
+          "code": "bad_input",
+          "message": "Failed to buffer the request body: length limit exceeded"
+        }
+      }
+    }
+  ]
+}

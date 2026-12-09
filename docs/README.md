@@ -18,6 +18,7 @@
 - [M2 受管理 Agent](managed-agent-validation.md)记录 rootless Docker、目录和进程隔离以及自动接替。
 - [M2 Agent 恢复验收](m2-agent-validation.md)记录真实 CAD 编辑、迟到拒绝和进程接替。
 - [M1 集成验证](m1-integration-validation.md)：样件重建、HTTP、浏览器复跑步骤及验收边界。
+- [复杂单件的源码编辑尺度基准](cad-source-scale-benchmark.md)记录托框补丁、分段计时、资产字节和 HTTP 边界。
 - [CAD 样件与预览](cad-samples.md)：可复跑的真实模型、同位置剖面、版本化引用与内核差异定位。
 - [CAD 查询与 HTTP 验收](cad-review-geometry.md)涵盖精确剖面、拾取方向、边环和 A/B 重启复现。
 - [模型预览与审查](model-review.md)：必备 3D 产物、增量补充、版本对比和正式交付。
