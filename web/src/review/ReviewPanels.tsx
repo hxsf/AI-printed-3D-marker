@@ -10,6 +10,7 @@ import { OperationLog, PreviewCard } from './ConversationCards'
 import type { Density } from './ConversationCards'
 import { isSampleWall, SampleRecessEdit } from './SampleRecessEdit'
 import { baseFor } from './geometricDiff'
+import type { Materials, OpenMaterialSection } from './previewMaterials'
 
 function AttachmentChip({ item, reveal, edit, origin }: {
   item: Attachment
@@ -31,9 +32,10 @@ function AttachmentChip({ item, reveal, edit, origin }: {
 const densityOptions: [Density, string][] = [['brief', '简洁'], ['summary', '要点'], ['detail', '详尽']]
 
 export function Conversation({
-  session, sessions, switchSession, previewId, density, setDensity, open, reveal, draft, changeDraft, messages, send, status, historyError, retryHistory, namePreview, openSection, openDiff, prepareSlice, refreshProject, readError, sliceControls,
+  session, sessions, switchSession, previewId, density, setDensity, open, reveal, draft, changeDraft, messages, send, status, historyError, retryHistory, namePreview, openSection, openDiff, prepareSlice, refreshProject, readError, sliceControls, materials, openMaterial,
 }: {
   session?: SessionReview; sessions: SessionReview[]; switchSession: (id: string) => void
+  materials: Materials; openMaterial: OpenMaterialSection
   previewId?: string; density: Density; setDensity: (density: Density) => void
   open: (preview: Preview) => void; reveal: (item: Attachment) => void
   draft: Draft; changeDraft: (update: (draft: Draft) => Draft) => void
@@ -48,6 +50,11 @@ export function Conversation({
     if (newest && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
   }, [newest, session?.id])
   const turns = Object.values(session?.attempts ?? {}).filter(attempt => !attempt.sample_recess_edit && !attempt.parameter_edit)
+  const otherCandidates = session?.previews.filter(preview => {
+    const attempt = session.attempts[preview.attempt_id]
+    return materials.has(preview.id) && (attempt?.parameter_edit ||
+      (attempt?.sample_recess_edit && !session.status.sample_recess_edit_available))
+  })
   return <div className="conversation">
     {sessions.length > 1 && <label className="session-select">当前会话
       <select value={session?.id ?? ''} onChange={event => switchSession(event.target.value)}>
@@ -71,16 +78,19 @@ export function Conversation({
           <OperationLog events={events} density={density}
             summary={outcome === 'failed' ? '执行失败' : previews.length ? '预览已归档' : '执行记录'}/>
           {events.map(event => {
+            if (event.kind === 'supplement') return null
             if (event.payload.message) {
               return <div className="conversation-reply" key={event.id}>{event.payload.message}</div>
             }
             const preview = event.kind === 'preview' && previews.find(preview => preview.id === event.preview_id)
             return preview && <PreviewCard key={preview.id} preview={preview}
-              active={preview.id === previewId} onOpen={() => open(preview)}/>
+              active={preview.id === previewId} onOpen={() => open(preview)}
+              materials={materials.get(preview.id)} openMaterial={openMaterial}/>
           })}
           {previews.filter(preview => !events.some(event => event.kind === 'preview' && event.preview_id === preview.id))
             .map(preview => <PreviewCard key={preview.id} preview={preview}
-              active={preview.id === previewId} onOpen={() => open(preview)}/>)}
+              active={preview.id === previewId} onOpen={() => open(preview)}
+              materials={materials.get(preview.id)} openMaterial={openMaterial}/>)}
         </article>
       })}
       {messages.map(message => <article className="turn sent-message" key={message.id} aria-label="已发送消息">
@@ -92,7 +102,11 @@ export function Conversation({
           .filter(item => isSampleWall(item, session.previews))
           .map(item => <SampleRecessEdit key={item.id} session={session} message={message} attachment={item}
             density={density} previewId={previewId} open={open} openSection={openSection} openDiff={openDiff} prepareSlice={prepareSlice} refresh={refreshProject}
-            readError={readError}/>)}
+            readError={readError} materials={materials} openMaterial={openMaterial}/>)}
+      </article>)}
+      {otherCandidates?.map(preview => <article className="turn" key={preview.id}>
+        <PreviewCard preview={preview} active={preview.id === previewId} onOpen={() => open(preview)}
+          materials={materials.get(preview.id)} openMaterial={openMaterial}/>
       </article>)}
       {sliceControls}
       {readError && session && <div className="panel-empty" role="alert">无法更新执行状态 <button type="button" onClick={refreshProject}>重试</button></div>}
@@ -132,14 +146,16 @@ export function Conversation({
   </div>
 }
 
-export function History({ sessions, current, open }: {
+export function History({ sessions, current, open, materials, openMaterial }: {
   sessions: SessionReview[]; current?: string; open: (preview: Preview) => void
+  materials: Materials; openMaterial: OpenMaterialSection
 }) {
   return <div className="history">
     {sessions.flatMap(session => [...session.previews].reverse().map(preview => {
       const base = baseFor(preview, session.previews)
       return <div className="history-item" key={preview.id}>
-        <PreviewCard preview={preview} active={current === preview.id} onOpen={() => open(preview)}/>
+        <PreviewCard preview={preview} active={current === preview.id} onOpen={() => open(preview)}
+          materials={materials.get(preview.id)} openMaterial={openMaterial}/>
         <details>
           <summary>{session.name} · {preview.cad_identity?.version ?? '历史预览'}</summary>
           <dl>

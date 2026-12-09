@@ -1,0 +1,4 @@
+ARG BASE_IMAGE=marker-agent:local
+FROM ${BASE_IMAGE}
+COPY --chmod=0644 tests/managed_supplement_probe.py /app/managed_supplement_probe.py
+ENTRYPOINT ["python", "-B", "/app/managed_supplement_probe.py"]

@@ -33,7 +33,7 @@ stateDiagram-v2
 
 所有 Agent 写入在 SQLite 事务内同时检查：尝试属于目标会话、`current_attempt_id` 仍匹配、请求 `input_revision` 与会话及执行一致。预览、检查点和结束操作还要求执行处于 `running`。不满足时返回 `409 stale_attempt`，不更新当前指针、检查点或事件。文字消息可以在当前尝试完成后继续追加；更换执行后仍会拒绝旧尝试。
 
-一个尝试可以给出多次预览和补充文字，每份预览都是新快照。M2 的最终预览提交带 `complete:true`，归档、更新指针与结束尝试在同一事务提交。新目标开始后，上一份预览仍保留原修订号与来源，直到新候选被接受。
+一个尝试可以给出多次预览及其独立的补充材料，每份预览都是新快照。M2 的最终预览提交带 `complete:true`，归档、更新指针与结束尝试在同一事务提交。新目标开始后，上一份预览仍保留原修订号与来源，直到新候选被接受。
 
 手动模式由操作者停止进程。旧尝试仍显示 `running`，直到接替事务创建新 ID、目录和输入修订号，将旧尝试标为 `superseded`。原目标、基准和计划检查点复制给新尝试。替代进程凭这个计划回读 API 冻结的基准、再建模型。接替前保留上次候选指针，旧进程的检查点和真实文件继续由原有写入围栏拒绝。受管模式的退出检测见下节。[手动接替复现](m2-agent-validation.md)
 
@@ -121,12 +121,30 @@ flowchart LR
 - API 保存 manifest、模型、索引、源码等全部原始字节，核对清单的字节数和 SHA-256，不把暂存路径或硬链接当快照。返回成功前已提交事务；后续暂存变化不影响下载。
 - 标注的 `reference.preview_id` 必须与请求路径一致，`kind + entity_id` 必须出现在该版派生清单中；面/边 ID 使用 `part_id/element_id`。新版复用相同局部编号也不能接收旧版 API 引用，历史标注保持原绑定。
 - `resolve` 从已归档索引返回原始完整 CAD reference 和 locator，不需要本地 sidecar，不改写 CAD preview ID；它不调用 CAD 内核或执行跨版拓扑映射。
-- 不提供覆盖预览、资产或身份关联的接口。补充文字追加事件，可绑定具体预览，但不修改快照。
+- 不提供覆盖预览、资产或身份关联的接口。候选补充材料有独立追加状态，写入时绑定具体预览。
 - 文件/索引/GLB 的绑定校验依赖可信 producer 的 manifest，不能代替 CAD 几何语义、尺寸或可打印性验证。完整信任边界见[快照校验](snapshot-validation.md)。
 
 schema 1 历史快照在升级后保留 `legacy_unverified` 状态；模型、元数据和标注仍可读，`resolve` 返回 `409 unbound_preview`。升级不把旧预览转成 `bound`；需要新执行提交完整包来创建新的绑定预览。
 
 HTTP 验收覆盖 A+A、B+B 完整包、混装拒绝、原生引用解析与升级保留；同步屏障让旧假 Agent 明确晚于新版提交，检查旧预览与检查点被拒绝，通过实际下载核对资产字节；另外覆盖另一会话和 API 重启读回。详细步骤见[契约验收](api-contract.md#可复现验收)。
+
+## 候选补充材料
+
+```mermaid
+stateDiagram-v2
+    [*] --> Requested
+    Requested --> Rejected: 候选未归档 / 错配 / 围栏过期
+    Requested --> Replay: 同 UUID 与相同载荷
+    Requested --> Preparing: 初次提交
+    Preparing --> Rejected: 无效媒体 / 剖切失败 / 围栏失效
+    Preparing --> Replay: 并发请求已提交同一材料
+    Preparing --> Appended: 一次事务保存素材与事件
+    Appended --> [*]
+    Rejected --> [*]
+    Replay --> [*]
+```
+
+仍为当前且修订匹配的 `running` 和 `completed` 尝试可追加。受管 Agent 使用本次 socket 提交，容器退出后监督器关闭该 socket。相同 UUID 的同内容重试返回同一个事件 ID；改内容或目标会拒绝。切换尝试后写入失效，已保存的材料继续按旧预览回放。材料写入不推进会话、尝试状态或审批流程。
 
 ## 附属 CAD 查询
 

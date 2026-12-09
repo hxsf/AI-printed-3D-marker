@@ -65,4 +65,6 @@ API 面向可信单机使用，缺少内建身份验证和权限控制，请勿�
 
 [合流冷启动、重启和备份恢复证据](evidence/production-mvp.json) · [同版 CAD 测量](evidence/production-mvp-cad.png) · [双盘切片与队列](evidence/production-mvp-slice.png) · [#42 单机基线证据](evidence/single-host-deployment.json)
 
+合流候选另有 schema 5 → 6 升级与受管容器提交补充材料的实测，见[生产补充材料验收](preview-supplements-validation.md#生产合流中的受管-agent-验收)。
+
 本次在项目 Linux 云环境实测，尚未在用户机器、用户的 HTTPS 反代或实体设备上验证。

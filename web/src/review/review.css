@@ -207,3 +207,26 @@
 .section-edge[data-hover] { stroke: var(--selection-edge); stroke-width: 2.5px; }
 .section-canvas[data-picking="true"] { cursor: crosshair; }
 .section-picture { position: relative; }
+
+.preview-materials {
+  display: grid;
+  gap: 6px;
+  margin: 5px 0 8px;
+  padding: 0 0 0 9px;
+  border-inline-start: 1px solid var(--line);
+  list-style: none;
+}
+.preview-materials p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.preview-materials figure { margin: 0; }
+.preview-materials img {
+  display: block;
+  width: 100%;
+  max-height: 160px;
+  object-fit: contain;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.preview-materials figcaption, .preview-material-section small { color: var(--muted); font-size: 11px; }
+.preview-material-section { display: grid; gap: 3px; }
+.preview-material-section button { display: flex; gap: 6px; align-items: center; text-align: start; padding: 6px 8px; }

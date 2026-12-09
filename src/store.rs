@@ -76,7 +76,7 @@ impl From<serde_json::Error> for Error {
 fn id() -> String {
     Uuid::new_v4().to_string()
 }
-fn text(value: &str, name: &str, max: usize) -> Result<()> {
+pub(crate) fn text(value: &str, name: &str, max: usize) -> Result<()> {
     if value.trim().is_empty() || value.len() > max {
         return Err(Error::invalid(format!(
             "{name} must contain 1..={max} bytes of nonblank text"
@@ -105,7 +105,7 @@ impl Store {
         )?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version > 5 {
+        if version > 6 {
             return Err(Error::internal("Database schema is newer than this API"));
         }
         tx.execute_batch(include_str!("schema.sql"))?;
@@ -890,7 +890,12 @@ fn validate_cad_base(
     }
 }
 
-fn fence(conn: &Connection, aid: &str, revision: i64, running_only: bool) -> Result<Value> {
+pub(crate) fn fence(
+    conn: &Connection,
+    aid: &str,
+    revision: i64,
+    running_only: bool,
+) -> Result<Value> {
     let a = attempt(conn, aid)?;
     let s = session(conn, a["session_id"].as_str().unwrap())?;
     let eligible_state = a["state"] == "running" || (!running_only && a["state"] == "completed");
@@ -925,7 +930,7 @@ fn finish_attempt(conn: &Connection, aid: &str, sid: &str, state: &str) -> Resul
     Ok(())
 }
 
-fn event(
+pub(crate) fn event(
     conn: &Connection,
     sid: &str,
     aid: &str,

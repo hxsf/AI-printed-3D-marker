@@ -8,3 +8,4 @@ mod print_queue;
 pub mod slicing;
 pub mod snapshot;
 pub mod store;
+mod supplements;

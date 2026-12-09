@@ -2,6 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeftRight, Scan } from 'lucide-react'
 import type { Point, Preview, Section } from './api'
 import { useExactSection, useSectionQuery } from './cadReview'
+import { loadMaterialSection, materialTabId, sectionPlacement } from './previewMaterials'
+import type { SectionMaterial } from './previewMaterials'
+import { useResource } from './useResource'
 import type { ExactSection } from './cadReview'
 import { planeBasis } from './cutPlanes'
 import type { CutPlane, PlaneBasis } from './cutPlanes'
@@ -66,6 +69,14 @@ export function SectionReplayViewport({ capture, preview, ...props }: Omit<ViewP
     timedOut={state.phase === 'timeout'}/>
 }
 
+export function SupplementSectionViewport({ preview, material, ...props }: Omit<ViewProps, 'retry' | 'error'> & {
+  preview: Preview; material: SectionMaterial
+}) {
+  const section = useResource(materialTabId(preview, material), signal => loadMaterialSection(preview, material, signal))
+  return <SectionViewport {...props} section={section.data} error={section.error} retry={section.retry}
+    replay={{ name: material.title, plane: material.plane, revision: 0 }} placement={sectionPlacement(material.plane)}/>
+}
+
 function verticalMeasure(section?: ExactSection, cut?: CutPlane) {
   const target = cut?.verticalMeasure
   if (!target || cut.revision !== 0 || section?.status !== 'intersected') return
@@ -78,8 +89,8 @@ function verticalMeasure(section?: ExactSection, cut?: CutPlane) {
 
 export function SectionViewport({ id, section, cut, adjust, error, timedOut, retry, view, change, motion,
   tool = sectionDefault, interaction, onInteraction, cancelToken, source, onViewport, onFrame, replay, selectContour,
-  selectedContour, drawingWindow, hideControls }: ViewProps & {
-  hideControls?: boolean; drawingWindow?: ReturnType<typeof sectionWindow>; cut?: CutPlane; adjust?: (patch: CutPatch) => void; section?: Section | ExactSection; timedOut?: boolean; replay?: SectionCapture
+  selectedContour, drawingWindow, hideControls, placement }: ViewProps & {
+  hideControls?: boolean; drawingWindow?: ReturnType<typeof sectionWindow>; cut?: CutPlane; adjust?: (patch: CutPatch) => void; section?: Section | ExactSection; timedOut?: boolean; replay?: Pick<SectionCapture, 'name' | 'plane' | 'revision'>; placement?: string
 }) {
   const { axis = 1, step = 0.01 } = view
   const [aspect, setAspect] = useState(1)
@@ -134,6 +145,7 @@ export function SectionViewport({ id, section, cut, adjust, error, timedOut, ret
     <IconButton label="适合剖面窗口" onClick={() => change({ ...view, ...sectionHome, flipped: view.flipped })}><Scan size={16}/></IconButton>
     <IconButton label="翻转剖面观察方向" aria-pressed={view.flipped}
       onClick={() => change({ ...view, flipped: !view.flipped })}><ArrowLeftRight size={16}/></IconButton>
+    {placement && <span className="viewer-help" title={placement}>{placement}</span>}
     {tool.mode === 'measure' && <span className="viewer-help">{tool.method === 'diameter' ? '点选剖面圆边' : '依次点选两个位置'}</span>}
   </>
   let content

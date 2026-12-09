@@ -6,6 +6,7 @@ use crate::{
     print_queue::{QueuePage, QueueSelection},
     slicing::{ConfirmationInput, SlicePlan, Slicer},
     store::{Error, Result, Store},
+    supplements::{self, SupplementInput},
 };
 use axum::{
     Extension, Json, Router,
@@ -82,6 +83,19 @@ pub fn router_with_services(
     supervisor: Option<Arc<AgentSupervisor>>,
     slicer: Option<Arc<Slicer>>,
 ) -> Router {
+    let cad = supervisor
+        .as_ref()
+        .and_then(|manager| manager.cad_worker())
+        .or_else(|| python.map(CadWorker::new).map(Arc::new));
+    router_with_worker(store, cad, supervisor, slicer)
+}
+
+fn router_with_worker(
+    store: Arc<Store>,
+    cad: Option<Arc<CadWorker>>,
+    supervisor: Option<Arc<AgentSupervisor>>,
+    slicer: Option<Arc<Slicer>>,
+) -> Router {
     Router::new()
         .merge(print_queue_routes())
         .route("/v1/previews/{id}/approve", post(approve_model))
@@ -130,6 +144,14 @@ pub fn router_with_services(
         .route("/v1/attempts/{id}/finish", post(finish))
         .route("/v1/attempts/{id}/previews", post(add_preview))
         .route("/v1/attempts/{id}/events", post(append_event))
+        .route(
+            "/v1/attempts/{attempt}/previews/{preview}/supplements",
+            post(append_supplement).layer(DefaultBodyLimit::max(supplements::REQUEST_LIMIT)),
+        )
+        .route(
+            "/v1/previews/{preview}/supplements/{id}/asset",
+            get(supplement_asset),
+        )
         .route("/v1/previews/{id}", get(read_preview))
         .route("/v1/previews/{id}/model.stl", get(download_model))
         .route("/v1/previews/{id}/model.glb", get(download_glb))
@@ -151,13 +173,18 @@ pub fn router_with_services(
             )
         })
         .layer(DefaultBodyLimit::max(12 * 1024 * 1024))
-        .layer(Extension(python.map(CadWorker::new).map(Arc::new)))
+        .layer(Extension(cad))
         .layer(Extension(supervisor))
         .layer(Extension(slicer))
         .with_state(store)
 }
 
-pub(crate) fn agent_socket_router(store: Arc<Store>, attempt_id: &str, base_id: &str) -> Router {
+pub(crate) fn agent_socket_router(
+    store: Arc<Store>,
+    cad: Option<Arc<CadWorker>>,
+    attempt_id: &str,
+    base_id: &str,
+) -> Router {
     let attempt = format!("/v1/attempts/{attempt_id}");
     let base = format!("/v1/previews/{base_id}");
     let artifacts = format!("{base}/artifacts/");
@@ -166,33 +193,43 @@ pub(crate) fn agent_socket_router(store: Arc<Store>, attempt_id: &str, base_id: 
     let checkpoint = format!("{attempt}/checkpoint");
     let events = format!("{attempt}/events");
     let previews = format!("{attempt}/previews");
-    router(store).layer(middleware::from_fn(move |request: Request, next: Next| {
-        let path = request.uri().path();
-        let allowed = match *request.method() {
-            Method::GET => {
-                path == attempt
-                    || path == base
-                    || path == annotations
-                    || path.starts_with(&artifacts)
+    let supplement_prefix = format!("{previews}/");
+    router_with_worker(store, cad, None, None).layer(middleware::from_fn(
+        move |request: Request, next: Next| {
+            let path = request.uri().path();
+            let allowed = match *request.method() {
+                Method::GET => {
+                    path == attempt
+                        || path == base
+                        || path == annotations
+                        || path.starts_with(&artifacts)
+                }
+                Method::POST => {
+                    path == checkpoint
+                        || path == previews
+                        || path == resolve
+                        || path == events
+                        || path
+                            .strip_prefix(&supplement_prefix)
+                            .and_then(|tail| tail.strip_suffix("/supplements"))
+                            .is_some_and(|preview| uuid::Uuid::parse_str(preview).is_ok())
+                }
+                _ => false,
+            };
+            async move {
+                if allowed {
+                    next.run(request).await
+                } else {
+                    Error::new(
+                        403,
+                        "agent_scope",
+                        "Route is outside this Agent's attempt and base preview",
+                    )
+                    .into_response()
+                }
             }
-            Method::POST => {
-                path == checkpoint || path == previews || path == resolve || path == events
-            }
-            _ => false,
-        };
-        async move {
-            if allowed {
-                next.run(request).await
-            } else {
-                Error::new(
-                    403,
-                    "agent_scope",
-                    "Route is outside this Agent's attempt and base preview",
-                )
-                .into_response()
-            }
-        }
-    }))
+        },
+    ))
 }
 
 pub(crate) async fn run<T, F>(store: Arc<Store>, operation: F) -> Result<T>
@@ -495,6 +532,32 @@ async fn list_annotations(
 ) -> Result<Json<Vec<Value>>> {
     Ok(Json(run(s, move |s| s.annotations(&id)).await?))
 }
+async fn append_supplement(
+    State(store): State<Arc<Store>>,
+    Extension(cad): Extension<Option<Arc<CadWorker>>>,
+    Path((attempt, preview)): Path<(String, String)>,
+    Body(input): Body<SupplementInput>,
+) -> Result<impl IntoResponse> {
+    let (created, event) = supplements::append(store, cad, attempt, preview, input).await?;
+    Ok((
+        if created {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
+        Json(event),
+    ))
+}
+
+async fn supplement_asset(
+    State(store): State<Arc<Store>>,
+    Path((preview, id)): Path<(String, String)>,
+) -> Result<Response> {
+    Ok(artifact_response(
+        run(store, move |s| supplements::asset(s, &preview, &id)).await?,
+    ))
+}
+
 async fn append_event(
     State(s): State<Arc<Store>>,
     Path(id): Path<String>,

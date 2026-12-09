@@ -17,7 +17,7 @@ docker --host unix:///var/run/docker.sock build -f Dockerfile.agent \
 
 沿用 [M2 的基准预览、标注和目标结构](m2-agent-validation.md)。把创建尝试的地址改为 `POST /v1/sessions/{id}/managed-attempts`，由 API 创建尝试并在后台启动容器。需要接替时调用 `POST /v1/attempts/{id}/replace-agent` 并传入该尝试的 `input_revision`。API 先安装新写入围栏，停止并移除旧容器，在确认清理后启动新尝试。意外退出被观察到时，API 用已保存的检查点建立新的写入围栏，在清理后自动接替一次。详情见 [HTTP 契约](api-contract.md#受管理的-agent)。
 
-Agent 的可写持久挂载只有 API 分配的本次尝试目录。专用云的 bind mount 保留数字 UID/GID，容器以本次 Unix socket 的属主身份运行。镜像根文件系统是只读的，另有容器本地的 `/tmp`。容器使用独立 PID 命名空间和 `--network none`，以该尝试专属的 Unix socket 访问原有 HTTP 契约的必要子集。它可以读取自己的尝试、指定基准与标注，以及提交自己的检查点和预览。Docker socket、数据库和其他会话目录均在挂载之外。
+Agent 的可写持久挂载只有 API 分配的本次尝试目录。专用云的 bind mount 保留数字 UID/GID，容器以本次 Unix socket 的属主身份运行。镜像根文件系统是只读的，另有容器本地的 `/tmp`。容器使用独立 PID 命名空间和 `--network none`，以该尝试专属的 Unix socket 访问原有 HTTP 契约的必要子集。它可以读取自己的尝试、指定基准与标注，以及提交自己的检查点、预览和该次已归档候选的补充材料。参见[候选补充材料接口](api-contract.md#候选补充材料)。Docker socket、数据库和其他会话目录均在挂载之外。
 
 ## 在真实 CAD 子进程上复跑
 

@@ -19,6 +19,7 @@ path = "src/bin/cad_agent.rs"
 [dependencies]
 axum = "0.8"
 base64 = "0.22"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
