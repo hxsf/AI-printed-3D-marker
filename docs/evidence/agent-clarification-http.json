@@ -1,0 +1,51 @@
+{
+  "status": "passed",
+  "entry": "real loopback API and managed CAD Agent",
+  "base_cad_version": "b-counterbore",
+  "original_preview_unchanged": true,
+  "clarifications": [
+    {
+      "attempt_id": "48846194-6fd0-4b7b-bafd-a6d6de9da47f",
+      "input_revision": 3,
+      "receipt_event": 7,
+      "question_event": 8,
+      "message": "这次要修改已标注的 B 样件沉孔的孔深吗？请回复「孔深改为 2.4 mm」或说明要改的位置。",
+      "need": "target"
+    },
+    {
+      "attempt_id": "ab257872-e7de-46af-844d-9c78b77e515a",
+      "input_revision": 4,
+      "receipt_event": 10,
+      "question_event": 11,
+      "message": "已标注孔壁的目标孔深是多少？请用毫米给出绝对值，例如「2.4 mm」。",
+      "need": "depth"
+    },
+    {
+      "attempt_id": "df0a0530-c14c-4574-9eed-7a2860ba6b52",
+      "input_revision": 5,
+      "receipt_event": 13,
+      "question_event": 14,
+      "message": "目标孔深是多少？请给出大于 0 mm、小于 6 mm 且不同于原孔深 1.8 mm 的值。",
+      "need": "valid_depth"
+    }
+  ],
+  "same_message": "422 bad_input",
+  "late_clarification": "409 stale_attempt",
+  "superseded": {
+    "attempt_id": "bf2a2849-991f-4bdb-b205-9d8f8e9b52e9",
+    "depth_mm": 2.3,
+    "actual_step_export": true,
+    "late_preview": "409 stale_attempt"
+  },
+  "winner": {
+    "attempt_id": "3e548d50-357f-4a23-b662-8fe5f9f80c7f",
+    "input_revision": 7,
+    "receipt_event": 21,
+    "preview_id": "e1a9b4f0-2543-4d3a-b97c-8608a40ef7c0",
+    "source_commit_id": "e1d83ebfc063ad7a73013a8a96a72d1910ca7b9c",
+    "glb_sha256": "3fc914a5e9df4e4d299df32aed595397bfa5568ef6ccada33771d1d85c1cee96",
+    "section_sha256": "050fdfd5b5c3a89a3705a41a74bf66778ba9dba60b159b41d042c84495738b0d",
+    "exact_depth_mm": 2.6
+  },
+  "releases_and_print_queue_empty": true
+}

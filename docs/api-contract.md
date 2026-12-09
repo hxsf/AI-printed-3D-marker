@@ -528,6 +528,10 @@ cargo test --locked --all-targets
 
 本地回放启用时，原样件入口的 `depth_mm` 可省略或为 null。此时输入取自该请求引用的已保存消息及孔壁附件。回执中的深度为 null，Agent 提交检查点后轮询可读取已决定值。原纠偏入口用可选 `source`（`message_id`、`attachment_id`）引用同一冻结孔壁的新消息。文字纠偏要求新消息且保持原基准。传数值的请求沿用原行为。
 
+若文本不足以决定，Agent 用 `POST /v1/attempts/{id}/events` 发送 `{input_revision,stage:"scripted_reply",message,clarification:"target"|"depth"|"valid_depth"}`。该写入仅允许当前尚无检查点的文字回放。API 核对标准问句后原子写入追问事件、`scripted-cad-clarification/v1` 检查点和 `attempt_finished(outcome=awaiting_input)`。成功返回 `201` 及追问事件；重复或迟到写入返回 `409 stale_attempt`。会话为 `idle`，当前预览保留。
+
+`GET /v1/attempts/{id}` 显示 `state: "awaiting_input"` 及 `sample_recess_edit.clarification: {need,message}`，深度仍为 null，且没有 `archived_preview_id`。补答先走原 `messages` 保存，再向 `sample-recess-edits` 传当前 `expected_input_revision` 和新消息的附件。同一冻结孔壁的补答在新尝试上带 `sample_recess_edit.clarification_of`，原追问回执保持可读。同一条或更旧的消息不能作为补答。若之前容器仍在退出，入口可能先返回 `409 agent_busy`，可用同一修订重试。 `depth` 或 `valid_depth` 的补答可以只填绝对毫米值； `target` 仍需明确孔深命令。 [实际工具与验收](agent-runtime.md)
+
 在有已构建的 Web/API、现有公开夹具与 rootless acceptance 镜像的工作树，用下列命令复跑双消息纠偏。该镜像的 STEP 暂停点用来确认旧执行确实在生成中。
 
 ```sh

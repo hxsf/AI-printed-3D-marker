@@ -5,6 +5,7 @@
 
 后续实现规格、决策记录和验收说明放在这里，并在本索引或路线图中链接；不在多个文件复制同一份清单。
 
+- [CAD Agent 决策与工具](agent-runtime.md)记录实际上下文、提示词设计、工具断点和正式发布边界。
 - [API / Agent 架构图](architecture.md)：状态所有权、进程和目录边界。
 - [状态机](state-machines.md)：会话、执行、候选、切片确认和待打印队列。
 - [API 契约与验证](api-contract.md)：SQLite 持久化、预览读取、标注引用和 HTTP 验收。

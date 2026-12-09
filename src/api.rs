@@ -304,6 +304,14 @@ fn with_sample_edit(mut attempt: Value) -> Value {
         });
         if goal.command == SCRIPTED_RECESS_COMMAND {
             attempt["sample_recess_edit"]["scripted_replay"] = json!(true);
+            if let Some(source) = goal.dialogue.and_then(|input| input.clarification) {
+                attempt["sample_recess_edit"]["clarification_of"] = json!(source.attempt_id);
+            }
+            if let Some(need) = pending_clarification(&attempt) {
+                attempt["state"] = json!("awaiting_input");
+                attempt["sample_recess_edit"]["clarification"] =
+                    json!({"need": need, "message": need.question()});
+            }
             if let Some(preview) = ScriptedCheckpoint::archived_preview(&attempt) {
                 attempt["sample_recess_edit"]["archived_preview_id"] = json!(preview);
             }

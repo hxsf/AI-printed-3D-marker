@@ -441,6 +441,7 @@ impl Store {
         let a = fence(&tx, aid, input.input_revision, true)?;
         if RecessGoal::scripted(a["goal"].as_str().unwrap()).is_some()
             && (input.checkpoint["completed"]["step"] == "archived"
+                || input.checkpoint["schema"] == CLARIFICATION_SCHEMA
                 || ScriptedCheckpoint::archived_preview(&a).is_some())
         {
             return Err(Error::invalid(
@@ -760,7 +761,46 @@ impl Store {
         text(&input.message, "message", 32_768)?;
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let a = fence(&tx, aid, input.input_revision, false)?;
+        let a = fence(
+            &tx,
+            aid,
+            input.input_revision,
+            input.clarification.is_some(),
+        )?;
+        if let Some(need) = input.clarification {
+            let scripted_text = RecessGoal::scripted(a["goal"].as_str().unwrap())
+                .is_some_and(|goal| goal.dialogue.is_some() && goal.depth_mm.is_none());
+            if !scripted_text
+                || !a["checkpoint"].is_null()
+                || input.preview_id.is_some()
+                || !matches!(input.stage, Some(ProgressStage::ScriptedReply))
+                || input.message != need.question()
+            {
+                return Err(Error::invalid(
+                    "Clarification requires an unresolved scripted text decision",
+                ));
+            }
+            let sid = a["session_id"].as_str().unwrap();
+            let checkpoint = json!({"schema": CLARIFICATION_SCHEMA, "need": need});
+            tx.execute(
+                "UPDATE attempts SET checkpoint=?1 WHERE id=?2",
+                params![checkpoint.to_string(), aid],
+            )?;
+            let result = event(
+                &tx,
+                sid,
+                aid,
+                None,
+                "progress",
+                json!({
+                    "stage": ProgressStage::ScriptedReply, "message": input.message,
+                    "clarification": {"need": need}, "input_revision": input.input_revision,
+                }),
+            )?;
+            finish_attempt_as(&tx, aid, sid, "completed", "awaiting_input")?;
+            tx.commit()?;
+            return Ok(result);
+        }
         if let Some(pid) = &input.preview_id {
             let owner = tx
                 .query_row("SELECT attempt_id FROM previews WHERE id=?1", [pid], |r| {
@@ -865,10 +905,10 @@ fn recess_goal(
             params![sid, demo.message_id],
             |row| row.get(0),
         )?;
-        text(&utterance, "Decision request", 32_768)?;
         Some(RecessDialogue {
             text: utterance,
             reference: reference.clone(),
+            clarification: clarification_source(conn, sid, reference, demo.message_id)?,
         })
     };
     let goal = RecessGoal {
@@ -879,6 +919,44 @@ fn recess_goal(
         demo: Some(demo),
     };
     Ok((pid.into(), goal))
+}
+
+fn clarification_source(
+    conn: &Connection,
+    sid: &str,
+    reference: &Value,
+    message_id: i64,
+) -> Result<Option<ClarificationSource>> {
+    let current = session(conn, sid)?;
+    let Some(id) = current["current_attempt_id"].as_str() else {
+        return Ok(None);
+    };
+    let previous = attempt(conn, id)?;
+    let Some(need) = pending_clarification(&previous) else {
+        return Ok(None);
+    };
+    let Some(goal) = RecessGoal::scripted(previous["goal"].as_str().unwrap()) else {
+        return Ok(None);
+    };
+    if goal
+        .dialogue
+        .as_ref()
+        .is_none_or(|input| input.reference != *reference)
+    {
+        return Ok(None);
+    }
+    if goal
+        .demo
+        .is_none_or(|source| source.message_id >= message_id)
+    {
+        return Err(Error::invalid(
+            "Clarification requires a newer saved message on the same target",
+        ));
+    }
+    Ok(Some(ClarificationSource {
+        attempt_id: id.to_owned(),
+        need,
+    }))
 }
 
 fn validate_demo_depth(depth_mm: f64) -> Result<()> {
@@ -1044,7 +1122,8 @@ pub(crate) fn fence(
 ) -> Result<Value> {
     let a = attempt(conn, aid)?;
     let s = session(conn, a["session_id"].as_str().unwrap())?;
-    let eligible_state = a["state"] == "running" || (!running_only && a["state"] == "completed");
+    let eligible_state = a["state"] == "running"
+        || (!running_only && a["state"] == "completed" && pending_clarification(&a).is_none());
     if s["current_attempt_id"].as_str() != Some(aid)
         || s["input_revision"].as_i64() != Some(revision)
         || a["input_revision"].as_i64() != Some(revision)
@@ -1060,6 +1139,16 @@ pub(crate) fn fence(
 }
 
 pub(crate) fn finish_attempt(conn: &Connection, aid: &str, sid: &str, state: &str) -> Result<()> {
+    finish_attempt_as(conn, aid, sid, state, state)
+}
+
+fn finish_attempt_as(
+    conn: &Connection,
+    aid: &str,
+    sid: &str,
+    state: &str,
+    outcome: &str,
+) -> Result<()> {
     conn.execute(
         "UPDATE attempts SET state=?1 WHERE id=?2",
         params![state, aid],
@@ -1071,7 +1160,7 @@ pub(crate) fn finish_attempt(conn: &Connection, aid: &str, sid: &str, state: &st
         aid,
         None,
         "attempt_finished",
-        json!({"outcome":state}),
+        json!({"outcome":outcome}),
     )?;
     Ok(())
 }
