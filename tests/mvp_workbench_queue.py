@@ -30,6 +30,8 @@ from m4_queue_http import QUEUE, QueueHTTP
 ROOT = http_contract.ROOT
 sys.path.insert(0, str(ROOT / "web/scripts"))
 workbench = import_module("check-m2-workbench")
+slice_ui = import_module("check-slice-workbench")
+measurement = import_module("check-measurement-toolbar")
 
 
 def port():
@@ -105,14 +107,14 @@ class MVP(QueueHTTP):
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
             return version
 
-    def browser_scenario(self, playwright, sid, label):
+    def browser_scenario(self, playwright, sid, label, after_section=None):
         directory = self.args.output / label
         directory.mkdir(exist_ok=True)
         browser = playwright.chromium.launch(executable_path=self.args.chromium, args=[
             "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--disable-dev-shm-usage",
         ])
         try:
-            return workbench.scenario(browser, f"{self.web}/?session={sid}", directory)
+            return workbench.scenario(browser, f"{self.web}/?session={sid}", directory, after_section)
         finally:
             browser.close()
 
@@ -326,17 +328,79 @@ class MVP(QueueHTTP):
         return {"state":blocked["state"],"printable":blocked["printable"],"download_status":409,
                 "error":blocked["archive"]["error"]}
 
-    def verify_candidate(self, playwright):
+    def check_frontend(self, page, turn, winner, base, section, wall, output):
+        cad = workbench.cad
+        winner_id = winner["id"]
+        choose = workbench.choose
+        button = workbench.button
+
+        choose(page, "测量", "两点距离")
+        for fraction in (0, 1):
+            page.mouse.click(*measurement.section_xy(page, section, wall, fraction))
+        expect(cad.focused(page).get_by_label("测量读数")).to_contain_text("距离 2.40 mm")
+        drawing = cad.drawing(cad.focused(page))
+        expect(drawing).to_have_attribute("data-section-digest", section["brep"]["sha256"])
+        first, second = drawing.locator(".measurement-point").evaluate_all(
+            "nodes => nodes.map(n => [Number(n.getAttribute('cx')), Number(n.getAttribute('cy'))])")
+        self.assertAlmostEqual(abs(second[1] - first[1]), 2.4)
+        page.screenshot(path=output / "candidate-distance.png")
+
+        label = "候选 · 孔深 2.4 mm"
+        cad.focus_model(page, label)
+        button(cad.focused(page), "顶视图").click()
+        choose(page, "测量", "孔径")
+        circle = cad.response_to(page, "measure_circle", lambda: page.mouse.click(*measurement.project(page, (18, 14.5, 6))))
+        self.assertEqual(circle["identity"], winner["cad_identity"])
+        self.assertEqual(circle["status"], "measured")
+        self.assertAlmostEqual(circle["diameter_mm"], 7)
+        expect(cad.focused(page).get_by_label("测量读数")).to_contain_text("Ø7.00 mm")
+
+        original = cad.open_cut(page, 1, "XZ", (0, 18, 0), source=workbench.review.B)
+        self.assertEqual(original["identity"], base["cad_identity"])
+        self.assertEqual(original["plane"]["origin"], section["plane"]["origin"])
+        self.assertEqual(original["plane"]["normal"], section["plane"]["normal"])
+        original_wall, = (edge for edge in original["edges"] if edge["geometry_type"] == "LINE"
+                          and all(abs(point[0] - 21.5) < 1e-7 and abs(point[1] - 18) < 1e-7
+                                  for point in (edge["start_mm"], edge["end_mm"])))
+        self.assertAlmostEqual(original_wall["length_mm"], 1.8)
+        cad.focus_model(page, workbench.review.B)
+
+        def open_source(panel):
+            button(panel, "打开来源模型").click()
+            cad.focus_model(page, label)
+            expect(measurement.model(page)).to_have_attribute("data-preview-id", winner_id)
+            expect(cad.focused(page).get_by_label("测量读数")).to_contain_text("Ø7.00 mm")
+
+        evidence = slice_ui.exercise(page, output, prepare=lambda: button(turn, "准备此版本切片").click(),
+                                    preview_id=winner_id, open_source=open_source)
+        return {"ue08": evidence, "candidate_preview_id": winner_id,
+                "candidate_section_brep": section["brep"]["sha256"], "original_section_brep": original["brep"]["sha256"],
+                "candidate_distance_mm": wall["length_mm"], "original_wall_mm": original_wall["length_mm"],
+                "candidate_circle": {"reference": circle["reference"], "diameter_mm": circle["diameter_mm"]}}
+
+    def verify_candidate(self, playwright, frontend=False):
         data = self.scratch / "candidate"
         self.serve(data, self.args.bin_dir, self.combined_args, "candidate-start")
         self.assertEqual(self.schema(), 5)
         sid = self.seed_ab()
-        report = self.browser_scenario(playwright, sid, "candidate-browser")
+        report = self.browser_scenario(playwright, sid, "candidate-browser", self.check_frontend if frontend else None)
         winner, _, _, note, resolved = self.browser_lineage(sid, report)
         base = self.request("GET", f"/v1/previews/{report['base_preview_id']}")
         self.assertNotEqual(winner["cad_identity"]["geometry_sha256"], base["cad_identity"]["geometry_sha256"])
         self.assertNotEqual(winner["artifact"]["sha256"], base["artifact"]["sha256"])
-        path, ready, files, selection, item = self.build_queue_item(winner)
+        if frontend:
+            evidence = report["frontend"]["ue08"]
+            path = f"/v1/slices/{evidence['slice_id']}"
+            ready = self.request("GET", path)
+            item = self.request("GET", f"{QUEUE}/{evidence['queue_id']}")
+            approval = ready["job"]["approval"]
+            selection = self.selection(ready, evidence["confirmation_id"])
+            self.check_binding(item, winner, approval, ready, selection)
+            files = self.check_archive(path, ready, winner, approval, enable_support=True)
+            files["receipt.json"] = self.raw_artifact(path, "receipt.json")
+            self.checked_downloads(item, files)
+        else:
+            path, ready, files, selection, item = self.build_queue_item(winner)
         stl = self.download(winner)
         triangles = self.exact_input_mesh(stl, files["input.3mf"])
         self.assertEqual(item["binding"]["cad_identity"]["geometry_sha256"], report["winning_model_brep_sha256"])
@@ -360,6 +424,7 @@ class MVP(QueueHTTP):
         self.replay_original(playwright, sid, note["text"], resolved["api_reference"]["entity_id"])
         damage = self.check_damaged_queue(data, item)
         return {
+            **({"frontend": report["frontend"]} if frontend else {}),
             "session_id":sid,"browser":report["browser"],"source_reference":report["source_reference"],
             "source_native_reference":resolved["cad_reference"],"message_id":report["source_message_id"],
             "attachment_id":report["source_attachment_id"],"superseded_attempt":report["superseded_attempt"]["id"],
@@ -382,6 +447,9 @@ class MVP(QueueHTTP):
     def test_mvp(self):
         if self.args.phase != "queue-upgrade":
             with sync_playwright() as playwright:
+                if self.args.phase == "frontend":
+                    self.write_evidence("frontend-browser-to-queue", self.verify_candidate(playwright, frontend=True))
+                    print("Verified the browser candidate, measurements, slice confirmation and local queue.", flush=True)
                 if self.args.phase in ("all", "candidate"):
                     candidate = self.verify_candidate(playwright)
                     self.write_evidence("browser-to-queue", candidate)
@@ -406,14 +474,19 @@ class MVP(QueueHTTP):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    for arg in ("bin-dir", "web-baseline-bin-dir", "queue-baseline-bin-dir",
-                "bambu-studio", "bambu-profiles", "output"):
+    for arg in ("bin-dir", "bambu-studio", "bambu-profiles", "output"):
         parser.add_argument("--" + arg, type=lambda value: Path(value).resolve(), required=True)
+    for arg in ("web-baseline-bin-dir", "queue-baseline-bin-dir"):
+        parser.add_argument("--" + arg, type=lambda value: Path(value).resolve())
     parser.add_argument("--scratch-dir", type=Path)
     parser.add_argument("--agent-image", required=True)
     parser.add_argument("--docker-socket", default="/var/run/docker.sock")
     parser.add_argument("--chromium", default="/usr/bin/chromium")
-    parser.add_argument("--phase", choices=("all", "candidate", "web-upgrade", "queue-upgrade"), default="all")
+    parser.add_argument("--phase", choices=("all", "candidate", "frontend", "web-upgrade", "queue-upgrade"), default="all")
     MVP.args = parser.parse_args()
+    if MVP.args.phase in ("all", "web-upgrade") and not MVP.args.web_baseline_bin_dir:
+        parser.error("--web-baseline-bin-dir is required for web-upgrade")
+    if MVP.args.phase in ("all", "queue-upgrade") and not MVP.args.queue_baseline_bin_dir:
+        parser.error("--queue-baseline-bin-dir is required for queue-upgrade")
     suite = unittest.TestSuite([MVP("test_mvp")])
     raise SystemExit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())

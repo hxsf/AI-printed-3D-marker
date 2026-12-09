@@ -38,7 +38,7 @@ const DiameterIcon: Icon = props => <CadIcon {...props} symbol="diameter"/>
 
 export function ReviewToolbar({ active, density, setTool, write, sectionReady, openSection, archiveReady, openArchive,
   cut, setCutMode, newCut, shortcutEnabled, onLift, onEnd }: {
-  active?: { kind: 'model' | 'section'; tool: ModelTool; cad: boolean; writable: boolean; sectionMark: boolean }
+  active?: { kind: 'model' | 'section' | 'slice'; tool: ModelTool; cad: boolean; writable: boolean; sectionMark: boolean }
   density: ToolbarLayout
   setTool: (tool: ModelTool) => void
   write: () => void
@@ -53,13 +53,14 @@ export function ReviewToolbar({ active, density, setTool, write, sectionReady, o
 }) {
   const tool = !cut ? active?.tool : undefined
   const isModel = active?.kind === 'model'
+  const rotates = isModel || active?.kind === 'slice'
   const cad = Boolean(active?.cad)
   const editableModel = Boolean(isModel && active?.writable)
   const canMarkModel = editableModel && cad
   const canMarkSection = Boolean(active?.sectionMark)
   const unavailable = '当前视图没有此工具所需的可用几何'
   const motion = (value: Motion, label: string, icon: Icon, key?: string, help?: string): Command => ({
-    id: `move-${value}`, label, icon, available: Boolean(active && (value !== 'orbit' || isModel)),
+    id: `move-${value}`, label, icon, available: Boolean(active && (value !== 'orbit' || rotates)),
     current: tool?.mode === 'move' && tool.motion === value,
     run: () => setTool({ mode: 'move', motion: value }), key, help,
     unavailable: '当前视图不支持三维绕转',
@@ -83,7 +84,7 @@ export function ReviewToolbar({ active, density, setTool, write, sectionReady, o
     run: () => setCutMode(mode, relation, kind),
   })
   const groups: { label: string; auto: Command; extras: Command[] }[] = [
-    { label: '移动', auto: motion('auto', '移动 Auto', Move, 'h', isModel ? '左拖平移 · 右拖旋转 · 滚轮缩放' : '左拖平移 · 滚轮缩放'),
+    { label: '移动', auto: motion('auto', '移动 Auto', Move, 'h', rotates ? '左拖平移 · 右拖旋转 · 滚轮缩放' : '左拖平移 · 滚轮缩放'),
       extras: [motion('orbit', '旋转视图', Rotate3D), motion('pan', '平移视图', Move), motion('zoom', '缩放视图', ZoomIn)] },
     { label: '选择', auto: pick('pick', 'auto', '选择 Auto', MousePointer2, 'v'),
       extras: [pick('pick', 'point', '点', Crosshair), pick('pick', 'edge', '边', Spline),

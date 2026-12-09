@@ -1,0 +1,234 @@
+import { json, request } from '../review/api'
+import type { Preview } from '../review/api'
+import { previewName } from '../review/names'
+import type { Toolpath } from './gcode'
+
+interface Approval {
+  id: string
+  preview_id: string
+  manifest_sha256: string
+  model_stl_sha256: string
+}
+
+export interface SlicePlan {
+  plates: { center_mm: [number, number]; orientation: 'upright' | 'flipped_x' }[]
+  enable_support: boolean
+}
+
+interface SliceJob { slice_id: string; approval: Approval; plan: SlicePlan }
+interface Artifact { sha256: string; byte_length: number }
+interface ConfirmWith { receipt_sha256: string; sliced_3mf_sha256: string; plate_gcode_sha256: string[] }
+interface Confirmation { id: string; slice_id: string; receipt_sha256: string }
+interface Receipt {
+  schema_version: number
+  job: SliceJob
+  slicer_observations: { slicer: { name: string; version: string }; plates: Plate[] }
+  artifacts: Record<string, Artifact>
+}
+
+interface ReadyRecord {
+  state: 'ready'
+  job: SliceJob
+  receipt: { download_url: string; sha256: string }
+  confirm_with: ConfirmWith
+  confirmation: Confirmation | null
+}
+type SliceRecord = ReadyRecord | { state: 'running'; job: SliceJob } |
+  { state: 'failed'; job: SliceJob; failure: { code: string; log_url: string | null } }
+
+interface Presets {
+  printer_settings_id: string
+  print_settings_id: string
+  filament_settings_id: string[]
+  curr_bed_type: string
+  enable_support: string
+}
+
+export interface Metric { value: number | null; status: 'reported' | 'unavailable'; source: string }
+export interface Plate {
+  plate: number
+  center_mm: [number, number]
+  orientation: SlicePlan['plates'][number]['orientation']
+  gcode_artifact: string
+  estimated_seconds: Metric
+  total_filament_g: Metric
+  support_used: boolean | null
+  support_filament_g: Metric
+  warning: string
+}
+
+export interface SliceReference {
+  sliceId: string
+  previewId: string
+  sessionId: string
+  label: string
+}
+
+export type SliceArchive = Extract<SliceRecord, { state: 'failed' }> | ReadySlice
+export interface ReadySlice {
+  state: 'ready'
+  receipt: Receipt
+  presets: Presets
+  selection: ConfirmWith
+  confirmation: Confirmation | null
+}
+
+export interface QueueItem {
+  id: string
+  sequence: number
+  state: 'pending' | 'cancelled' | 'blocked'
+  archive: { status: 'verified' | 'unavailable'; error: { code: string; message: string } | null }
+  binding: {
+    selection: { slice_id: string; confirmation_id: string; receipt_sha256: string }
+    cad_identity: { version: string }
+    approval: Approval
+    artifacts: Record<string, Artifact>
+  }
+  artifact_base_url: string
+}
+
+const sha256 = /^[a-f0-9]{64}$/
+const slicePath = (id: string) => `/v1/slices/${encodeURIComponent(id)}`
+const artifactPath = (id: string, name: string) => `${slicePath(id)}/artifacts/${name}`
+const queuePath = '/v1/print-queue'
+
+function assertArchive(valid: unknown, message = '切片记录与归档身份不一致'): asserts valid {
+  if (!valid) throw new Error(message)
+}
+
+async function bytes(path: string, digest: string, signal: AbortSignal, length?: number) {
+  assertArchive(sha256.test(digest), '缺少有效的归档摘要')
+  const body = await (await request(path, signal)).arrayBuffer()
+  const actual = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', body)),
+    byte => byte.toString(16).padStart(2, '0')).join('')
+  signal.throwIfAborted()
+  assertArchive(digest === actual && (length === undefined || length === body.byteLength), '下载内容与归档摘要不符')
+  return body
+}
+
+function parseJson<T>(body: ArrayBuffer): T {
+  return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body))
+}
+
+export function canSlice(preview: Preview) {
+  return preview.binding_status === 'bound' && Boolean(preview.snapshot?.artifacts.some(item => item.name === 'manifest.json'))
+}
+
+export async function startSlice(preview: Preview, plan: SlicePlan): Promise<SliceReference> {
+  const manifest = preview.snapshot?.artifacts.find(item => item.name === 'manifest.json')
+  const model = preview.snapshot?.artifacts.find(item => item.name === 'model.stl')
+  assertArchive(canSlice(preview) && manifest && model, '模型缺少可审批的归档快照')
+  const approval = await json<Approval>(`/v1/previews/${encodeURIComponent(preview.id)}/approve`, undefined,
+    { manifest_sha256: manifest.sha256 })
+  assertArchive(approval.preview_id === preview.id && approval.manifest_sha256 === manifest.sha256 &&
+    approval.model_stl_sha256 === model.sha256, '审批回执与所选模型不符')
+  const { job } = await json<Extract<SliceRecord, { state: 'running' }>>(
+    `/v1/model-approvals/${encodeURIComponent(approval.id)}/slices`, undefined, plan)
+  assertArchive(job.approval.id === approval.id && job.approval.preview_id === preview.id)
+  return { sliceId: job.slice_id, previewId: preview.id, sessionId: preview.session_id, label: previewName(preview) }
+}
+
+function nextPoll(signal: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    signal.throwIfAborted()
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener('abort', stop)
+      resolve()
+    }, 750)
+    function stop() {
+      clearTimeout(timer)
+      reject(signal.reason)
+    }
+    signal.addEventListener('abort', stop, { once: true })
+  })
+}
+
+export async function readSlice(ref: SliceReference, signal: AbortSignal): Promise<SliceArchive> {
+  let record: SliceRecord
+  do {
+    record = await json<SliceRecord>(slicePath(ref.sliceId), signal)
+    assertArchive(record.job.slice_id === ref.sliceId && record.job.approval.preview_id === ref.previewId)
+    if (record.state === 'running') await nextPoll(signal)
+  } while (record.state === 'running')
+  if (record.state === 'failed') return record
+  const { receipt: meta, confirm_with: selection, job, confirmation } = record
+  assertArchive(meta.download_url === artifactPath(ref.sliceId, 'receipt.json') && meta.sha256 === selection.receipt_sha256)
+  const receipt = parseJson<Receipt>(await bytes(meta.download_url, meta.sha256, signal))
+  const plates = receipt.slicer_observations.plates
+  const { job: archivedJob, artifacts } = receipt
+  assertArchive(receipt.schema_version === 1 && archivedJob.slice_id === ref.sliceId &&
+    archivedJob.approval.preview_id === ref.previewId && archivedJob.approval.id === job.approval.id &&
+    archivedJob.approval.manifest_sha256 === job.approval.manifest_sha256 &&
+    archivedJob.approval.model_stl_sha256 === job.approval.model_stl_sha256 &&
+    plates.length === archivedJob.plan.plates.length && plates.length > 0 &&
+    plates.length === selection.plate_gcode_sha256.length &&
+    artifacts['sliced.3mf']?.sha256 === selection.sliced_3mf_sha256 &&
+    plates.every((plate, i) => plate.plate === i + 1 && plate.gcode_artifact === `plate_${i + 1}.gcode` &&
+      artifacts[plate.gcode_artifact]?.sha256 === selection.plate_gcode_sha256[i]))
+  if (confirmation) validateConfirmation(confirmation, ref.sliceId, selection.receipt_sha256)
+  const config = artifacts['effective-config.json']
+  assertArchive(config, '切片归档缺少实际生效配置')
+  const presets = parseJson<Presets>(await bytes(artifactPath(ref.sliceId, 'effective-config.json'), config.sha256, signal, config.byte_length))
+  assertArchive(presets.printer_settings_id && presets.print_settings_id && presets.filament_settings_id?.length &&
+    presets.curr_bed_type && presets.enable_support === String(Number(archivedJob.plan.enable_support)), '实际生效配置无法读取')
+  return { state: 'ready', receipt, presets, selection, confirmation }
+}
+
+export function pathKey(slice: ReadySlice, plate: Plate) {
+  return [slice.receipt.job.slice_id, plate.plate, slice.selection.receipt_sha256,
+    slice.receipt.artifacts[plate.gcode_artifact].sha256].join('/')
+}
+
+export async function readToolpath(slice: ReadySlice, plate: Plate, signal: AbortSignal): Promise<Toolpath> {
+  const archive = slice.receipt.artifacts[plate.gcode_artifact]
+  const body = await bytes(artifactPath(slice.receipt.job.slice_id, plate.gcode_artifact), archive.sha256,
+    signal, archive.byte_length)
+  signal.throwIfAborted()
+  const worker = new Worker(new URL('./gcode.worker.ts', import.meta.url), { type: 'module' })
+  try {
+    return await new Promise<Toolpath>((resolve, reject) => {
+      const stop = () => reject(signal.reason)
+      signal.addEventListener('abort', stop, { once: true })
+      worker.onmessage = ({ data }: MessageEvent<{ path?: Toolpath; error?: string }>) => {
+        signal.removeEventListener('abort', stop)
+        if (data.path) resolve(data.path)
+        else reject(new Error(data.error ?? '无法解析 G-code'))
+      }
+      worker.onerror = () => {
+        signal.removeEventListener('abort', stop)
+        reject(new Error('无法启动 G-code 解析'))
+      }
+      worker.postMessage(body, [body])
+    })
+  } finally {
+    worker.terminate()
+  }
+}
+
+function validateConfirmation(confirmation: Confirmation, id: string, receipt: string) {
+  assertArchive(confirmation.id && confirmation.slice_id === id && confirmation.receipt_sha256 === receipt, '切片确认回执与归档不符')
+}
+
+export async function confirmSlice(slice: ReadySlice) {
+  const id = slice.receipt.job.slice_id
+  const confirmation = await json<Confirmation>(`${slicePath(id)}/confirm`, undefined, slice.selection)
+  validateConfirmation(confirmation, id, slice.selection.receipt_sha256)
+  return confirmation
+}
+
+export async function enqueueSlice(confirmation: Confirmation) {
+  const selection = {
+    slice_id: confirmation.slice_id,
+    confirmation_id: confirmation.id,
+    receipt_sha256: confirmation.receipt_sha256,
+  }
+  const item = await json<QueueItem>(queuePath, undefined, selection)
+  const binding = item.binding.selection
+  assertArchive(binding.slice_id === selection.slice_id && binding.confirmation_id === selection.confirmation_id &&
+    binding.receipt_sha256 === selection.receipt_sha256, '队列回执与已确认归档不符')
+  return item
+}
+
+export const readQueue = (after: number, signal: AbortSignal) =>
+  json<{ items: QueueItem[]; next_after: number | null }>(`${queuePath}?after=${after}&limit=10`, signal)
+export const cancelQueued = (id: string) => json<QueueItem>(`${queuePath}/${encodeURIComponent(id)}/cancel`, undefined, {})

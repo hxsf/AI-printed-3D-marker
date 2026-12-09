@@ -1,5 +1,5 @@
 import {
-  AmbientLight, MOUSE, ArrowHelper, BufferGeometry, Color, DirectionalLight, DoubleSide, GridHelper, Group, HemisphereLight,
+  AmbientLight, ArrowHelper, BufferGeometry, Color, DirectionalLight, DoubleSide, GridHelper, Group, HemisphereLight,
   LineBasicMaterial, LineLoop, Mesh, MeshBasicMaterial, MeshStandardMaterial,
   OrthographicCamera, Plane, PlaneGeometry, Scene, Vector2, Vector3, WebGLRenderer,
 } from 'three'
@@ -13,6 +13,7 @@ import type { CameraPose, ModelData, Selection } from './modelData'
 import type { PlaneBasis } from './cutPlanes'
 import type { DiffSide } from './geometricDiff'
 
+import { setOrbitMotion } from '../workbench/orbitMotion'
 import { createModelPicker } from './modelPicking'
 import { modelDefault, pickKind } from './picking'
 import type { ModelTool, XY } from './picking'
@@ -371,9 +372,7 @@ export function createModelScene({
       showHover(null)
       const motion = next.tool.mode === 'move' ? next.tool.motion : undefined
       host.dataset.tool = motion ?? 'pick'
-      controls.mouseButtons.LEFT = motion === 'auto' || motion === 'pan' ? MOUSE.PAN :
-        motion === 'zoom' ? MOUSE.DOLLY : MOUSE.ROTATE
-      controls.mouseButtons.RIGHT = motion === 'auto' ? MOUSE.ROTATE : MOUSE.PAN
+      setOrbitMotion(controls, motion)
     }
     if (next.selection !== previous.selection || next.loopEdges !== previous.loopEdges ||
         next.measurement !== previous.measurement) paintGeometry()

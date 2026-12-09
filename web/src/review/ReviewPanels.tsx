@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import type { ReactNode } from 'react'
 import { Check, FileText, GitCommitHorizontal, MessageSquare, Send, X } from 'lucide-react'
 import type { Annotation, Preview, SessionReview } from './api'
 import { elementName, previewName } from './names'
@@ -30,7 +31,7 @@ function AttachmentChip({ item, reveal, edit, origin }: {
 const densityOptions: [Density, string][] = [['brief', '简洁'], ['summary', '要点'], ['detail', '详尽']]
 
 export function Conversation({
-  session, sessions, switchSession, previewId, density, setDensity, open, reveal, draft, changeDraft, messages, send, status, historyError, retryHistory, namePreview, openSection, openDiff, refreshProject, readError,
+  session, sessions, switchSession, previewId, density, setDensity, open, reveal, draft, changeDraft, messages, send, status, historyError, retryHistory, namePreview, openSection, openDiff, prepareSlice, refreshProject, readError, sliceControls,
 }: {
   session?: SessionReview; sessions: SessionReview[]; switchSession: (id: string) => void
   previewId?: string; density: Density; setDensity: (density: Density) => void
@@ -39,7 +40,7 @@ export function Conversation({
   messages: Message[]; send: () => void; status?: { sending?: boolean; error?: string }
   historyError?: string; retryHistory: () => void
   namePreview: (id: string) => string
-  openSection: (preview: Preview) => void; openDiff: (preview: Preview) => void; refreshProject: () => void; readError?: string
+  openSection: (preview: Preview) => void; openDiff: (preview: Preview) => void; prepareSlice?: (preview: Preview) => void; refreshProject: () => void; readError?: string; sliceControls?: ReactNode
 }) {
   const scroll = useRef<HTMLDivElement>(null)
   const newest = messages.at(-1)?.id
@@ -90,9 +91,10 @@ export function Conversation({
         {session?.status.sample_recess_edit_available && message.attachments
           .filter(item => isSampleWall(item, session.previews))
           .map(item => <SampleRecessEdit key={item.id} session={session} message={message} attachment={item}
-            density={density} previewId={previewId} open={open} openSection={openSection} openDiff={openDiff} refresh={refreshProject}
+            density={density} previewId={previewId} open={open} openSection={openSection} openDiff={openDiff} prepareSlice={prepareSlice} refresh={refreshProject}
             readError={readError}/>)}
       </article>)}
+      {sliceControls}
       {readError && session && <div className="panel-empty" role="alert">无法更新执行状态 <button type="button" onClick={refreshProject}>重试</button></div>}
       {historyError && <div className="panel-empty" role="alert">无法读取消息记录 <button type="button" onClick={retryHistory}>重试</button></div>}
     </div>

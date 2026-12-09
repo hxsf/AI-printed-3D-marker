@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { ChevronDown, GitCompare, Layers2 } from 'lucide-react'
+import { ChevronDown, GitCompare, Layers2, Printer } from 'lucide-react'
 import { assetUrl, errorMessage, json } from './api'
 import type { Preview, SessionAttempt, SessionEvent, SessionReview } from './api'
 import { OperationLog, PreviewCard } from './ConversationCards'
@@ -23,9 +23,9 @@ function attemptStatus(attempt: SessionAttempt, events: SessionEvent[]) {
   }
 }
 
-export function SampleRecessEdit({ session, message, attachment, density, previewId, open, openSection, openDiff, refresh, readError }: {
+export function SampleRecessEdit({ session, message, attachment, density, previewId, open, openSection, openDiff, prepareSlice, refresh, readError }: {
   session: SessionReview; message: Message; attachment: Attachment; density: Density; previewId?: string
-  open: (preview: Preview) => void; openSection: (preview: Preview) => void; openDiff: (preview: Preview) => void; refresh: () => void; readError?: string
+  open: (preview: Preview) => void; openSection: (preview: Preview) => void; openDiff: (preview: Preview) => void; prepareSlice?: (preview: Preview) => void; refresh: () => void; readError?: string
 }) {
   const { status, previews } = session
   const attempts = Object.values(session.attempts)
@@ -87,6 +87,8 @@ export function SampleRecessEdit({ session, message, attachment, density, previe
             <button type="button" className="sample-section-button" onClick={() => openSection(candidate)}>
               <Layers2 size={14}/>打开孔位精确剖面
             </button>
+            {prepareSlice && attempt.state === 'completed' && <button type="button" className="sample-section-button"
+              onClick={() => prepareSlice(candidate)}><Printer size={14}/>准备此版本切片</button>}
           </>}
         </div>
       })}
