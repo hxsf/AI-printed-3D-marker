@@ -1,0 +1,117 @@
+name: Verify PR 72 with rootless Docker and Chromium
+on:
+  push:
+    branches: [verify/pr72-rootless-browser]
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 1158f904f550ea10bef0afe9128bd789918a6dc4
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Set up the isolated rootless Docker daemon
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/marker-proof" "$RUNNER_TEMP/marker-runtime"
+          chmod 700 "$RUNNER_TEMP/marker-runtime"
+          sudo apt-get update
+          sudo apt-get install -y uidmap slirp4netns libgl1 libglib2.0-0 libxrender1
+          if ! command -v dockerd-rootless.sh >/dev/null; then
+            sudo apt-get install -y docker-ce-rootless-extras
+          fi
+          grep -q "^$(id -un):" /etc/subuid
+          grep -q "^$(id -un):" /etc/subgid
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/marker-runtime"
+          export MARKER_DOCKER_SOCKET="$XDG_RUNTIME_DIR/docker.sock"
+          nohup dockerd-rootless.sh --data-root "$RUNNER_TEMP/marker-docker-data" \
+            > "$RUNNER_TEMP/marker-proof/docker.log" 2>&1 < /dev/null &
+          for attempt in $(seq 1 45); do
+            if docker --host "unix://$MARKER_DOCKER_SOCKET" info --format '{{json .SecurityOptions}}' 2>/dev/null | grep -q 'name=rootless'; then
+              break
+            fi
+            sleep 1
+          done
+          docker --host "unix://$MARKER_DOCKER_SOCKET" info --format '{{.ServerVersion}} {{.Driver}} {{json .SecurityOptions}}' | grep 'name=rootless'
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          echo "MARKER_DOCKER_SOCKET=$MARKER_DOCKER_SOCKET" >> "$GITHUB_ENV"
+          echo "MARKER_AGENT_IMAGE=marker-agent:pr72-final" >> "$GITHUB_ENV"
+      - name: Build exact candidate and the ordinary release image
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 1158f904f550ea10bef0afe9128bd789918a6dc4
+          rustup toolchain install 1.96.0 --profile minimal
+          export RUSTUP_TOOLCHAIN=1.96.0
+          python -m pip install -r cad_samples/requirements.txt playwright
+          ./deploy/workbench build
+          docker --host "unix://$MARKER_DOCKER_SOCKET" image inspect "$MARKER_AGENT_IMAGE" \
+            --format '{{.Id}}' | tee "$RUNNER_TEMP/marker-proof/agent-image.txt"
+      - name: Run Chromium against the same-origin release API and real Agent
+        shell: bash
+        run: |
+          set -euo pipefail
+          export VERIFY_REPO="$PWD" CAD_PYTHON="$(command -v python)" REAL_DOCKER="$(command -v docker)"
+          export VERIFY_PROOF="$RUNNER_TEMP/marker-proof"
+          mkdir -p "$RUNNER_TEMP/marker-wrapper"
+          # The cold-start window is deterministic on this faster runner. Only
+          # detached CLI invocations wait. The release Agent and Docker events are real.
+          cat > "$RUNNER_TEMP/marker-wrapper/docker" <<'SH'
+          #!/usr/bin/env bash
+          if [[ "$#" -ge 4 && "$3" == run && "$4" == --detach ]]; then sleep 12; fi
+          exec "$REAL_DOCKER" "$@"
+          SH
+          # Run the identical release API and static Web on loopback. The CAD
+          # scenario needs no slicer, so this isolated startup omits Bambu flags.
+          cat > "$RUNNER_TEMP/marker-wrapper/start-api" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd "$VERIFY_REPO"
+          umask 077
+          exec ./target/release/marker-api --data-dir "$MARKER_DATA_DIR" --bind "$MARKER_BIND" \
+            --web-dir ./web/dist --cad-python "$CAD_PYTHON" --docker-socket "$MARKER_DOCKER_SOCKET" \
+            --agent-image "$MARKER_AGENT_IMAGE"
+          SH
+          chmod +x "$RUNNER_TEMP/marker-wrapper/"*
+          export PATH="$RUNNER_TEMP/marker-wrapper:$PATH"
+          export VERIFY_BROWSER="$(command -v google-chrome)"
+          export VERIFY_API="$RUNNER_TEMP/marker-wrapper/start-api"
+          PYTHONPATH=tests python - <<'PY'
+          import os
+          import sys
+          import managed_cad_receipts_browser as check
+
+          deployment = check.Deployment
+          check.Deployment = lambda data, output: deployment(data, output, [os.environ["VERIFY_API"]])
+          sys.argv.extend([
+              "--chromium", os.environ["VERIFY_BROWSER"],
+              "--scratch-parent", "/tmp",
+              "--output", os.environ["VERIFY_PROOF"],
+          ])
+          check.main()
+          PY
+          cat "$VERIFY_PROOF/managed-cad-receipts.json"
+      - name: Preserve public-sample evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr72-rootless-chromium
+          path: |
+            ${{ runner.temp }}/marker-proof/accepted.png
+            ${{ runner.temp }}/marker-proof/rapid-correction.png
+            ${{ runner.temp }}/marker-proof/parameter-applied.png
+            ${{ runner.temp }}/marker-proof/failure.png
+            ${{ runner.temp }}/marker-proof/managed-cad-receipts.json
+            ${{ runner.temp }}/marker-proof/production.log
+            ${{ runner.temp }}/marker-proof/agent-image.txt
+          if-no-files-found: warn
