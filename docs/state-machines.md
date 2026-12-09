@@ -64,7 +64,7 @@ HTTP 验收覆盖 A+A、B+B 完整包、混装拒绝、原生引用解析与升�
 
 ## 后续：确认、发布与入队
 
-本图表达后续约束，不代表 M1 已有对应端点。
+本图是[模型审查契约](model-review.md)规定的后续流程。M1 API 的实现入口见[HTTP 端点](api-contract.md#http-端点)。
 
 ```mermaid
 flowchart LR
