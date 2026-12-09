@@ -2,6 +2,7 @@
 use crate::{
     contract::StartAttempt,
     snapshot::safe_name,
+    source_checkpoint::{MAX_SOURCE_BYTES, SourceCheckpoint},
     source_git::{source_commit, verified_tree},
     store::{Error, Result, Store, fence},
 };
@@ -47,7 +48,7 @@ pub enum SourceObservation {
     },
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SourceEdit {
     Create {
@@ -118,19 +119,19 @@ impl SourceGoal {
             Some(_) => Err(Error::invalid(
                 "Supply source dialogue text up to 2 KiB without patches",
             )),
-            None => validate_edits(&self.edits, true),
+            None => validate_edits(&self.edits),
         }
     }
 }
 
-pub fn validate_edits(edits: &[SourceEdit], distinct_paths: bool) -> Result<()> {
+fn validate_edits(edits: &[SourceEdit]) -> Result<()> {
     let mut paths = BTreeSet::new();
     if edits.is_empty() || edits.len() > 12 {
         return Err(Error::invalid("Provide between 1 and 12 source edits"));
     }
     for edit in edits {
         validate_edit(edit)?;
-        if distinct_paths && !paths.insert(edit.path()) {
+        if !paths.insert(edit.path()) {
             return Err(Error::invalid(
                 "Edit each Python file once in a direct source request",
             ));
@@ -140,13 +141,7 @@ pub fn validate_edits(edits: &[SourceEdit], distinct_paths: bool) -> Result<()> 
 }
 
 pub fn validate_edit(edit: &SourceEdit) -> Result<()> {
-    let path = edit.path();
-    safe_name(path)?;
-    if !path.ends_with(".py") || path.split('/').any(|part| part.starts_with('.')) {
-        return Err(Error::invalid(
-            "Edits require visible project-relative Python files",
-        ));
-    }
+    validate_source_path(edit.path())?;
     match edit {
         SourceEdit::Create { text, .. } if !text.trim().is_empty() => Ok(()),
         SourceEdit::Replace { before, after, .. } if !before.is_empty() && before != after => {
@@ -156,12 +151,21 @@ pub fn validate_edit(edit: &SourceEdit) -> Result<()> {
     }
 }
 
+pub fn validate_source_path(path: &str) -> Result<()> {
+    safe_name(path)?;
+    if !path.ends_with(".py") || path.split('/').any(|part| part.starts_with('.')) {
+        return Err(Error::invalid(
+            "Edits require visible project-relative Python files",
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct BuildSource {
     pub input_revision: i64,
     pub files: BTreeMap<String, String>,
-    pub edits: Option<Vec<SourceEdit>>,
 }
 
 #[derive(Serialize)]
@@ -259,31 +263,27 @@ impl Store {
                 );
             }
         }
-        let edits = match (goal.text, input.edits) {
-            (None, None) => goal.edits,
-            (Some(_), Some(edits)) => {
-                validate_edits(&edits, false)?;
-                edits
+        let changed = if goal.text.is_some() {
+            let saved: SourceCheckpoint = serde_json::from_value(row["checkpoint"].clone())
+                .map_err(|_| Error::invalid("Source dialogue requires a saved patch checkpoint"))?;
+            saved.bind(base, &goal.source_commit_id)?;
+            saved.files
+        } else {
+            let mut changed = BTreeMap::new();
+            for edit in goal.edits {
+                let path = edit.path();
+                let updated = edit.apply(files.get(path).map(String::as_str))?;
+                changed.insert(path.to_owned(), updated);
             }
-            _ => {
-                return Err(Error::invalid(
-                    "Only source dialogue builds can supply tool-generated patches",
-                ));
-            }
+            changed
         };
-        let mut changed = BTreeMap::new();
-        for edit in edits {
-            let path = edit.path();
-            let updated = edit.apply(files.get(path).map(String::as_str))?;
-            changed.insert(path.to_owned(), updated.clone());
-            files.insert(path.to_owned(), updated);
-        }
         if changed != input.files {
             return Err(Error::invalid(
                 "Agent workspace edits differ from the accepted patch",
             ));
         }
-        if files.len() > 100 || files.values().map(String::len).sum::<usize>() > 512 * 1024 {
+        files.extend(changed);
+        if files.len() > 100 || files.values().map(String::len).sum::<usize>() > MAX_SOURCE_BYTES {
             return Err(Error::invalid(
                 "CAD source exceeds the local workflow size limit",
             ));

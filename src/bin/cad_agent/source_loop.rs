@@ -1,13 +1,15 @@
 //! Drive one bounded source dialogue. Each decision sees the previous actual tool result.
-use super::{Result, RunContext, source::SourceWorkspace};
+use super::{Result, RunContext, gate, source::SourceWorkspace};
 use marker_m1::{
     contract::ClarificationNeed,
+    source_checkpoint::{
+        AcceptedPatch, MAX_SOURCE_TURNS, SOURCE_PATCH_SCHEMA, SourceCheckpoint, SourceCursor,
+        SourcePatchRequest,
+    },
     source_edit::{SourceEdit, SourceObservation},
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-
-const MAX_TURNS: usize = 12;
 
 pub(super) enum Action {
     List,
@@ -16,7 +18,10 @@ pub(super) enum Action {
         first_line: usize,
         last_line: usize,
     },
-    Patch(SourceEdit),
+    Patch {
+        edit: SourceEdit,
+        next: usize,
+    },
     Build,
     Ask(ClarificationNeed),
     Stop,
@@ -33,12 +38,30 @@ pub(super) enum Observation {
 pub(super) fn run(
     ctx: &RunContext<'_>,
     commit: &str,
+    saved: Option<SourceCheckpoint>,
     mut decide: impl FnMut(&Observation) -> Action,
 ) -> Result<bool> {
-    let mut observation = Observation::Start;
-    let mut workspace = None;
-    let mut edits = Vec::new();
-    for _ in 0..MAX_TURNS {
+    let (mut observation, mut workspace, mut accepted, turns) = if let Some(saved) = saved {
+        let mut source = SourceWorkspace::open(ctx, commit)?;
+        source.restore(&saved)?;
+        let last = saved
+            .patches
+            .last()
+            .ok_or("Source checkpoint has no accepted patch")?;
+        (
+            Observation::Patched {
+                path: last.edit.path().into(),
+                sha256: last.sha256.clone(),
+            },
+            Some(source),
+            saved.patches.len(),
+            saved.cursor.turns,
+        )
+    } else {
+        (Observation::Start, None, 0, 0)
+    };
+    let mut pause_once = ctx.pause_after;
+    for turn in turns..MAX_SOURCE_TURNS {
         let action = decide(&observation);
         if matches!(observation, Observation::Archived { .. }) {
             return match action {
@@ -103,7 +126,7 @@ pub(super) fn run(
                 )?;
                 Observation::Read { path, lines }
             }
-            Action::Patch(edit) => {
+            Action::Patch { edit, next } => {
                 let SourceEdit::Replace { path, before, .. } = &edit else {
                     return Err("Source dialogue patches must replace an observed fragment".into());
                 };
@@ -115,23 +138,36 @@ pub(super) fn run(
                     );
                 }
                 let source = workspace.as_mut().ok_or("ListSource must run first")?;
-                let edited = source.apply(&edit)?;
                 let path = path.clone();
+                let edited = source.apply(&edit)?;
                 let sha256 = format!("{:x}", Sha256::digest(edited.as_bytes()));
-                progress(
-                    ctx,
-                    &format!("已在尝试目录修改 {path}。"),
-                    SourceObservation::PatchSource {
-                        path: path.clone(),
+                let checkpoint = SourcePatchRequest {
+                    schema: SOURCE_PATCH_SCHEMA.into(),
+                    expected_patches: accepted,
+                    patch: AcceptedPatch {
+                        edit,
                         sha256: sha256.clone(),
                     },
-                )?;
-                edits.push(edit);
+                    cursor: SourceCursor {
+                        next,
+                        turns: turn + 1,
+                    },
+                };
+                ctx.api
+                    .post(
+                        &format!("{}/checkpoint", ctx.attempt_path),
+                        json!({
+                            "input_revision": ctx.revision, "checkpoint": checkpoint,
+                        }),
+                    )?
+                    .error_for_status()?;
+                accepted += 1;
+                gate(pause_once.take(), "source-patch")?;
                 Observation::Patched { path, sha256 }
             }
-            Action::Build if !edits.is_empty() => {
+            Action::Build if accepted > 0 => {
                 let source = workspace.as_ref().ok_or("ListSource must run first")?;
-                let Some(preview) = source.build(Some(&edits))? else {
+                let Some(preview) = source.build(true)? else {
                     return Ok(false);
                 };
                 Observation::Archived { preview }

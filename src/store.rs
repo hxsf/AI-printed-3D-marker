@@ -458,6 +458,32 @@ impl Store {
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let a = fence(&tx, aid, input.input_revision, true)?;
+        use crate::source_checkpoint::{
+            SOURCE_CHECKPOINT_SCHEMA, SOURCE_PATCH_SCHEMA, SourcePatchRequest,
+        };
+        use crate::source_edit::SourceGoal;
+        let source_goal =
+            SourceGoal::read(a["goal"].as_str().unwrap()).filter(|goal| goal.text.is_some());
+        if let Some(goal) = source_goal {
+            if input.checkpoint["schema"] != SOURCE_PATCH_SCHEMA || input.progress.is_some() {
+                return Err(Error::invalid(
+                    "Source dialogue requires a typed patch checkpoint",
+                ));
+            }
+            let patch: SourcePatchRequest = serde_json::from_value(input.checkpoint)
+                .map_err(|_| Error::invalid("Malformed source patch checkpoint"))?;
+            self.accept_source_patch(&tx, &a, &goal, patch)?;
+            let result = attempt(&tx, aid)?;
+            tx.commit()?;
+            return Ok(result);
+        }
+        if input.checkpoint["schema"] == SOURCE_CHECKPOINT_SCHEMA
+            || input.checkpoint["schema"] == SOURCE_PATCH_SCHEMA
+        {
+            return Err(Error::invalid(
+                "Only a source dialogue can checkpoint a source patch",
+            ));
+        }
         if input.checkpoint["schema"] == CLARIFICATION_SCHEMA {
             return Err(Error::invalid(
                 "Only a clarification event can record this checkpoint",
@@ -852,6 +878,14 @@ impl Store {
             finish_attempt_as(&tx, aid, sid, "completed", "awaiting_input")?;
             tx.commit()?;
             return Ok(result);
+        }
+        if matches!(
+            input.source_tool,
+            Some(crate::source_edit::SourceObservation::PatchSource { .. })
+        ) {
+            return Err(Error::invalid(
+                "Patch success must be recorded by the checkpoint endpoint",
+            ));
         }
         if input.source_tool.is_some() != matches!(input.stage, Some(ProgressStage::SourceTool))
             || (input.source_tool.is_some() && !source_dialogue)

@@ -119,15 +119,15 @@ fn run() -> Result<bool> {
             "--pause-after" => {
                 let stage = args
                     .next()
-                    .ok_or("--pause-after requires planned or built")?;
-                if !matches!(stage.as_str(), "planned" | "built") {
-                    return Err("--pause-after requires planned or built".into());
+                    .ok_or("--pause-after requires planned, built or source-patch")?;
+                if !matches!(stage.as_str(), "planned" | "built" | "source-patch") {
+                    return Err("--pause-after requires planned, built or source-patch".into());
                 }
                 pause_after = Some(stage);
             }
             "--help" | "-h" => {
                 println!(
-                    "cad-agent --api URL --attempt ID [--api-socket PATH --workspace PATH] [--python PYTHON] [--pause-after planned|built]"
+                    "cad-agent --api URL --attempt ID [--api-socket PATH --workspace PATH] [--python PYTHON] [--pause-after planned|built|source-patch]"
                 );
                 return Ok(true);
             }
@@ -172,7 +172,7 @@ fn run() -> Result<bool> {
         return replay::run(&context, goal, attempt.checkpoint);
     }
     if let Some(goal) = marker_m1::source_edit::SourceGoal::read(&attempt.goal) {
-        return source::run(&context, goal);
+        return source::run(&context, goal, attempt.checkpoint);
     }
     run_fixed(&context, &attempt.goal, attempt.checkpoint)
 }

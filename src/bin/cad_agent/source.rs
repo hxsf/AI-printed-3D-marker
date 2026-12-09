@@ -1,6 +1,9 @@
 //! Version-bound source tools shared by direct edits and the local dialogue loop.
 use super::{Result, RunContext, fs, report_preview};
-use marker_m1::source_edit::{SourceEdit, SourceGoal, validate_edit};
+use marker_m1::{
+    source_checkpoint::SourceCheckpoint,
+    source_edit::{SourceEdit, SourceGoal, validate_edit, validate_source_path},
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -79,15 +82,37 @@ impl<'a, 'ctx> SourceWorkspace<'a, 'ctx> {
         let edited = edit
             .apply(original.as_deref())
             .map_err(|error| error.message)?;
-        let destination = self.directory.join(name);
-        fs::create_dir_all(destination.parent().ok_or("Source path has no parent")?)?;
-        fs::write(&destination, edited)?;
-        self.edited
-            .insert(name.into(), fs::read_to_string(destination)?);
+        self.write(name, edited)?;
         Ok(self.edited[name].as_str())
     }
 
-    pub fn build(&self, edits: Option<&[SourceEdit]>) -> Result<Option<Value>> {
+    fn write(&mut self, name: &str, content: String) -> Result<()> {
+        let destination = self.directory.join(name);
+        fs::create_dir_all(destination.parent().ok_or("Source path has no parent")?)?;
+        fs::write(&destination, content)?;
+        self.edited
+            .insert(name.into(), fs::read_to_string(destination)?);
+        Ok(())
+    }
+
+    pub fn restore(&mut self, saved: &SourceCheckpoint) -> Result<()> {
+        for (name, content) in &saved.files {
+            validate_source_path(name).map_err(|error| error.message)?;
+            let last = saved
+                .patches
+                .iter()
+                .rev()
+                .find(|patch| patch.edit.path() == name)
+                .ok_or("Checkpoint file has no accepted patch")?;
+            if last.sha256 != format!("{:x}", Sha256::digest(content.as_bytes())) {
+                return Err("Checkpoint file does not match the accepted digest".into());
+            }
+            self.write(name, content.clone())?;
+        }
+        Ok(())
+    }
+
+    pub fn build(&self, dialogue: bool) -> Result<Option<Value>> {
         let ctx = self.ctx;
         ctx.api
             .post(
@@ -103,11 +128,11 @@ impl<'a, 'ctx> SourceWorkspace<'a, 'ctx> {
             .client
             .post(format!("{}{}/build-source", ctx.api.url, ctx.attempt_path))
             .timeout(Duration::from_secs(150))
-            .json(&json!({"input_revision": ctx.revision, "files": self.edited, "edits": edits}))
+            .json(&json!({"input_revision": ctx.revision, "files": self.edited}))
             .send()?;
         report_preview(
             response,
-            if edits.is_some() {
+            if dialogue {
                 "source_dialogue"
             } else {
                 "versioned_source"
@@ -116,11 +141,22 @@ impl<'a, 'ctx> SourceWorkspace<'a, 'ctx> {
     }
 }
 
-pub(super) fn run(ctx: &RunContext<'_>, goal: SourceGoal) -> Result<bool> {
+pub(super) fn run(
+    ctx: &RunContext<'_>,
+    goal: SourceGoal,
+    checkpoint: Option<Value>,
+) -> Result<bool> {
     goal.validate().map_err(|error| error.message)?;
     if let Some(text) = goal.text {
+        let saved: Option<SourceCheckpoint> = checkpoint.map(serde_json::from_value).transpose()?;
         let mut decide = super::source_policy::Offline::new(&text);
-        return super::source_loop::run(ctx, &goal.source_commit_id, |observation| {
+        if let Some(saved) = &saved {
+            saved
+                .bind(ctx.base_id, &goal.source_commit_id)
+                .map_err(|e| e.message)?;
+            decide.restore(saved.cursor.next)?;
+        }
+        return super::source_loop::run(ctx, &goal.source_commit_id, saved, |observation| {
             decide.next(observation)
         });
     }
@@ -128,5 +164,5 @@ pub(super) fn run(ctx: &RunContext<'_>, goal: SourceGoal) -> Result<bool> {
     for edit in &goal.edits {
         source.apply(edit)?;
     }
-    Ok(source.build(None)?.is_some())
+    Ok(source.build(false)?.is_some())
 }

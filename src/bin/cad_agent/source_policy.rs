@@ -55,6 +55,19 @@ impl Offline {
         }
     }
 
+    pub fn restore(&mut self, next: usize) -> super::Result<()> {
+        if !self
+            .requested
+            .as_ref()
+            .is_ok_and(|items| (1..=items.len()).contains(&next))
+        {
+            return Err("Saved decision position does not match the accepted user request".into());
+        }
+        self.current = next;
+        self.applied = true;
+        Ok(())
+    }
+
     pub fn next(&mut self, observation: &Observation) -> Action {
         let requested = match &self.requested {
             Ok(requested) => requested,
@@ -86,11 +99,14 @@ impl Offline {
                 self.applied = true;
                 let indentation = &before[..before.len() - before.trim_start().len()];
                 let after = format!("{indentation}{} {value:?},", dimension.parameter());
-                Action::Patch(SourceEdit::Replace {
-                    path: path.clone(),
-                    before: before.into(),
-                    after,
-                })
+                Action::Patch {
+                    edit: SourceEdit::Replace {
+                        path: path.clone(),
+                        before: before.into(),
+                        after,
+                    },
+                    next: self.current,
+                }
             }
             Observation::Patched { path, sha256 } if path == MODEL && sha256.len() == 64 => {
                 self.advance()
@@ -194,7 +210,10 @@ mod tests {
             path: MODEL.into(),
             lines: "PARAMETERS = {\n    \"fan_opening_radius\": 14.5,\n}".into(),
         };
-        let Action::Patch(SourceEdit::Replace { before, after, .. }) = policy.next(&observed)
+        let Action::Patch {
+            edit: SourceEdit::Replace { before, after, .. },
+            next: 1,
+        } = policy.next(&observed)
         else {
             panic!("expected a patch from the observed file");
         };

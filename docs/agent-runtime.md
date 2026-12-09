@@ -42,9 +42,9 @@ API 是会话、输入修订、接收回执、检查点、状态、冻结资产�
 
 ### 一条文本输入的多轮执行
 
-`POST /v1/sessions/{id}/source-dialogues` 接收选定预览、预期修订和一条文本。该入口与原样件回复及直接源码入口并存。离线驱动初始化后，每轮先执行一项类型化工具，再把真实结果传给替换式决策函数。列源返回 CAD 身份与路径。读取返回工作区或归档的选定行。补丁必须以刚读到的唯一片段为前置条件，并产生新的工作区文本摘要。下一次读取能看到这次修改。API 对同版归档重新应用完整的有序补丁，核对收到的工作区文件，随后调用既有的隔离 CAD 和候选归档。新候选回到决策器后结束本回合。
+`POST /v1/sessions/{id}/source-dialogues` 接收选定预览、预期修订和一条文本。该入口与原样件回复及直接源码入口并存。离线驱动初始化后，每轮先执行一项类型化工具，再把真实结果传给替换式决策函数。列源返回 CAD 身份与路径。读取返回工作区或归档的选定行。补丁必须以刚读到的唯一片段为前置条件，并产生新的工作区文本摘要。下一次读取能看到这次修改。API 按补丁顺序核验并保存修改后文件的检查点，随后用已接受的文件核对工作区，再调用既有的隔离 CAD 和候选归档。新候选回到决策器后结束本回合。
 
-例如，输入「开口半径改为 12 mm，通孔半径改为 1.9 mm」会产生两次读取和两次补丁。同一文字缺少明确目标、受支持的绝对尺寸或可辨认的源码布局时，API 保存明确追问并释放尝试。补答作为新请求传入当前修订，仍可选择原历史版本。源码工作区不是历史，API 事件保存步骤和摘要，源码和实体以归档为准。最多 12 次决策，首版不从中间工具对话自动恢复，也没有模型服务。 [逐项工具输入和输出](agent-tools.md)
+例如，输入「开口半径改为 12 mm，通孔半径改为 1.9 mm」会产生两次读取和两次补丁。同一文字缺少明确目标、受支持的绝对尺寸或可辨认的源码布局时，API 保存明确追问并释放尝试。补答作为新请求传入当前修订，仍可选择原历史版本。源码工作区不是历史，API 事件保存步骤和摘要，源码和实体以归档为准。最多 12 次决策。每次接受补丁后可从同一源码版本与决策位置接替，还未提交的读取可重新执行。当前没有模型服务。 [逐项工具输入和输出](agent-tools.md)
 
 ## 候选、发布和桥接
 
@@ -96,3 +96,16 @@ python3 tests/source_dialogue_http.py --socket /path/to/rootless-docker.sock \
 ```
 
 本次 Cloud 验收复用 #85 的 CAD runner。由于所选环境的 VFS 空间不足，测试容器额外只读挂载公共 CAD 运行库。该验证覆盖真实 API、受管 Agent、源码观察与补丁、CAD 资产和精确剖面。
+
+### 复跑源码补丁恢复
+
+用 `Dockerfile.agent --target source-recovery-acceptance` 构建本地验收协调镜像。它只在首次接受新补丁后暂停，用于确定故障注入点。CAD runner 镜像沿用上节。验收会改坏旧工作文件、发送 SIGKILL、验证自动接替、尝试旧写入并让另一会话完成真实 CAD。恢复后的候选继续核对 STL、GLB 摘要及同版精确剖面。
+
+```sh
+docker build -f Dockerfile.agent --target source-recovery-acceptance \
+  --build-arg AGENT_BINARY=target/debug/cad-agent -t marker-agent:source-recovery-acceptance .
+python3 tests/source_dialogue_http.py --recover-after-patch --socket /path/to/rootless-docker.sock \
+  --image marker-agent:versioned-source --source-agent-image marker-agent:source-recovery-acceptance
+```
+
+故障注入覆盖 API 保持在线时的单次自动接替。此轮验收在 Cloud 使用等效的小型协调镜像，CAD 容器只读挂载公共运行库。 [恢复验收记录](evidence/source-dialogue-recovery-http.json)

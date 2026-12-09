@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -11,18 +12,20 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import http_contract
+from cad_snapshot_contract import bundle
 from managed_agent_http import ManagedContract, wait_for
 
 
-def verify(client, owned):
+def verify(client, owned, docker=None):
     def get(path):
         return client.request("GET", path)
 
     session = client.session()
     root = f"/v1/sessions/{session['id']}"
 
-    def seed(variant, parent=None):
-        attempt = client.start(session, get(root)["input_revision"], parent)
+    def seed(variant, parent=None, owner=session):
+        owner_root = f"/v1/sessions/{owner['id']}"
+        attempt = client.start(owner, get(owner_root)["input_revision"], parent)
         preview = client.fake(attempt, variant=variant)
         client.request("POST", f"/v1/attempts/{attempt['id']}/finish", {
             "input_revision": attempt["input_revision"], "outcome": "completed",
@@ -41,14 +44,16 @@ def verify(client, owned):
         return client.request("GET", path(preview) + "/artifacts/source/model.py", raw=True)
 
     def events(attempt):
-        return [item for item in get(root + "/events") if item["attempt_id"] == attempt["id"]]
+        owner_root = f"/v1/sessions/{attempt['session_id']}"
+        return [item for item in get(owner_root + "/events") if item["attempt_id"] == attempt["id"]]
 
-    def begin(text):
-        revision = get(root)["input_revision"]
-        body = {"base_preview_id": base["id"], "expected_input_revision": revision, "text": text}
+    def begin(text, owner=session, selected=base):
+        owner_root = f"/v1/sessions/{owner['id']}"
+        revision = get(owner_root)["input_revision"]
+        body = {"base_preview_id": selected["id"], "expected_input_revision": revision, "text": text}
 
         def accepted():
-            request = Request(client.url + root + "/source-dialogues", json.dumps(body).encode(),
+            request = Request(client.url + owner_root + "/source-dialogues", json.dumps(body).encode(),
                               {"Content-Type": "application/json"}, method="POST")
             try:
                 with urlopen(request, timeout=client.request_timeout) as response:
@@ -58,15 +63,15 @@ def verify(client, owned):
                 with error:
                     value = json.load(error)
                 assert error.code == 409 and value["error"]["code"] == "agent_busy", value
-                assert get(root)["input_revision"] == revision
+                assert get(owner_root)["input_revision"] == revision
                 return None
 
         attempt = wait_for("source dialogue receipt", accepted, seconds=45)
         owned.add("marker-agent-" + attempt["id"])
         assert attempt["input_revision"] == revision + 1
-        assert attempt["base_preview_id"] == base["id"] and attempt["acceptance_event"] == events(attempt)[0]
+        assert attempt["base_preview_id"] == selected["id"] and attempt["acceptance_event"] == events(attempt)[0]
         assert json.loads(attempt["goal"]) == {
-            "command": "edit_cad_source", "text": text, "source_commit_id": base["source_commit_id"],
+            "command": "edit_cad_source", "text": text, "source_commit_id": selected["source_commit_id"],
         }
         return attempt
 
@@ -78,14 +83,123 @@ def verify(client, owned):
 
         return wait_for(f"source dialogue state {expected}", reached)
 
+    def attempt_path(attempt):
+        return f"/v1/attempts/{attempt['id']}"
+
+    def container(attempt):
+        return "marker-agent-" + attempt["id"]
+
+    def paused(attempt):
+        def at_gate():
+            attempt_state = get(attempt_path(attempt))["state"]
+            assert attempt_state == "running", (attempt_state, events(attempt))
+            logs = docker("logs", container(attempt), check=False)
+            return "READY source-patch" in logs.stdout.splitlines()
+
+        wait_for("Agent is blocked after its checkpoint response", at_gate)
+        return get(attempt_path(attempt))["checkpoint"]
+
+    def release(attempt):
+        fifo = Path(attempt["workspace_path"]) / "source-recovery.stdin"
+        assert fifo.is_fifo()
+        fd = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+        try:
+            os.write(fd, b"\n")
+        finally:
+            os.close(fd)
+
+    def recover(old):
+        before = paused(old)
+        assert len(before["patches"]) == 1 and get(root)["current_preview_id"] == other["id"]
+        assert [item["kind"] for item in events(old)] == ["attempt_started", "progress", "progress", "checkpoint"]
+        update = {"input_revision": old["input_revision"], "checkpoint": {
+            "schema": "cad-source-patch/v1", "expected_patches": 0,
+            "patch": before["patches"][0], "cursor": before["cursor"],
+        }}
+        endpoint = attempt_path(old) + "/checkpoint"
+        # A client retry after losing the acknowledgement yields the same durable receipt.
+        assert client.request("POST", endpoint, update)["checkpoint"] == before
+        assert len(events(old)) == 4
+
+        other_session = client.session()
+        other_root = f"/v1/sessions/{other_session['id']}"
+        second_a = seed("v1", owner=other_session)
+        second_base = seed("v2", second_a["id"], other_session)
+        independent = begin("开口半径改为 11 mm", other_session, second_base)
+        independent_checkpoint = paused(independent)
+        process = docker("inspect", "-f", "{{.Id}} {{.State.Pid}}", container(independent)).stdout.strip()
+        independent_state = get(other_root)
+
+        # Discard the old working file before termination. It cannot be a recovery dependency.
+        old_file = Path(old["workspace_path"]) / "source-edits/model.py"
+        assert old_file.read_text() == before["files"]["model.py"]
+        old_file.write_text("# disposable workspace corrupted by the acceptance test\n")
+        docker("kill", "--signal", "KILL", container(old))
+
+        def replacement():
+            active = get(root)["current_attempt_id"]
+            return get(f"/v1/attempts/{active}") if active != old["id"] else None
+
+        new = wait_for("supervisor to fence old revision and assign a replacement", replacement)
+        owned.add(container(new))
+        assert new["input_revision"] == old["input_revision"] + 1
+        assert new["workspace_path"] != old["workspace_path"]
+        assert get(attempt_path(old))["state"] == "superseded"
+        client.reject("POST", endpoint, update, "stale_attempt")
+        client.reject("POST", attempt_path(old) + "/previews", {
+            "input_revision": old["input_revision"], "snapshot": bundle("v2"),
+        }, "stale_attempt")
+        continued = paused(new)
+        resumed, read, patch = events(new)
+        assert resumed["kind"] == "attempt_resumed" and resumed["payload"]["previous_attempt_id"] == old["id"]
+        assert [read["kind"], patch["kind"]] == ["progress", "checkpoint"]
+        digest = before["patches"][0]["sha256"]
+        assert read["payload"]["source_tool"]["sha256"] == digest
+        assert continued["patches"][:1] == before["patches"] and len(continued["patches"]) == 2
+        assert patch["payload"]["accepted_patches"] == 2
+        assert get(root)["current_preview_id"] == other["id"]
+        assert get(other_root) == independent_state
+        assert get(attempt_path(independent))["checkpoint"] == independent_checkpoint
+        assert docker("inspect", "-f", "{{.Id}} {{.State.Pid}}", container(independent)).stdout.strip() == process
+
+        # Let the other session run real CAD while the replacement is still paused.
+        release(independent)
+        state(independent, "completed")
+        independent_candidate = get(f"/v1/previews/{get(other_root)['current_preview_id']}")
+        assert independent_candidate["attempt_id"] == independent["id"]
+        assert independent_candidate["base_preview_id"] == second_base["id"]
+        assert independent_candidate["parameters"]["fan_opening_radius"] == 11
+        assert get(other_root)["input_revision"] == independent["input_revision"]
+        assert get(root)["current_preview_id"] == other["id"]
+        release(new)
+        return new, {
+            "signal": "SIGKILL",
+            "original_attempt": old["id"], "replacement_attempt": new["id"],
+            "original_revision": old["input_revision"], "replacement_revision": new["input_revision"],
+            "accepted_patch_digest": digest, "restored_read_digest": read["payload"]["source_tool"]["sha256"],
+            "patch_receipt_retry_idempotent": True, "old_workspace_corrupted_before_kill": True,
+            "late_checkpoint_and_preview": "409 stale_attempt",
+            "other_session": {"attempt_id": independent["id"], "same_pid_and_revision": True,
+                              "candidate": independent_candidate["id"], "completed_during_recovery": True},
+        }
+
     request_text = "开口半径改为 12 mm，通孔半径改为 1.9 mm"
-    attempt = begin(request_text)
+    started = begin(request_text)
+    recovery_result = None
+    if docker:
+        attempt, recovery_result = recover(started)
+    else:
+        attempt = started
     state(attempt, "completed")
-    log = events(attempt)
-    assert [event["kind"] for event in log] == [
-        "attempt_started", "progress", "progress", "progress", "progress", "progress",
-        "progress", "preview", "attempt_finished",
-    ]
+    prefix = ["attempt_started", "progress", "progress", "checkpoint"]
+    suffix = ["progress", "checkpoint", "progress", "preview", "attempt_finished"]
+    if recovery_result:
+        assert [event["kind"] for event in events(started)] == prefix
+        assert [event["kind"] for event in events(attempt)] == ["attempt_resumed", *suffix]
+        log = events(started) + events(attempt)
+    else:
+        log = events(attempt)
+        assert [event["kind"] for event in log] == prefix + suffix
     listing, first_read, first_patch, second_read, second_patch = [
         item["payload"]["source_tool"] for item in log if item["payload"].get("stage") == "source_tool"
     ]
@@ -150,7 +264,7 @@ def verify(client, owned):
         "message": question["message"], "clarification": question["need"],
     }, "stale_attempt")
     assert get("/v1/releases")["items"] == get("/v1/print-queue")["items"] == []
-    return {"status": "passed", "request": request_text, "receipt_event": log[0]["id"],
+    result = {"status": "passed", "request": request_text, "receipt_event": log[0]["id"],
             "observations": [listing, first_read, first_patch, second_read, second_patch],
             "base_preview": base["id"], "previous_current_preview": other["id"],
             "candidate_preview": candidate["id"], "source_commit": binding["source_commit_id"],
@@ -158,6 +272,10 @@ def verify(client, owned):
             "exact_section_mm": {"opening_radius": round(opening, 7), "bore_radius": round(bore, 7)},
             "clarification": {"request": "开口半径改为", **question,
                               "question_event": replies[1]["id"], "preserved_preview": candidate["id"]}}
+    if recovery_result:
+        result["recovery"] = recovery_result
+    return result
+
 
 
 def main():
@@ -167,6 +285,8 @@ def main():
     parser.add_argument("--source-agent-image")
     parser.add_argument("--bin-dir", type=Path, default=http_contract.BIN_DIR)
     parser.add_argument("--evidence", type=Path)
+    parser.add_argument("--recover-after-patch", action="store_true",
+                        help="Require the source-recovery-acceptance coordinator image")
     parser.add_argument("--runtime-note")
     args = parser.parse_args()
     http_contract.BIN_DIR = args.bin_dir.resolve()
@@ -178,7 +298,10 @@ def main():
     owned = set()
     try:
         client.setUp()
-        report = verify(client, owned)
+        def docker(*command, check=True):
+            return subprocess.run(["docker", "--host", f"unix://{args.socket}", *command],
+                                  capture_output=True, text=True, timeout=30, check=check)
+        report = verify(client, owned, docker if args.recover_after_patch else None)
         if args.runtime_note:
             report["runtime_note"] = args.runtime_note
         output = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
