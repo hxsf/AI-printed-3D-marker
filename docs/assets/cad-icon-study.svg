@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="880" height="205" viewBox="0 0 880 205" role="img" aria-labelledby="title">
+<title id="title">工作台 CAD 图标小样，亮暗主题与 16 px 轮廓</title>
+<defs><symbol id="cut" viewBox="0 0 24 24"><path d="m12 3.5 7.4 4.2v8.6l-7.4 4.2-7.4-4.2V7.7L12 3.5Z M4.6 7.7l7.4 4.2 7.4-4.2 M12 11.9v8.6"/><path d="m2 11.6 10 5.65 10-5.65" stroke="var(--icon-accent,#3b82f6)"/></symbol><symbol id="snap" viewBox="0 0 24 24"><path d="M5.5 7.1v11.4h11.4 M7 4h10a3 3 0 0 1 3 3v8" opacity=".5"/><path d="m10 7.5 9.4 4.1-4.3 1.45-1.4 4.2Z"/><circle cx="5.5" cy="18.5" r="1.65" fill="var(--icon-accent,#3b82f6)" stroke="none"/></symbol><symbol id="loop" viewBox="0 0 24 24"><path d="M7 4.5h10l3 3v9l-3 3H7l-3-3v-9l3-3Z"/><circle cx="7" cy="4.5" r="1.65" fill="var(--icon-accent,#3b82f6)" stroke="none"/><circle cx="17" cy="19.5" r="1.65" fill="var(--icon-accent,#3b82f6)" stroke="none"/></symbol><symbol id="slice" viewBox="0 0 24 24"><path d="m3 8 9-5 9 5-9 5Z M3 12l9 5 9-5 M3 16l9 5 9-5"/></symbol></defs>
+<style>text{font-family:sans-serif;font-size:13px}use{fill:none;stroke:currentColor;stroke-width:1.65;stroke-linejoin:round;stroke-linecap:round}</style>
+<rect width="880" height="205" rx="9" fill="#f1f5fe"/>
+<g color="#20334c" fill="#20334c">
+ <rect x="12" y="13" width="856" height="77" rx="7" fill="#eaf0fb" stroke="#cbd8ef"/>
+ <text x="28" y="43">亮色</text><text x="28" y="63" opacity=".8">16 px</text>
+ <path d="M102 24v55" stroke="#cbd8ef"/><use xlink:href="#cut" x="124" y="25" width="25" height="25"/><use xlink:href="#cut" x="128" y="56" width="16" height="16"/><text x="158" y="68">剖面</text><path d="M290 24v55" stroke="#cbd8ef"/><use xlink:href="#snap" x="312" y="25" width="25" height="25"/><use xlink:href="#snap" x="316" y="56" width="16" height="16"/><text x="346" y="68">几何吸附</text><path d="M478 24v55" stroke="#cbd8ef"/><use xlink:href="#loop" x="500" y="25" width="25" height="25"/><use xlink:href="#loop" x="504" y="56" width="16" height="16"/><text x="534" y="68">边环</text><path d="M666 24v55" stroke="#cbd8ef"/><use xlink:href="#slice" x="688" y="25" width="25" height="25"/><use xlink:href="#slice" x="692" y="56" width="16" height="16"/><text x="722" y="68">切片</text>
+ </g>
+<g color="#e1eafa" fill="#e1eafa">
+ <rect x="12" y="102" width="856" height="77" rx="7" fill="#1f2837" stroke="#435269"/>
+ <text x="28" y="132">暗色</text><text x="28" y="152" opacity=".8">16 px</text>
+ <path d="M102 113v55" stroke="#435269"/><use xlink:href="#cut" x="124" y="114" width="25" height="25"/><use xlink:href="#cut" x="128" y="145" width="16" height="16"/><text x="158" y="157">剖面</text><path d="M290 113v55" stroke="#435269"/><use xlink:href="#snap" x="312" y="114" width="25" height="25"/><use xlink:href="#snap" x="316" y="145" width="16" height="16"/><text x="346" y="157">几何吸附</text><path d="M478 113v55" stroke="#435269"/><use xlink:href="#loop" x="500" y="114" width="25" height="25"/><use xlink:href="#loop" x="504" y="145" width="16" height="16"/><text x="534" y="157">边环</text><path d="M666 113v55" stroke="#435269"/><use xlink:href="#slice" x="688" y="114" width="25" height="25"/><use xlink:href="#slice" x="692" y="145" width="16" height="16"/><text x="722" y="157">切片</text>
+ </g>
+<text x="29" y="195" fill="#51627a">Auto 使用各工具组图标，不用统一闪电图标。边环是闭合边界，不是圈选。</text>
+</svg>
