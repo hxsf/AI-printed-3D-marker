@@ -1,9 +1,10 @@
 use crate::{
+    cad_review::CadWorker,
     contract::*,
     store::{Error, Result, Store},
 };
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{
         DefaultBodyLimit, FromRequest, Path, Query, Request, State, rejection::JsonRejection,
     },
@@ -13,7 +14,7 @@ use axum::{
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
@@ -47,6 +48,10 @@ where
 }
 
 pub fn router(store: Arc<Store>) -> Router {
+    router_with_cad(store, None)
+}
+
+pub fn router_with_cad(store: Arc<Store>, python: Option<PathBuf>) -> Router {
     Router::new()
         .route("/health", get(|| async { Json(json!({"status":"ok"})) }))
         .route("/v1/sessions", post(create_session))
@@ -68,6 +73,7 @@ pub fn router(store: Arc<Store>) -> Router {
             get(download_artifact),
         )
         .route("/v1/previews/{id}/resolve", post(resolve_reference))
+        .route("/v1/previews/{id}/cad-review", post(cad_review))
         .route(
             "/v1/previews/{id}/annotations",
             get(list_annotations).post(annotate),
@@ -79,6 +85,7 @@ pub fn router(store: Arc<Store>) -> Router {
             )
         })
         .layer(DefaultBodyLimit::max(12 * 1024 * 1024))
+        .layer(Extension(python.map(CadWorker::new).map(Arc::new)))
         .with_state(store)
 }
 
@@ -212,6 +219,40 @@ async fn resolve_reference(
     Ok(Json(
         run(s, move |s| s.resolve_reference(&id, reference)).await?,
     ))
+}
+async fn cad_review(
+    State(store): State<Arc<Store>>,
+    Extension(worker): Extension<Option<Arc<CadWorker>>>,
+    Path(id): Path<String>,
+    Body(input): Body<CadReviewInput>,
+) -> Response {
+    let mut context = json!({"status":"error","preview_id":id});
+    if let CadReviewInput::Section {
+        section_id,
+        revision,
+        ..
+    } = &input
+    {
+        context["section_id"] = json!(section_id);
+        context["revision"] = json!(revision);
+    }
+    let result = match worker {
+        Some(worker) => worker.query(store, id, input).await,
+        None => Err(Error::new(
+            503,
+            "cad_unavailable",
+            "CAD worker is not configured",
+        )),
+    };
+    match result {
+        Ok(result) => Json(result).into_response(),
+        Err(error) => {
+            let status =
+                StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            context["error"] = json!({"code":error.code,"message":error.message});
+            (status, Json(context)).into_response()
+        }
+    }
 }
 async fn annotate(
     State(s): State<Arc<Store>>,

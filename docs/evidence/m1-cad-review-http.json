@@ -1,0 +1,42 @@
+{
+    "status": "passed",
+    "cadquery": "2.7.0",
+    "z_5_1_radii_mm": [
+        2.599999999999999,
+        3.5
+    ],
+    "oblique_ellipses": 5,
+    "section_statuses": [
+        "intersected",
+        "coincident",
+        "empty",
+        "contact"
+    ],
+    "a_b_face_normals": [
+        [
+            -0.6123724357102526,
+            -0.35355339056823176,
+            0.7071067811865475
+        ],
+        [
+            -0.8660254038330881,
+            -0.4999999999157367,
+            0.0
+        ]
+    ],
+    "b_rim_tangent": [
+        -0.7071067811865475,
+        0.7071067811865476,
+        0.0
+    ],
+    "a_b_top_loops": [
+        6,
+        6
+    ],
+    "a_b_shared_edge_candidates": [
+        2,
+        2
+    ],
+    "replayed_after_restart": 6,
+    "session_preview_events_annotations_and_archive_unchanged": true
+}

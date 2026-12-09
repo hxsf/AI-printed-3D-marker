@@ -60,12 +60,32 @@ pub struct SnapshotInput {
     pub source_files: std::collections::BTreeMap<String, String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GeometryReference {
     pub preview_id: String,
     pub kind: EntityKind,
     pub entity_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CadReviewInput {
+    Section {
+        section_id: String,
+        revision: u64,
+        origin_mm: [f64; 3],
+        normal: [f64; 3],
+    },
+    PickDirection {
+        reference: GeometryReference,
+        point_mm: [f64; 3],
+        max_distance_mm: f64,
+    },
+    EdgeLoops {
+        edge: Option<GeometryReference>,
+        face: Option<GeometryReference>,
+    },
 }
 
 #[derive(Deserialize)]

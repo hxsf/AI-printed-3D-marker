@@ -8,6 +8,7 @@ from pathlib import Path
 import selectors
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import urllib.error
 import urllib.request
@@ -39,7 +40,8 @@ def main():
         db.execute("UPDATE sessions SET current_attempt_id='legacy-attempt',current_preview_id='legacy-preview'")
         db.commit()
         db.close()
-        process = subprocess.Popen([str(args.bin_dir / "marker-api"), "--data-dir", directory, "--bind", "127.0.0.1:0"],
+        process = subprocess.Popen([str(args.bin_dir / "marker-api"), "--data-dir", directory,
+                                    "--bind", "127.0.0.1:0", "--cad-python", sys.executable],
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
             with selectors.DefaultSelector() as selector:
@@ -70,6 +72,11 @@ def main():
             assert request("GET", "/v1/previews/legacy-preview/model.stl", raw=True) == stl
             assert request("GET", "/v1/previews/legacy-preview/annotations") == [annotation]
             assert request("POST", "/v1/previews/legacy-preview/resolve", reference, status=409)["error"]["code"] == "unbound_preview"
+            review = request("POST", "/v1/previews/legacy-preview/cad-review", {
+                "operation": "section", "section_id": "old", "revision": 0,
+                "origin_mm": [0, 0, 1], "normal": [0, 0, 1],
+            }, status=409)
+            assert review["error"]["code"] == "unbound_preview" and review["section_id"] == "old"
             request("GET", "/v1/previews/legacy-preview/model.glb", status=404)
             attempt = request("POST", "/v1/sessions/legacy-session/attempts", {
                 "expected_input_revision": 1, "base_preview_id": "legacy-preview", "goal": "no fabricated CAD base"}, status=201)

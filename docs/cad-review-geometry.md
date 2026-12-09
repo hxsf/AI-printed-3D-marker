@@ -85,7 +85,7 @@ python -m unittest discover -s tests -p 'test_cad_review.py' -v
 python -m unittest discover -s tests -v
 ```
 
-旧 `build` 入口另在临时目录复跑。`pair.json`、归档源码、两版模型 BREP/GLB/STL、固定剖面、几何索引与面边引用均与固定样件逐字节相同。
+PR #11 从 PR #6 分支验证了当时的 `build` 入口。集成分支保留 PR #10 的 STEP 时间戳规范化和预览 ID 计算。仓库的两份固定样件仍与 PR #6 逐字节一致，新构建由同环境重复构建回归验证。
 
 | 用例 | 从 CLI 实测的结果 |
 | --- | --- |
@@ -101,3 +101,28 @@ python -m unittest discover -s tests -v
 | 开边和版本反例 | 周期面的纵向接缝不给出环。伪造的网格边、A 引用用于 B 都失败。 |
 
 几何用例对应 PR #5 的[剖面交互](https://github.com/hxsf/AI-printed-3D-marker/blob/7761c4e05b8706a46c6c95b1f9074be5c84b5b55/docs/section-interaction.md)、[标注附件](https://github.com/hxsf/AI-printed-3D-marker/blob/7761c4e05b8706a46c6c95b1f9074be5c84b5b55/docs/chat-and-annotation.md)和 [Web 交接](https://github.com/hxsf/AI-printed-3D-marker/blob/7761c4e05b8706a46c6c95b1f9074be5c84b5b55/docs/web-review-handoff.md)中的离线 CAD 部分。参考对齐求解、界面拾取与分屏、标注持久化和晚到结果的请求协调属于后续调用方集成，本次未验证。样件验证范围为固定的单零件 A/B 及其分段拓扑派生件。
+
+## 通过 Rust API 验收
+
+从仓库根目录运行。HTTP 验收启动真实 Rust API 与假 Agent，从固定样件导入 A/B，然后覆盖两次 Agent 的暂存 BREP、manifest 和索引，确认查询仍可从 SQLite 复现。测试回读 API 返回的截线 BREP，并在同一数据目录重启 API 后复跑两版的三种查询。完整请求形状见 [HTTP 契约](api-contract.md#实时-cad-查询)。
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r cad_samples/requirements.txt
+cargo build --locked --bins
+python tests/cad_review_http.py
+python -m unittest discover -s tests -v
+cargo test --locked --all-targets
+```
+
+手动运行时，从仓库根目录启动 `./target/debug/marker-api --cad-python .venv/bin/python`，然后按 [A/B 导入步骤](api-contract.md#运行与-ab-两版读写)取得预览 ID。没有配置 `--cad-python` 时，下载、标注和索引 `resolve` 仍可用，CAD 查询返回 `503 cad_unavailable`。
+
+| 实测 | HTTP 结果 |
+| --- | --- |
+| Z=5.1 mm、斜切 | A/B 被改孔半径分别为 2.60 / 3.50 mm。斜切回读 5 个椭圆，返回的 BREP 字节 SHA-256 与描述一致。 |
+| 几何状态 | `intersected`、`coincident`、`empty`、`contact` 由真实 BREP 得出。零法向返回 422，错误仍带切面 ID 和修订号。 |
+| 拾取与边环 | A 圆锥面法向 Z 分量约 0.707107，B 圆柱面为 0。B 圆弧切线为单位向量。两版顶面各列出 6 个环，共享边返回两候选，限定面后唯一。超距、错误种类、未知 ID 和跨版引用被拒绝。 |
+| 修订与重启 | 先查询更新的切面修订，再查较旧修订，各自返回原参数与身份。重启后重算 A/B 的剖面、方向和边环，共 6 次结果与重启前一致。会话、归档、标注及事件的读回内容一致。 |
+
+[机器实测记录](evidence/m1-cad-review-http.json)来自 `tests/cad_review_http.py`。此验收覆盖可信本机、单零件和已导入快照。正式 Web 接线、浏览器对晚到响应的调度、参照对齐、结果持久化及大模型负载仍待验证。

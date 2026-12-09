@@ -62,6 +62,22 @@ schema 1 历史快照在升级后保留 `legacy_unverified` 状态；模型、�
 
 HTTP 验收覆盖 A+A、B+B 完整包、混装拒绝、原生引用解析与升级保留；同步屏障让旧假 Agent 明确晚于新版提交，检查旧预览与检查点被拒绝，通过实际下载核对资产字节；另外覆盖另一会话和 API 重启读回。详细步骤见[契约验收](api-contract.md#可复现验收)。
 
+## 附属 CAD 查询
+
+```mermaid
+flowchart LR
+    Request["固定 API 预览 ID 与查询参数"] --> Archive["读取归档 BREP 与索引"]
+    Archive --> Kernel["CAD 子进程"]
+    Kernel --> Result["剖面 / 拾取方向 / 边环结果"]
+    Request -->|"无效引用或无绑定"| Error["查询错误"]
+    Kernel -->|"失败或超时"| Error
+    Result --> Apply["调用方核对预览、BREP 摘要、切面 ID 与修订"]
+    Apply -->|"仍匹配"| Current["显示对应切面结果"]
+    Apply -->|"已过期"| Discard["丢弃该响应"]
+```
+
+剖面实切、重合、空、点接触均是正常结果。边环可返回多候选，由调用方选定。查询允许判断历史快照，也允许同一切面的不同修订独立返回。查询前后会话状态、候选指针、预览及归档保持一致。晚到结果由调用方按切面身份过滤，API 不维护切面的“当前修订”。重启后从归档重新计算。[HTTP 契约](api-contract.md#实时-cad-查询)
+
 ## 后续：确认、发布与入队
 
 本图是[模型审查契约](model-review.md)规定的后续流程。M1 API 的实现入口见[HTTP 端点](api-contract.md#http-端点)。

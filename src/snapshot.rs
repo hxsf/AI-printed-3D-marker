@@ -41,7 +41,7 @@ fn mismatch(message: impl Into<String>) -> Error {
         message: message.into(),
     }
 }
-fn hash(bytes: &[u8]) -> String {
+pub(crate) fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 fn object<'a>(v: &'a Value, label: &str) -> Result<&'a Map<String, Value>> {
@@ -70,7 +70,7 @@ fn same(a: &Value, b: &Value, label: &str) -> Result<()> {
 fn json(bytes: &[u8], label: &str) -> Result<Value> {
     serde_json::from_slice(bytes).map_err(|_| invalid(format!("Malformed {label} JSON")))
 }
-fn safe_name(name: &str) -> Result<()> {
+pub(crate) fn safe_name(name: &str) -> Result<()> {
     if name.is_empty()
         || name.len() > 200
         || !name.is_ascii()

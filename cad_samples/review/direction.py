@@ -12,6 +12,10 @@ from .references import lookup_ordinal
 from .section import finite_vector
 
 
+class PickUnresolved(ValueError):
+    """A valid pick that cannot be resolved on the specified CAD entity."""
+
+
 def pick_direction(snapshot, reference, point, max_distance_mm):
     pick = finite_vector(point, "Pick point")
     if not math.isfinite(max_distance_mm) or max_distance_mm <= 0:
@@ -27,18 +31,20 @@ def pick_direction(snapshot, reference, point, max_distance_mm):
 
     vertex = cq.Vertex.makeVertex(*pick.toTuple())
     closest = BRepExtrema_DistShapeShape(vertex.wrapped, element.wrapped)
-    if not closest.IsDone() or closest.NbSolution() == 0 or closest.Value() > max_distance_mm:
-        raise ValueError("No CAD point on the referenced element within the pick distance")
+    if not closest.IsDone():
+        raise RuntimeError("CAD pick projection failed")
+    if closest.NbSolution() == 0 or closest.Value() > max_distance_mm:
+        raise PickUnresolved("No CAD point on the referenced element within the pick distance")
     support = BRepExtrema_IsInFace if kind == "face" else BRepExtrema_IsOnEdge
     if closest.NbSolution() != 1 or closest.SupportTypeShape2(1) != support:
-        raise ValueError("Pick does not resolve to a unique interior point of the referenced element")
+        raise PickUnresolved("Pick does not resolve to a unique interior point of the referenced element")
 
     if kind == "face":
         u, v = closest.ParOnFaceS2(1)
         normal = gp_Vec()
         BRepGProp_Face(element.wrapped).Normal(u, v, gp_Pnt(), normal)
         if normal.SquareMagnitude() == 0:
-            raise ValueError("CAD face normal is undefined at the pick")
+            raise PickUnresolved("CAD face normal is undefined at the pick")
         direction = cq.Vector(normal).normalized()
     else:
         parameter, = closest.ParOnEdgeS2(1)

@@ -7,7 +7,7 @@ import sys
 
 from OCP.Standard import Standard_Failure
 
-from .direction import pick_direction
+from .direction import PickUnresolved, pick_direction
 from .loops import edge_loops
 from .section import section
 
@@ -55,6 +55,8 @@ def main():
                                     args.point, args.max_distance_mm)
     except (ValueError, OSError, KeyError, IndexError, RuntimeError, Standard_Failure) as error:
         failure = {"status": "error", "message": str(error)}
+        if isinstance(error, PickUnresolved):
+            failure["code"] = "pick_unresolved"
         if args.command == "section":
             failure.update(section_id=args.section_id, revision=args.revision)
         print(json.dumps(failure, ensure_ascii=False), file=sys.stderr)
