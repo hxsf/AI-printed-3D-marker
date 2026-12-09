@@ -60,3 +60,47 @@ assert.throws(() => parseToolpath(fixture.replace('I-10 J0', 'I-3 J0')), /圆弧
 assert.throws(() => parseToolpath(fixture.replace('; EXECUTABLE_BLOCK_END', '')), /缺少完整/)
 assert.throws(() => parseToolpath(fixture.replace('; BambuStudio test', '; unsupported')), /仅支持 Bambu Studio/)
 console.log('G-code: CW/CCW arc coordinates, travel exclusion, cumulative layer bounds, support and rejection verified.')
+
+function layered(commands) {
+  return `; BambuStudio test
+; CHANGE_LAYER
+; Z_HEIGHT: 0.20
+G1 Z0.20
+; FEATURE: Outer wall
+${commands}
+; EXECUTABLE_BLOCK_END
+`
+}
+
+const travel = parseToolpath(layered(`M83
+G1 X1 E1
+G1 Z0.40 E0.20
+M82
+G1 X2 E1.20
+G1 X3 E1.40`))
+assert.deepEqual([...travel.positions.wall], [
+  0, 0, Math.fround(0.2), 1, 0, Math.fround(0.2),
+  2, 0, Math.fround(0.4), 3, 0, Math.fround(0.4),
+])
+
+const relative = parseToolpath(layered(`G90
+M82
+G92 E1
+G91
+G1 X1 E0.2
+G90
+G1 X2 E1.2
+G1 X3 E1.4`))
+assert.deepEqual([...relative.positions.wall], [
+  0, 0, Math.fround(0.2), 1, 0, Math.fround(0.2),
+  2, 0, Math.fround(0.2), 3, 0, Math.fround(0.2),
+])
+
+for (const command of ['G2', 'G3']) {
+  const fullCircle = parseToolpath(layered(`${command} I1 J0 E0.5`))
+  const vertices = fullCircle.positions.wall
+  assert.equal(fullCircle.arcMoves, 1)
+  assert.ok(vertices.length > 12)
+  assert.deepEqual([...vertices.slice(0, 3)], [...vertices.slice(-3)])
+}
+console.log('G-code: Z-only travel, relative E under G91 and full circles verified.')
