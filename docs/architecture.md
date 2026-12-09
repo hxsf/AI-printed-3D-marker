@@ -27,8 +27,8 @@ flowchart LR
     API -->|"受限 HTTP · 冻结基准、标注与保存的计划"| CadAgent
     CadAgent -->|"编辑可信 CAD 源，调用 CadQuery"| Worker["CAD worker · 源、模型与布尔差异"]
     Worker --> Scratch
-    CadAgent -->|"检查点、实际构建事件与最终快照"| API
-    API -->|"游标事件、当前候选、指定版本剖面"| Client
+    CadAgent -->|"受限 Unix socket · 检查点、进度、快照与候选补充材料"| API
+    API -->|"游标事件、当前候选、指定版本剖面与补充材料"| Client
     Client -->|"审批预览清单、提交摆放、确认已查看的切片摘要"| API
     Snapshots -->|"按审批取冻结 manifest 和 STL"| API
     API -->|"私有目录、CLI、固定预设与逐盘输入"| Slicer["Bambu Studio · 本机一次性 worker"]
@@ -89,7 +89,7 @@ flowchart LR
     Preview --> Approved["旧审批、切片确认和队列继续绑定原快照"]
 ```
 
-版本声明是服务端注册的有限配方。固定 B 样件以 manifest 摘要识别，新版通过成功手调的来源和冻结参数继承配方。没有通用参数发现。手调计划只含基准与数值，使用已安装的生成模块并复用内核比对。用户输入不提供脚本、表达式或文件路径。候选写入仍由 API 在事务内检查。浏览器为草稿和历史标签保留独立身份。草稿从所选快照复制相机、切面位置和观察状态，成功回执经尝试 ID、输入修订和预览身份核对后，所有草稿视图读取同一个新归档。几何拾取引用仍属于产生它的归档，切版后需重新拾取。数据库 schema 维持 5。 [浏览器验收](parameter-workbench-validation.md)
+版本声明是服务端注册的有限配方。固定 B 样件以 manifest 摘要识别，新版通过成功手调的来源和冻结参数继承配方。没有通用参数发现。手调计划只含基准与数值，使用已安装的生成模块并复用内核比对。用户输入不提供脚本、表达式或文件路径。候选写入仍由 API 在事务内检查。浏览器为草稿和历史标签保留独立身份。草稿从所选快照复制相机、切面位置和观察状态，成功回执经尝试 ID、输入修订和预览身份核对后，所有草稿视图读取同一个新归档。几何拾取引用仍属于产生它的归档，切版后需重新拾取。[浏览器验收](parameter-workbench-validation.md)
 
 ## 单机生产入口
 
@@ -100,6 +100,7 @@ flowchart LR
     API --> DB["数据目录 · SQLite 与会话清单"]
     API --> Docker["本机 rootless Docker daemon"]
     Docker --> Agent["CAD Agent · 独立工作区和受限 socket"]
+    Agent -->|"原执行与预览 UUID · 候选补充请求"| API
     API --> Bambu["宿主机 Bambu Studio CLI 与发行版预设"]
 ```
 
@@ -126,13 +127,27 @@ data/
         candidate/             生成中的候选和差异
 ```
 
-schema 2 加性新增快照关联与资产表，保留 schema 1 的原预览行、STL 和标注。旧预览继续显示 `legacy_unverified`。合流前两线共享 schema 2 的快照结构，#24 增加 schema 3 的消息表，#25 增加审批、切片归档及 schema 4 的队列表。合流 schema 5 在同一 SQLite 事务内创建缺失的表、索引和触发器，再更新版本。已有行、ID、原始引用及归档字节沿用，已有确认需显式入队。升级范围见 [MVP 实测](mvp-integration-validation.md)。
+schema 2 加性新增快照关联与资产表，保留 schema 1 的原预览行、STL 和标注。旧预览继续显示 `legacy_unverified`。#24 增加 schema 3 的消息表，#25 增加审批、切片归档及 schema 4 的队列表。合流 schema 5 在同一事务中补齐这两路结构。 [MVP 迁移实测](mvp-integration-validation.md)
 
-schema 6 加性新增正式发布表和不可修改、不可删除的触发器。SQLite 外键绑定原 CAD 预览与原切片确认，整个数据目录沿用。原预览、确认、切片、归档及队列保持现有身份。
+#47 的 schema 6 增加 `preview_supplements`，#48 的 schema 6 增加 `local_releases`。统一的 schema 7 在单个 SQLite 写事务内执行所有加性 DDL，补齐缺失的表、索引和不可变触发器，最后写入 `user_version`。两种 schema 6、schema 5 和空目录均使用这一路径。已有行、外键、消息附件和冻结 BLOB 保持原值。备份和升级按单个数据目录独立执行。 [合流迁移与回放](combined-production-validation.md)
 
 ## 候选预览与正式交付
 
-预览保存 API UUID、原始 CAD 身份、明确基准、完整来源及资产摘要，可以回看和作为编辑基准，不自动分配正式发布版本。API 同时保存 STL、GLB、索引与包内 CAD/剖面文件。Agent 文字进展通过事件追加，用户评审文字和附件经会话消息入口保存。动态上传图片及将新剖面作为候选预览产物仍是独立工作。
+预览保存 API UUID、原始 CAD 身份、明确基准、完整来源及资产摘要，可以回看和作为编辑基准，不自动分配正式发布版本。API 同时保存 STL、GLB、索引与包内 CAD/剖面文件。Agent 文字进展通过事件追加，用户评审文字和附件经会话消息入口保存。候选补充材料通过受限 Agent socket 或本机 API 提交。工作台按事件中的预览 ID 把材料附在对应模型卡，历史使用同一回放。
+
+### 候选补充材料
+
+```mermaid
+flowchart LR
+    Agent["Agent 或固定样件 · 尝试、修订、预览、提交 UUID"] --> Check["归属与当前尝试检查"]
+    Check --> Work["文本校验 / 栅格重编码 / 读取冻结 BREP 求剖面"]
+    Work --> Commit["事务内重复检查围栏和提交 UUID"]
+    Commit --> Append["原子追加会话事件和补充资产"]
+    Append --> Cards["按预览 ID 绑定对话卡片及版本历史"]
+    Append --> Replay["只读剖面回放 · 核对 CAD 身份、切面与摘要"]
+```
+
+候选指针和审批、切片、队列继续引用原归档。Agent 的 socket 只开放自身尝试下的追加路径，事务还校验该 UUID 对应的完整候选所有权。浏览器展示静态 PNG，精确剖面走现有查看器。 [实测记录](preview-supplements-validation.md)
 
 ## M3 切片信任边界
 

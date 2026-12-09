@@ -1,0 +1,314 @@
+{
+  "from-v5": {
+    "from_schema": 5,
+    "to_schema": 7,
+    "preserved_row_counts": {
+      "sessions": 1,
+      "attempts": 2,
+      "previews": 2,
+      "annotations": 1,
+      "events": 6,
+      "sqlite_sequence": 3,
+      "preview_snapshots": 2,
+      "snapshot_artifacts": 36,
+      "model_approvals": 1,
+      "slice_jobs": 1,
+      "slice_artifacts": 19,
+      "slice_confirmations": 1,
+      "print_queue": 1,
+      "conversation_messages": 1
+    },
+    "preserved_blob_counts": {
+      "previews": 2,
+      "snapshot_artifacts": 36,
+      "slice_artifacts": 19
+    },
+    "all_prior_schema_objects_and_rows_identical": true,
+    "new_tables": [
+      "local_releases",
+      "preview_supplements"
+    ],
+    "stable_after_restart": true,
+    "queue": [
+      {
+        "id": "7ec580b6-94f5-4a97-b828-6c3cc6a5db4d",
+        "archive_digests": {
+          "effective-config.json": "930d854175280d705110b66e605f18964f3b45ab2561d3d75b4c31481e3fe8ce",
+          "filament.json": "71353ee0c68052c6b7049dc21b8f1b4e7677df354c70931a71fc9772b5442f5e",
+          "input.3mf": "7415cc771d65a76be6c16cfed8d0a4c735c824c91cf09c806127bec310623977",
+          "job.json": "da0bd5da6db7c2c82f4dd575e838fc975017415771e3019b82c28fd9256d318e",
+          "machine.json": "4272442d3f5afef81a7e059e27101a7ddfb795816fce240f5b20d048cf29dd56",
+          "model-settings.xml": "43dd0f3fe4becb1663eaaa22fb8b0ef3152c202860065813eae42a5efde96a04",
+          "plate_1-input.json": "b8e8fc4be010d9c10b0d75f9dfa4a5a093dd9e3df80d58ce26db99a0bdc3e5e3",
+          "plate_1.gcode": "fa4bc4dae528880c239e5f31390002adcdf45c149f536bacf81eb079c557fbfa",
+          "plate_1.json": "55b5f72952acebb0ad35ae2a5b3dcefba54eba31f0917b11dfb0aa8523a6180b",
+          "plate_2-input.json": "da483c5adf430b72d07e1eb4a5aa1e2a3db6a7a70da67e514b8790dd2d01b34c",
+          "plate_2.gcode": "474ccb3a811ef3871956fbddb0b6d5a7bfd8123e3f8f799e1f9cce0112cf283a",
+          "plate_2.json": "71bb32b5f104802f43bd11d3affb3c46df0de62fc1408640a034cbe8a689e236",
+          "preset-sources.json": "416828433ee32938f4fdbc75245228e25e0460db887d5093579704c6ecd71f69",
+          "process.json": "5815823369dccde420e21c87fa2be66019738610a0073060e983a6f126112895",
+          "receipt.json": "1658c649e50d29f5f222342bdfe0c18d5e37b33506e58037cf6394e1ef2fb540",
+          "result.json": "1b09ece780416433b396f4dad33e8aa47924cf469b4fdf1733d05bd9fef29433",
+          "slice-info.xml": "f106c1051980e8f4582ebab8a78ed0ca47147b8d43211898d9b166698a5ba90d",
+          "slice.log": "2a6be342e5b832527d5ea24bfa01db5395df991789c8ce3e21235e72a4db6763",
+          "sliced.3mf": "1bc7354b097b4aa15618eedf4e618642f20a13e2eea63c848224cabf9c6e9336"
+        }
+      }
+    ],
+    "releases": [],
+    "supplement_assets": []
+  },
+  "from-supplements-v6": {
+    "from_schema": 6,
+    "to_schema": 7,
+    "preserved_row_counts": {
+      "sessions": 1,
+      "attempts": 2,
+      "previews": 2,
+      "annotations": 1,
+      "events": 9,
+      "sqlite_sequence": 3,
+      "preview_snapshots": 2,
+      "snapshot_artifacts": 36,
+      "model_approvals": 1,
+      "slice_jobs": 1,
+      "slice_artifacts": 19,
+      "slice_confirmations": 1,
+      "print_queue": 1,
+      "conversation_messages": 1,
+      "preview_supplements": 3
+    },
+    "preserved_blob_counts": {
+      "previews": 2,
+      "snapshot_artifacts": 36,
+      "slice_artifacts": 19,
+      "preview_supplements": 2
+    },
+    "all_prior_schema_objects_and_rows_identical": true,
+    "new_tables": [
+      "local_releases"
+    ],
+    "stable_after_restart": true,
+    "queue": [
+      {
+        "id": "7ec580b6-94f5-4a97-b828-6c3cc6a5db4d",
+        "archive_digests": {
+          "effective-config.json": "930d854175280d705110b66e605f18964f3b45ab2561d3d75b4c31481e3fe8ce",
+          "filament.json": "71353ee0c68052c6b7049dc21b8f1b4e7677df354c70931a71fc9772b5442f5e",
+          "input.3mf": "7415cc771d65a76be6c16cfed8d0a4c735c824c91cf09c806127bec310623977",
+          "job.json": "da0bd5da6db7c2c82f4dd575e838fc975017415771e3019b82c28fd9256d318e",
+          "machine.json": "4272442d3f5afef81a7e059e27101a7ddfb795816fce240f5b20d048cf29dd56",
+          "model-settings.xml": "43dd0f3fe4becb1663eaaa22fb8b0ef3152c202860065813eae42a5efde96a04",
+          "plate_1-input.json": "b8e8fc4be010d9c10b0d75f9dfa4a5a093dd9e3df80d58ce26db99a0bdc3e5e3",
+          "plate_1.gcode": "fa4bc4dae528880c239e5f31390002adcdf45c149f536bacf81eb079c557fbfa",
+          "plate_1.json": "55b5f72952acebb0ad35ae2a5b3dcefba54eba31f0917b11dfb0aa8523a6180b",
+          "plate_2-input.json": "da483c5adf430b72d07e1eb4a5aa1e2a3db6a7a70da67e514b8790dd2d01b34c",
+          "plate_2.gcode": "474ccb3a811ef3871956fbddb0b6d5a7bfd8123e3f8f799e1f9cce0112cf283a",
+          "plate_2.json": "71bb32b5f104802f43bd11d3affb3c46df0de62fc1408640a034cbe8a689e236",
+          "preset-sources.json": "416828433ee32938f4fdbc75245228e25e0460db887d5093579704c6ecd71f69",
+          "process.json": "5815823369dccde420e21c87fa2be66019738610a0073060e983a6f126112895",
+          "receipt.json": "1658c649e50d29f5f222342bdfe0c18d5e37b33506e58037cf6394e1ef2fb540",
+          "result.json": "1b09ece780416433b396f4dad33e8aa47924cf469b4fdf1733d05bd9fef29433",
+          "slice-info.xml": "f106c1051980e8f4582ebab8a78ed0ca47147b8d43211898d9b166698a5ba90d",
+          "slice.log": "2a6be342e5b832527d5ea24bfa01db5395df991789c8ce3e21235e72a4db6763",
+          "sliced.3mf": "1bc7354b097b4aa15618eedf4e618642f20a13e2eea63c848224cabf9c6e9336"
+        }
+      }
+    ],
+    "releases": [],
+    "supplement_assets": [
+      {
+        "event_id": 8,
+        "content_type": "image/png",
+        "sha256": "6f576d540aff67f24257db41453fbf8aec51cfbd4f120a822712b7f4b25bb1a5"
+      },
+      {
+        "event_id": 9,
+        "content_type": "application/json",
+        "sha256": "88c5782ff9550978e4af2b3ddc85d1008f07553d6bf04d151e15507fbc10a609"
+      }
+    ]
+  },
+  "from-release-v6": {
+    "from_schema": 6,
+    "to_schema": 7,
+    "preserved_row_counts": {
+      "sessions": 2,
+      "attempts": 3,
+      "previews": 3,
+      "annotations": 0,
+      "events": 11,
+      "sqlite_sequence": 3,
+      "preview_snapshots": 3,
+      "snapshot_artifacts": 58,
+      "model_approvals": 2,
+      "slice_jobs": 2,
+      "slice_artifacts": 38,
+      "slice_confirmations": 2,
+      "print_queue": 1,
+      "conversation_messages": 0,
+      "local_releases": 2
+    },
+    "preserved_blob_counts": {
+      "previews": 3,
+      "snapshot_artifacts": 58,
+      "slice_artifacts": 38
+    },
+    "all_prior_schema_objects_and_rows_identical": true,
+    "new_tables": [
+      "preview_supplements"
+    ],
+    "stable_after_restart": true,
+    "queue": [
+      {
+        "id": "4655bdbd-5942-4bb2-b0e0-a8f9c1df3808",
+        "archive_digests": {
+          "effective-config.json": "f8996f4d6dbd362a81e1ec7a381835fee035f58a7f82f0a0695f87933003f7ee",
+          "filament.json": "71353ee0c68052c6b7049dc21b8f1b4e7677df354c70931a71fc9772b5442f5e",
+          "input.3mf": "b171fbb6f68cc0b09623da9c8b42e26d885b2d66a43edd86036ac3381e467e5b",
+          "job.json": "1418a67f218721bdcbeb4e5b4fbffb125b78625de0c82c847038a0eaf7704dc7",
+          "machine.json": "ee28e3fcb7e3aa41ed8e4adb299b33f6db3233691e2a098c3bf308eda2e49e45",
+          "model-settings.xml": "4c593c98c6d0a500bdbf5c8d3bdbaf997f5c4af36c7eb53651204d1ca07c655f",
+          "plate_1-input.json": "a2ee8c11c35bb264144dcb8487ce8c02f9aed8dea6cd08014d5d791da4cdbef8",
+          "plate_1.gcode": "766d8c993fe604961662462d3cbdb939626e7728ce6e00da3fc84df2bbaac9bd",
+          "plate_1.json": "452ef96142323912772ae357d95172b0d6f83d1ada6e85ca79c1941642a2f1fe",
+          "plate_2-input.json": "709bf3717ad067fb2d2230b25aa219f1ebaeb9db4180f080d9f243871a80d2c8",
+          "plate_2.gcode": "430908ddb4ba5ef54abda14645fc9ac3e358246f912825d1389c32c4aa8e8b0d",
+          "plate_2.json": "9d76185079a236755b2b2978dd3d625cdadf522ed84e29d2e48d5a71f2ae95a7",
+          "preset-sources.json": "416828433ee32938f4fdbc75245228e25e0460db887d5093579704c6ecd71f69",
+          "process.json": "527085628be077bbae6658caef862118e32a130732b683ace5390a1455e8bf52",
+          "receipt.json": "c717c5f100efc5829ec63396051ba050463a423f1af1c288995cf2a5ee42020c",
+          "result.json": "997eca6b890c88a409de4827b0aa201c6253bd08ca751abe4c5f68773f94d3da",
+          "slice-info.xml": "557dfc28050e24a19a9a728989df728ce100fd489ec5e784eb8eed7e8d33e937",
+          "slice.log": "d50ff5201c6ad7056a02ba51a0235dded617757ddb4ff2e7689ed6b18fc26c02",
+          "sliced.3mf": "e670c1c67b22ba424ce55a8be56f5c98ac5fa23b36654fce0746bdce95aa09c9"
+        }
+      }
+    ],
+    "releases": [
+      {
+        "id": "f462c470-e4f8-44bc-b6d4-8cb26c4dd5dd",
+        "semver": "1.1.0",
+        "3mf_sha256": "77b176787a5a208eb37b77fea15a3ab0868807e97b19dc798f4b92a460819896"
+      },
+      {
+        "id": "f7c1e535-ac05-4edd-953b-15f241e4124d",
+        "semver": "1.0.0",
+        "3mf_sha256": "e670c1c67b22ba424ce55a8be56f5c98ac5fa23b36654fce0746bdce95aa09c9"
+      }
+    ],
+    "supplement_assets": []
+  },
+  "from-empty": {
+    "from_schema": 0,
+    "to_schema": 7,
+    "preserved_row_counts": {},
+    "preserved_blob_counts": {},
+    "all_prior_schema_objects_and_rows_identical": true,
+    "new_tables": [
+      "annotations",
+      "attempts",
+      "conversation_messages",
+      "events",
+      "local_releases",
+      "model_approvals",
+      "preview_snapshots",
+      "preview_supplements",
+      "previews",
+      "print_queue",
+      "sessions",
+      "slice_artifacts",
+      "slice_confirmations",
+      "slice_jobs",
+      "snapshot_artifacts",
+      "sqlite_sequence"
+    ],
+    "stable_after_restart": true,
+    "queue": [],
+    "releases": [],
+    "supplement_assets": []
+  },
+  "from-trial-backup": {
+    "from_schema": 6,
+    "to_schema": 7,
+    "preserved_row_counts": {
+      "sessions": 1,
+      "attempts": 2,
+      "previews": 2,
+      "annotations": 0,
+      "events": 6,
+      "sqlite_sequence": 2,
+      "preview_snapshots": 2,
+      "snapshot_artifacts": 36,
+      "model_approvals": 1,
+      "slice_jobs": 3,
+      "slice_artifacts": 57,
+      "slice_confirmations": 2,
+      "print_queue": 2,
+      "conversation_messages": 0,
+      "local_releases": 0
+    },
+    "preserved_blob_counts": {
+      "previews": 2,
+      "snapshot_artifacts": 36,
+      "slice_artifacts": 57
+    },
+    "all_prior_schema_objects_and_rows_identical": true,
+    "new_tables": [
+      "preview_supplements"
+    ],
+    "stable_after_restart": true,
+    "queue": [
+      {
+        "id": "baa0cdf3-8fc9-4f99-a10a-26a5a42a2481",
+        "archive_digests": {
+          "effective-config.json": "12bfb96c1045fe40fd178cf643d7c3f6018b4a14acdd782288188fb117eb6a6b",
+          "filament.json": "71353ee0c68052c6b7049dc21b8f1b4e7677df354c70931a71fc9772b5442f5e",
+          "input.3mf": "4cb3494832713a486b051b73a1ecc42427f36384f16cc36ed1e21e1ff436c356",
+          "job.json": "bb6f5ba4e177ad498b2d2bc6879c20b1ef0e5ed43b9f8e77ae3d3121fc8750cd",
+          "machine.json": "f74fe9604b098a9b641bf77cf1bd68da09665a2c483dd128da2e1db6fda7a636",
+          "model-settings.xml": "f8d0c0f6387c50ca3c96be9acc52840c14727a964f87ca7ed2f15dd24431737c",
+          "plate_1-input.json": "ead60956e7f36e822d73117744e27b9bae446e4e067c0ae89e6549d0024e34e1",
+          "plate_1.gcode": "d8cae79580dc48f2c33ff695abc7f51a419b7b07106b89fb840dde461235651e",
+          "plate_1.json": "6c1e2a48d609d749bfab953cac2948a71575d5c0d260524716cd61a24ff9d513",
+          "plate_2-input.json": "693d73540d2bb0f3fd5ac43150afc0d4a91cca660857750a7064a26d951a9c82",
+          "plate_2.gcode": "453a0f70a62944f7403d8d2bd80f55114ab3305aa62a627873e68945a0965779",
+          "plate_2.json": "5735eb02b7d8ea070a14cbc5aba05b8471df7b805ff684a54334c16ff5dcd0bf",
+          "preset-sources.json": "416828433ee32938f4fdbc75245228e25e0460db887d5093579704c6ecd71f69",
+          "process.json": "527085628be077bbae6658caef862118e32a130732b683ace5390a1455e8bf52",
+          "receipt.json": "7229a0ca03dada597f5ac9b716fad90dd00804547587589825b1e5dfad69da3d",
+          "result.json": "33cf26a733344733c454d192f20a84307f0049a63066d04876b91ee6304f9026",
+          "slice-info.xml": "820826dd6b612dc790dfb7f76640c81dc0aae6ddbf95e6e45b02480048f3bb18",
+          "slice.log": "261086f02cef7ac15d934bbb447aa88a729edec5f1926d493ee71171d1575df7",
+          "sliced.3mf": "35f54acb49e097b5504ddd76082d4810a3127342897f9cc09456c2a2ffc4a655"
+        }
+      },
+      {
+        "id": "5d7dfbda-4ddd-4759-9ff0-c015ad7ca866",
+        "archive_digests": {
+          "effective-config.json": "2dff17a45b5db1a44210d7b392ffe2a6dab932f6128f7c96324e68fa5e74ef41",
+          "filament.json": "71353ee0c68052c6b7049dc21b8f1b4e7677df354c70931a71fc9772b5442f5e",
+          "input.3mf": "857058bca0a7b64cfce3c4f1855700982415a0dc8ec8a74c7e702ba3a8fcd8c8",
+          "job.json": "ac153ad1a46ef43be8d632a0da5d7c46fa97eab691d86cda6e51a9118d993a5e",
+          "machine.json": "7b4663bf6ff5616c81b03aaa1c8ce1f1bb9ca57ff08f0303be614aa07b856222",
+          "model-settings.xml": "24f0c12c716195aa3a93280857bc7f6021dc62f0315583a457b73d568ea64e23",
+          "plate_1-input.json": "8cf298c9f99ff728f645ee34af40a196b1f1fa23bb23436975108116621d8f24",
+          "plate_1.gcode": "e17a72efa4db09ccc1e47427cfcdfbd139e7ec6dd5b328dad407ba2b2701e6c0",
+          "plate_1.json": "3aa01b4a746f2c430496898860290978fceeb3ccfd043db405c5fd546ac7bf92",
+          "plate_2-input.json": "38c9d3a1ff748d724958509255fd539afc786ce01754fe97696270f799a543ae",
+          "plate_2.gcode": "a523f6c1943079fd2253175ba205364285dd5002ec3f727c6362f4269bfd4590",
+          "plate_2.json": "97bc20308390c9bfc9934b7a3456ea949ca7844504380827b3a108ccdca27a14",
+          "preset-sources.json": "416828433ee32938f4fdbc75245228e25e0460db887d5093579704c6ecd71f69",
+          "process.json": "527085628be077bbae6658caef862118e32a130732b683ace5390a1455e8bf52",
+          "receipt.json": "3ac5ce87bfb53b4b6cbc4cde6eb1703f24d983023a461af6761ce14f122e0e35",
+          "result.json": "f389a4773678795be67ab5d24c5458561b0f727163930990a9a75bf2a17ab2cd",
+          "slice-info.xml": "dea74b32913543b1251c72825ec5f1d4df71d27137824c6443dc4bf3cce78d6c",
+          "slice.log": "7c37462519773f5a5de35acb085aa40cc15f8f8f6129c78a2f46886a3339bbd1",
+          "sliced.3mf": "0b3a4c846771c8909c3afb5245db881f0a5c3c892824bf5ec8ac13cc0ddb5458"
+        }
+      }
+    ],
+    "releases": [],
+    "supplement_assets": []
+  }
+}

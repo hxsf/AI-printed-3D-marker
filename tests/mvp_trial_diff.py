@@ -146,7 +146,7 @@ class SliceUpgrade(MVP):
         confirmation = self.request("POST", path + "/confirm", ready["confirm_with"])
         confirmed = self.request("GET", path)
         self.serve(data, self.args.bin_dir, (), "slice-v3-after")
-        self.assertEqual(self.schema(), 6)
+        self.assertEqual(self.schema(), 7)
         self.assertEqual(self.request("GET", path), confirmed)
         self.assertEqual(self.approve(preview), approval)
         self.assertEqual(self.request("POST", path + "/confirm", ready["confirm_with"]), confirmation)
@@ -155,7 +155,7 @@ class SliceUpgrade(MVP):
         self.assertEqual(self.request("GET", QUEUE), {"items": [], "next_after": None})
         self.assertEqual(self.request("GET", f"/v1/sessions/{sid}/messages"), [])
         self.write_evidence("slice-22-upgrade", {
-            "baseline":"d9c4e57","before_version":3,"after_version":6,"preview_id":pid,
+            "baseline":"d9c4e57","before_version":3,"after_version":7,"preview_id":pid,
             "slicer":ready["result"]["slicer_observations"]["slicer"],
             "approval_id":approval["id"],"original_confirmation":confirmation,
             "archives_byte_equal_after_upgrade":len(files),"queue_initially_empty":True,

@@ -260,7 +260,7 @@ class MVP(QueueHTTP):
         files = {entry["download_url"]:self.request("GET", entry["download_url"], raw=True)
                  for entry in winner["snapshot"]["artifacts"]}
         self.serve(data, self.args.bin_dir, self.combined_args, "web-v3-after")
-        self.assertEqual(self.schema(), 6)
+        self.assertEqual(self.schema(), 7)
         self.assertEqual(self.request("GET", QUEUE)["items"], [])
         self.assertEqual(self.request("GET", f"/v1/sessions/{sid}"), state["session"])
         self.assertEqual(self.request("GET", f"/v1/sessions/{sid}/messages"), state["messages"])
@@ -272,7 +272,7 @@ class MVP(QueueHTTP):
         for url, data in files.items():
             self.assertEqual(self.request("GET", url, raw=True), data)
         self.replay_original(playwright, sid, note["text"], resolved["api_reference"]["entity_id"])
-        return {"before_version":before,"after_version":6,"session_id":sid,
+        return {"before_version":before,"after_version":7,"session_id":sid,
                 "attachment_kinds":sorted({attachment["source"]["kind"] for message in state["messages"]
                                            for attachment in message["attachments"]}),
                 "old_and_winning_checkpoint_equal":True,"source_resolved_reference":resolved["cad_reference"],
@@ -291,14 +291,14 @@ class MVP(QueueHTTP):
         archived_slice = self.request("GET", path)
         cancelled = self.request("POST", self.queue_path(item) + "/cancel", {})
         self.serve(data, self.args.bin_dir, self.combined_args, "queue-v4-after")
-        self.assertEqual(self.schema(), 6)
+        self.assertEqual(self.schema(), 7)
         self.assertEqual(self.request("GET", f"/v1/sessions/{sid}/messages"), [])
         self.assertEqual(self.request("GET", path), archived_slice)
         self.assertEqual(self.request("GET", self.queue_path(item)), cancelled)
         self.assertEqual(self.request("POST", QUEUE, selection), cancelled)
         self.checked_downloads(cancelled, files)
         self.assertEqual(self.approve(preview), item["binding"]["approval"])
-        return {"before_version":before,"after_version":6,"slice_id":selection["slice_id"],
+        return {"before_version":before,"after_version":7,"slice_id":selection["slice_id"],
                 "receipt_sha256":selection["receipt_sha256"],"confirmation_id":selection["confirmation_id"],
                 "queue_id":item["id"],"queue_state":cancelled["state"],"same_cancelled_at":True,
                 "messages_initially_empty":True,"slice_assets_byte_equal":len(files)}
@@ -380,7 +380,7 @@ class MVP(QueueHTTP):
     def verify_candidate(self, playwright, frontend=False):
         data = self.scratch / "candidate"
         self.serve(data, self.args.bin_dir, self.combined_args, "candidate-start")
-        self.assertEqual(self.schema(), 6)
+        self.assertEqual(self.schema(), 7)
         sid = self.seed_ab()
         report = self.browser_scenario(playwright, sid, "candidate-browser", self.check_frontend if frontend else None)
         winner, _, _, note, resolved = self.browser_lineage(sid, report)

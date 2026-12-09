@@ -6,6 +6,7 @@ import { OperationLog, PreviewCard } from './ConversationCards'
 import type { Density } from './ConversationCards'
 import type { Attachment, Message } from './conversation'
 import { diffReport } from './geometricDiff'
+import type { Materials, OpenMaterialSection } from './previewMaterials'
 
 export function isSampleWall(attachment: Attachment, previews: Preview[]) {
   if (attachment.source.kind !== 'annotation') return false
@@ -23,7 +24,8 @@ function attemptStatus(attempt: SessionAttempt, events: SessionEvent[]) {
   }
 }
 
-export function SampleRecessEdit({ session, message, attachment, density, previewId, open, openSection, openDiff, prepareSlice, refresh, readError }: {
+export function SampleRecessEdit({ session, message, attachment, density, previewId, open, openSection, openDiff, prepareSlice, refresh, readError, materials, openMaterial }: {
+  materials: Materials; openMaterial: OpenMaterialSection
   session: SessionReview; message: Message; attachment: Attachment; density: Density; previewId?: string
   open: (preview: Preview) => void; openSection: (preview: Preview) => void; openDiff: (preview: Preview) => void; prepareSlice?: (preview: Preview) => void; refresh: () => void; readError?: string
 }) {
@@ -81,6 +83,7 @@ export function SampleRecessEdit({ session, message, attachment, density, previe
           {candidate && <>
             <PreviewCard preview={candidate} onOpen={() => open(candidate)}
               active={candidate.id === previewId}
+              materials={materials.get(candidate.id)} openMaterial={openMaterial}
               caption={candidate.id === status.current_preview_id ? '当前候选' : '历史候选'}/>
             {assetUrl(candidate, diffReport) && <button type="button" className="sample-section-button"
               onClick={() => openDiff(candidate)}><GitCompare size={14}/>审查变更</button>}

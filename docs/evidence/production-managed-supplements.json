@@ -1,0 +1,115 @@
+{
+  "browser": "156.0.8078.79",
+  "api_backup": {
+    "from_schema": 5,
+    "to_schema": 6,
+    "original_sha256": "085ab1b9a34afa78567d98078a234d4bbde06d9c1fcc865c3cfa39d3c712f533",
+    "identical_existing_tables": [
+      "annotations",
+      "attempts",
+      "conversation_messages",
+      "events",
+      "model_approvals",
+      "preview_snapshots",
+      "previews",
+      "print_queue",
+      "sessions",
+      "slice_artifacts",
+      "slice_confirmations",
+      "slice_jobs",
+      "snapshot_artifacts"
+    ]
+  },
+  "agent": {
+    "user": "1000:1000",
+    "mounts": {
+      "/work": true,
+      "/run/marker-agent.sock": false
+    },
+    "network_mode": "none",
+    "read_only_rootfs": true,
+    "attempt_id": "cba15cc0-0e4f-4bb1-b0c9-6b4d692068f1",
+    "preview_id": "bf7cec93-d578-4adb-bc58-96297369be73",
+    "input_revision": 3,
+    "created": {
+      "text": 18,
+      "image": 19,
+      "section": 20
+    },
+    "idempotent_retry": 200,
+    "conflict": 409,
+    "wrong_attempt": 403,
+    "wrong_session_preview": 422,
+    "stale": 409
+  },
+  "candidate_cad_identity": {
+    "geometry_sha256": "c7085579d839eebb2183f23d1c32536692c8ee50fe902235139de3a14ef92c01",
+    "model_uid": "fan-seat-sample",
+    "part_id": "fan-seat",
+    "preview_id": "preview-85fa4f71a072e6c4c3a5f1369bb4ce5d04ae4e8a9f6fcac54dd74b89aee6102c",
+    "version": "b-counterbore"
+  },
+  "candidate_model_digests": {
+    "manifest.json": "5ed5a07bd3c63bda958be36a29419ebe295c30bdddf5e2fa9506bfc0d6fdf4db",
+    "model.brep": "c7085579d839eebb2183f23d1c32536692c8ee50fe902235139de3a14ef92c01",
+    "model.glb": "1217d9dfd43c23b34ab261ea05cd84b0544d0ea8e645cd29a0519aaf65d61979",
+    "model.stl": "815626995de4106fc00276706392f5a3f255c2bc87ea6e23b03196b3b17b4fd9"
+  },
+  "section": {
+    "coordinate_system": "right-handed CAD XYZ; plate bottom Z=0; top Z=6",
+    "horizontal_axis": [
+      -1.0,
+      0.0,
+      0.0
+    ],
+    "normal": [
+      0.0,
+      -1.0,
+      0.0
+    ],
+    "origin": [
+      0.0,
+      18.0,
+      0.0
+    ],
+    "units": "mm",
+    "vertical_axis": [
+      0.0,
+      0.0,
+      1.0
+    ],
+    "view_direction": [
+      0.0,
+      -1.0,
+      0.0
+    ],
+    "brep_sha256": "441d0c0fa7c57e7816b575466f9ae4bb8cb98b30238a766dd22edf7d8f3e7798",
+    "recess_wall_mm": 2.4
+  },
+  "original": {
+    "preview_id": "a129237d-5b9f-4de1-8b44-bdaa45406724",
+    "slice_id": "7a5dc967-e072-496f-9214-74090d3404a1",
+    "queue": "70f2023b-77d1-4edf-9c66-ef12d463aa6b",
+    "digests": {
+      "effective-config.json": "cd4a8bc816956b2070287f8e2be0e96e913abafcfff0ca988f0e4516db352862",
+      "filament.json": "71353ee0c68052c6b7049dc21b8f1b4e7677df354c70931a71fc9772b5442f5e",
+      "input.3mf": "fdc560d9723fb46926e9ceb41bbe8436c493748c956638dd605dc5725c7a764e",
+      "job.json": "a28738c3444791255cc3d8a809c85873402f0d5c857c900589d73d2bec8d3b3d",
+      "machine.json": "54ec75828165987c4f372563b221111111a1b7e38df7a47f4b0360d5a3a8e530",
+      "model-settings.xml": "3f9289ad9c5f66e53bef99fe101bca9260da094d9bcb29ec032535e7139f4693",
+      "plate_1-input.json": "c5af4f14cc7b75a085f003e2cb5020d96e5ac35c6d792934e0d2aa402b0eb893",
+      "plate_1.gcode": "53d970c1fbf6d4a613247a3b30534ac8aa9afc67729f06ffd00ec89c3232f055",
+      "plate_1.json": "89e2e28c2b3d30a7ea5c2999ae4cfbee51db29b3011c865ffe250f16378a8f01",
+      "plate_2-input.json": "9482a360b3239f2110d78f30f0b2ffc14b2d6ff12a7225900293ed25f16621b6",
+      "plate_2.gcode": "bfda5d67500a1f5bc96f68759532e4edf75a5111e139a406f8f82443f5707f57",
+      "plate_2.json": "909703cf10d8b94b209a936c388d7b3b6461f2167a8f554d34a6da032d81a4bf",
+      "preset-sources.json": "416828433ee32938f4fdbc75245228e25e0460db887d5093579704c6ecd71f69",
+      "process.json": "527085628be077bbae6658caef862118e32a130732b683ace5390a1455e8bf52",
+      "receipt.json": "92a257db6e270eb5d7a56bbc9b05b81f1db0fbe347ddc4f79750cbc83c54eb11",
+      "result.json": "44007ba925e32438840b728360c591ba3d08d021a50daa702a22cae8a98412a7",
+      "slice-info.xml": "badf03fb07dd6a8b4fad7d31096d7a9a00dc71962bd15c79bfa80593ffadc666",
+      "slice.log": "8abe016f3777e5df983d3dbb60fb5a2739374c373053548e93ea8df1c6a25e53",
+      "sliced.3mf": "04ca8284a14de0dd1dc54829f060538c26b27c8cdd804421b7def4deee94f56e"
+    }
+  }
+}

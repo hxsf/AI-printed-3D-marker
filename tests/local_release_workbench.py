@@ -142,7 +142,7 @@ def exercise(browser, deploy, baseline):
         seed_schema5(deploy, baseline)
     url = deploy.start("publish-cold-start")
     deploy.env["MARKER_BIND"] = url.removeprefix("http://")
-    assert version_of(deploy.data) == 6
+    assert version_of(deploy.data) == 7
     context = browser.new_context(base_url=url, viewport={"width": 1500, "height": 960}, accept_downloads=True)
     api = context.request
     expected_seed = "Public A/B review is already configured." if baseline else "Configured the public A/B review."
@@ -275,7 +275,7 @@ def exercise(browser, deploy, baseline):
         damaged.stop()
 
     return {
-        "status": "passed", "chromium": browser.version, "schema": 6, "upgraded_from_schema5": bool(baseline),
+        "status": "passed", "chromium": browser.version, "schema": 7, "upgraded_from_schema5": bool(baseline),
         "publications": [actual_a, actual_b], "a_source": a_source, "b_source": b_source,
         "a_3mf_download_sha256": sha(a_file), "b_3mf_download_sha256": sha(b_file),
         "newer_preview_was_b_when_a_was_published": True, "cross_session_history_after_restart": True,

@@ -43,9 +43,10 @@ def result(response, expected=200):
 
 
 class Deployment:
-    def __init__(self, data, output):
+    def __init__(self, data, output, command=None):
         self.data = data
         self.output = output
+        self.command = command or [LAUNCHER, "run"]
         self.env = {**os.environ, "MARKER_DATA_DIR": str(data), "MARKER_BIND": "127.0.0.1:0"}
         self.env.pop("MARKER_URL", None)
         self.socket = self.env.get("MARKER_DOCKER_SOCKET") or (
@@ -56,7 +57,7 @@ class Deployment:
     def start(self, label):
         log = self.output / f"{label}.log"
         with log.open("w") as streams:
-            self.process = subprocess.Popen([LAUNCHER, "run"], env=self.env, stdout=streams, stderr=streams)
+            self.process = subprocess.Popen(self.command, env=self.env, stdout=streams, stderr=streams)
 
         def announced():
             lines = log.read_text(errors="replace").splitlines()

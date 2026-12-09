@@ -19,7 +19,7 @@ import { elementName, previewName } from './names'
 import { ModelViewport } from './ModelViewport'
 import type { CameraPose, Selection } from './modelData'
 import type { ScenePlane } from './modelScene'
-import { ArchivedSectionViewport, ExactSectionViewport, SectionReplayViewport, SectionViewport } from './SectionViewport'
+import { ArchivedSectionViewport, ExactSectionViewport, SectionReplayViewport, SectionViewport, SupplementSectionViewport } from './SectionViewport'
 import { sectionHome } from './sectionDrawing'
 import type { SectionViewState } from './sectionDrawing'
 import { AnnotationList, Conversation, History, SnapshotDetails } from './ReviewPanels'
@@ -45,6 +45,8 @@ import { comparisonCut, diffFocus, diffSideName } from './geometricDiff'
 import type { DiffHighlight } from './geometricDiff'
 import { DiffPanel } from './DiffPanel'
 import { PairedSections } from './PairedSections'
+import { materialTabId, previewMaterials } from './previewMaterials'
+import type { SectionMaterial } from './previewMaterials'
 import { useSliceWorkspace } from '../slice/useSliceWorkspace'
 import { SliceViewer } from '../slice/SliceViewer'
 import { PrintQueue, SliceConversation, SliceResult } from '../slice/SlicePanels'
@@ -66,6 +68,7 @@ interface View {
   draftId?: string
   cut?: CutPlane
   replay?: ContourSource
+  supplement?: SectionMaterial
   comparison?: { kind: 'region' | 'sections'; highlight: DiffHighlight }
 }
 interface ViewState {
@@ -139,7 +142,7 @@ function ReviewCanvas({ view, state, theme, showArchive, cutTools, operation, ho
   onHover: (point?: Point) => void; onViewport: (ratio: number) => void
   onFrame: (points: Point[] | null, revision?: number) => void
 }) {
-  const section = useResource(!view.cut && !view.replay && (view.kind === 'section' || showArchive) ? view.preview.id : undefined,
+  const section = useResource(!view.cut && !view.replay && !view.supplement && (view.kind === 'section' || showArchive) ? view.preview.id : undefined,
     signal => loadSection(view.preview, signal))
   const tool = state.tool ?? defaultTool(view.kind)
   if (view.kind === 'section') {
@@ -147,7 +150,8 @@ function ReviewCanvas({ view, state, theme, showArchive, cutTools, operation, ho
       change: (sectionView: SectionViewState) => onChange({ sectionView }), onViewport, onFrame,
       tool, motion: tool.mode === 'move' ? tool.motion : 'pan' as const, source: previewName(view.preview),
       interaction: sectionInteraction, onInteraction: onSectionInteraction, cancelToken,
-      selectContour: tool.mode === 'mark' && !view.replay ? onContour : undefined, selectedContour: state.contour }
+      selectContour: tool.mode === 'mark' && !view.replay && !view.supplement ? onContour : undefined, selectedContour: state.contour }
+    if (view.supplement) return <SupplementSectionViewport {...props} material={view.supplement} preview={view.preview}/>
     if (view.replay) return <SectionReplayViewport {...props} capture={view.replay} preview={view.preview}/>
     if (view.cut) return <ExactSectionViewport {...props} cut={view.cut} preview={view.preview} adjust={cutTools.adjust}/>
     return section.data ? <ArchivedSectionViewport {...props} archive={section.data} preview={view.preview} retry={section.retry}/>
@@ -168,26 +172,27 @@ function ReviewCanvas({ view, state, theme, showArchive, cutTools, operation, ho
 function Navigator({ active, state, theme, aspect, cuts, frame, showArchive }: {
   active?: View; state: ViewState; theme: Theme; aspect: number; cuts: CutPlane[]; frame?: SectionFrame; showArchive: boolean
 }) {
-  const section = useResource(active && !active.cut && !active.replay && showArchive ? active.preview.id : undefined,
+  const section = useResource(active && !active.cut && !active.replay && !active.supplement && showArchive ? active.preview.id : undefined,
     signal => loadSection(active!.preview, signal))
   if (!active) return <div className="panel-empty">打开一个视图以查看总览</div>
   const archive = section.data && { id: 'archive', plane: section.data.plane, color: '--section-accent' }
   const selected = active.cut ?? cuts.find(cut => cut.id === state.cutId)
-  const activeBasis = active.replay?.plane ?? (selected && planeBasis(selected))
+  const replayPlane = active.replay?.plane ?? active.supplement?.plane
+  const activeBasis = replayPlane ?? (selected && planeBasis(selected))
   const availableCuts = active.cut && !cuts.some(cut => cut.id === active.cut?.id) ? [...cuts, active.cut] : cuts
-  const planes = active.replay
-    ? [{ id: active.id, color: '--section-accent', plane: active.replay.plane, selected: true }]
+  const planes = replayPlane
+    ? [{ id: active.id, color: '--section-accent', plane: replayPlane, selected: true }]
     : scenePlanes(availableCuts.filter(cut => cut.visible || cut === active.cut), selected?.id, archive)
   const navigator = {
     pose: state.pose, aspect, section: active.kind === 'section',
-    frame: frame?.previewId === active.preview.id && frame.revision === (active.cut?.revision ?? active.replay?.revision) ? frame?.points ?? undefined : undefined,
+    frame: frame?.previewId === active.preview.id && frame.revision === (active.cut?.revision ?? active.replay?.revision ?? (active.supplement ? 0 : undefined)) ? frame?.points ?? undefined : undefined,
   }
   return <div className="navigator-content">
     <ModelViewport key={active.preview.id} mini preview={active.preview} theme={theme}
       tool={modelDefault} selection={state.selection ?? null} planes={planes}
       loopEdges={loopEntities(state.loop)} navigator={navigator}/>
     <div className="navigator-caption">
-      {active.kind === 'section' ? active.replay?.name ?? active.cut?.name ?? section.data?.plane.equation ?? '归档剖面' : '模型总览'}
+      {active.kind === 'section' ? active.replay?.name ?? active.supplement?.title ?? active.cut?.name ?? section.data?.plane.equation ?? '归档剖面' : '模型总览'}
       {activeBasis && <small>{active.kind === 'model' ? `${selected?.name} · ` : ''}
         {activeBasis.origin.map((value, i) => `${'XYZ'[i]} ${value.toFixed(2)}`).join(' · ')} mm</small>}
       <small>{previewName(active.preview)}</small>
@@ -230,6 +235,7 @@ export function App() {
   const sessions = data.data?.sessions ?? []
   const session = sessions.find(session => session.id === sessionId) ?? sessions[0]
   const available = sessions.flatMap(session => session.previews)
+  const materials = previewMaterials(sessions.flatMap(session => session.events))
   const conversation = useConversation(session?.id)
   const { updateDraft } = conversation
   const slice = useSliceWorkspace()
@@ -248,6 +254,11 @@ export function App() {
       }
       for (const item of Object.values(diffViews)) {
         if (item.preview.id === preview.id) items.push([item.id, item])
+      }
+      for (const supplement of materials.get(preview.id) ?? []) {
+        if (supplement.kind !== 'section') continue
+        const id = materialTabId(preview, supplement)
+        items.push([id, { id, preview, kind: 'section', supplement }])
       }
       for (const [id, replay] of Object.entries(replays)) {
         if (replay.previewId === preview.id) items.push([id, { id, preview, kind: 'section', replay: replay.source }])
@@ -379,6 +390,10 @@ export function App() {
       return { ...layout, focused: id, tree: placeTab(layout.tree, id, destination.id, placement) }
     })
     return id
+  }
+
+  function openMaterial(preview: Preview, material: SectionMaterial) {
+    openView(preview, 'section', undefined, materialTabId(preview, material))
   }
 
   async function openParameterDraft(preview: Preview, declaration: Declaration) {
@@ -746,7 +761,7 @@ export function App() {
     const cut = active && selectedCut(active)
     return <ReviewToolbar active={active ? { kind: active.kind, tool: activeTool,
       cad: active.preview.binding_status === 'bound', writable: !active.replay,
-      sectionMark: active.kind === 'section' && !active.replay && active.preview.binding_status === 'bound',
+      sectionMark: active.kind === 'section' && !active.replay && !active.supplement && active.preview.binding_status === 'bound',
     } : activeSlice ? { kind: 'slice', tool: { mode: 'move', motion: slice.states[focusedId]?.motion ?? 'auto' },
       cad: false, writable: false, sectionMark: false,
     } : undefined} density={toolbarDensity} shortcutEnabled={!annotationEditor && !loopChoice}
@@ -839,7 +854,7 @@ export function App() {
 
   const windows: ToolWindow[] = [
     { id: 'chat', title: '对话', icon: MessageSquare, initialSide: 'left', render: () =>
-      <Conversation session={session} sessions={sessions} switchSession={setSessionId} previewId={active?.preview.id}
+      <Conversation session={session} sessions={sessions} materials={materials} openMaterial={openMaterial} switchSession={setSessionId} previewId={active?.preview.id}
         density={density} setDensity={setDensity} open={preview => openView(preview, 'model')} reveal={revealAttachment}
         openSection={openSampleSection} openDiff={openDiff}
         prepareSlice={prepareSlice} refreshProject={data.retry} readError={data.error}
@@ -853,7 +868,8 @@ export function App() {
           open={openSlice} jobs={slice.jobs.filter(job => job.sessionId === session.id)}/>}/> },
     { id: 'history', title: '项目版本历史', icon: HistoryIcon, initialSide: 'left', render: () =>
       <><ReleaseHistory revision={releaseRevision} namePreview={nameArchivedPreview}/>
-        <History sessions={sessions} current={active?.preview.id} open={preview => openView(preview, 'model')}/></> },
+        <History sessions={sessions} materials={materials} openMaterial={openMaterial}
+          current={active?.preview.id} open={preview => openView(preview, 'model')}/></> },
     { id: 'diff', title: '变更审查', icon: GitCompare, initialSide: 'right', render: () =>
       <DiffPanel candidate={active?.comparison?.highlight.pair.candidate ?? active?.preview} previews={available}
         selected={active?.comparison?.highlight} openRegion={openDiffRegion} openSections={openPairedSections}/> },
@@ -887,7 +903,7 @@ export function App() {
     view.id,
     view.kind === 'model'
       ? { id: view.id, name: '风扇座', typeName: '模型', source: previewName(view.preview), icon: Box }
-      : { id: view.id, name: view.replay ? `${view.replay.name} · 回放` : view.cut?.name ?? '孔位', typeName: '剖面', source: previewName(view.preview), icon: Layers2, color: `var(${view.cut?.color ?? '--section-accent'})` },
+      : { id: view.id, name: view.replay ? `${view.replay.name} · 回放` : view.supplement?.title ?? view.cut?.name ?? '孔位', typeName: '剖面', source: previewName(view.preview), icon: Layers2, color: `var(${view.cut?.color ?? '--section-accent'})` },
   ]))
   for (const view of Object.values(views)) {
     if (view.draftId) {

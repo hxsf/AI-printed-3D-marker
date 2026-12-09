@@ -9,3 +9,4 @@ mod releases;
 pub mod slicing;
 pub mod snapshot;
 pub mod store;
+mod supplements;

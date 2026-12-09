@@ -22,7 +22,7 @@ export function useReviewProject() {
         if (abort.signal.aborted) return
         setError(errorMessage(error))
       }
-      const live = last.current?.sessions.filter(session => session.status.sample_recess_edit_available)
+      const live = last.current?.sessions
       if (live?.length) {
         timer = window.setTimeout(refresh, live.some(session => session.status.state === 'running') ? 500 : 1800)
       }

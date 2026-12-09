@@ -184,12 +184,38 @@ API 从 manifest 派生参数，从已校验的 `source/model.py` 派生 `source
 | `POST /v1/sessions/{id}/messages` | 原子追加用户文字与选中的附件，新建返回 `201`，同载荷重放返回 `200`。 |
 | `GET /v1/sessions/{id}/messages?after=0` | 按消息 ID 递增读取最多 20 条用户消息及其冻结附件。 |
 | `POST /v1/attempts/{id}/events` | `input_revision`、可空 `preview_id`、`message`；`201` 追加文字事件。 |
+| `POST /v1/attempts/{attempt}/previews/{preview}/supplements` | 候选补充材料。首次返回 `201`，符合围栏的同载荷重试返回 `200` 与原事件。 |
+| `GET /v1/previews/{preview}/supplements/{id}/asset` | 下载该预览补充项的归档 PNG 或精确剖面 JSON。 |
 | `GET /v1/sessions/{id}/events?after=0` | 按递增 `id` 回放大于游标的事件，每次最多 1000 条。 |
 | `POST /v1/attempts/{id}/finish` | `input_revision`、`outcome: "completed"` 或 `"failed"`；返回结束的执行。 |
 
 标注支持 `part`、`face`、`edge`，必须在该版派生清单中存在。`resolve` 支持 `face`、`edge`，返回的 `cad_reference` 是原始完整引用，`locator` 是原始索引条目；不把同名面/边自动跨版重绑。请求的 API `preview_id` 必须与路径一致。
 
-文字进度可在预览前发送，补充说明可在预览后绑定该执行的某份预览。事件类型为 `progress`、`supplement`，以及 API 产生的 `attempt_started`、`attempt_resumed`、`attempt_corrected`、`checkpoint`、`preview`、`attempt_finished`。保存最后收到的 ID 后，以 `after` 继续读取直至空数组。同一会话的事件 ID 不保证连续。随完整快照导入的剖面可以下载，实时 CAD 查询直接返回辅助结果。把图片或新剖面保存为预览附件属于后续任务。
+文字进度可在预览前发送，补充说明可在预览后绑定该执行的某份预览。事件类型为 `progress`、`supplement`，以及 API 产生的 `attempt_started`、`attempt_resumed`、`attempt_corrected`、`checkpoint`、`preview`、`attempt_finished`。保存最后收到的 ID 后，以 `after` 继续读取直至空数组。同一会话的事件 ID 不保证连续。随完整快照导入的剖面可以下载，实时 CAD 查询直接返回辅助结果。
+
+## 候选补充材料
+
+Agent 提交完整候选后，可按返回的 **API 预览 UUID** 逐项追加。预览和补充请求各自独立提交。请求有三个字段，分别为 `input_revision`、调用方生成的 UUID `submission_id` 和以下形状之一的 `material`。每次提交一项，候选未设附件槽位或总项数上限。
+
+| `material.kind` | 其余字段 | 归档内容 |
+| --- | --- | --- |
+| `text` | `text`，非空，最多 32 KiB UTF-8 | 事件中的纯文本。 |
+| `image` | `alt`，非空，最多 256 字节。 `data_base64` 为 PNG 或 JPEG 原始字节的标准 Base64。 | 解码并重新编码为静态 PNG。输入和归档 PNG 各限 2 MiB，单边限 2048 px。工作台标为示意图片。 |
+| `section` | `title`，非空，最多 256 字节。 `origin_mm` 为三维 CAD 毫米坐标，`normal` 为非零法向。 | API 记录归一化的方向，并从该候选的归档 BREP 求截面，保存最多 4 MiB 的精确绘图 JSON。包含切面基、方向、坐标系、单位、模型身份、轮廓与交线 BREP 摘要。 |
+
+例如，候选已归档为 `PREVIEW_B` 后，向以下路径发送请求。尝试与预览 ID 及修订号取自提交候选成功的回执，重试沿用同一 UUID。
+
+```sh
+curl -fsS "$API/v1/attempts/$ATTEMPT/previews/$PREVIEW_B/supplements" \
+  -H 'Content-Type: application/json' \
+  -d '{"input_revision":2,"submission_id":"df734263-6921-4ad3-9ae2-8a17558ab856","material":{"kind":"section","title":"穿过孔轴的剖面","origin_mm":[0,18,0],"normal":[0,-1,0]}}'
+```
+
+成功回传 `kind: "supplement"` 事件，顶层是 `id`（事件游标）、`session_id`、`attempt_id` 和 `preview_id`。 `payload.material` 带材料类型、提交 UUID 和相应说明。图片和剖面还带 `asset: {url, media_type, sha256, byte_length}`，剖面另带 `plane`。会话事件回放使用同一结构，旧版 `payload.message` 也可读。补充剖面读取归档资产，实时查询仍走独立接口。
+
+请求体限 3 MiB，超限返回 `413`。JSON 不接受外部 URL、文件路径、SVG 或额外字段。错误预览或跨会话引用返回 `422 invalid_reference`。只有仍为当前且输入修订匹配的运行中或已完成尝试可写，失效后返回 `409 stale_attempt`。合法范围内同一提交 UUID 改内容或目标返回 `409 supplement_conflict`。CAD 未配置返回 `503 cad_unavailable`。处理失败不生成事件或附件。
+
+事件和附件由同一事务提交。大图解码或剖切期间如果当前尝试改变，事务内再次核对围栏。候选及其不可变资产清单、审批、切片和队列保持原绑定。资产 URL 同时绑定预览和材料 UUID，错配或文字项返回 `404`。受管 Agent 可通过对应尝试的 Unix socket 提交，浏览器仍从普通会话 API 回放。
 
 ## 实时 CAD 查询
 
@@ -361,7 +387,7 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 
 对当前运行的受管尝试调用 `POST /v1/attempts/{id}/replace-agent`，发送 `{"input_revision":N}`。成功时 API 安装替代尝试的写入围栏，等待旧容器移除并返回 `201` 和新尝试，新容器在后台启动。失败语义沿用 `stale_attempt` 和 `no_checkpoint`。观察到容器意外退出时，API 核对尝试状态与检查点并使旧尝试失效。旧容器清理完成后至多自动接替一次。没有检查点、恢复后再次异常、或者启动失败时，该尝试进入 `failed`。清理无法确认时停止该会话的受管启动并记录错误，API 重启时核对该数据目录的容器。未配置管理功能时受管入口返回 `503 agents_disabled`。
 
-容器通过独立 Unix socket 读取自己的尝试和明确的基准。其他 HTTP 路径在该 socket 上返回 `403 agent_scope`。管理员仍通过普通 API 访问会话与历史。见 [rootless Docker 复现](managed-agent-validation.md)。
+容器通过独立 Unix socket 读取自己的尝试和明确的基准，并在本尝试内提交检查点、完整候选、事件和候选补充材料。其他 HTTP 路径在该 socket 上返回 `403 agent_scope`。管理员仍通过普通 API 访问会话与历史。见 [rootless Docker 复现](managed-agent-validation.md)。
 
 ## M3 · 模型审批、切片作业与确认
 

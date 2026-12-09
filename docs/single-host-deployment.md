@@ -52,6 +52,8 @@ API 面向可信单机使用，缺少内建身份验证和权限控制，请勿�
 
 停机后备份整个 `MARKER_DATA_DIR`，尤其是 `state.sqlite3` 和会话清单。完整目录副本能同时携带可能存在的 SQLite WAL 文件。恢复时复制到一个新的目录，令 `MARKER_DATA_DIR` 指向副本后再启动。请勿混用另一个进程的活动数据目录或把镜像、安装包和浏览器存储当作队列备份。标签和草稿视图的浏览器偏好由同源浏览器存储保管。
 
+升级到统一 schema 7 时，先在停机备份的独立副本上用 `deploy/workbench run` 试启动，再在原数据目录启动新版本。从 #47 或 #48 升级都沿用各自的数据目录。旧版程序会拒绝直接打开 schema 7 数据库；如需回退，使用升级前保留的完整停机备份。 [四种起点的迁移验收](combined-production-validation.md)
+
 ## 云端冷启动验收
 
 本轮从没有 `target/` 和 `web/node_modules/` 的独立检出执行上述发行构建。复跑时使用同一检出的 `build` 产物，并在验收 Python 中安装 Playwright。验收脚本为每次运行新建独立 SQLite 目录。从公开 B 样件的参数草稿真实重建 2.40 mm 候选，在 Chromium 量取同一版的 Ø7.00 mm 和 Y=18 mm 剖面的 2.40 mm，再从该草稿进入 H2C 双盘切片、确认与本机入队。重启后重新回放两盘。随后停止服务，把整个测试数据目录复制到独立路径，用副本启动并核对原队列 ID、原切片凭证及 19 份归档的 SHA-256。
@@ -64,5 +66,7 @@ API 面向可信单机使用，缺少内建身份验证和权限控制，请勿�
 若 Docker 只能访问工作区内的绑定路径，可用 `--scratch-parent` 选一个宿主机可见且较短的目录。可额外传入 `--lan-ip` 加测验收机隔离的私有 IPv4 上的普通 HTTP。受管云测试提供了该私有地址。验收需要已安装的 Chromium，也可用 `--chromium` 指定路径。
 
 [合流冷启动、重启和备份恢复证据](evidence/production-mvp.json) · [同版 CAD 测量](evidence/production-mvp-cad.png) · [双盘切片与队列](evidence/production-mvp-slice.png) · [#42 单机基线证据](evidence/single-host-deployment.json)
+
+统一候选的 schema 7 迁移、受管容器补充材料与正式发布见[合流验收](combined-production-validation.md)。
 
 本次在项目 Linux 云环境实测，尚未在用户机器、用户的 HTTPS 反代或实体设备上验证。

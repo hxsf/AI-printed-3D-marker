@@ -592,6 +592,43 @@ class HttpContract(unittest.TestCase):
             "input_revision": attempt["input_revision"], "preview_id": preview["id"], "message": "now stale",
         }, "stale_attempt")
 
+    def test_preview_supplement_retries_and_replay_after_restart(self):
+        session = self.session()
+        root = f"/v1/sessions/{session['id']}"
+        attempt = self.start(session, 0)
+        preview = self.fake(attempt)
+        path = f"/v1/attempts/{attempt['id']}/previews/{preview['id']}/supplements"
+        before = self.request("GET", root)
+        payload = {"input_revision": attempt["input_revision"], "submission_id": str(uuid4()),
+                   "material": {"kind": "text", "text": "Archived candidate inspection"}}
+        barrier = threading.Barrier(2)
+
+        def submit():
+            request = urllib.request.Request(self.url + path, data=json.dumps(payload).encode(),
+                                             headers={"Content-Type": "application/json"})
+            barrier.wait(timeout=10)
+            with urllib.request.urlopen(request, timeout=10) as response:
+                return response.status, json.load(response)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first, second = [future.result(timeout=15) for future in (pool.submit(submit), pool.submit(submit))]
+        self.assertEqual(sorted((first[0], second[0])), [200, 201])
+        event = first[1]
+        self.assertEqual(event, second[1])
+        self.assertEqual(event["preview_id"], preview["id"])
+        self.assertEqual(event["kind"], "supplement")
+        self.assertEqual(self.request("GET", root), before)
+        self.assertEqual(self.request("GET", f"/v1/previews/{preview['id']}"), preview)
+        self.reject("POST", path, {**payload, "material": {"kind": "text", "text": "different"}},
+                    "supplement_conflict")
+        self.stop(self.api)
+        self.start_api()
+        replay = self.request("GET", f"{root}/events?after={event['id'] - 1}")
+        self.assertEqual(replay, [event])
+        self.assertEqual(self.request("POST", path, payload), event)
+        self.start(session, attempt["input_revision"], preview["id"])
+        self.reject("POST", path, payload, "stale_attempt")
+
     def test_append_only_event_replay_and_explicit_preview_binding(self):
         session = self.session()
         attempt = self.start(session, 0)
