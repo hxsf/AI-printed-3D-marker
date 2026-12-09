@@ -2,6 +2,8 @@
 
 状态：交互稿待确认。此页只定验收与依赖，不宣布 Web、动态剖面 API 或零件树已实现。[设计 #1](https://github.com/hxsf/AI-printed-3D-marker/issues/1) 管确认稿，[实施 #4](https://github.com/hxsf/AI-printed-3D-marker/issues/4) 管实现与验收。与模型快照交互遵守[预览与审查契约](model-review.md)。
 
+工具入口、手势、作用范围、图标规则及浏览器验收用例统一维护在 [工作台 UI / UE 规格](workbench-ui-ue.md)。本页保留首批交付顺序和前置依赖。
+
 ## 首版 3D 渲染
 
 - 已确认 **Three.js + WebGL 2**。首版只维护一个渲染后端，不引入 WebGPU 双路径。HTTPS 不是延后采用 WebGPU 的原因。
