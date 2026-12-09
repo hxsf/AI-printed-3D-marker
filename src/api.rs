@@ -1,6 +1,7 @@
 use crate::{
     agent_supervisor::AgentSupervisor,
     contract::*,
+    slicing::{ConfirmationInput, SlicePlan, Slicer},
     store::{Error, Result, Store},
 };
 use axum::{
@@ -53,7 +54,23 @@ pub fn router(store: Arc<Store>) -> Router {
 }
 
 pub fn router_managed(store: Arc<Store>, supervisor: Option<Arc<AgentSupervisor>>) -> Router {
+    router_with_slicing(store, supervisor, None)
+}
+
+pub fn router_with_slicing(
+    store: Arc<Store>,
+    supervisor: Option<Arc<AgentSupervisor>>,
+    slicer: Option<Arc<Slicer>>,
+) -> Router {
     Router::new()
+        .route("/v1/previews/{id}/approve", post(approve_model))
+        .route("/v1/model-approvals/{id}/slices", post(start_slice))
+        .route("/v1/slices/{id}", get(read_slice))
+        .route("/v1/slices/{id}/confirm", post(confirm_slice))
+        .route(
+            "/v1/slices/{id}/artifacts/{name}",
+            get(download_slice_artifact),
+        )
         .route("/health", get(|| async { Json(json!({"status":"ok"})) }))
         .route("/v1/sessions", post(create_session))
         .route("/v1/sessions/{id}", get(read_session))
@@ -89,6 +106,7 @@ pub fn router_managed(store: Arc<Store>, supervisor: Option<Arc<AgentSupervisor>
         })
         .layer(DefaultBodyLimit::max(12 * 1024 * 1024))
         .layer(Extension(supervisor))
+        .layer(Extension(slicer))
         .with_state(store)
 }
 
@@ -336,4 +354,65 @@ async fn list_events(
         message: e.body_text(),
     })?;
     Ok(Json(run(s, move |s| s.events(&id, cursor.after)).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApproveModel {
+    manifest_sha256: String,
+}
+
+async fn approve_model(
+    State(store): State<Arc<Store>>,
+    Path(id): Path<String>,
+    Body(input): Body<ApproveModel>,
+) -> Result<Json<Value>> {
+    Ok(Json(
+        run(store, move |s| s.approve_model(&id, &input.manifest_sha256)).await?,
+    ))
+}
+
+async fn start_slice(
+    State(store): State<Arc<Store>>,
+    Extension(slicer): Extension<Option<Arc<Slicer>>>,
+    Path(id): Path<String>,
+    Body(plan): Body<SlicePlan>,
+) -> Result<impl IntoResponse> {
+    let slicer = slicer.ok_or_else(|| {
+        Error::new(
+            503,
+            "slicer_disabled",
+            "Bambu Studio slicing is not configured",
+        )
+    })?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(slicer.start(store, id, plan).await?),
+    ))
+}
+
+async fn read_slice(
+    State(store): State<Arc<Store>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    Ok(Json(run(store, move |s| s.get_slice(&id)).await?))
+}
+
+async fn confirm_slice(
+    State(store): State<Arc<Store>>,
+    Path(id): Path<String>,
+    Body(input): Body<ConfirmationInput>,
+) -> Result<Json<Value>> {
+    Ok(Json(
+        run(store, move |s| s.confirm_slice(&id, input)).await?,
+    ))
+}
+
+async fn download_slice_artifact(
+    State(store): State<Arc<Store>>,
+    Path((id, name)): Path<(String, String)>,
+) -> Result<Response> {
+    Ok(artifact_response(
+        run(store, move |s| s.slice_artifact(&id, &name)).await?,
+    ))
 }

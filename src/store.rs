@@ -90,7 +90,7 @@ impl Store {
         )?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version > 2 {
+        if version > 3 {
             return Err(Error::internal("Database schema is newer than this API"));
         }
         tx.execute_batch(include_str!("schema.sql"))?;
@@ -101,7 +101,7 @@ impl Store {
         })
     }
 
-    fn connection(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
+    pub(crate) fn connection(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
         self.connection
             .lock()
             .map_err(|_| Error::internal("Database lock poisoned"))

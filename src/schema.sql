@@ -71,4 +71,54 @@ CREATE TRIGGER IF NOT EXISTS immutable_artifact_update BEFORE UPDATE ON snapshot
 BEGIN SELECT RAISE(ABORT,'Snapshot artifacts are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS immutable_artifact_delete BEFORE DELETE ON snapshot_artifacts
 BEGIN SELECT RAISE(ABORT,'Snapshot artifacts are immutable'); END;
-PRAGMA user_version=2;
+CREATE TABLE IF NOT EXISTS model_approvals (
+    id TEXT PRIMARY KEY,
+    preview_id TEXT NOT NULL UNIQUE REFERENCES preview_snapshots(preview_id),
+    manifest_sha256 TEXT NOT NULL,
+    model_stl_sha256 TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS slice_jobs (
+    id TEXT PRIMARY KEY,
+    approval_id TEXT NOT NULL REFERENCES model_approvals(id),
+    plan TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'running' CHECK(state IN ('running','ready','failed')),
+    failure TEXT,
+    receipt_sha256 TEXT,
+    CHECK((state='running' AND failure IS NULL AND receipt_sha256 IS NULL)
+       OR (state='ready' AND failure IS NULL AND receipt_sha256 IS NOT NULL)
+       OR (state='failed' AND failure IS NOT NULL AND receipt_sha256 IS NULL))
+);
+CREATE TABLE IF NOT EXISTS slice_artifacts (
+    slice_id TEXT NOT NULL REFERENCES slice_jobs(id),
+    name TEXT NOT NULL,
+    content BLOB NOT NULL,
+    sha256 TEXT NOT NULL,
+    PRIMARY KEY(slice_id,name)
+);
+CREATE TABLE IF NOT EXISTS slice_confirmations (
+    id TEXT PRIMARY KEY,
+    slice_id TEXT NOT NULL UNIQUE REFERENCES slice_jobs(id),
+    receipt_sha256 TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS immutable_model_approval_update BEFORE UPDATE ON model_approvals
+BEGIN SELECT RAISE(ABORT,'Model approvals are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_model_approval_delete BEFORE DELETE ON model_approvals
+BEGIN SELECT RAISE(ABORT,'Model approvals are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS freeze_slice_job BEFORE UPDATE ON slice_jobs
+WHEN OLD.state <> 'running' OR NEW.state = 'running' OR NEW.id <> OLD.id
+  OR NEW.plan <> OLD.plan OR NEW.approval_id <> OLD.approval_id
+BEGIN SELECT RAISE(ABORT,'Only a running job can settle'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_slice_job_delete BEFORE DELETE ON slice_jobs
+BEGIN SELECT RAISE(ABORT,'Slice jobs cannot be deleted'); END;
+CREATE TRIGGER IF NOT EXISTS append_slice_artifact BEFORE INSERT ON slice_artifacts
+WHEN (SELECT state FROM slice_jobs WHERE id=NEW.slice_id) <> 'running'
+BEGIN SELECT RAISE(ABORT,'Slice job already settled'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_slice_artifact_update BEFORE UPDATE ON slice_artifacts
+BEGIN SELECT RAISE(ABORT,'Slice artifacts are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_slice_artifact_delete BEFORE DELETE ON slice_artifacts
+BEGIN SELECT RAISE(ABORT,'Slice artifacts are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_slice_confirmation_update BEFORE UPDATE ON slice_confirmations
+BEGIN SELECT RAISE(ABORT,'Slice confirmations are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_slice_confirmation_delete BEFORE DELETE ON slice_confirmations
+BEGIN SELECT RAISE(ABORT,'Slice confirmations are immutable'); END;
+PRAGMA user_version=3;

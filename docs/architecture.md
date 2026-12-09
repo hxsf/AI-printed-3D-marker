@@ -20,6 +20,12 @@ flowchart LR
     CadAgent -->|"编辑可信 CAD 源，调用 CadQuery"| Worker["CAD worker · 源、模型与布尔差异"]
     Worker --> Scratch
     CadAgent -->|"检查点与最终快照"| API
+    Client -->|"审批预览清单、提交摆放、确认已查看的切片摘要"| API
+    Snapshots -->|"按审批取冻结 manifest 和 STL"| API
+    API -->|"私有目录、CLI、固定预设与逐盘输入"| Slicer["Bambu Studio · 本机一次性 worker"]
+    Slicer -->|"报告、实际配置、带作业标记的逐盘 G-code 和 3MF"| API
+    API -->|"验证同次输入输出后原子归档"| SliceStore["SQLite · 审批、作业凭证、资产和确认"]
+    SliceStore -->|"恢复读取及确认前重新核对字节"| API
 ```
 
 ## 所有权与边界
@@ -40,6 +46,8 @@ flowchart LR
 data/
   state.sqlite3                API 独占：状态、完整资产和身份关联
   agent-supervisor.lock        同一数据目录的监督进程单例锁
+  slice-writer.lock             同一数据目录最多一个切片写入者
+  slice-work-<slice_id>/       一次切片的私有暂存，由正常结束的 API 清理
   agent-sockets/               丢弃式的每尝试 Unix socket
   workspaces/
     <session_id>/
@@ -50,10 +58,16 @@ data/
         candidate/             生成中的候选和差异
 ```
 
-schema 2 加性新增快照关联与资产表；保留 schema 1 的原预览行、STL 和标注。旧预览显示 `legacy_unverified`，新完整快照显示 `bound`。旧数据没有原生 CAD 身份与索引，不会在升级时自动获得绑定；新导入也不原地改写历史预览。详见[升级语义](snapshot-validation.md#原子接受与旧数据)。SQLite 日志、目录清理、大文件存储和备份策略仍需在部署阶段处理。
+schema 2 加性新增快照关联与资产表；保留 schema 1 的原预览行、STL 和标注。旧预览显示 `legacy_unverified`，新完整快照显示 `bound`。旧数据没有原生 CAD 身份与索引，不会在升级时自动获得绑定；新导入也不原地改写历史预览。详见[升级语义](snapshot-validation.md#原子接受与旧数据)。schema 3 加性新增模型审批、切片作业、作业资产和切片确认表。SQLite 日志、异常终止残留目录、大文件存储和备份策略仍需在部署阶段处理。
 
 ## 候选预览与正式交付
 
 预览保存 API UUID、原始 CAD 身份、明确基准、完整来源及资产摘要，可以回看和作为编辑基准，不自动分配正式发布版本。API 同时保存 STL、GLB、索引与包内 CAD/剖面文件；文字通过事件追加。新增剖面或图片的动态上传接口、变化审查和正式 Web 尚未实现。
 
-正式发布必须绑定用户明确确认的快照；切片确认须绑定具体配置和结果，发布与入队分别触发。M1 目前提供候选预览下载。正式确认、发布和入队的后续约束见[预览与审查](model-review.md)。
+## M3 切片信任边界
+
+API 从 SQLite 读取审批所指向的冻结 STL 和 manifest，并重算摘要。每次作业使用新建的 0700 目录和新的 Bambu 数据目录，由 API 指定可信本机可执行文件及对应预设。适配器准备纯模型输入 3MF，关闭自动摆放、自动定向和旧切片复用路径。一份预设在作业准备时加入唯一注释，实际导出的配置和执行区 G-code 都需含该标记。适配器检查导出三角面计数、盘成员、摆放、版本、有效配置和嵌入/独立 G-code 一致性。ZIP 和嵌入 MD5 用于完整性检查。作业归属另外来自 API 的私有执行与捕获路径、作业标记以及一次事务归档的 SHA-256 凭证。
+
+切片进程既不接收客户端的已有 3MF 或 G-code，也没有 SQLite 写入接口。受管 CAD Agent 的可写路径和 HTTP 作用域不含切片暂存或确认端点。切片 worker 是受信任的本机进程。摘要与作业注释用于防止过期输出和错误混包，部署仍须保护本机二进制、预设目录、工作目录和数据库。该注释不提供对抗本机操作者的认证。
+
+API 可配置一个本地活动作业。成功归档以及失败诊断分别以单个事务落库。重启后的查询直接读库。进程崩溃时遗留的作业不可发布，启用切片的下一次启动将其标记为失败。M3 交付的确认键可供后续发布和入队，相关后续边界见[预览与审查](model-review.md)。

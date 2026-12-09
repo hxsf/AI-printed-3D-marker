@@ -71,6 +71,9 @@ def main():
             assert request("GET", "/v1/previews/legacy-preview/annotations") == [annotation]
             assert request("POST", "/v1/previews/legacy-preview/resolve", reference, status=409)["error"]["code"] == "unbound_preview"
             request("GET", "/v1/previews/legacy-preview/model.glb", status=404)
+            approval_error = request("POST", "/v1/previews/legacy-preview/approve",
+                                     {"manifest_sha256": digest}, status=409)
+            assert approval_error["error"]["code"] == "preview_mismatch"
             attempt = request("POST", "/v1/sessions/legacy-session/attempts", {
                 "expected_input_revision": 1, "base_preview_id": "legacy-preview", "goal": "no fabricated CAD base"}, status=201)
             fixtures = ROOT / "artifacts/cad-sample"
@@ -97,7 +100,7 @@ def main():
             process.stdout.close()
             process.stderr.close()
         db = sqlite3.connect(data / "state.sqlite3")
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 3
         assert db.execute("SELECT count(*) FROM preview_snapshots").fetchone()[0] == 0
         assert db.execute("SELECT stl,sha256 FROM previews WHERE id='legacy-preview'").fetchone() == (stl,digest)
         db.close()

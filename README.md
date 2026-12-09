@@ -6,16 +6,17 @@
 
 - [路线图](ROADMAP.md)：阶段目标、验收方式和进展。
 - [MVP 范围与架构](docs/mvp.md)：已确定的产品与技术边界。
-- [M1 API 契约与验证](docs/api-contract.md)：模型预览、版本标注、执行隔离和 HTTP 示例。
+- [API 契约与验证](docs/api-contract.md)：模型预览、版本标注、执行隔离和 HTTP 示例。
+- [M3 H2C 切片与确认验收](docs/m3-slice-validation.md)记录真实多盘作业、配置与产物追溯。
 - [M2 受管理 Agent](docs/managed-agent-validation.md)记录 rootless Docker 启动和真实进程接替。
 - [M2 Agent 验收](docs/m2-agent-validation.md)记录确定性 CAD 编辑、迟到拒绝和进程接替。
 - [M1 集成验证](docs/m1-integration-validation.md)：真实 CAD 样件、HTTP 和浏览器复跑记录。
 - [协作规则](AGENTS.md)：贡献者和 Agent 如何推进任务。
 - [CAD 样件与预览](docs/cad-samples.md)：成对样件、真实 GLB/STL、内核剖面、版本化面边索引与复跑命令。
 
-## 运行 M1 API
+## 运行 API
 
-当前代码提供独立的 Rust API 和假 Agent，以 SQLite 保存会话、执行、完整 CAD 候选快照及标注。假 Agent 提交仓库内从 [PR #6](https://github.com/hxsf/AI-printed-3D-marker/pull/6) 固定的真实 CAD A/B 快照；API 绑定 GLB/STL、几何索引、完整源码包与原始 CAD 身份，校验后统一归档。它不执行 CAD 或付费 LLM；正式 Web 和真实 Agent 恢复尚未实现。
+当前代码提供独立的 Rust API 和假 Agent，以 SQLite 保存会话、执行、完整 CAD 候选快照及标注。假 Agent 提交仓库内从 [PR #6](https://github.com/hxsf/AI-printed-3D-marker/pull/6) 固定的真实 CAD A/B 快照；API 绑定 GLB/STL、几何索引、完整源码包与原始 CAD 身份，校验后统一归档。可按需启用确定性 CAD Agent 和真实切片。运行 A/B 快照、审批与切片无需付费 LLM。
 
 需要 Rust stable、C 编译器；`cargo test` 内的 HTTP 验收另需 Python 3。SQLite 随 Rust 依赖编译，不需要单独启动数据库服务。
 

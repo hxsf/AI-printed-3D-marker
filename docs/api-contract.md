@@ -1,6 +1,6 @@
-# M1 API 契约与验证
+# API 契约与验证
 
-本契约覆盖 [issue #3](https://github.com/hxsf/AI-printed-3D-marker/issues/3) 的 API/Agent 边界和 [issue #8](https://github.com/hxsf/AI-printed-3D-marker/issues/8) 的真实预览与索引绑定，遵循 [PR #5](https://github.com/hxsf/AI-printed-3D-marker/pull/5) 的候选预览约束。API 和假 Agent 是独立 Rust 进程；SQLite 保存完整候选快照、CAD/API 身份关联、标注与事件。正式 Web、发布、切片和入队尚未实现。
+本契约覆盖 [issue #3](https://github.com/hxsf/AI-printed-3D-marker/issues/3) 的 API/Agent 边界和 [issue #8](https://github.com/hxsf/AI-printed-3D-marker/issues/8) 的真实预览与索引绑定，遵循 [PR #5](https://github.com/hxsf/AI-printed-3D-marker/pull/5) 的候选预览约束。API 和假 Agent 是独立 Rust 进程；SQLite 保存完整候选快照、CAD/API 身份关联、标注与事件。M3 增加不可变模型审批、真实切片归档与结果确认。
 
 ## 运行与 A/B 两版读写
 
@@ -233,6 +233,46 @@ API 从 manifest 派生参数，从已校验的 `source/model.py` 派生 `source
 
 容器通过独立 Unix socket 读取自己的尝试和明确的基准。其他 HTTP 路径在该 socket 上返回 `403 agent_scope`。管理员仍通过普通 API 访问会话与历史。见 [rootless Docker 复现](managed-agent-validation.md)。
 
+## M3 · 模型审批、切片作业与确认
+
+在可信本机运行 `marker-api --bambu-studio PATH --bambu-profiles DIR`，两项同时配置。PATH 是已安装的 Bambu Studio CLI，DIR 是同一发行版的 `resources/profiles/BBL`。Python 3 适配器由 API 启动。未配置时提交切片返回 `503 slicer_disabled`，审批、历史读取及确认仍可用。Agent 的受限 socket 无权访问这些新入口。
+
+| 方法和路径 | 请求与结果 |
+| --- | --- |
+| `POST /v1/previews/{id}/approve` | 传 `{"manifest_sha256":"<已查看的快照摘要>"}`，返回 `200` 和 `id`、`preview_id`、`manifest_sha256`、`model_stl_sha256`。重复同一审批返回原记录。未绑定的旧数据或摘要不符返回 `409 preview_mismatch`。 |
+| `POST /v1/model-approvals/{id}/slices` | 传下列摆放及支撑配置。审批 ID 必须已存在。返回 `202` 和 `{"job":{"slice_id":"…","approval":{…},"plan":{…}},"state":"running"}`。每次接受创建新 ID。正处理其他切片时返回 `503 slice_busy`。 |
+| `GET /v1/slices/{id}` | `running` 可轮询。只有 `ready` 才返回 `receipt`、`result`、`confirm_with` 和 `confirmation`。已归档前 `confirm_with` 不出现，首次确认前 `confirmation` 为 null。失败返回 `failed` 和 `failure.code`，有诊断时附 `failure.log_url`。 |
+| `GET /v1/slices/{id}/artifacts/{name}` | 读取 API 原始归档字节和 SHA-256 ETag。成功作业的 `receipt.json` 提供文件清单。文件缺失返回 `404 not_found`，归档文件字节与摘要不符返回 `409 slice_mismatch`。 |
+| `POST /v1/slices/{id}/confirm` | 传查看该结果时保留的 `confirm_with`。成功返回 `200` 和 `id`、`slice_id`、`receipt_sha256`。相同请求可重复，返回原确认。未就绪返回 `409 slice_not_ready`，身份、排序、摘要或归档不符返回 `409 slice_mismatch`。 |
+
+切片请求示例。每个盘放一个已确认的同一零件，最多两盘，顺序即 3MF 盘号。中心坐标以各盘的局部毫米 XY 表示，默认 `upright`，也可绕 X 翻转 180°，实例最低点贴床。API 关闭切片器自动摆放和定向，并检查导出的摆放。超出矩形边界的实际模型由作业拒绝，诊断写入日志。机型、材料、层高及床板固定为 H2C 0.4 mm、Bambu PETG Basic、0.20 mm Standard 和 Textured PEI Plate。每次明确给出支撑开关。
+
+```json
+{
+  "plates": [
+    {"center_mm":[100,110]},
+    {"center_mm":[104,130],"orientation":"flipped_x"}
+  ],
+  "enable_support": false
+}
+```
+
+`result` 是 API 的同次作业凭证，`receipt.sha256` 基于下载的 `receipt.json` 原字节。凭证绑定作业 ID、审批、源 STL/manifest 和摆放计划，并给出文件名到 `{sha256,byte_length}` 的映射。实际输出含 `sliced.3mf`、每盘独立 G-code、摆放、导出的实际配置、切片器报告、版本与日志。输入含每盘清单 `plate_N-input.json`、本次纯模型 `input.3mf`、解析继承后的三份 JSON 和预设源文件摘要。原 STL 和 manifest 通过审批的 `preview_id` 从预览资产入口下载。
+
+`result.slicer_observations.plates` 中，每盘给出估时（秒）、总用料（克）、支撑使用情况、能核实的支撑用料（克）和切片器警告。指标含 `value`、`status`、`source`，缺少可靠数据时使用 `{"value":null,"status":"unavailable","source":"…"}`。本版切片器报告使用支撑，但不提供经核实的支撑专用质量。报告明确无支撑时，支撑质量记录为 0。时间和质量是切片估算。
+
+确认请求严格匹配凭证摘要、归档 3MF 摘要和按盘号排序的 G-code 摘要。不接收文件上传。客户端可先下载核对自己查看的字节，再回传所保留的三个字段。有效配置、CAD 版本、各盘输入和原始输出通过收据绑定。API 在写确认事务中重新读取并计算归档摘要，拒绝替换包、旧结果和损坏的归档。
+
+```json
+{
+  "receipt_sha256": "<下载的 receipt.json 摘要>",
+  "sliced_3mf_sha256": "<下载的 sliced.3mf 摘要>",
+  "plate_gcode_sha256": ["<第 1 盘摘要>", "<第 2 盘摘要>"]
+}
+```
+
+切片进程或归档验证失败时进入 `failed / slice_worker_failed`。启用切片的 API 重启时把仍处于 `running` 的旧作业标记为 `failed / slice_interrupted`。可从同一个审批创建新作业。旧作业没有可确认输出。这里的确认操作只记录切片对应的审查决定。真实入口、逐盘结果和重打包回归见 [M3 切片验收](m3-slice-validation.md)。
+
 ## 可复现验收
 
 ```sh
@@ -245,4 +285,4 @@ cargo test --locked --all-targets
 
 覆盖完整 A+A、B+B 快照及基准、原始资产下载、面/边解析和重启读回；混装 STL/GLB/索引、无效源码包及旧载荷拒绝且不部分写入；schema 1 数据迁移保留；旧执行晚到、跨版标注、事件回放和并发输入修订冲突。范围与边界见[快照校验](snapshot-validation.md#验证范围)。
 
-通过这些检查不表示重新执行过 CAD 内核、浏览器模型加载/点选、真实 Agent 恢复、Docker 权限隔离、付费 LLM、正式发布、切片或打印。
+上述默认回归使用固定快照。真实切片、CAD 内核和受管 Agent 的验证分别见 [M3 切片验收](m3-slice-validation.md)、[CAD 样件验证](cad-samples-validation.md)和 [M2 容器接替](managed-agent-validation.md)。

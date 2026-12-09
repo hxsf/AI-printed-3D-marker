@@ -80,19 +80,18 @@ schema 1 历史快照在升级后保留 `legacy_unverified` 状态；模型、�
 
 HTTP 验收覆盖 A+A、B+B 完整包、混装拒绝、原生引用解析与升级保留；同步屏障让旧假 Agent 明确晚于新版提交，检查旧预览与检查点被拒绝，通过实际下载核对资产字节；另外覆盖另一会话和 API 重启读回。详细步骤见[契约验收](api-contract.md#可复现验收)。
 
-## 后续：确认、发布与入队
-
-本图是[模型审查契约](model-review.md)规定的后续流程。M1 API 的实现入口见[HTTP 端点](api-contract.md#http-端点)。
+## M3 · 模型审批和切片确认
 
 ```mermaid
 flowchart LR
-    Preview["不可变候选预览"] -->|"用户确认具体预览"| Approved["已确认模型"]
-    Approved -->|"非切片交付"| DesignRelease["正式模型版本"]
-    Approved -->|"固定机型、材料、工艺"| Slice["实际切片预览与摘要"]
-    Slice -->|"用户确认配置和结果"| Confirmed["已确认打印结果"]
-    Confirmed -->|"发布"| PrintRelease["正式打印版本"]
-    PrintRelease -->|"独立幂等操作"| Queued["本机待打印"]
-    Slice -->|"切片失败"| Failed["保存诊断，不入队"]
+    Preview["冻结的 bound CAD 预览"] -->|"核对所选 UUID 和 manifest 摘要"| Approved["不可变模型审批"]
+    Approved -->|"固定预设、摆放与支撑选项"| Running["切片作业 running"]
+    Running -->|"同次 CLI 输出校验及原子归档"| Ready["作业 ready · 凭证与资产"]
+    Running -->|"执行或归档失败、服务重启发现中断"| Failed["作业 failed · 可读诊断"]
+    Ready -->|"核对凭证、3MF、各盘 G-code 及归档字节"| Confirmed["不可变切片确认"]
+    Confirmed -.->|"后续独立的 M4 操作"| Queued["本机待打印"]
 ```
 
-用户确认 A 后，即使 Agent 已给出 B，发布 A 仍从 A 的冻结源和几何读取。影响打印结果的配置变化需要重新确认；发布不自动入队。新模型或重切片结果不能覆盖已有确认、正式交付或队列项。
+审批一直指向用户选定的预览。当前候选转为 B 后，已有 A 审批仍只提供 A 的归档输入。作业身份包含审批、逐盘计划和实际配置。重新切片创建独立作业，失败后从原审批重试也使用新 ID。旧包或摘要只允许匹配其自身的成功作业。确认记录是单独的不可变行，作业保持 `ready`，相同确认请求重复返回原确认。发布和入队是后续独立操作。
+
+`running` 和 `failed` 无可确认结果。完成凭证和所有正式归档资产同时可见。失败可单独保留日志，进程被强制中断时下一次持有切片锁的 API 将旧作业记为 `slice_interrupted`，放弃其暂存输出。HTTP 转换见[切片契约](api-contract.md#m3--模型审批切片作业与确认)，实测见 [M3 复现](m3-slice-validation.md)。

@@ -7,7 +7,8 @@
 
 - [API / Agent 架构图](architecture.md)：状态所有权、进程和目录边界。
 - [状态机](state-machines.md)：会话、执行和候选预览现状，以及正式发布与入队的后续约束。
-- [M1 API 契约与验证](api-contract.md)：SQLite 持久化、预览读取、标注引用和 HTTP 验收。
+- [API 契约与验证](api-contract.md)：SQLite 持久化、预览读取、标注引用和 HTTP 验收。
+- [M3 H2C 切片与确认验收](m3-slice-validation.md)记录真实多盘作业、配置与产物追溯。
 - [M2 受管理 Agent](managed-agent-validation.md)记录 rootless Docker、目录和进程隔离以及自动接替。
 - [M2 Agent 恢复验收](m2-agent-validation.md)记录真实 CAD 编辑、迟到拒绝和进程接替。
 - [M1 集成验证](m1-integration-validation.md)：样件重建、HTTP、浏览器复跑步骤及验收边界。

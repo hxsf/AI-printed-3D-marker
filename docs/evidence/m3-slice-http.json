@@ -1,0 +1,264 @@
+{
+  "jobs": {
+    "A": {
+      "slicer": {
+        "name": "Bambu Studio",
+        "version": "02.09.02.62"
+      },
+      "model_stl_sha256": "dfbbe1f80ab484f1c5b714bd39aadcd928b01c2a5002698d351016948971ffb6",
+      "manifest_sha256": "118626c88fef7d7f412e8360cb1d9ea15a2d334ad22c0cd8086d7fac2795f587",
+      "effective_config_sha256": "098384c28836d9f9567b15c2e3b05725492abc08ea4c406b5ac6ff5dc020523e",
+      "receipt_sha256": "741c8376498a68ce4b9839f4493ea1fd008b2841e5085b7291243c9337041e40",
+      "sliced_3mf_sha256": "80ca1d0ac8024efacb27262155b0b2ce8ea4f5b8000e6f8c1c35ef62b06c5b17",
+      "plates": [
+        {
+          "plate": 1,
+          "center_mm": [
+            100.0,
+            110.0
+          ],
+          "orientation": "upright",
+          "triangle_count": 4244,
+          "estimated_seconds": {
+            "source": "result.json:sliced_plates[].total_predication",
+            "status": "reported",
+            "value": 811.5384521484375
+          },
+          "total_filament_g": {
+            "source": "result.json:sum(sliced_plates[].filaments[].total_used_g)",
+            "status": "reported",
+            "value": 6.281721591949463
+          },
+          "support_used": false,
+          "support_filament_g": {
+            "source": "slice-info.xml:plate/metadata[@key='support_used']",
+            "status": "reported",
+            "value": 0
+          },
+          "warning": "",
+          "gcode_sha256": "d4fcecf31e0b8f12906cf91760ca9b37b73754670575e3679a15ef50e987317e",
+          "plate_input_sha256": "a24c8cfea54319a331f1b82ac00b16f27559b32e6e34f6c4f4e4f5dda5b00a1e"
+        },
+        {
+          "plate": 2,
+          "center_mm": [
+            104.0,
+            130.0
+          ],
+          "orientation": "flipped_x",
+          "triangle_count": 4244,
+          "estimated_seconds": {
+            "source": "result.json:sliced_plates[].total_predication",
+            "status": "reported",
+            "value": 805.5123901367188
+          },
+          "total_filament_g": {
+            "source": "result.json:sum(sliced_plates[].filaments[].total_used_g)",
+            "status": "reported",
+            "value": 6.292603969573975
+          },
+          "support_used": false,
+          "support_filament_g": {
+            "source": "slice-info.xml:plate/metadata[@key='support_used']",
+            "status": "reported",
+            "value": 0
+          },
+          "warning": "",
+          "gcode_sha256": "e6405d2bdaa12aabf3cb647fb6189a421cbe3c1f541f58d206c2b5c910421714",
+          "plate_input_sha256": "e6aab3fbcdf411c44347a6a1458b1d0640eb6ec3eeeb2ab89eb4c008faabaefb"
+        }
+      ]
+    },
+    "B": {
+      "slicer": {
+        "name": "Bambu Studio",
+        "version": "02.09.02.62"
+      },
+      "model_stl_sha256": "e1f5dd7840fe9aa92e14aaf2d872258771be902ad5a836f3438c4e55d969102c",
+      "manifest_sha256": "bd2ef810de1b5242bd7cbea29db082dd5e3e903e2be1b0ed50b54d22c168cc69",
+      "effective_config_sha256": "baee7b7c35e932623129ec0a8d57a5a84782cdc40c80358befd324ffe2c5bbc8",
+      "receipt_sha256": "ac3b0d2c82a5d66c4d99488073ce0967f5605419c4a9871390176e41d55c39b9",
+      "sliced_3mf_sha256": "fc9e79b20f308b994dac397ffffdd0d7a47b9cfc3fc2a9ec29331813f34275bd",
+      "plates": [
+        {
+          "plate": 1,
+          "center_mm": [
+            100.0,
+            110.0
+          ],
+          "orientation": "upright",
+          "triangle_count": 4136,
+          "estimated_seconds": {
+            "source": "result.json:sliced_plates[].total_predication",
+            "status": "reported",
+            "value": 822.9379272460938
+          },
+          "total_filament_g": {
+            "source": "result.json:sum(sliced_plates[].filaments[].total_used_g)",
+            "status": "reported",
+            "value": 6.353956699371338
+          },
+          "support_used": false,
+          "support_filament_g": {
+            "source": "slice-info.xml:plate/metadata[@key='support_used']",
+            "status": "reported",
+            "value": 0
+          },
+          "warning": "",
+          "gcode_sha256": "bd5c0efc394dd53c120d34c9dc541cb61743afcfe78bf93e14969e6abf5a8ed6",
+          "plate_input_sha256": "4c40bbb591e09768065065c08779f821b09be072e0f319e4abe6960cdb4cd441"
+        },
+        {
+          "plate": 2,
+          "center_mm": [
+            104.0,
+            130.0
+          ],
+          "orientation": "flipped_x",
+          "triangle_count": 4136,
+          "estimated_seconds": {
+            "source": "result.json:sliced_plates[].total_predication",
+            "status": "reported",
+            "value": 810.5227661132812
+          },
+          "total_filament_g": {
+            "source": "result.json:sum(sliced_plates[].filaments[].total_used_g)",
+            "status": "reported",
+            "value": 6.302013397216797
+          },
+          "support_used": false,
+          "support_filament_g": {
+            "source": "slice-info.xml:plate/metadata[@key='support_used']",
+            "status": "reported",
+            "value": 0
+          },
+          "warning": "",
+          "gcode_sha256": "167085aea9c9e3067bb0c6d6b96a22966161436ea1ba91f77651fd02fdfed17e",
+          "plate_input_sha256": "22b61d25005d7e5e4ae3d6d0578561c1985e503b99b0016290232c4143c3594e"
+        }
+      ]
+    },
+    "B_support_enabled": {
+      "slicer": {
+        "name": "Bambu Studio",
+        "version": "02.09.02.62"
+      },
+      "model_stl_sha256": "e1f5dd7840fe9aa92e14aaf2d872258771be902ad5a836f3438c4e55d969102c",
+      "manifest_sha256": "bd2ef810de1b5242bd7cbea29db082dd5e3e903e2be1b0ed50b54d22c168cc69",
+      "effective_config_sha256": "ee2099e81d2eb41d5f7c45c8243317a6783066a73283ef404b94887ae7064dba",
+      "receipt_sha256": "7c3a9200bac18a00deee70465d4c6d6579341558926467a0da8cd9af47585bc7",
+      "sliced_3mf_sha256": "e4a2b0b4f4b2d6702671aeaad8de4c607344186b21d53ce09b9b885d2d7fad77",
+      "plates": [
+        {
+          "plate": 1,
+          "center_mm": [
+            100.0,
+            110.0
+          ],
+          "orientation": "upright",
+          "triangle_count": 4136,
+          "estimated_seconds": {
+            "source": "result.json:sliced_plates[].total_predication",
+            "status": "reported",
+            "value": 821.9373168945312
+          },
+          "total_filament_g": {
+            "source": "result.json:sum(sliced_plates[].filaments[].total_used_g)",
+            "status": "reported",
+            "value": 6.353953838348389
+          },
+          "support_used": true,
+          "support_filament_g": {
+            "source": "slice-info.xml/result.json: no verified support-only mass",
+            "status": "unavailable",
+            "value": null
+          },
+          "warning": "",
+          "gcode_sha256": "693c7ce1b5d0718e052fa5f11835862747f899458c2a7fa8b02eec79d4dad4a3",
+          "plate_input_sha256": "5bed14e199823874e4dfeb4a87a93fafabd63089c47eaaa0402e5bed3f09a377"
+        },
+        {
+          "plate": 2,
+          "center_mm": [
+            104.0,
+            130.0
+          ],
+          "orientation": "flipped_x",
+          "triangle_count": 4136,
+          "estimated_seconds": {
+            "source": "result.json:sliced_plates[].total_predication",
+            "status": "reported",
+            "value": 816.9368896484375
+          },
+          "total_filament_g": {
+            "source": "result.json:sum(sliced_plates[].filaments[].total_used_g)",
+            "status": "reported",
+            "value": 6.326043128967285
+          },
+          "support_used": true,
+          "support_filament_g": {
+            "source": "slice-info.xml/result.json: no verified support-only mass",
+            "status": "unavailable",
+            "value": null
+          },
+          "warning": "",
+          "gcode_sha256": "1885aac1b368851f28a59037eff78ce16be7e9b9f225f92ba03b4513b1d0e3e6",
+          "plate_input_sha256": "2f5d0a691de033d5ef2a5debfbcda5812a11a9f152414142b15d1664c6c69a92"
+        }
+      ]
+    },
+    "B_single_plate": {
+      "slicer": {
+        "name": "Bambu Studio",
+        "version": "02.09.02.62"
+      },
+      "model_stl_sha256": "e1f5dd7840fe9aa92e14aaf2d872258771be902ad5a836f3438c4e55d969102c",
+      "manifest_sha256": "bd2ef810de1b5242bd7cbea29db082dd5e3e903e2be1b0ed50b54d22c168cc69",
+      "effective_config_sha256": "4dc304572528fdf708482e7856ba995f78974f8ae5104ecdcc136bed69d00b5b",
+      "receipt_sha256": "e38cd31bbd24401e6b549028fb08e9867b2693d4b70012a32040d8744129fce4",
+      "sliced_3mf_sha256": "c2cc9904eaf58cec806b975aec13ea555acf468e3faff43325dfd2a7b1e51290",
+      "plates": [
+        {
+          "plate": 1,
+          "center_mm": [
+            100.0,
+            110.0
+          ],
+          "orientation": "upright",
+          "triangle_count": 4136,
+          "estimated_seconds": {
+            "source": "result.json:sliced_plates[].total_predication",
+            "status": "reported",
+            "value": 822.896728515625
+          },
+          "total_filament_g": {
+            "source": "result.json:sum(sliced_plates[].filaments[].total_used_g)",
+            "status": "reported",
+            "value": 6.353953838348389
+          },
+          "support_used": false,
+          "support_filament_g": {
+            "source": "slice-info.xml:plate/metadata[@key='support_used']",
+            "status": "reported",
+            "value": 0
+          },
+          "warning": "",
+          "gcode_sha256": "13e5257d1088bb05cf2ee78a9f8acea951470dc282b24774d07f473b700b6e94",
+          "plate_input_sha256": "3c5960d2a0a94626c3b100b66a00bf59732875d33e4a9ed0658ae8f649942f04"
+        }
+      ]
+    }
+  },
+  "negative_cases": [
+    "cross-preview confirmation",
+    "cross-config confirmation",
+    "repacked old G-code via HTTP digests",
+    "swapped per-plate G-code digests",
+    "successful real CLI followed by old G-code replacement in both outputs",
+    "corrupted archived 3MF in isolated SQLite copy",
+    "no artifacts or confirmation for replay failure",
+    "SIGKILL API before slice publication, restart marks it interrupted",
+    "concurrent job refused while worker busy"
+  ],
+  "restart_preserved_archives": true
+}
