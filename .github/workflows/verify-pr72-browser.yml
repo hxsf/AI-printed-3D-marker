@@ -2,6 +2,9 @@ name: Verify PR 72 with rootless Docker and Chromium
 on:
   push:
     branches: [verify/pr72-rootless-browser]
+concurrency:
+  group: verify-pr72-rootless-browser
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -67,11 +70,30 @@ jobs:
           ./deploy/workbench build
           docker --host "unix://$MARKER_DOCKER_SOCKET" image inspect "$MARKER_AGENT_IMAGE" \
             --format '{{.Id}}' | tee "$RUNNER_TEMP/marker-proof/agent-image.txt"
+      - name: Install and verify the project's Bambu CLI release
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y libgtk-3-0 libwebkit2gtk-4.0-37 libsecret-1-0 libglu1-mesa libtiff5
+          bambu="$RUNNER_TEMP/marker-bambu"
+          mkdir -p "$bambu"
+          cd "$bambu"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/bambulab/BambuStudio/releases/download/v02.09.02.62/BambuStudio_ubu22-v02.09.02.62-20261124164959.AppImage \
+            --output BambuStudio.AppImage
+          echo '1324e55aaac9805dc0b48667e3da9f789a149dcadd04ef8cef23fe9455838fe7  BambuStudio.AppImage' | sha256sum --check
+          chmod +x BambuStudio.AppImage
+          ./BambuStudio.AppImage --appimage-extract >/dev/null
+          chmod +x "$bambu/squashfs-root/AppRun"
+          profiles="$(find "$bambu/squashfs-root" -type d -path '*/resources/profiles/BBL' -print -quit)"
+          test -n "$profiles"
+          echo "BAMBU_STUDIO=$bambu/squashfs-root/AppRun" >> "$GITHUB_ENV"
+          echo "BAMBU_PROFILES=$profiles" >> "$GITHUB_ENV"
       - name: Run Chromium against the same-origin release API and real Agent
         shell: bash
         run: |
           set -euo pipefail
-          export VERIFY_REPO="$PWD" CAD_PYTHON="$(command -v python)" REAL_DOCKER="$(command -v docker)"
+          export MARKER_CAD_PYTHON="$(command -v python)" REAL_DOCKER="$(command -v docker)"
           export VERIFY_PROOF="$RUNNER_TEMP/marker-proof"
           mkdir -p "$RUNNER_TEMP/marker-wrapper"
           # The cold-start window is deterministic on this faster runner. Only
@@ -81,35 +103,10 @@ jobs:
           if [[ "$#" -ge 4 && "$3" == run && "$4" == --detach ]]; then sleep 12; fi
           exec "$REAL_DOCKER" "$@"
           SH
-          # Run the identical release API and static Web on loopback. The CAD
-          # scenario needs no slicer, so this isolated startup omits Bambu flags.
-          cat > "$RUNNER_TEMP/marker-wrapper/start-api" <<'SH'
-          #!/usr/bin/env bash
-          set -euo pipefail
-          cd "$VERIFY_REPO"
-          umask 077
-          exec ./target/release/marker-api --data-dir "$MARKER_DATA_DIR" --bind "$MARKER_BIND" \
-            --web-dir ./web/dist --cad-python "$CAD_PYTHON" --docker-socket "$MARKER_DOCKER_SOCKET" \
-            --agent-image "$MARKER_AGENT_IMAGE"
-          SH
-          chmod +x "$RUNNER_TEMP/marker-wrapper/"*
+          chmod +x "$RUNNER_TEMP/marker-wrapper/docker"
           export PATH="$RUNNER_TEMP/marker-wrapper:$PATH"
-          export VERIFY_BROWSER="$(command -v google-chrome)"
-          export VERIFY_API="$RUNNER_TEMP/marker-wrapper/start-api"
-          PYTHONPATH=tests python - <<'PY'
-          import os
-          import sys
-          import managed_cad_receipts_browser as check
-
-          deployment = check.Deployment
-          check.Deployment = lambda data, output: deployment(data, output, [os.environ["VERIFY_API"]])
-          sys.argv.extend([
-              "--chromium", os.environ["VERIFY_BROWSER"],
-              "--scratch-parent", "/tmp",
-              "--output", os.environ["VERIFY_PROOF"],
-          ])
-          check.main()
-          PY
+          python tests/managed_cad_receipts_browser.py --chromium "$(command -v google-chrome)" \
+            --scratch-parent /tmp --output "$VERIFY_PROOF"
           cat "$VERIFY_PROOF/managed-cad-receipts.json"
       - name: Preserve public-sample evidence
         if: always()
