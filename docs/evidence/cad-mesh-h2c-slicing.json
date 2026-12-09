@@ -1,0 +1,142 @@
+{
+  "source_commit_under_test": "368d579b16d14b319288ae71b2cfc79fd1614609",
+  "fixture": "public synthetic 192-hole tray",
+  "frozen_brep_sha256": "76857bf82e0ff5142bd0927467435cd5a4aeb551d28970f67e4ba2c5bdefef4d",
+  "kernel": {
+    "cadquery": "2.7.0",
+    "cadquery-ocp": "7.8.1.1.post1"
+  },
+  "slicer": {
+    "name": "Bambu Studio CLI",
+    "version": "02.09.02.62",
+    "binary_sha256": "4062fbda07c80e3c4c86c91f01325edb3fec83b8c62bab0c8a33b489ab2c8647",
+    "machine": "Bambu Lab H2C 0.4 nozzle",
+    "filament": "Bambu PETG Basic @BBL H2C 0.4 nozzle",
+    "process": "0.20mm Standard @BBL H2C",
+    "bed": "Textured PEI Plate",
+    "plate_center_mm": [
+      165,
+      160
+    ],
+    "orientation": "upright",
+    "plate_count": 1,
+    "support_enabled": false,
+    "auto_arrange": false,
+    "auto_orient": false,
+    "effective_settings_equal_except_audit_marker": true
+  },
+  "meshes": {
+    "reference": {
+      "linear_deflection_mm": 0.05,
+      "angular_deflection_rad": 0.12,
+      "stl_sha256": "e81658e532047d6758b2a095548ef4d316d25ee3740e28cb85cfc7ce68bd1a5c",
+      "stl_bytes": 4203084,
+      "triangles": 84060,
+      "used_archive": false
+    },
+    "candidate": {
+      "linear_deflection_mm": 0.05,
+      "angular_deflection_rad": 0.28,
+      "stl_sha256": "aa2aef2e39bdc4c1b8ea7da753ee2d5b59fb37e8ed9dfe6e3787c5155f16d3b6",
+      "stl_bytes": 1829084,
+      "triangles": 36580,
+      "used_archive": true
+    }
+  },
+  "archive_receipts": [
+    {
+      "manifest_sha256": "85f66a203748aaee2b3330a2763833e30e7e176fef045e172758d83b4d5a6583",
+      "approved_stl_sha256": "aa2aef2e39bdc4c1b8ea7da753ee2d5b59fb37e8ed9dfe6e3787c5155f16d3b6",
+      "stl_sha256_at_cli": "aa2aef2e39bdc4c1b8ea7da753ee2d5b59fb37e8ed9dfe6e3787c5155f16d3b6",
+      "cli_project_sha256": "7d01c79b7edb93ae5cfbbfbb4f801692aedb5125690e8f9aa2de3e3dedef1131",
+      "receipt_sha256": "5f6351c185d041a3ed53665c438703342bc908542406d1b212abe259580a6a52"
+    },
+    {
+      "manifest_sha256": "85f66a203748aaee2b3330a2763833e30e7e176fef045e172758d83b4d5a6583",
+      "approved_stl_sha256": "aa2aef2e39bdc4c1b8ea7da753ee2d5b59fb37e8ed9dfe6e3787c5155f16d3b6",
+      "stl_sha256_at_cli": "aa2aef2e39bdc4c1b8ea7da753ee2d5b59fb37e8ed9dfe6e3787c5155f16d3b6",
+      "cli_project_sha256": "1b0559cb4e02a01082beb46475c741c9b65fa2af44bfa4cafeca2cced545abf9",
+      "receipt_sha256": "4173c20cb148d2f7562e09ad5e5b2d444b11dd05c8cb7a686f5e89f1945dc482"
+    }
+  ],
+  "candidate_rebuilt_cli_project_members_equal_to_api": true,
+  "candidate_exact_project_replay_uses_same_zip_and_presets_as_api": true,
+  "candidate_api_vs_direct_gcode_byte_equal": false,
+  "runs": {
+    "reference_direct": {
+      "estimated_seconds": [
+        14949.039,
+        15052.659,
+        15053.43
+      ],
+      "filament_g": [
+        130.31433,
+        130.31433,
+        130.31433
+      ],
+      "support_used": false,
+      "support_filament_g": 0
+    },
+    "candidate_direct": {
+      "estimated_seconds": [
+        14834.107,
+        14818.332,
+        14854.211
+      ],
+      "filament_g": [
+        130.28136,
+        130.28136,
+        130.28072
+      ],
+      "support_used": false,
+      "support_filament_g": 0
+    },
+    "candidate_archived_api": {
+      "estimated_seconds": [
+        14954.547,
+        14890.72
+      ],
+      "filament_g": [
+        130.28072,
+        130.28072
+      ],
+      "support_used": false,
+      "support_filament_g": 0
+    },
+    "candidate_api_input_replayed_direct": {
+      "estimated_seconds": [
+        14829.491,
+        14839.74
+      ],
+      "filament_g": [
+        130.28136,
+        130.28136
+      ],
+      "support_used": false,
+      "support_filament_g": 0
+    }
+  },
+  "toolpaths": {
+    "total_layers_per_run": 69,
+    "floor_layers_checked_per_run": 25,
+    "hole_tracks_per_floor_layer": 192,
+    "minimum_hole_track_coverage_degrees": 358.7505,
+    "no_extrusion_centerline_inside_nominal_hole_radius_mm": 2.6,
+    "support_segments": 0,
+    "reference_vs_candidate_direct": {
+      "max_hole_wall_centerline_diameter_delta_mm": 0.01,
+      "max_outer_bbox_coordinate_delta_mm": 0,
+      "max_outer_shell_radial_delta_mm": 0.025356,
+      "paired_outer_rays": 49612,
+      "attempted_outer_rays": 49680
+    },
+    "candidate_api_vs_direct": {
+      "max_hole_wall_centerline_diameter_delta_mm": 0,
+      "max_outer_bbox_coordinate_delta_mm": 0,
+      "max_outer_shell_radial_delta_mm": 0,
+      "paired_outer_rays": 49680,
+      "attempted_outer_rays": 49680
+    }
+  },
+  "physical_print_verified": false
+}
