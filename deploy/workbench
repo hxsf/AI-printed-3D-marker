@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+caller_dir=$PWD
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
 data=${MARKER_DATA_DIR:-./data/workbench}
@@ -58,8 +59,21 @@ case ${1:-help} in
     exec python3 web/scripts/seed-review.py --api "${MARKER_URL:-http://$bind}" \
       --bin-dir "$bins" --registry "$data/workbench-sessions.json"
     ;;
+  import)
+    require python3
+    shift
+    [[ $# -ge 1 ]] || fail "Usage: deploy/workbench import SNAPSHOT --source SOURCE [--session ID --base ID] [--name NAME]"
+    snapshot=$1
+    shift
+    # Resolve the data path from the repository, but input paths from the caller.
+    registry=$(realpath -m -- "$data/workbench-sessions.json")
+    importer=$PWD/web/scripts/seed-multipart.py
+    cd -- "$caller_dir"
+    umask 077
+    exec python3 "$importer" --api "${MARKER_URL:-http://$bind}" --catalog "$registry" --snapshot "$snapshot" "$@"
+    ;;
   help|-h|--help)
-    printf '%s\n' 'Usage: deploy/workbench {build|run|seed}' \
+    printf '%s\n' 'Usage: deploy/workbench {build|run|seed|import}' \
       'Configuration and a cold start example: docs/single-host-deployment.md'
     ;;
   *) fail "Unknown action: $1. See deploy/workbench --help." ;;

@@ -46,7 +46,7 @@ def pose(page):
     return page.evaluate("""id => JSON.parse(localStorage.getItem('marker-workbench/views-v1'))[id].pose""", view_id)
 
 
-def project(page, point):
+def project(page, point, longest_mm=48):
     camera = pose(page)
     rect = model(page).bounding_box()
 
@@ -67,7 +67,7 @@ def project(page, point):
     up = cross(forward, right)
     x, y, z = point
     sample = diff((x / 1000, z / 1000, -y / 1000), camera["target"])
-    scale = min(rect["width"], rect["height"]) * camera["zoom"] / (0.048 * 1.55)
+    scale = min(rect["width"], rect["height"]) * camera["zoom"] / (longest_mm / 1000 * 1.55)
     return (rect["x"] + rect["width"] / 2 + dot(sample, right) * scale,
             rect["y"] + rect["height"] / 2 - dot(sample, up) * scale)
 

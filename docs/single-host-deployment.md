@@ -70,3 +70,22 @@ API 面向可信单机使用，缺少内建身份验证和权限控制，请勿�
 统一候选的 schema 7 迁移、受管容器补充材料与正式发布见[合流验收](combined-production-validation.md)。
 
 本次在项目 Linux 云环境实测，尚未在用户机器、用户的 HTTPS 反代或实体设备上验证。
+
+## 导入已生成的完整 CAD 快照
+
+在同一台机器启动工作台后，先用可信的 CAD 生产器导出既有 `cad-sample-snapshot/v1` 目录和对应的源文件清单目录。下面的入口创建新会话，并在冻结归档成功后登记到本机工作台。刷新工作台即可从版本历史打开，也可访问命令返回的 `workbench_path`。
+
+```sh
+./deploy/workbench import /path/to/snapshot --source /path/to/source --name "项目评审"
+```
+
+快照目录须包含 `manifest.json` 和清单列出的全部资产。源目录须包含 `inventory.json` 和其中列出的全部文件。路径相对调用者当前目录，工作台连接和数据目录沿用 `MARKER_URL`、`MARKER_BIND` 和 `MARKER_DATA_DIR`。命令只连接 loopback HTTP。源文件只作为归档资料提交，不运行其中的 Python。该入口适用于现有完整快照协议，暂不处理单独 STEP 或 FreeCAD 文件。
+
+根快照应声明空基准。也可指定 `--session SESSION_ID` 导入到现有空会话。派生快照必须另给 `--base PREVIEW_ID`，使用该会话内与生产者清单相匹配的冻结 API 预览 ID。导入使用现有尝试围栏和完整快照校验，已有会话条目保留。服务明确拒绝归档时，相应尝试标记失败。若网络中断导致结果未知，先查该会话再决定是否重试。
+
+公开验收使用合成双工件夹具。在配置好单机运行依赖、Playwright 和 Chromium 的干净检出中运行：
+
+```sh
+PYTHONPATH="$PWD:$PWD/web/scripts" "$MARKER_CAD_PYTHON" tests/snapshot_import_workbench.py \
+  --scratch-parent "$SCRATCH_PARENT" --output "$OUTPUT"
+```
