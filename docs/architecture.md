@@ -10,8 +10,9 @@ flowchart LR
     Agent -->|"HTTP · 完整快照、执行 ID、输入修订号"| API["marker-api · Rust 进程"]
     API --> Validate["profile、摘要、零件清单、索引、GLB 绑定校验"]
     Validate -->|"同一事务检查当前执行与 CAD 基准"| Store["API 独占 SQLite"]
-    Store -->|"写入前核对围栏 · 只送冻结源码与参数"| Sources["API 独占 · 按会话模型 UID 分库"]
+    Store -->|"写入前核对围栏 · 只送冻结源码与参数"| Sources["API 独占 · 分叉共用模型裸库"]
     Sources -->|"固定 Git commit 后登记 API 预览"| Store
+    Store -->|"SQLite 提交后同步各会话的 Git 头"| Sources
     Store --> State["会话、执行、检查点、标注、事件、对话消息"]
     Store --> Snapshots["不可变资产字节 + 原始 CAD 身份 + API 预览关联"]
     Client["HTTP 客户端 · Web 与验收脚本"] <-->|"下载、标注、resolve、CAD 查询与对话提交"| API
@@ -136,6 +137,8 @@ schema 2 加性新增快照关联与资产表，保留 schema 1 的原预览行�
 #47 的 schema 6 增加 `preview_supplements`，#48 的 schema 6 增加 `local_releases`。统一的 schema 7 在单个 SQLite 写事务内执行所有加性 DDL，补齐缺失的表、索引和不可变触发器，最后写入 `user_version`。两种 schema 6、schema 5 和空目录均使用这一路径。已有行、外键、消息附件和冻结 BLOB 保持原值。备份和升级按单个数据目录独立执行。 [合流迁移与回放](combined-production-validation.md)
 
 schema 8 加性新增不可变的 `preview_source_commits`。会话的 API 模型 UID 选择 Git 裸库，producer 的模型 ID 和冻结归档继续沿用。API 在 SQLite 写事务和尝试围栏内，通过本机 Git 写对象并创建只用于保全对象的 `refs/marker/previews/<preview_id>`。随后同一 SQLite 事务登记 commit、预览、事件、当前指针和可选完成状态。Git 只接收通过验证的文本源与少量复现清单，Agent 无仓库挂载。 [源码 Git 验收](cad-source-git-validation.md)
+
+schema 9 加性增加明确分叉、尝试预期头和归档父版本的关系。每个会话保留原 API 模型 UID，分叉会话从来源裸库读取和写入源对象。选定的冻结预览作为初始只读引用，其 3D 与切片 BLOB 仍由原归档提供。尝试及分支头以会话为写边界。SQLite 保存可见头与上次同步的 Git 头，API 在事务提交后以旧值核对来推进 Git 引用，重启可继续。迁移保留原会话和预览指针。 [分叉契约与复跑](session-and-forks.md)
 
 ## 候选预览与正式交付
 

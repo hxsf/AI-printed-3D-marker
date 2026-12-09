@@ -8,6 +8,7 @@ mod print_queue;
 mod releases;
 pub mod slicing;
 pub mod snapshot;
+mod source_branches;
 mod source_git;
 pub mod store;
 mod supplements;

@@ -1,4 +1,4 @@
-use crate::contract::*;
+use crate::{contract::*, source_branches};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
 use std::{io::Cursor, path::PathBuf, sync::Mutex};
@@ -105,12 +105,13 @@ impl Store {
         )?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version > 8 {
+        if version > 9 {
             return Err(Error::internal("Database schema is newer than this API"));
         }
         // Both v6 branches used the same version for different tables. Run all additive DDL.
         tx.execute_batch(include_str!("schema.sql"))?;
         tx.commit()?;
+        source_branches::recover_pending(&root, &mut connection)?;
         Ok(Self {
             connection: Mutex::new(connection),
             root,
@@ -154,18 +155,6 @@ impl Store {
                 "revision_conflict",
                 "Read the session again before starting another attempt",
             ));
-        }
-        if let Some(base) = &input.base_preview_id {
-            let belongs = tx
-                .query_row("SELECT session_id FROM previews WHERE id=?1", [base], |r| {
-                    r.get::<_, String>(0)
-                })
-                .optional()?;
-            if belongs.as_deref() != Some(sid) {
-                return Err(Error::reference(
-                    "base_preview_id must belong to this session",
-                ));
-            }
         }
         let result = self.replace_attempt(&tx, sid, input, None)?;
         tx.commit()?;
@@ -261,16 +250,7 @@ impl Store {
                 "Wait for the active attempt or use its correction command",
             ));
         }
-        let owns_base = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM previews WHERE id=?1 AND session_id=?2)",
-            params![input.base_preview_id, sid],
-            |row| row.get::<_, bool>(0),
-        )?;
-        if !owns_base {
-            return Err(Error::reference(
-                "The base preview must belong to the session",
-            ));
-        }
+        source_branches::check_new_base(&conn, sid, Some(&input.base_preview_id))?;
         let value =
             crate::parameters::value_for_edit(&conn, &input.base_preview_id, input.parameter)?;
         parameter_attempt(input.expected_input_revision, &input.base_preview_id, value)
@@ -345,6 +325,15 @@ impl Store {
         input: StartAttempt,
         origin: Option<AttemptOrigin<'_>>,
     ) -> Result<Value> {
+        let branch_head = match &origin {
+            None => source_branches::check_new_base(tx, sid, input.base_preview_id.as_deref())?,
+            Some(
+                AttemptOrigin::Resume { previous, .. } | AttemptOrigin::Correction { previous },
+            ) => source_branches::check_attempt_head(tx, sid, previous)?,
+        };
+        if branch_head.is_some() {
+            source_branches::sync_branch(self.root(), tx, sid)?;
+        }
         let revision = input
             .expected_input_revision
             .checked_add(1)
@@ -362,6 +351,9 @@ impl Store {
         };
         tx.execute("INSERT INTO attempts(id,session_id,input_revision,base_preview_id,goal,workspace_path,checkpoint) VALUES (?1,?2,?3,?4,?5,?6,?7)",
             params![aid,sid,revision,input.base_preview_id,input.goal,workspace.to_string_lossy(),checkpoint])?;
+        if let Some(head) = &branch_head {
+            source_branches::bind_attempt(tx, &aid, head)?;
+        }
         tx.execute("UPDATE sessions SET current_attempt_id=?1,input_revision=?2,state='running' WHERE id=?3", params![aid,revision,sid])?;
         let (kind, payload) = match origin {
             Some(AttemptOrigin::Resume { previous, .. }) => (
@@ -451,6 +443,10 @@ impl Store {
         // CAD/base association are still checked under the same write lock as commit.
         let a = fence(&tx, aid, input.input_revision, true)?;
         let sid = a["session_id"].as_str().unwrap();
+        let branch_head = source_branches::check_attempt_head(&tx, sid, aid)?;
+        if branch_head.is_some() {
+            source_branches::sync_branch(self.root(), &tx, sid)?;
+        }
         validate_cad_base(
             &tx,
             sid,
@@ -464,6 +460,12 @@ impl Store {
             params![pid,sid,aid,input.input_revision,a["base_preview_id"].as_str(),snapshot.source_python,snapshot.parameters.to_string(),serde_json::to_string(&snapshot.geometry_refs)?,model.bytes,model.sha256])?;
         tx.execute("INSERT INTO preview_snapshots(preview_id,cad_identity,manifest_sha256) VALUES (?1,?2,?3)",
             params![pid,snapshot.identity.to_string(),manifest.sha256])?;
+        if let Some(head) = &branch_head {
+            tx.execute(
+                "INSERT INTO source_branch_preview_parents(preview_id,parent_preview_id) VALUES (?1,?2)",
+                params![pid, head],
+            )?;
+        }
         for artifact in &snapshot.artifacts {
             // Keep STL in the original immutable previews column so a v1 row stays
             // readable without copying or rewriting its historical bytes.
@@ -494,8 +496,20 @@ impl Store {
             "INSERT INTO preview_source_commits(preview_id,commit_id) VALUES (?1,?2)",
             params![pid, commit],
         )?;
-        let result = preview(&tx, &pid)?;
+        if branch_head.is_some() {
+            source_branches::bind_attempt(&tx, aid, &pid)?;
+        }
+        let mut result = preview(&tx, &pid)?;
         tx.commit()?;
+        if branch_head.is_some()
+            && let Err(error) = source_branches::sync_committed(self.root(), &mut conn, &[sid])
+        {
+            eprintln!(
+                "CAD archived preview branch projection pending: {}",
+                error.code
+            );
+            result["source_branch_ref_pending"] = true.into();
+        }
         Ok(result)
     }
 
@@ -511,7 +525,11 @@ impl Store {
         let ids = stmt
             .query_map([sid], |r| r.get::<_, String>(0))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
-        ids.iter().map(|id| preview(&conn, id)).collect()
+        source_branches::fork_seed(&conn, sid)?
+            .into_iter()
+            .chain(ids)
+            .map(|id| preview(&conn, &id))
+            .collect()
     }
 
     pub fn model(&self, pid: &str) -> Result<(Vec<u8>, String)> {
@@ -763,7 +781,7 @@ fn validate_demo_depth(depth_mm: f64) -> Result<()> {
     Ok(())
 }
 
-fn session(conn: &Connection, sid: &str) -> Result<Value> {
+pub(crate) fn session(conn: &Connection, sid: &str) -> Result<Value> {
     conn.query_row("SELECT s.model_uid,s.input_revision,s.current_attempt_id,s.current_preview_id,s.state,a.checkpoint FROM sessions s LEFT JOIN attempts a ON a.id=s.current_attempt_id WHERE s.id=?1", [sid], |r| {
         let checkpoint = r.get::<_,Option<String>>(5)?.map(parse).transpose()?;
         Ok(json!({"id":sid,"model_uid":r.get::<_,String>(0)?,"input_revision":r.get::<_,i64>(1)?,"current_attempt_id":r.get::<_,Option<String>>(2)?,"current_preview_id":r.get::<_,Option<String>>(3)?,"state":r.get::<_,String>(4)?,"checkpoint":checkpoint}))

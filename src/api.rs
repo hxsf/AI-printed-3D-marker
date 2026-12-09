@@ -6,6 +6,7 @@ use crate::{
     print_queue::{QueuePage, QueueSelection},
     releases::{ReleasePage, ReleaseSelection},
     slicing::{ConfirmationInput, SlicePlan, Slicer},
+    source_branches::ForkInput,
     store::{Error, Result, Store},
     supplements::{self, SupplementInput},
 };
@@ -111,6 +112,11 @@ fn router_with_worker(
         .route("/health", get(|| async { Json(json!({"status":"ok"})) }))
         .route("/v1/sessions", post(create_session))
         .route("/v1/sessions/{id}", get(read_session))
+        .route("/v1/sessions/{id}/forks", post(fork_session))
+        .route(
+            "/v1/sessions/{id}/source-branch",
+            get(read_source_branch).layer(middleware::from_fn(no_store)),
+        )
         .route("/v1/sessions/{id}/attempts", post(start_attempt))
         .route("/v1/sessions/{id}/managed-attempts", post(start_managed))
         .route(
@@ -261,6 +267,30 @@ async fn create_session(
         Json(run(s, Store::create_session).await?),
     ))
 }
+
+async fn fork_session(
+    State(s): State<Arc<Store>>,
+    Path(id): Path<String>,
+    Body(input): Body<ForkInput>,
+) -> Result<impl IntoResponse> {
+    let (created, value) = run(s, move |s| s.fork_session(&id, input)).await?;
+    Ok((
+        if created {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
+        Json(value),
+    ))
+}
+
+async fn read_source_branch(
+    State(s): State<Arc<Store>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    Ok(Json(run(s, move |s| s.source_branch(&id)).await?))
+}
+
 async fn read_session(
     State(s): State<Arc<Store>>,
     Extension(supervisor): Extension<Option<Arc<AgentSupervisor>>>,

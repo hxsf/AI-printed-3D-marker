@@ -473,9 +473,24 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 
 ## 预览源码 Git 版本
 
-完整快照通过验证、当前尝试仍具备写权限后，API 为新候选归档源码 Git commit。预览成功响应与之后的预览查询返回 `source_commit_id`。它是本地 Git 的完整对象 ID，客户端或 Agent 无需传入。顶层 `model_uid` 来自会话，仍与 producer 的 CAD 身份分开。Git 使用明确基准已有的登记 commit 作为父节点。较早的预览缺少登记时省略 `source_commit_id`。
+完整快照通过验证、当前尝试仍具备写权限后，API 为新候选归档源码 Git commit。预览成功响应与之后的预览查询返回 `source_commit_id`。它是本地 Git 的完整对象 ID，由 API 计算。顶层 `model_uid` 来自会话，仍与 producer 的 CAD 身份分开。参与明确分叉的会话用上一个分支头的 commit 作为 Git 父节点，其他会话沿用明确基准已有的登记 commit。较早的预览缺少登记时省略 `source_commit_id`。
 
 `GET /v1/previews/{id}/source-version` 返回 `preview_id` 和 `source`。已登记的 `source` 包含 `model_uid`、`source_commit_id`、可空的 `parent_commit_id` 及文件清单，每项给出 Git 相对路径、`sha256` 和 `byte_length`。API 核对 Git 引用、父提交及冻结字节。较早预览的 `source` 为 `null`。未知预览返回 `404 not_found`，已登记的 Git 源缺失或损坏返回 `503 source_git_unavailable`，读取不缓存。写入 Git 失败同样返回 `503 source_git_unavailable`，候选、事件、当前指针及本次提交附带的完成状态均未生效。
+
+## 从已归档版本开分支
+
+| 请求 | 内容 |
+| --- | --- |
+| `POST /v1/sessions/{id}/forks` | 请求带客户端生成的 UUID `request_id`，以及二选一的 `preview_id` 或 `release_id`。正式发布按其冻结预览解析。成功返回 `201` 和 `{session, branch}`。同一请求 UUID 与同一来源幂等返回 `200` 和原新会话的当前状态。 |
+| `GET /v1/sessions/{id}/source-branch` | 返回 `{branch}`，未参与分叉时为 `null`。分支包含 `session_id`、`repository_uid`、`git_ref`、`head_preview_id`、`head_commit_id` 和可空的 `forked_from`。后者记录来源会话、预览、可空的发布 ID 及起点 commit。 |
+
+来源会话首次参与分叉时，Git 引用登记在原当前预览。新会话从选定的冻结版本开始，输入修订为零，使用自己的 `model_uid` 与工作目录。两个分支共用源对象库，分别使用 `refs/heads/marker/<session_id>`。新会话的预览列表首项是可读的分叉起点，原预览仍归来源会话，消息、标注、确认和正式发布保留原绑定。
+
+已登记分支发起新尝试时，基准必须是其当前头。其他分支的预览仅在它恰是该会话的已登记分叉起点时才可作为初始基准。候选写入还核对当前尝试、输入修订和尝试记录的预期分支头。一次尝试的多次归档沿 Git 头依次提交，CAD 内核仍按该尝试固定的几何基准工作。
+
+参数错误返回 `422 bad_input`，跨会话来源或基准错配返回 `422 invalid_reference`，未知会话或正式发布返回 `404 not_found`。缺少源绑定返回 `409 fork_source_unrecorded`，同一请求 UUID 换了目标返回 `409 fork_request_conflict`，用旧历史推进原分支返回 `409 source_branch_head_conflict`。
+
+SQLite 提交在 Git 分支引用更新之前。运行中断后，API 在启动或下一次读取与写入该分支时补齐已提交的引用。Git 引用与记录的上个同步头和新头均不一致时返回 `409 source_branch_conflict`。若分叉已落库但引用暂未同步，返回 `503 source_branch_pending`，可用原请求 UUID 重试。候选已归档但引用暂未同步时，原 `201` 回执附 `source_branch_ref_pending: true`。 [分叉与复跑](session-and-forks.md)
 
 ## 本地正式发布
 

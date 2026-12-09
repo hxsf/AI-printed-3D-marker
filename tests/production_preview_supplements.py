@@ -95,8 +95,10 @@ def scenario(browser, args, old, upgraded):
     url = upgraded.start("production")
     assert url == old_url
     version, migrated = fingerprint(upgraded.data)
-    assert version == 8
-    assert migrated.pop("preview_supplements") == migrated.pop("local_releases") == migrated.pop("preview_source_commits") == []
+    assert version == 9
+    for table in ("preview_supplements", "local_releases", "preview_source_commits", "source_branches",
+                  "source_branch_attempt_heads", "source_branch_preview_parents"):
+        assert migrated.pop(table) == []
     assert migrated == old_rows
     page.reload()
     assert_old_archive(api, public_b, models, sliced, item, original)

@@ -185,4 +185,28 @@ CREATE TRIGGER IF NOT EXISTS immutable_preview_source_commit_update BEFORE UPDAT
 BEGIN SELECT RAISE(ABORT,'Preview source commits are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS immutable_preview_source_commit_delete BEFORE DELETE ON preview_source_commits
 BEGIN SELECT RAISE(ABORT,'Preview source commits are immutable'); END;
-PRAGMA user_version=8;
+CREATE TABLE IF NOT EXISTS source_branches (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id),
+    repository_uid TEXT NOT NULL REFERENCES sessions(model_uid),
+    request_id TEXT UNIQUE,
+    forked_from_session_id TEXT REFERENCES source_branches(session_id),
+    forked_from_preview_id TEXT REFERENCES preview_source_commits(preview_id),
+    forked_from_release_id TEXT REFERENCES local_releases(id),
+    synced_commit_id TEXT CHECK(length(synced_commit_id)=40 AND synced_commit_id NOT GLOB '*[^0-9a-f]*'),
+    CHECK((request_id IS NULL AND forked_from_session_id IS NULL
+        AND forked_from_preview_id IS NULL AND forked_from_release_id IS NULL)
+        OR (request_id IS NOT NULL AND forked_from_session_id IS NOT NULL AND forked_from_preview_id IS NOT NULL))
+);
+CREATE TABLE IF NOT EXISTS source_branch_attempt_heads (
+    attempt_id TEXT PRIMARY KEY REFERENCES attempts(id),
+    expected_preview_id TEXT NOT NULL REFERENCES preview_source_commits(preview_id)
+);
+CREATE TABLE IF NOT EXISTS source_branch_preview_parents (
+    preview_id TEXT PRIMARY KEY REFERENCES preview_snapshots(preview_id),
+    parent_preview_id TEXT NOT NULL REFERENCES preview_source_commits(preview_id)
+);
+CREATE TRIGGER IF NOT EXISTS immutable_source_branch_parent_update BEFORE UPDATE ON source_branch_preview_parents
+BEGIN SELECT RAISE(ABORT,'Source branch parents are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_source_branch_parent_delete BEFORE DELETE ON source_branch_preview_parents
+BEGIN SELECT RAISE(ABORT,'Source branch parents are immutable'); END;
+PRAGMA user_version=9;
