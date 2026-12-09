@@ -43,7 +43,7 @@ export interface Preview {
   parameters?: { edited_recess_depth_mm?: number }
   sample_recess_wall?: string
   geometry_refs: Omit<Reference, 'preview_id'>[]
-  snapshot: { artifacts: { name: string; download_url: string }[] } | null
+  snapshot: { artifacts: { name: string; download_url: string; sha256: string; byte_length: number }[] } | null
 }
 
 export interface Section {
@@ -219,6 +219,19 @@ function requireAsset(preview: Preview, name: string) {
   const path = assetUrl(preview, name)
   if (!path) throw new RequestError('missing_asset', `快照缺少 ${name}`)
   return path
+}
+
+export async function loadVerifiedArtifact(preview: Preview, name: string, signal: AbortSignal) {
+  const path = requireAsset(preview, name)
+  const artifact = preview.snapshot!.artifacts.find(item => item.name === name)!
+  const bytes = await (await request(path, signal)).arrayBuffer()
+  const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
+    byte => byte.toString(16).padStart(2, '0')).join('')
+  signal.throwIfAborted()
+  if (bytes.byteLength !== artifact.byte_length || digest !== artifact.sha256) {
+    throw new RequestError('invalid_asset', '下载资产与归档摘要不符')
+  }
+  return bytes
 }
 
 export function loadIndex(preview: Preview, signal: AbortSignal) {

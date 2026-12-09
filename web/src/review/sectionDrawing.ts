@@ -56,7 +56,7 @@ export function sectionDrawing(section: Section | ExactSection, display: PlaneBa
 
 export type SectionDrawing = NonNullable<ReturnType<typeof sectionDrawing>>
 
-export function sectionWindow(drawing: SectionDrawing) {
+export function sectionWindow(drawing: Pick<SectionDrawing, 'minX' | 'maxX' | 'minY' | 'maxY'>) {
   const { minX, maxX, minY, maxY } = drawing
   const width = Math.max(maxX - minX, 10)
   const middle = (maxX + minX) / 2

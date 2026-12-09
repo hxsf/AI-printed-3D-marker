@@ -1,10 +1,11 @@
 import { useRef, useState } from 'react'
-import { ChevronDown, Layers2 } from 'lucide-react'
-import { errorMessage, json } from './api'
+import { ChevronDown, GitCompare, Layers2 } from 'lucide-react'
+import { assetUrl, errorMessage, json } from './api'
 import type { Preview, SessionAttempt, SessionEvent, SessionReview } from './api'
 import { OperationLog, PreviewCard } from './ConversationCards'
 import type { Density } from './ConversationCards'
 import type { Attachment, Message } from './conversation'
+import { diffReport } from './geometricDiff'
 
 export function isSampleWall(attachment: Attachment, previews: Preview[]) {
   if (attachment.source.kind !== 'annotation') return false
@@ -22,9 +23,9 @@ function attemptStatus(attempt: SessionAttempt, events: SessionEvent[]) {
   }
 }
 
-export function SampleRecessEdit({ session, message, attachment, density, previewId, open, openSection, refresh, readError }: {
+export function SampleRecessEdit({ session, message, attachment, density, previewId, open, openSection, openDiff, refresh, readError }: {
   session: SessionReview; message: Message; attachment: Attachment; density: Density; previewId?: string
-  open: (preview: Preview) => void; openSection: (preview: Preview) => void; refresh: () => void; readError?: string
+  open: (preview: Preview) => void; openSection: (preview: Preview) => void; openDiff: (preview: Preview) => void; refresh: () => void; readError?: string
 }) {
   const { status, previews } = session
   const attempts = Object.values(session.attempts)
@@ -81,6 +82,8 @@ export function SampleRecessEdit({ session, message, attachment, density, previe
             <PreviewCard preview={candidate} onOpen={() => open(candidate)}
               active={candidate.id === previewId}
               caption={candidate.id === status.current_preview_id ? '当前候选' : '历史候选'}/>
+            {assetUrl(candidate, diffReport) && <button type="button" className="sample-section-button"
+              onClick={() => openDiff(candidate)}><GitCompare size={14}/>审查变更</button>}
             <button type="button" className="sample-section-button" onClick={() => openSection(candidate)}>
               <Layers2 size={14}/>打开孔位精确剖面
             </button>

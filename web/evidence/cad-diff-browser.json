@@ -1,0 +1,44 @@
+{
+  "status": "passed",
+  "chromium": "156.0.8078.79",
+  "base_preview_id": "24668bd4-052b-41a2-88d0-37959597d239",
+  "deeper_preview_id": "d2cffe2a-3a61-4cae-9787-8fbc2e03c2e2",
+  "shallower_preview_id": "ffd17623-bf8e-418a-9ff9-25db6c812c2a",
+  "removed_region_download": {
+    "sha256": "\"2fe3b3f3b046a42068bfd2704746a4c627a688533be05f4d70955bbe9eceb42e\"",
+    "meshes": 4
+  },
+  "added_region_displayed_on_candidate": {
+    "meshes": 4
+  },
+  "same_plane_request": {
+    "operation": "section",
+    "section_id": "diff-section-d2cffe2a-3a61-4cae-9787-8fbc2e03c2e2-solid-difference-1%2Fremoved",
+    "revision": 0,
+    "origin_mm": [
+      0,
+      18,
+      0
+    ],
+    "normal": [
+      0,
+      -1,
+      0
+    ]
+  },
+  "section_input_previews": [
+    "d2cffe2a-3a61-4cae-9787-8fbc2e03c2e2",
+    "24668bd4-052b-41a2-88d0-37959597d239"
+  ],
+  "measured_depths_mm": [
+    1.8,
+    2.4
+  ],
+  "same_viewbox_and_linked_flip": true,
+  "asset_fetch_failed_then_retried": true,
+  "mismatched_asset_hash_blocked_then_retried": true,
+  "no_base_and_no_diff_report_distinguished": true,
+  "highlight_did_not_leak": true,
+  "remeshed_preview_id": "6a12ea43-e85d-41d2-9ace-9d1d175fbb00",
+  "remeshed_same_brep_and_no_change": true
+}

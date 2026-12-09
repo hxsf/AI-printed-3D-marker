@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  Box, ChevronDown, History as HistoryIcon, Layers2, LayoutTemplate, MessageSquare,
+  Box, ChevronDown, GitCompare, History as HistoryIcon, Layers2, LayoutTemplate, MessageSquare,
   PanelBottom, PanelLeft, PanelRight, RotateCcw, Tags, Wrench,
 } from 'lucide-react'
 import { ThemeSwitch } from '../theme/ThemeSwitch'
@@ -35,6 +35,10 @@ import { edgeLoops, pickDirection } from './cadReview'
 import type { EdgeLoop } from './cadReview'
 import { useConversation } from './conversation'
 import type { Attachment, AttachmentSource, ModelAttachmentView, SectionCapture } from './conversation'
+import { comparisonCut, diffFocus, diffSideName } from './geometricDiff'
+import type { DiffHighlight } from './geometricDiff'
+import { DiffPanel } from './DiffPanel'
+import { PairedSections } from './PairedSections'
 
 type ContourSource = Extract<AttachmentSource, { kind: 'section_contour' }>
 
@@ -45,6 +49,7 @@ interface View {
   kind: ViewKind
   cut?: CutPlane
   replay?: ContourSource
+  comparison?: { kind: 'region' | 'sections'; highlight: DiffHighlight }
 }
 interface ViewState {
   pose?: CameraPose
@@ -147,9 +152,10 @@ function Navigator({ active, state, theme, aspect, cuts, frame, showArchive }: {
   const archive = section.data && { id: 'archive', plane: section.data.plane, color: '--section-accent' }
   const selected = active.cut ?? cuts.find(cut => cut.id === state.cutId)
   const activeBasis = active.replay?.plane ?? (selected && planeBasis(selected))
+  const availableCuts = active.cut && !cuts.some(cut => cut.id === active.cut?.id) ? [...cuts, active.cut] : cuts
   const planes = active.replay
     ? [{ id: active.id, color: '--section-accent', plane: active.replay.plane, selected: true }]
-    : scenePlanes(cuts.filter(cut => cut.visible || cut === active.cut), selected?.id, archive)
+    : scenePlanes(availableCuts.filter(cut => cut.visible || cut === active.cut), selected?.id, archive)
   const navigator = {
     pose: state.pose, aspect, section: active.kind === 'section',
     frame: frame?.revision === (active.cut?.revision ?? active.replay?.revision) ? frame?.points ?? undefined : undefined,
@@ -182,6 +188,7 @@ export function App() {
   const [loopChoice, setLoopChoice] = useState<LoopChoice | null>(null)
   const cadRequests = useRef(new Map<string, AbortController>())
   const [sessionId, setSessionId] = usePreference<string | null>('session', null)
+  const [diffViews, setDiffViews] = useState<Record<string, View>>({})
   const [replays, setReplays] = useState<Record<string, { previewId: string; source: ContourSource }>>({})
   const [annotationViews, setAnnotationViews] = usePreference<Record<string, ModelAttachmentView>>('annotation-views', {})
   const [annotationRevision, setAnnotationRevision] = useState(0)
@@ -208,6 +215,9 @@ export function App() {
       if (assetUrl(preview, 'section.json')) items.push([archive, { id: archive, preview, kind: 'section' }])
       for (const cut of Object.values(cuts).filter(cut => cut.previewId === preview.id)) {
         items.push([cut.id, { id: cut.id, preview, kind: 'section', cut }])
+      }
+      for (const item of Object.values(diffViews)) {
+        if (item.preview.id === preview.id) items.push([item.id, item])
       }
       for (const [id, replay] of Object.entries(replays)) {
         if (replay.previewId === preview.id) items.push([id, { id, preview, kind: 'section', replay: replay.source }])
@@ -261,9 +271,9 @@ export function App() {
     }))
   }
 
-  function openView(preview: Preview, kind: ViewKind, cut?: CutPlane, replayId?: string) {
+  function openView(preview: Preview, kind: ViewKind, cut?: CutPlane, specificId?: string) {
     revealRequest.current += 1
-    const id = replayId ?? cut?.id ?? viewId(preview.id, kind)
+    const id = specificId ?? cut?.id ?? viewId(preview.id, kind)
     setMessage('')
     setEditors(layout => {
       const panes = groups(layout.tree)
@@ -278,6 +288,36 @@ export function App() {
       return { ...layout, focused: id, tree: placeTab(layout.tree, id, destination.id, placement) }
     })
     return id
+  }
+
+  function openDiff(preview: Preview) {
+    openView(preview, 'model')
+    setDock(layout => {
+      const slots = Object.values(layout.slots).some(tools => tools.includes('diff')) ? layout.slots
+        : { ...layout.slots, right: [...layout.slots.right, 'diff'] }
+      return { ...layout, slots, open: [...new Set([...layout.open, 'diff'])] }
+    })
+  }
+
+  function openDiffRegion(highlight: DiffHighlight) {
+    const { pair, side, key } = highlight
+    const preview = side === 'removed' ? pair.base : pair.candidate
+    const id = `diff-model-${pair.candidate.id}-${encodeURIComponent(key)}`
+    setDiffViews(views => ({
+      ...views, [id]: { id, preview, kind: 'model', comparison: { kind: 'region', highlight } },
+    }))
+    updateView(id, { pose: diffFocus(highlight) })
+    openView(preview, 'model', undefined, id)
+  }
+
+  function openPairedSections(highlight: DiffHighlight) {
+    const preview = highlight.pair.candidate
+    const id = `diff-section-${preview.id}-${encodeURIComponent(highlight.key)}`
+    const cut = comparisonCut(highlight.pair, id, highlight)
+    setDiffViews(views => ({
+      ...views, [id]: { id, preview, kind: 'section', cut, comparison: { kind: 'sections', highlight } },
+    }))
+    openView(preview, 'section', cut)
   }
 
   function editAnnotation(view: View, selection: Selection | null | undefined) {
@@ -507,6 +547,7 @@ export function App() {
   }
 
   function toolbar(lift?: Parameters<typeof ReviewToolbar>[0]['onLift'], end?: () => void) {
+    if (active?.comparison) return null
     const cut = active && selectedCut(active)
     return <ReviewToolbar active={active && !active.replay ? { kind: active.kind, tool: activeTool } : undefined}
       setTool={tool => {
@@ -547,6 +588,14 @@ export function App() {
     const view = views[id]
     if (!view) return null
     const state = viewState[id] ?? {}
+    const comparison = view.comparison
+    if (comparison?.kind === 'sections' && view.cut) {
+      return <PairedSections key={id} highlight={comparison.highlight} cut={view.cut}/>
+    }
+    if (comparison?.kind === 'region') {
+      return <ModelViewport key={id} preview={view.preview} theme={theme} tool={{ mode: 'move', motion: 'orbit' }}
+        selection={null} pose={state.pose} highlight={comparison.highlight} onPose={pose => updateView(id, { pose })}/>
+    }
     const cut = selectedCut(view)
     const operation = operations[id]
     const prompt = operation?.mode === 'surface' ? '点选表面以贴合 CAD 切平面'
@@ -574,7 +623,7 @@ export function App() {
     { id: 'chat', title: '对话', icon: MessageSquare, initialSide: 'left', render: () =>
       <Conversation session={session} sessions={sessions} switchSession={setSessionId} previewId={active?.preview.id}
         density={density} setDensity={setDensity} open={preview => openView(preview, 'model')} reveal={revealAttachment}
-        openSection={openSampleSection} refreshProject={data.retry} readError={data.error}
+        openSection={openSampleSection} openDiff={openDiff} refreshProject={data.retry} readError={data.error}
         draft={conversation.draft} messages={conversation.messages} status={conversation.status}
         send={conversation.send} namePreview={id => {
           const preview = available.find(preview => preview.id === id)
@@ -583,10 +632,13 @@ export function App() {
         changeDraft={update => { if (session) updateDraft(session.id, update) }}/> },
     { id: 'history', title: '项目版本历史', icon: HistoryIcon, initialSide: 'left', render: () =>
       <History sessions={sessions} current={active?.preview.id} open={preview => openView(preview, 'model')}/> },
+    { id: 'diff', title: '变更审查', icon: GitCompare, initialSide: 'right', render: () =>
+      <DiffPanel candidate={active?.comparison?.highlight.pair.candidate ?? active?.preview} previews={available}
+        selected={active?.comparison?.highlight} openRegion={openDiffRegion} openSections={openPairedSections}/> },
     { id: 'navigator', title: '导航器', icon: Box, initialSide: 'right', render: () =>
       <Navigator active={active} state={activeState} theme={theme} aspect={aspects[active?.id] ?? 1}
         cuts={active ? cutsFor(active.preview) : []} frame={frames[active?.id ?? '']}
-        showArchive={Boolean(active && hasArchive(active.preview))}/> },
+        showArchive={Boolean(active && !active.comparison && hasArchive(active.preview))}/> },
     { id: 'annotations', title: '已保存标注', icon: Tags, initialSide: 'right', render: () =>
       <><SnapshotDetails preview={active?.preview}/>
         <AnnotationList annotations={active ? annotations.data : []} error={annotations.error}
@@ -601,12 +653,18 @@ export function App() {
       : { id: view.id, name: view.replay ? `${view.replay.name} · 回放` : view.cut?.name ?? '孔位', typeName: '剖面', source: previewName(view.preview), icon: Layers2, color: `var(${view.cut?.color ?? '--section-accent'})` },
   ]))
   for (const view of Object.values(views)) {
-    if (view.kind === 'model' && view.preview.cad_identity?.model_uid !== 'fan-seat-sample') {
+    if (view.comparison?.kind === 'region') {
+      tabs[view.id].name = `变更 · ${diffSideName[view.comparison.highlight.side]}`
+      tabs[view.id].icon = GitCompare
+      tabs[view.id].color = `var(--diff-${view.comparison.highlight.side})`
+    } else if (view.comparison?.kind === 'sections') {
+      tabs[view.id].name = `同位剖面 · ${view.cut?.name}`
+    } else if (view.kind === 'model' && view.preview.cad_identity?.model_uid !== 'fan-seat-sample') {
       tabs[view.id].name = view.preview.cad_identity?.part_id ?? '历史模型'
     }
   }
 
-  return <div className="workbench" data-theme={theme}>
+  return <div className="workbench" data-theme={theme} data-paired-section={active?.comparison?.kind === 'sections' || undefined}>
     <header className="project-header">
       <h1><Box size={29} strokeWidth={1.45}/>{data.data?.project ?? 'AI-printed-3D-marker'}</h1>
       <div className="top-actions">

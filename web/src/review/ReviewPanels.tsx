@@ -8,6 +8,7 @@ import type { Attachment, Draft, Message } from './conversation'
 import { OperationLog, PreviewCard } from './ConversationCards'
 import type { Density } from './ConversationCards'
 import { isSampleWall, SampleRecessEdit } from './SampleRecessEdit'
+import { baseFor } from './geometricDiff'
 
 function AttachmentChip({ item, reveal, edit, origin }: {
   item: Attachment
@@ -29,7 +30,7 @@ function AttachmentChip({ item, reveal, edit, origin }: {
 const densityOptions: [Density, string][] = [['brief', '简洁'], ['summary', '要点'], ['detail', '详尽']]
 
 export function Conversation({
-  session, sessions, switchSession, previewId, density, setDensity, open, reveal, draft, changeDraft, messages, send, status, historyError, retryHistory, namePreview, openSection, refreshProject, readError,
+  session, sessions, switchSession, previewId, density, setDensity, open, reveal, draft, changeDraft, messages, send, status, historyError, retryHistory, namePreview, openSection, openDiff, refreshProject, readError,
 }: {
   session?: SessionReview; sessions: SessionReview[]; switchSession: (id: string) => void
   previewId?: string; density: Density; setDensity: (density: Density) => void
@@ -38,7 +39,7 @@ export function Conversation({
   messages: Message[]; send: () => void; status?: { sending?: boolean; error?: string }
   historyError?: string; retryHistory: () => void
   namePreview: (id: string) => string
-  openSection: (preview: Preview) => void; refreshProject: () => void; readError?: string
+  openSection: (preview: Preview) => void; openDiff: (preview: Preview) => void; refreshProject: () => void; readError?: string
 }) {
   const scroll = useRef<HTMLDivElement>(null)
   const newest = messages.at(-1)?.id
@@ -89,7 +90,7 @@ export function Conversation({
         {session?.status.sample_recess_edit_available && message.attachments
           .filter(item => isSampleWall(item, session.previews))
           .map(item => <SampleRecessEdit key={item.id} session={session} message={message} attachment={item}
-            density={density} previewId={previewId} open={open} openSection={openSection} refresh={refreshProject}
+            density={density} previewId={previewId} open={open} openSection={openSection} openDiff={openDiff} refresh={refreshProject}
             readError={readError}/>)}
       </article>)}
       {readError && session && <div className="panel-empty" role="alert">无法更新执行状态 <button type="button" onClick={refreshProject}>重试</button></div>}
@@ -133,18 +134,21 @@ export function History({ sessions, current, open }: {
   sessions: SessionReview[]; current?: string; open: (preview: Preview) => void
 }) {
   return <div className="history">
-    {sessions.flatMap(session => [...session.previews].reverse().map(preview =>
-      <div className="history-item" key={preview.id}>
+    {sessions.flatMap(session => [...session.previews].reverse().map(preview => {
+      const base = baseFor(preview, session.previews)
+      return <div className="history-item" key={preview.id}>
         <PreviewCard preview={preview} active={current === preview.id} onOpen={() => open(preview)}/>
         <details>
           <summary>{session.name} · {preview.cad_identity?.version ?? '历史预览'}</summary>
           <dl>
             <dt>预览 ID</dt><dd>{preview.id}</dd>
+            {preview.base_preview_id && <><dt>基准</dt><dd>{base ? previewName(base) : '基准预览不可用'}</dd></>}
             <dt>Commit ID</dt><dd>未发布</dd>
             <dt>SemVer</dt><dd>未发布</dd>
           </dl>
         </details>
-      </div>))}
+      </div>
+    }))}
   </div>
 }
 

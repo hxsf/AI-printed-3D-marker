@@ -1,0 +1,93 @@
+{
+  "trial": {
+    "preview_session": "2cfdc60a-c98c-45ff-bd45-40a35a632acf",
+    "source_native_reference": {
+      "element_id": "face-0011",
+      "geometry_sha256": "1581efb0c00b9bce310d56635aec5f9539c12f384d3c2c6336d06e0eece51b47",
+      "kind": "face",
+      "model_uid": "fan-seat-sample",
+      "part_id": "fan-seat",
+      "preview_id": "preview-70dd110a64b4921f66777bb94611796f786f7d2c5451386444f4381b0f035bff",
+      "version": "b-counterbore"
+    },
+    "preview_id": "5d6b4a0b-0192-405e-a3a1-b1d490babd94",
+    "manifest_sha256": "5ed5a07bd3c63bda958be36a29419ebe295c30bdddf5e2fa9506bfc0d6fdf4db",
+    "geometry_sha256": "c7085579d839eebb2183f23d1c32536692c8ee50fe902235139de3a14ef92c01",
+    "browser": {
+      "chromium": "156.0.8078.79",
+      "root": "http://127.0.0.1:5173",
+      "source_message_id": 1,
+      "archived_overlay_sha256": "2fe3b3f3b046a42068bfd2704746a4c627a688533be05f4d70955bbe9eceb42e",
+      "overlay_meshes": 4,
+      "removed_volume_mm3": 17.643,
+      "paired_depths_mm": [
+        1.8,
+        2.4
+      ],
+      "paired_section_inputs": {
+        "5d6b4a0b-0192-405e-a3a1-b1d490babd94": "c7085579d839eebb2183f23d1c32536692c8ee50fe902235139de3a14ef92c01",
+        "b52add0d-e787-47c5-8e97-75710d37f657": "1581efb0c00b9bce310d56635aec5f9539c12f384d3c2c6336d06e0eece51b47"
+      },
+      "plane": {
+        "operation": "section",
+        "section_id": "diff-section-5d6b4a0b-0192-405e-a3a1-b1d490babd94-solid-difference-1%2Fremoved",
+        "revision": 0,
+        "origin_mm": [
+          0,
+          18,
+          0
+        ],
+        "normal": [
+          0,
+          -1,
+          0
+        ]
+      },
+      "slice_or_queue_request_from_ui": false
+    },
+    "slicer": {
+      "name": "Bambu Studio",
+      "version": "02.09.02.62"
+    },
+    "slice_id": "6a3332b3-ace9-44ac-84ea-b7d88a332043",
+    "confirmation_id": "f7890afd-48aa-4481-9429-ed4e62911aaf",
+    "queue_id": "228638b0-d982-4fea-b6a0-0b1903ef82dd",
+    "receipt_sha256": "2b8e0974eda730a1aef5860cd17d647eca0f083c8c92053dbd4f2e15aa4627a3",
+    "queue_state": "pending",
+    "artifact_digests": {
+      "input.3mf": "5a6de6ce8b05010aa8d234bfd160366d8d960fb41e025afa235287153700740d",
+      "sliced.3mf": "ddfa2a54f31908d88213459fe96f231a1aa8d4b97d6096dbb0f0dd5ab396c214",
+      "plate_1.gcode": "b1f207da4e7a430bd9a20512ef2927eb44c25ae233f29d23cfb56508763d3955",
+      "plate_2.gcode": "631ec254d14b88759dd3914fc04be57b2eb6e3b64379953a11f7e7fd300c68ed"
+    }
+  },
+  "old_slice_22_upgrade": {
+    "baseline": "d9c4e57",
+    "before_version": 3,
+    "after_version": 5,
+    "preview_id": "8537f902-ef1e-4df9-8df9-7273047b231f",
+    "slicer": {
+      "name": "Bambu Studio",
+      "version": "02.09.02.62"
+    },
+    "approval_id": "0301b7c8-e4cf-46b0-9708-ff449837a267",
+    "original_confirmation": {
+      "id": "63b93fa1-0ebc-48f1-815a-b8c792d3215a",
+      "receipt_sha256": "92c13ebe5512a0ec86a2a791f07d371755d89ef448e36aa61dbd96ab38cf554b",
+      "slice_id": "cbb3e26b-9ac0-473b-96d8-0bcb9b802e22"
+    },
+    "archives_byte_equal_after_upgrade": 19,
+    "queue_initially_empty": true,
+    "artifact_sha256": {
+      "receipt.json": "92c13ebe5512a0ec86a2a791f07d371755d89ef448e36aa61dbd96ab38cf554b",
+      "sliced.3mf": "2870670e5eac23fe02333f6ff5c6cd8d26e3dd2369bf6062f469d76f93d8efe3",
+      "plate_1.gcode": "433ff6ef6ab1f2530fdd945645163ce8c6c8680112c4ea1cee2a1369ac2e2380",
+      "plate_2.gcode": "be0f6a21c9bfe4f7cb9ef86eea0d77c7900102da7b859c53d81715f8e3e7a009"
+    }
+  },
+  "preview_access": {
+    "port": 5173,
+    "workbench_and_health_with_configured_host": 200,
+    "unauthenticated_https_gateway": 401
+  }
+}
