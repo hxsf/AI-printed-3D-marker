@@ -416,14 +416,18 @@ impl Store {
             "UPDATE attempts SET state='superseded' WHERE session_id=?1 AND state='running'",
             [sid],
         )?;
+        let source_goal = crate::source_edit::SourceGoal::read(&input.goal);
         let checkpoint = match &origin {
             Some(AttemptOrigin::Resume { checkpoint, .. }) => Some(checkpoint.to_string()),
-            _ => None,
+            _ => source_goal.as_ref().and_then(|goal| {
+                goal.direct_checkpoint(input.base_preview_id.as_deref()?)
+                    .map(|checkpoint| checkpoint.to_string())
+            }),
         };
         tx.execute("INSERT INTO attempts(id,session_id,input_revision,base_preview_id,goal,workspace_path,checkpoint) VALUES (?1,?2,?3,?4,?5,?6,?7)",
             params![aid,sid,revision,input.base_preview_id,input.goal,workspace.to_string_lossy(),checkpoint])?;
         tx.execute("UPDATE sessions SET current_attempt_id=?1,input_revision=?2,state='running' WHERE id=?3", params![aid,revision,sid])?;
-        let (kind, payload) = match origin {
+        let (kind, mut payload) = match origin {
             Some(AttemptOrigin::Resume { previous, .. }) => (
                 "attempt_resumed",
                 json!({
@@ -436,6 +440,9 @@ impl Store {
             ),
             None => ("attempt_started", json!({"input_revision":revision})),
         };
+        if let Some(meshing) = source_goal.as_ref().and_then(|goal| goal.meshing()) {
+            payload["meshing"] = json!(meshing);
+        }
         let accepted = event(tx, sid, &aid, None, kind, payload)?;
         let mut result = attempt(tx, &aid)?;
         let sample_edit = serde_json::from_str::<RecessGoal>(&input.goal).is_ok_and(|goal| {
@@ -447,7 +454,7 @@ impl Store {
         if matches!(kind, "attempt_started" | "attempt_corrected")
             && (sample_edit
                 || ManualRecessGoal::read(&input.goal).is_some()
-                || crate::source_edit::SourceGoal::read(&input.goal).is_some())
+                || source_goal.is_some())
         {
             result["acceptance_event"] = accepted;
         }
@@ -461,7 +468,14 @@ impl Store {
         use crate::source_checkpoint::{
             SOURCE_CHECKPOINT_SCHEMA, SOURCE_PATCH_SCHEMA, SourcePatchRequest,
         };
-        use crate::source_edit::SourceGoal;
+        use crate::source_edit::{DIRECT_CHECKPOINT_SCHEMA, SourceGoal};
+        if a["checkpoint"]["schema"] == DIRECT_CHECKPOINT_SCHEMA
+            || input.checkpoint["schema"] == DIRECT_CHECKPOINT_SCHEMA
+        {
+            return Err(Error::invalid(
+                "Only source edit acceptance records its pinned checkpoint",
+            ));
+        }
         let source_goal =
             SourceGoal::read(a["goal"].as_str().unwrap()).filter(|goal| goal.text.is_some());
         if let Some(goal) = source_goal {
@@ -593,12 +607,14 @@ impl Store {
         // No expensive decoding or parsing inside the transaction. Eligibility and
         // CAD/base association are still checked under the same write lock as commit.
         let a = fence(&tx, aid, input.input_revision, true)?;
-        if crate::source_edit::SourceGoal::read(a["goal"].as_str().unwrap()).is_some()
-            != source_build
-        {
+        let source_goal = crate::source_edit::SourceGoal::read(a["goal"].as_str().unwrap());
+        if source_goal.is_some() != source_build {
             return Err(Error::invalid(
                 "Source snapshots must come from the isolated build runner",
             ));
+        }
+        if let Some(goal) = source_goal {
+            goal.verify_meshing(&snapshot.manifest)?;
         }
         let sid = a["session_id"].as_str().unwrap();
         validate_cad_base(

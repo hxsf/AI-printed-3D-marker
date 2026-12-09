@@ -16,7 +16,10 @@ from cad_snapshot_contract import bundle
 from managed_agent_http import ManagedContract, wait_for
 
 
-def verify(client, owned, docker=None):
+COMPACT_MESH = {"profile": "compact", "linear_deflection_mm": 0.05, "angular_deflection_radians": 0.28}
+
+
+def verify(client, owned, docker=None, compact=False):
     def get(path):
         return client.request("GET", path)
 
@@ -51,6 +54,8 @@ def verify(client, owned, docker=None):
         owner_root = f"/v1/sessions/{owner['id']}"
         revision = get(owner_root)["input_revision"]
         body = {"base_preview_id": selected["id"], "expected_input_revision": revision, "text": text}
+        if compact:
+            body["mesh_profile"] = "compact"
 
         def accepted():
             request = Request(client.url + owner_root + "/source-dialogues", json.dumps(body).encode(),
@@ -70,9 +75,13 @@ def verify(client, owned, docker=None):
         owned.add("marker-agent-" + attempt["id"])
         assert attempt["input_revision"] == revision + 1
         assert attempt["base_preview_id"] == selected["id"] and attempt["acceptance_event"] == events(attempt)[0]
-        assert json.loads(attempt["goal"]) == {
+        goal = {
             "command": "edit_cad_source", "text": text, "source_commit_id": selected["source_commit_id"],
         }
+        if compact:
+            goal["meshing"] = COMPACT_MESH
+            assert attempt["acceptance_event"]["payload"]["meshing"] == COMPACT_MESH
+        assert json.loads(attempt["goal"]) == goal
         return attempt
 
     def state(attempt, expected):
@@ -111,6 +120,7 @@ def verify(client, owned, docker=None):
     def recover(old):
         before = paused(old)
         assert len(before["patches"]) == 1 and get(root)["current_preview_id"] == other["id"]
+        assert before.get("meshing") == (COMPACT_MESH if compact else None)
         assert [item["kind"] for item in events(old)] == ["attempt_started", "progress", "progress", "checkpoint"]
         update = {"input_revision": old["input_revision"], "checkpoint": {
             "schema": "cad-source-patch/v1", "expected_patches": 0,
@@ -152,6 +162,9 @@ def verify(client, owned, docker=None):
         continued = paused(new)
         resumed, read, patch = events(new)
         assert resumed["kind"] == "attempt_resumed" and resumed["payload"]["previous_attempt_id"] == old["id"]
+        if compact:
+            assert resumed["payload"]["meshing"] == continued["meshing"] == COMPACT_MESH
+            assert events(old)[-1]["payload"]["meshing"] == patch["payload"]["meshing"] == COMPACT_MESH
         assert [read["kind"], patch["kind"]] == ["progress", "checkpoint"]
         digest = before["patches"][0]["sha256"]
         assert read["payload"]["source_tool"]["sha256"] == digest
@@ -213,6 +226,9 @@ def verify(client, owned, docker=None):
     candidate = get("/v1/previews/" + get(root)["current_preview_id"])
     assert candidate["id"] == log[-2]["preview_id"]
     assert candidate["attempt_id"] == attempt["id"] and candidate["base_preview_id"] == base["id"]
+    if compact:
+        manifest = json.loads(client.request("GET", path(candidate) + "/artifacts/manifest.json", raw=True))
+        assert manifest["meshing"] == COMPACT_MESH
     binding = get(path(candidate) + "/source-version")["source"]
     assert binding["parent_commit_id"] == base["source_commit_id"]
     original, patched = source(base), source(candidate)
@@ -274,6 +290,8 @@ def verify(client, owned, docker=None):
                               "question_event": replies[1]["id"], "preserved_preview": candidate["id"]}}
     if recovery_result:
         result["recovery"] = recovery_result
+    if compact:
+        result["meshing"] = COMPACT_MESH
     return result
 
 
@@ -288,6 +306,7 @@ def main():
     parser.add_argument("--recover-after-patch", action="store_true",
                         help="Require the source-recovery-acceptance coordinator image")
     parser.add_argument("--runtime-note")
+    parser.add_argument("--compact-mesh", action="store_true")
     args = parser.parse_args()
     http_contract.BIN_DIR = args.bin_dir.resolve()
     client = ManagedContract(methodName="runTest")
@@ -301,7 +320,7 @@ def main():
         def docker(*command, check=True):
             return subprocess.run(["docker", "--host", f"unix://{args.socket}", *command],
                                   capture_output=True, text=True, timeout=30, check=check)
-        report = verify(client, owned, docker if args.recover_after_patch else None)
+        report = verify(client, owned, docker if args.recover_after_patch else None, args.compact_mesh)
         if args.runtime_note:
             report["runtime_note"] = args.runtime_note
         output = json.dumps(report, ensure_ascii=False, indent=2) + "\n"

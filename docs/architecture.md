@@ -202,8 +202,8 @@ flowchart LR
     U["用户选择历史预览并给出增量补丁"] --> A["API 冻结基准、commit 和输入修订"]
     A --> G["受管 Agent · 只读取指定文件，在尝试目录打补丁"]
     G -->|"受限 socket · 本轮变更"| V["API 对冻结源码复核补丁"]
-    V -->|"stdin · 完整可运行源码"| C["独立 rootless CAD runner · 无挂载、无网络"]
-    C -->|"stdout · CAD 与预览资产"| P["API 核对源码和资产，归档候选及 Git commit"]
+    V -->|"stdin · 完整源码与显式网格设置"| C["独立 rootless CAD runner · 无挂载、无网络"]
+    C -->|"stdout · CAD、STL、GLB 与 manifest"| P["API 核对源码、资产与网格设置，归档候选及 Git commit"]
 ```
 
 仅源码工作流会执行经用户选择并打补丁的项目。现有固定样件回放仍运行可信的镜像内生产代码。CAD runner 独立于有尝试 socket 的协调 Agent。API 通过 stdin 交给 runner 输入，通过有上限的 stdout 接收结果并复用完整快照校验。源码容器没有工作区、API、Git 或 Docker 挂载。 [工具契约](agent-tools.md)

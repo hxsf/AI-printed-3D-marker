@@ -147,13 +147,11 @@ pub(super) fn run(
     checkpoint: Option<Value>,
 ) -> Result<bool> {
     goal.validate().map_err(|error| error.message)?;
-    if let Some(text) = goal.text {
+    if let Some(text) = goal.text.as_deref() {
         let saved: Option<SourceCheckpoint> = checkpoint.map(serde_json::from_value).transpose()?;
-        let mut decide = super::source_policy::Offline::new(&text);
+        let mut decide = super::source_policy::Offline::new(text);
         if let Some(saved) = &saved {
-            saved
-                .bind(ctx.base_id, &goal.source_commit_id)
-                .map_err(|e| e.message)?;
+            saved.bind(ctx.base_id, &goal).map_err(|e| e.message)?;
             decide.restore(saved.cursor.next)?;
         }
         return super::source_loop::run(ctx, &goal.source_commit_id, saved, |observation| {
@@ -164,5 +162,18 @@ pub(super) fn run(
     for edit in &goal.edits {
         source.apply(edit)?;
     }
-    Ok(source.build(false)?.is_some())
+    let compact = goal.meshing().is_some();
+    if compact {
+        super::gate(ctx.pause_after, "source-patch")?;
+    }
+    let archived = source.build(false)?.is_some();
+    if compact && !archived {
+        ctx.api
+            .post(
+                &format!("{}/finish", ctx.attempt_path),
+                json!({"input_revision": ctx.revision, "outcome": "failed"}),
+            )?
+            .error_for_status()?;
+    }
+    Ok(archived)
 }

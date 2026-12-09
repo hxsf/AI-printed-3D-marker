@@ -32,6 +32,10 @@ def encoded(path):
 
 
 def build(root, job):
+    default_mesh = {"linear_deflection_mm": 0.05, "angular_deflection_radians": 0.12}
+    mesh_settings = job.get("meshing", default_mesh)
+    if "meshing" in job and mesh_settings != {**default_mesh, "angular_deflection_radians": 0.28, "profile": "compact"}:
+        raise ValueError("Unknown managed source mesh profile")
     source = root / "cad_project"
     source.mkdir()
     for name, text in job["files"].items():
@@ -59,10 +63,10 @@ def build(root, job):
     export_step(shape, directory / "model.step")
     geometry = digest(brep)
     kernel = {"cadquery": cq.__version__, "cadquery-ocp": importlib.metadata.version("cadquery-ocp")}
-    mesh_settings = {"linear_deflection_mm": 0.05, "angular_deflection_radians": 0.12}
     fingerprint = json.dumps([base, source_hash, geometry, kernel, mesh_settings], sort_keys=True).encode()
     identity = {**base, "preview_id": "preview-" + sha256(fingerprint), "geometry_sha256": geometry}
-    mesh = export_meshes(shape, directory, identity, *mesh_settings.values())
+    mesh = export_meshes(shape, directory, identity,
+                         mesh_settings["linear_deflection_mm"], mesh_settings["angular_deflection_radians"])
     shape = cq.Shape.importBrep(str(brep))
     index = {"schema": "cad-geometry-index/v1", "identity": identity, "units": "mm",
              "coordinate_system": "right-handed CAD XYZ"}

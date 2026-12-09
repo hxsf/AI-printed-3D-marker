@@ -58,7 +58,17 @@ PYTHONPATH="$PWD" OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
 
 成功档索引距 1 MiB 仅余 **71,398 B（约 69.7 KiB）**，runner stdout 距 12 MiB 余 2,010,833 B。这组结果仅覆盖该拓扑和内核版本。面和边更多时，即使进一步减三角形，索引仍可能先超限。试验未验证其他模型、浏览器视觉质量或制造精度，未触发正式审批、切片和打印。0.28 rad 只在测试镜像中选择。
 
-复跑使用有足够空间的本机 rootless Docker。宿主 Python 需能导入 CadQuery 2.7.0。测试脚本基于本地 release 创建两张临时 runner 镜像及一张 Agent 协调镜像，试验结束后清理临时标签和数据目录。此处的运行记录因 Cloud VFS 空间受限，使用 #89 的轻量测试镜像、只读挂载的同版公开 CadQuery/OCP 运行时、#87 原 Agent 二进制及 #89 仅加计时的 API 构建。首轮 Docker 创建容器遇到 `ENOSPC`，释放可重建的 Rust 增量编译缓存后复跑。该环境故障未计入默认档对照。
+以上为 #92 的历史试验，使用两张不同参数的 runner 镜像。此处的运行记录因 Cloud VFS 空间受限，使用 #89 的轻量测试镜像、只读挂载的同版公开 CadQuery/OCP 运行时、#87 原 Agent 二进制及 #89 仅加计时的 API 构建。首轮 Docker 创建容器遇到 `ENOSPC`，释放可重建的 Rust 增量编译缓存后复跑。该环境故障未计入默认档对照。
+
+## 从 API 显式选择紧凑网格
+
+使用同一张 runner 镜像和新编译的 API、Agent 对照 `/source-edits` 省略档位与显式传 `mesh_profile: "compact"`。按相同补丁结束后，默认档仍在 18,718,027 B 的计划 stdout 处超限，原 84 孔候选和审批保持原值。显式档完整输出 10,572,115 B，API 归档 7,928,937 B。索引为 977,178 B，余量 71,398 B。候选的 BREP 和实际 STL 与 #92 的同档逐字节相同。实际审批锁定下载核对后的 `model.stl` 和 manifest 摘要。
+
+工作台此前独立的 H2C 对照中，两份同 BREP 的 STL 都保留 25 个底板层的 192 孔，采样轮廓最大径向差约 0.025 mm，用料差 0.033 g。本次未重切，审批仍取所选候选的具体 STL 作为后续切片输入。该切片差异和网格误差均限于此样件与配置。
+
+显式档的托框对照在 Agent 应用 84→192 孔补丁后先破坏旧工作文件，再 `SIGKILL` Agent。接替者获得新修订和目录，从同一 Git 基准重放冻结补丁。试验核对两个修订的断点，以及接替事件和最终 manifest；旧修订收到 `409 stale_attempt`，最终只归档一个新托框候选。另用支持文本工具循环的公开风扇座，在第一条补丁持久化后终止 Agent。接替者按断点恢复已接受的文件字节并继续，另一会话可独立完成。未知档名或直接提交角向数值返回 `422`，修订原值不变。[API 与恢复实测](evidence/cad-source-compact-profile.json)
+
+复跑使用有足够空间的本机 rootless Docker，宿主 Python 需能导入 CadQuery 2.7.0。测试脚本构建同一 runner 和两个 Agent 测试入口，结束后清理临时标签和数据目录。此处实跑使用轻量测试底座及只读挂载的同版 CadQuery/OCP。
 
 ```sh
 cargo build --locked --release --bins
@@ -67,5 +77,5 @@ docker --host=unix:///var/run/docker.sock build -f Dockerfile.agent \
 PYTHONPATH="$PWD" OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
   python3 tests/cad_managed_mesh_tolerance.py \
   --bin-dir target/release --runner-base marker-agent:local-mesh-test \
-  --evidence /tmp/cad-managed-mesh-tolerance.json
+  --evidence /tmp/cad-source-compact-profile.json
 ```
