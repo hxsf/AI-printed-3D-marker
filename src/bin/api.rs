@@ -37,6 +37,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut bambu_studio = None;
     let mut bambu_profiles = None;
     let mut docker_socket = PathBuf::from("/var/run/docker.sock");
+    let mut scripted_replay = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -51,6 +52,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--agent-image" => {
                 agent_image = Some(args.next().ok_or("Missing --agent-image value")?)
             }
+            "--scripted-replay" => scripted_replay = true,
             "--docker-socket" => {
                 docker_socket = args.next().ok_or("Missing --docker-socket value")?.into()
             }
@@ -68,6 +70,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             _ => return Err(format!("Unknown argument: {arg}").into()),
         }
+    }
+    if scripted_replay
+        && (!bind.ip().is_loopback() || agent_image.is_none() || cad_python.is_none())
+    {
+        return Err(
+            "Scripted replay requires a loopback listener, managed Agent image and CAD Python"
+                .into(),
+        );
     }
     let listener = tokio::net::TcpListener::bind(bind)
         .await
@@ -129,6 +139,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 image,
                 web_dir.is_some(),
                 cad_python.clone(),
+                scripted_replay,
             )
             .await
             .map_err(|error| error.message)?,

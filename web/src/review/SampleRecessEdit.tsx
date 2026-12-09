@@ -71,15 +71,22 @@ export function SampleRecessEdit({ session, message, attachment, density, previe
   return <details className="sample-edit" open={attempts.length > 0 || undefined}>
     <summary><ChevronDown size={14}/>样件演示 · 修改孔深</summary>
     <div className="sample-edit-body">
+      {status.scripted_replay && <small>本地脚本回放 · 未接入真实 LLM</small>}
       {attempts.map(attempt => {
         const events = session.events.filter(event => event.attempt_id === attempt.id)
         const candidate = previews.find(preview => preview.attempt_id === attempt.id)
         const label = attemptStatus(attempt, events)
+        const dialogue = attempt.sample_recess_edit?.scripted_replay
+          ? events.filter(event => event.payload.stage && event.payload.message)
+          : []
         return <div className="sample-edit-attempt" key={attempt.id}>
           <div className="sample-edit-state" role={attempt.id === status.current_attempt_id ? 'status' : undefined}>
             <strong>{attempt.sample_recess_edit?.depth_mm} mm</strong><span>{label}</span>
           </div>
-          <OperationLog events={events} density={density} summary={label}/>
+          {dialogue.length > 0 && <div aria-live="polite">
+            {dialogue.map(event => <p key={event.id} className="conversation-reply">{event.payload.message}</p>)}
+          </div>}
+          <OperationLog events={events.filter(event => !dialogue.includes(event))} density={density} summary={label}/>
           {candidate && <>
             <PreviewCard preview={candidate} onOpen={() => open(candidate)}
               active={candidate.id === previewId}

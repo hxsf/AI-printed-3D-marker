@@ -43,6 +43,15 @@ pub struct CorrectRecessEdit {
 }
 
 pub const RECESS_COMMAND: &str = "set_recess_depth";
+pub const SCRIPTED_RECESS_COMMAND: &str = "scripted_recess_depth";
+
+impl RecessGoal {
+    pub fn scripted(goal: &str) -> Option<Self> {
+        serde_json::from_str::<Self>(goal)
+            .ok()
+            .filter(|goal| goal.command == SCRIPTED_RECESS_COMMAND)
+    }
+}
 
 pub const MANUAL_RECESS_COMMAND: &str = "set_manual_recess_depth";
 pub const RECESS_PARAMETER_ID: &str = "recess_depth_mm";
@@ -100,6 +109,14 @@ pub struct CorrectParameterEdit {
 pub struct Checkpoint {
     pub input_revision: i64,
     pub checkpoint: Value,
+    pub progress: Option<CheckpointProgress>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckpointProgress {
+    pub stage: ProgressStage,
+    pub message: String,
 }
 
 #[derive(Deserialize)]
@@ -217,4 +234,6 @@ pub struct EventInput {
 #[serde(rename_all = "snake_case")]
 pub enum ProgressStage {
     CadBuild,
+    ScriptedReply,
+    ScriptedTool,
 }

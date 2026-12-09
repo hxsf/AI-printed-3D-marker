@@ -1,4 +1,6 @@
-//! Run a single deterministic CAD attempt, in the workspace allocated by marker-api.
+//! Run a CAD attempt in the workspace allocated by marker-api.
+#[path = "cad_agent/replay.rs"]
+mod replay;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use marker_m1::contract::{
     ManualRecessGoal, ProgressStage, RECESS_COMMAND, RecessGoal, manual_recess_value,
@@ -29,7 +31,7 @@ struct Attempt {
     goal: String,
     workspace_path: PathBuf,
     state: String,
-    checkpoint: Option<Plan>,
+    checkpoint: Option<Value>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -148,13 +150,49 @@ fn run() -> Result<bool> {
         .base_preview_id
         .ok_or("A versioned CAD base is required")?;
     let base_path = format!("/v1/previews/{base_id}");
-    let manual = ManualRecessGoal::read(&attempt.goal);
+    let context = RunContext {
+        api: &api,
+        attempt_path: &attempt_path,
+        base_id: &base_id,
+        base_path: &base_path,
+        revision: attempt.input_revision,
+        workspace: workspace_override.unwrap_or(attempt.workspace_path),
+        python: &python,
+        pause_after: pause_after.as_deref(),
+    };
+    if let Some(goal) = RecessGoal::scripted(&attempt.goal) {
+        return replay::run(&context, goal, attempt.checkpoint);
+    }
+    run_fixed(&context, &attempt.goal, attempt.checkpoint)
+}
+
+struct RunContext<'a> {
+    api: &'a Api,
+    attempt_path: &'a str,
+    base_id: &'a str,
+    base_path: &'a str,
+    revision: i64,
+    workspace: PathBuf,
+    python: &'a str,
+    pause_after: Option<&'a str>,
+}
+
+fn run_fixed(context: &RunContext<'_>, goal: &str, checkpoint: Option<Value>) -> Result<bool> {
+    let RunContext {
+        api,
+        attempt_path,
+        base_id,
+        revision,
+        pause_after,
+        ..
+    } = context;
+    let manual = ManualRecessGoal::read(goal);
     let (schema, depth, annotation_id, report_progress) = if let Some(goal) = manual {
         let depth =
             manual_recess_value(goal.depth_mm).ok_or("Invalid manual fan-seat parameter value")?;
         (MANUAL_PLAN_SCHEMA, depth, None, true)
     } else {
-        let goal: RecessGoal = serde_json::from_str(&attempt.goal)?;
+        let goal: RecessGoal = serde_json::from_str(goal)?;
         if goal.command != RECESS_COMMAND
             || goal.annotation_id.is_empty()
             || !(goal.depth_mm > 0.0 && goal.depth_mm < 6.0)
@@ -171,11 +209,11 @@ fn run() -> Result<bool> {
             goal.demo.is_some(),
         )
     };
-    let revision = attempt.input_revision;
-    let (plan, plan_source) = match attempt.checkpoint {
-        Some(plan) => {
+    let (plan, plan_source) = match checkpoint {
+        Some(saved) => {
+            let plan: Plan = serde_json::from_value(saved)?;
             if plan.schema != schema
-                || plan.base_preview_id != base_id
+                || plan.base_preview_id != *base_id
                 || plan.annotation_id != annotation_id
                 || plan.cad_reference.is_some() != annotation_id.is_some()
                 || plan.depth_mm != depth
@@ -188,27 +226,13 @@ fn run() -> Result<bool> {
         }
         None => {
             let (cad_reference, source) = if let Some(id) = &annotation_id {
-                let annotations: Vec<Value> =
-                    api.get(&format!("{base_path}/annotations"))?.json()?;
-                let annotation = annotations
-                    .iter()
-                    .find(|a| a["id"] == *id)
-                    .ok_or("Annotation does not belong to the base preview")?;
-                let reference = &annotation["reference"];
-                if reference["preview_id"] != base_id || reference["kind"] != "face" {
-                    return Err("Expected a face annotation in the selected base preview".into());
-                }
-                let resolved: Value = api
-                    .post(&format!("{base_path}/resolve"), reference.clone())?
-                    .error_for_status()?
-                    .json()?;
-                (Some(resolved["cad_reference"].clone()), "annotation")
+                (Some(resolve_annotation(context, id)?), "annotation")
             } else {
                 (None, "manual_parameter")
             };
             let plan = Plan {
                 schema: schema.into(),
-                base_preview_id: base_id,
+                base_preview_id: (*base_id).to_owned(),
                 annotation_id,
                 depth_mm: depth,
                 cad_reference,
@@ -224,10 +248,64 @@ fn run() -> Result<bool> {
         }
     };
 
-    gate(pause_after.as_deref(), "planned")?;
-    let workspace = workspace_override.unwrap_or(attempt.workspace_path);
-    fs::write(workspace.join("plan.json"), serde_json::to_vec(&plan)?)?;
-    download_base(&api, &base_path, &workspace.join("base"))?;
+    gate(*pause_after, "planned")?;
+    let response = build_candidate(context, &plan, report_progress, None)?;
+    Ok(report_preview(response, plan_source)?.is_some())
+}
+
+fn resolve_annotation(context: &RunContext<'_>, annotation_id: &str) -> Result<Value> {
+    let RunContext {
+        api,
+        base_id,
+        base_path,
+        ..
+    } = context;
+    let annotations: Vec<Value> = api.get(&format!("{base_path}/annotations"))?.json()?;
+    let annotation = annotations
+        .iter()
+        .find(|a| a["id"] == annotation_id)
+        .ok_or("Annotation does not belong to the base preview")?;
+    let reference = &annotation["reference"];
+    if reference["preview_id"] != *base_id || reference["kind"] != "face" {
+        return Err("Expected a face annotation in the selected base preview".into());
+    }
+    let resolved: Value = api
+        .post(&format!("{base_path}/resolve"), reference.clone())?
+        .error_for_status()?
+        .json()?;
+    if resolved["api_reference"] != *reference || !resolved["cad_reference"].is_object() {
+        return Err("The native CAD resolution does not match the requested face".into());
+    }
+    Ok(resolved["cad_reference"].clone())
+}
+
+fn build_candidate(
+    context: &RunContext<'_>,
+    plan: &Plan,
+    report_progress: bool,
+    expected_manifest: Option<&str>,
+) -> Result<Response> {
+    let RunContext {
+        api,
+        attempt_path,
+        base_path,
+        revision,
+        workspace,
+        python,
+        pause_after,
+        ..
+    } = context;
+    fs::write(workspace.join("plan.json"), serde_json::to_vec(plan)?)?;
+    let base_dir = workspace.join("base");
+    download_base(api, base_path, &base_dir)?;
+    if let Some(expected) = expected_manifest
+        && format!(
+            "{:x}",
+            Sha256::digest(fs::read(base_dir.join("manifest.json"))?)
+        ) != expected
+    {
+        return Err("Base manifest no longer matches the inspected snapshot".into());
+    }
     let mut child = Command::new(python)
         .args([
             "-E",
@@ -237,7 +315,7 @@ fn run() -> Result<bool> {
             "cad_samples.edit_agent",
             "--workspace",
         ])
-        .arg(&workspace)
+        .arg(workspace)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()?;
@@ -262,7 +340,7 @@ fn run() -> Result<bool> {
     if !worker.status.success() {
         return Err(String::from_utf8_lossy(&worker.stderr).into_owned().into());
     }
-    gate(pause_after.as_deref(), "built")?;
+    gate(*pause_after, "built")?;
 
     let output = workspace.join("candidate");
     let candidate = output.join("b-counterbore");
@@ -274,7 +352,7 @@ fn run() -> Result<bool> {
     let artifacts = encode_files(&candidate, &parsed["artifacts"])?;
     let mut source_files = encode_files(&source, &parsed_inventory)?;
     source_files.insert("inventory.json".to_owned(), STANDARD.encode(inventory));
-    let response = api.post(
+    api.post(
         &format!("{attempt_path}/previews"),
         json!({
             "input_revision": revision,
@@ -285,14 +363,17 @@ fn run() -> Result<bool> {
                 "source_files": source_files,
             },
         }),
-    )?;
+    )
+}
+
+fn report_preview(response: Response, plan_source: &str) -> Result<Option<Value>> {
     let status = response.status();
     let body: Value = response.json()?;
     println!(
         "{}",
         json!({"status":status.as_u16(),"body":body,"plan_source":plan_source})
     );
-    Ok(status.is_success())
+    Ok(status.is_success().then_some(body))
 }
 
 fn gate(pause: Option<&str>, stage: &str) -> Result<()> {
