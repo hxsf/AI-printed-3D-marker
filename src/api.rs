@@ -105,6 +105,18 @@ pub fn router_with_services(
             "/v1/attempts/{id}/correct-sample-recess",
             post(correct_recess_edit),
         )
+        .route(
+            "/v1/previews/{id}/editable-parameters",
+            get(read_editable_parameters),
+        )
+        .route(
+            "/v1/sessions/{id}/parameter-edits",
+            post(start_parameter_edit),
+        )
+        .route(
+            "/v1/attempts/{id}/correct-parameters",
+            post(correct_parameter_edit),
+        )
         .route("/v1/sessions/{id}/previews", get(list_previews))
         .route("/v1/sessions/{id}/events", get(list_events))
         .route(
@@ -253,6 +265,43 @@ async fn start_managed(
     Ok((
         StatusCode::CREATED,
         Json(supervisor.start(id, input).await?),
+    ))
+}
+
+async fn read_editable_parameters(
+    State(store): State<Arc<Store>>,
+    Extension(supervisor): Extension<Option<Arc<AgentSupervisor>>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    let mut result = run(store, move |s| s.editable_parameters(&id)).await?;
+    result["manual_rebuild_available"] =
+        json!(supervisor.is_some() && !result["profile"].is_null());
+    Ok(Json(result))
+}
+
+async fn start_parameter_edit(
+    State(store): State<Arc<Store>>,
+    Extension(supervisor): Extension<Option<Arc<AgentSupervisor>>>,
+    Path(id): Path<String>,
+    Body(input): Body<StartParameterEdit>,
+) -> Result<impl IntoResponse> {
+    let supervisor = supervisor
+        .ok_or_else(|| Error::new(503, "agents_disabled", "Managed Agents are not configured"))?;
+    let sid = id.clone();
+    let goal = run(store, move |s| s.parameter_edit_goal(&sid, input)).await?;
+    Ok((StatusCode::CREATED, Json(supervisor.start(id, goal).await?)))
+}
+
+async fn correct_parameter_edit(
+    Extension(supervisor): Extension<Option<Arc<AgentSupervisor>>>,
+    Path(id): Path<String>,
+    Body(input): Body<CorrectParameterEdit>,
+) -> Result<impl IntoResponse> {
+    let supervisor = supervisor
+        .ok_or_else(|| Error::new(503, "agents_disabled", "Managed Agents are not configured"))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(supervisor.correct_parameters(id, input).await?),
     ))
 }
 

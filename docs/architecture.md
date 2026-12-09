@@ -59,6 +59,23 @@ flowchart LR
 - API 从 SQLite 查找固定消息和已冻结的标注，核对公开 B 的原始 CAD 身份和孔壁引用后派生 Agent 输入。初次接收与途中纠偏都使用每会话监督器。纠偏在同一事务内建立新输入及旧写入围栏，保留来源与基准，按新参数生成计划。只在确认旧容器移除后启动接替者。
 - 归档候选按自身 API 预览 ID 请求 `Y = 18 mm` 剖面。尺寸来自实际 BREP 截出的对应直线边，改动预设切面后收起这项指定孔位的读数。剖面查询独立于 Agent 写入。
 
+## 手调参数与候选归档
+
+```mermaid
+flowchart LR
+    Preview["冻结预览 · API ID + manifest 摘要"] --> Declaration["按版本注册的 CAD 参数声明"]
+    Client["参数编辑客户端"] -->|"参数 ID、数值、输入修订"| Validation["API · 校验声明与参数"]
+    Declaration --> Validation
+    Validation --> Supervisor["既有每会话 Agent 监督器与写入围栏"]
+    Supervisor --> Plan["手调检查点 · 基准预览与目标孔深"]
+    Plan --> CAD["安装镜像内的风扇座 CAD producer"]
+    CAD --> Commit["同一修订归档 GLB、BREP 与完成状态"]
+    Commit --> Client
+    Preview --> Approved["旧审批、切片确认和队列继续绑定原快照"]
+```
+
+版本声明是服务端注册的有限配方。固定 B 样件以 manifest 摘要识别，新版通过成功手调的来源和冻结参数继承配方。没有通用参数发现。手调计划只含基准与数值，使用已安装的生成模块并复用内核比对。用户输入不提供脚本、表达式或文件路径。候选写入仍由 API 在事务内检查。该增量提供前端接线所需的版本、修订和成功结果 ID，数据库 schema 维持 5。
+
 ## 数据目录与升级
 
 `marker-api --data-dir ./data` 使用：

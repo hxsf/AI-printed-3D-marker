@@ -70,6 +70,10 @@ def main():
             assert old["snapshot"] is None and old["cad_identity"] is None
             assert old["source_python"] == source and old["parameters"] == {"fixture_only": True}
             assert old["artifact"]["sha256"] == digest
+            assert request("GET", "/v1/previews/legacy-preview/editable-parameters") == {
+                "preview_id": "legacy-preview", "profile": None, "parameters": [],
+                "manual_rebuild_available": False,
+            }
             assert request("GET", "/v1/previews/legacy-preview/model.stl", raw=True) == stl
             assert request("GET", "/v1/previews/legacy-preview/annotations") == [annotation]
             assert request("POST", "/v1/previews/legacy-preview/resolve", reference, status=409)["error"]["code"] == "unbound_preview"

@@ -44,6 +44,57 @@ pub struct CorrectRecessEdit {
 
 pub const RECESS_COMMAND: &str = "set_recess_depth";
 
+pub const MANUAL_RECESS_COMMAND: &str = "set_manual_recess_depth";
+pub const RECESS_PARAMETER_ID: &str = "recess_depth_mm";
+pub const RECESS_PARAMETER_PROFILE: &str = "fan-seat-b-counterbore/v1";
+pub const RECESS_PARAMETER_MIN: f64 = 0.10;
+pub const RECESS_PARAMETER_MAX: f64 = 5.90;
+pub const RECESS_PARAMETER_STEP: f64 = 0.01;
+
+pub fn manual_recess_value(value: f64) -> Option<f64> {
+    let normalized = (value * 100.0).round() / 100.0;
+    ((RECESS_PARAMETER_MIN..=RECESS_PARAMETER_MAX).contains(&value)
+        && (value - normalized).abs() <= 1e-9)
+        .then_some(normalized)
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManualRecessGoal {
+    pub command: String,
+    pub depth_mm: f64,
+}
+
+impl ManualRecessGoal {
+    pub fn read(goal: &str) -> Option<Self> {
+        serde_json::from_str::<Self>(goal)
+            .ok()
+            .filter(|goal| goal.command == MANUAL_RECESS_COMMAND)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ParameterEdit {
+    pub parameter_id: String,
+    pub value: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StartParameterEdit {
+    pub expected_input_revision: i64,
+    pub base_preview_id: String,
+    pub parameter: ParameterEdit,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CorrectParameterEdit {
+    pub input_revision: i64,
+    pub parameter: ParameterEdit,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Checkpoint {

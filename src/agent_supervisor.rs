@@ -1,7 +1,10 @@
 //! Single-host lifecycle of managed CAD Agent containers.
 use crate::{
     api::agent_socket_router,
-    contract::{CorrectRecessEdit, FinishAttempt, Outcome, ResumeAttempt, StartAttempt},
+    contract::{
+        CorrectParameterEdit, CorrectRecessEdit, FinishAttempt, Outcome, ResumeAttempt,
+        StartAttempt,
+    },
     store::{Error, Result, Store},
 };
 use serde_json::Value;
@@ -210,6 +213,7 @@ impl Drop for AgentSocket {
 enum ReplacementInput {
     Resume(ResumeAttempt),
     Correct(CorrectRecessEdit),
+    CorrectParameters(CorrectParameterEdit),
 }
 
 struct Replacement {
@@ -347,6 +351,15 @@ impl AgentSupervisor {
             .await
     }
 
+    pub async fn correct_parameters(
+        &self,
+        attempt_id: String,
+        input: CorrectParameterEdit,
+    ) -> Result<Value> {
+        self.request_replacement(attempt_id, ReplacementInput::CorrectParameters(input))
+            .await
+    }
+
     async fn request_replacement(
         &self,
         attempt_id: String,
@@ -461,6 +474,7 @@ impl AgentSupervisor {
                         let replacement = match request.input {
                             ReplacementInput::Resume(input) => self.store.resume_attempt(id, input),
                             ReplacementInput::Correct(input) => self.store.correct_recess_edit(id, input),
+                            ReplacementInput::CorrectParameters(input) => self.store.correct_parameter_edit(id, input),
                         };
                         match replacement {
                             Ok(next) => break Exit::Replace(next, request.response),

@@ -20,13 +20,16 @@ def edit(workspace: Path) -> None:
     depth = plan["depth_mm"]
     if not math.isfinite(depth) or not 0 < depth < PARAMETERS["thickness"]:
         raise ValueError("Recess depth must be finite and between zero and the plate thickness")
-    reference = plan["cad_reference"]
-    if reference["kind"] != "face":
-        raise ValueError("The depth command requires a counterbore wall face annotation")
-    selected = resolve(base, reference)["description"]
-    base_depth = manifest["parameters"].get("edited_recess_depth_mm", PARAMETERS["recess_depth"])
-    if selected["geometry_type"] != "CYLINDER" or not is_edited_recess(selected, base_depth, "face"):
-        raise ValueError("Annotation must select the (18,18) counterbore wall")
+    if plan["schema"] == "fan-seat-recess-depth/v1":
+        reference = plan["cad_reference"]
+        if reference["kind"] != "face":
+            raise ValueError("The depth command requires a counterbore wall face annotation")
+        selected = resolve(base, reference)["description"]
+        base_depth = manifest["parameters"].get("edited_recess_depth_mm", PARAMETERS["recess_depth"])
+        if selected["geometry_type"] != "CYLINDER" or not is_edited_recess(selected, base_depth, "face"):
+            raise ValueError("Annotation must select the (18,18) counterbore wall")
+    elif plan["schema"] != "manual-fan-seat-recess-depth/v1" or "cad_reference" in plan or "annotation_id" in plan:
+        raise ValueError("Unsupported fan-seat edit plan")
 
     # Copy only the trusted producer code from this installation. Archived CAD
     # source is downloadable evidence and is never executed by the Agent.

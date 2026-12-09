@@ -1,0 +1,191 @@
+{
+  "status": "passed",
+  "base_preview_id": "35d0c5bb-e085-4393-9ee8-aedc2617a96c",
+  "base_declaration": {
+    "manual_rebuild_available": true,
+    "parameters": [
+      {
+        "id": "recess_depth_mm",
+        "maximum": 5.9,
+        "minimum": 0.1,
+        "step": 0.01,
+        "type": "number",
+        "unit": "mm",
+        "value": 1.8
+      }
+    ],
+    "preview_id": "35d0c5bb-e085-4393-9ee8-aedc2617a96c",
+    "profile": "fan-seat-b-counterbore/v1"
+  },
+  "invalid_requests_left_revision_and_events_unchanged": true,
+  "unsupported_preview_had_no_parameters": true,
+  "manual_plan_has_no_annotation": true,
+  "manual_attempt_events": [
+    {
+      "attempt_id": "e6d3391f-05f8-4467-bb50-7f645b470bb8",
+      "id": 6,
+      "kind": "attempt_started",
+      "payload": {
+        "input_revision": 3
+      },
+      "preview_id": null,
+      "session_id": "97d6db6d-a5fd-4e3a-a3f8-ad8700dac94d"
+    },
+    {
+      "attempt_id": "e6d3391f-05f8-4467-bb50-7f645b470bb8",
+      "id": 7,
+      "kind": "checkpoint",
+      "payload": {
+        "input_revision": 3
+      },
+      "preview_id": null,
+      "session_id": "97d6db6d-a5fd-4e3a-a3f8-ad8700dac94d"
+    },
+    {
+      "attempt_id": "e6d3391f-05f8-4467-bb50-7f645b470bb8",
+      "id": 8,
+      "kind": "progress",
+      "payload": {
+        "message": "CAD 内核正在构建候选",
+        "stage": "cad_build"
+      },
+      "preview_id": null,
+      "session_id": "97d6db6d-a5fd-4e3a-a3f8-ad8700dac94d"
+    },
+    {
+      "attempt_id": "e6d3391f-05f8-4467-bb50-7f645b470bb8",
+      "id": 9,
+      "kind": "progress",
+      "payload": {
+        "message": "CAD 内核正在构建候选",
+        "stage": "cad_build"
+      },
+      "preview_id": null,
+      "session_id": "97d6db6d-a5fd-4e3a-a3f8-ad8700dac94d"
+    },
+    {
+      "attempt_id": "07481ded-c132-4bf2-b861-ce1fc4d80251",
+      "id": 10,
+      "kind": "attempt_corrected",
+      "payload": {
+        "input_revision": 4,
+        "previous_attempt_id": "e6d3391f-05f8-4467-bb50-7f645b470bb8"
+      },
+      "preview_id": null,
+      "session_id": "97d6db6d-a5fd-4e3a-a3f8-ad8700dac94d"
+    },
+    {
+      "attempt_id": "07481ded-c132-4bf2-b861-ce1fc4d80251",
+      "id": 11,
+      "kind": "checkpoint",
+      "payload": {
+        "input_revision": 4
+      },
+      "preview_id": null,
+      "session_id": "97d6db6d-a5fd-4e3a-a3f8-ad8700dac94d"
+    },
+    {
+      "attempt_id": "07481ded-c132-4bf2-b861-ce1fc4d80251",
+      "id": 12,
+      "kind": "progress",
+      "payload": {
+        "message": "CAD 内核正在构建候选",
+        "stage": "cad_build"
+      },
+      "preview_id": null,
+      "session_id": "97d6db6d-a5fd-4e3a-a3f8-ad8700dac94d"
+    },
+    {
+      "attempt_id": "07481ded-c132-4bf2-b861-ce1fc4d80251",
+      "id": 13,
+      "kind": "preview",
+      "payload": {
+        "preview_id": "5dc33700-1a44-4cea-b32c-aff367e7f109"
+      },
+      "preview_id": "5dc33700-1a44-4cea-b32c-aff367e7f109",
+      "session_id": "97d6db6d-a5fd-4e3a-a3f8-ad8700dac94d"
+    },
+    {
+      "attempt_id": "07481ded-c132-4bf2-b861-ce1fc4d80251",
+      "id": 14,
+      "kind": "attempt_finished",
+      "payload": {
+        "outcome": "completed"
+      },
+      "preview_id": null,
+      "session_id": "97d6db6d-a5fd-4e3a-a3f8-ad8700dac94d"
+    }
+  ],
+  "stale_valid_candidate": {
+    "input_revision": 3,
+    "depth_mm": 2.1,
+    "glb_sha256": "b7cc04b12f1be780309e9183a7335212cde95fef03d4f68d74b3225010d595d1",
+    "http_status": 409
+  },
+  "winning_candidate": {
+    "id": "5dc33700-1a44-4cea-b32c-aff367e7f109",
+    "input_revision": 4,
+    "glb_sha256": "1217d9dfd43c23b34ab261ea05cd84b0544d0ea8e645cd29a0519aaf65d61979",
+    "declaration": {
+      "manual_rebuild_available": true,
+      "parameters": [
+        {
+          "id": "recess_depth_mm",
+          "maximum": 5.9,
+          "minimum": 0.1,
+          "step": 0.01,
+          "type": "number",
+          "unit": "mm",
+          "value": 2.4
+        }
+      ],
+      "preview_id": "5dc33700-1a44-4cea-b32c-aff367e7f109",
+      "profile": "fan-seat-b-counterbore/v1"
+    },
+    "section": {
+      "length_mm": 2.4,
+      "start_mm": [
+        21.5,
+        18.0,
+        3.6
+      ],
+      "end_mm": [
+        21.5,
+        18.0,
+        6.0
+      ],
+      "section_brep_sha256": "441d0c0fa7c57e7816b575466f9ae4bb8cb98b30238a766dd22edf7d8f3e7798",
+      "section_revision": 4
+    }
+  },
+  "base_section": {
+    "length_mm": 1.8,
+    "start_mm": [
+      21.5,
+      18.0,
+      4.2
+    ],
+    "end_mm": [
+      21.5,
+      18.0,
+      6.0
+    ],
+    "section_brep_sha256": "99ddf677c2b943dca7b8bf09d2fc3a2153d2e738f3e5f2ac63f80b0a495dafa7",
+    "section_revision": 0
+  },
+  "wrong_candidate_value_rejected": true,
+  "two_kernel_process_losses": {
+    "previous_attempt": "cbd9e3e8-0717-4fb6-82e8-123f4d565540",
+    "terminal_attempt": "029c0212-55e1-49a7-85b2-0aadee2c7511",
+    "final_state": "failed",
+    "retained_preview_id": "5dc33700-1a44-4cea-b32c-aff367e7f109"
+  },
+  "history_unchanged": true,
+  "unchanged_confirmed_slice_and_queue": {
+    "slice_id": "3fc8a175-4935-4d14-ab76-272542af1c76",
+    "confirmation_id": "a6772cd9-c81e-4ad3-87ea-cd7eac38b9c4",
+    "queue_id": "02c135ae-968c-4573-a8f1-d54eaa4a348e",
+    "frozen_preview_id": "35d0c5bb-e085-4393-9ee8-aedc2617a96c",
+    "archive_files_count": 19
+  }
+}
