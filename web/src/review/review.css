@@ -175,3 +175,23 @@
 .sample-edit-controls button, .sample-section-button { padding: 5px 8px; font-size: 12px; }
 .sample-section-button { display: flex; align-items: center; justify-content: center; gap: 5px; }
 .section-edge[data-measured] { stroke: var(--section-accent); stroke-width: 2.5px; }
+
+.diff-panel { display: grid; gap: 8px; padding: 2px 10px 10px; font-size: 12px; }
+.diff-panel dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 8px; margin: 0 0 3px; }
+.diff-panel dt { color: var(--muted); }
+.diff-panel dd { margin: 0; overflow-wrap: anywhere; }
+.diff-rows, .diff-change { display: grid; gap: 5px; }
+.diff-rows button { display: flex; align-items: center; gap: 8px; text-align: left; padding: 6px; }
+.diff-rows button[aria-pressed="true"] { border-color: var(--accent-outline); background: var(--accent-surface); }
+.diff-marker { display: inline-flex; align-items: center; gap: 4px; }
+.diff-marker::before { content: ''; width: 8px; height: 8px; border-radius: 2px; background: var(--diff-tone); }
+.diff-marker[data-side="removed"] { --diff-tone: var(--diff-removed); }
+.diff-marker[data-side="added"] { --diff-tone: var(--diff-added); }
+.diff-asset-status button { padding: 0 4px; }
+.paired-sections { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); height: 100%; }
+.paired-sections > section { min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.paired-sections > section + section { border-inline-start: 1px solid var(--line); }
+.paired-sections header { display: flex; gap: 8px; flex-wrap: wrap; padding: 6px 8px; border-bottom: 1px solid var(--line); font-size: 12px; }
+.paired-sections header span { color: var(--muted); }
+.paired-sections .section-caption { display: none; }
+.workbench[data-paired-section] .floating-stack { top: calc(var(--editor-tab-height) + 105px); }

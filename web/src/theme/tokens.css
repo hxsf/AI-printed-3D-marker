@@ -84,3 +84,12 @@
   --section-tertiary: #c1a0fa;
   --section-quaternary: #fa9b76;
 }
+
+.workbench {
+  --diff-removed: #b73358;
+  --diff-added: #087e63;
+}
+.workbench[data-theme="dark"] {
+  --diff-removed: #ff81a1;
+  --diff-added: #64dbb1;
+}

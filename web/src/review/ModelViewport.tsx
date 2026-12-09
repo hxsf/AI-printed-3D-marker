@@ -12,6 +12,8 @@ import { Viewer } from '../workbench/Editors'
 import { CutCoordinates } from './CutControls'
 import { CutHandles, CutSelector } from './ModelCutTools'
 import type { ModelCutTools } from './ModelCutTools'
+import { diffSideName, loadDiffRegion } from './geometricDiff'
+import type { DiffHighlight } from './geometricDiff'
 
 type SceneHandle = ReturnType<typeof createModelScene>
 const initialAxes: [number, number][] = [[1, 0], [0.35, -0.45], [0, -1]]
@@ -38,11 +40,12 @@ const toolHelp = (tool: ModelTool) => tool.mode === 'move'
   : `${tool.mode === 'mark' ? '标注' : '选择'}${{ face: '表面', edge: '边', part: '零件' }[tool.kind]}`
 
 export function ModelViewport({
-  preview, pose, theme, tool, selection: requestedSelection, planes, dragPlane, loopEdges, navigator, cutTools, onPick, onHover, onPose, onViewport, mini = false,
+  preview, pose, theme, tool, selection: requestedSelection, planes, dragPlane, loopEdges, navigator, cutTools, highlight, onPick, onHover, onPose, onViewport, mini = false,
 }: {
   preview: Preview; pose?: CameraPose; theme: string; tool: ModelTool; selection: Selection | null
   planes?: SceneState['planes']; dragPlane?: SceneState['dragPlane']; loopEdges?: string[]
   navigator?: SceneState['navigator']; mini?: boolean; cutTools?: ModelCutTools
+  highlight?: DiffHighlight
   onHover?: (point?: Point) => void
   onPick?: (selection: Selection | null) => void; onPose?: (pose: CameraPose) => void
   onViewport?: (aspect: number) => void
@@ -104,9 +107,35 @@ export function ModelViewport({
   useEffect(() => { if (pose) scene.current?.setPose(pose) }, [pose])
   useEffect(() => { scene.current?.setState({ tool, selection, planes, dragPlane, loopEdges, navigator }) }, [tool, selection, planes, dragPlane, loopEdges, navigator])
 
+  const [diffStatus, setDiffStatus] = useState<{ ready?: boolean; error?: string }>({})
+  const [diffRetry, setDiffRetry] = useState(0)
+  useEffect(() => {
+    const target = scene.current
+    if (!target || !highlight || result.state !== 'ready') return
+    const controller = new AbortController()
+    let dispose: (() => void) | undefined
+    setDiffStatus({})
+    loadDiffRegion(highlight, controller.signal).then(overlay => {
+      if (controller.signal.aborted || scene.current !== target) {
+        overlay.dispose()
+        return
+      }
+      dispose = overlay.dispose
+      target.setDifference(overlay.root, highlight.side)
+      setDiffStatus({ ready: true })
+    }).catch(error => {
+      if (!controller.signal.aborted) setDiffStatus({ error: errorMessage(error) })
+    })
+    return () => {
+      controller.abort()
+      if (scene.current === target) target.setDifference()
+      dispose?.()
+    }
+  }, [highlight, result.state, diffRetry, retry])
+
   const readout = selection?.point ?? cursor
   const content = <div className={`model-stage ${mini ? 'model-mini' : ''}`} data-state={result.state}>
-    <div className="model-canvas" ref={mount}/>
+    <div className="model-canvas" data-preview-id={preview.id} ref={mount}/>
     {result.state === 'loading' && <ViewportMessage title="正在加载模型…"/>}
     {result.state === 'error' && <ViewportMessage title="无法加载模型" detail={result.detail} action={() => setRetry(retry + 1)}/>}
     {!mini && result.state === 'ready' && <Axes vectors={axes}/>}
@@ -125,12 +154,16 @@ export function ModelViewport({
       <IconButton label="适合窗口" disabled={result.state !== 'ready'} onClick={() => scene.current?.fit()}><Scan size={16}/></IconButton>
       <IconButton label="顶视图" disabled={result.state !== 'ready'} onClick={() => scene.current?.top()}><Box size={16}/></IconButton>
       <span className="viewer-help"><MotionIcon size={13}/>{toolHelp(tool)}</span>
+      {highlight && <span className="diff-marker" data-side={highlight.side}>{diffSideName[highlight.side]}区域</span>}
       {cutTools && <CutSelector {...cutTools}/>}
     </>}
     status={<>
-      <span data-selection={selection ? selection.reference.kind : undefined}>
+      {highlight && result.state === 'ready' ? <span className="diff-asset-status" role={diffStatus.error ? 'alert' : 'status'}>
+        {diffStatus.error ? <>差异区域加载失败 · {diffStatus.error} <button onClick={() => setDiffRetry(value => value + 1)}>重试</button></>
+          : diffStatus.ready ? '已显示归档 CAD 变更' : '正在读取归档差异…'}
+      </span> : <span data-selection={selection ? selection.reference.kind : undefined}>
         {selection ? elementName(selection.reference) : '未选中几何'}
-      </span>
+      </span>}
       {result.state === 'ready' && <span className="coordinates">{readout ? readout.map((v, i) =>
         `${'XYZ'[i]} ${v.toFixed(2)}`).join('  ·  ') + ' mm' : extent?.map(v => Number(v.toFixed(2))).join(' × ') + ' mm'}</span>}
       <span className="status-source" title={previewName(preview)}>{previewName(preview)}</span>

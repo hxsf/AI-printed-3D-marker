@@ -60,8 +60,8 @@ function verticalMeasure(section?: ExactSection, cut?: CutPlane) {
   if (matches.length === 1) return { label: target.label, edge: matches[0] }
 }
 
-export function SectionViewport({ id, section, cut, adjust, error, timedOut, retry, view, change, motion, source, onViewport, onFrame, replay, selectContour, selectedContour }: ViewProps & {
-  cut?: CutPlane; adjust?: (patch: CutPatch) => void; section?: Section | ExactSection; timedOut?: boolean; replay?: SectionCapture
+export function SectionViewport({ id, section, cut, adjust, error, timedOut, retry, view, change, motion, source, onViewport, onFrame, replay, selectContour, selectedContour, drawingWindow, hideControls }: ViewProps & {
+  hideControls?: boolean; drawingWindow?: ReturnType<typeof sectionWindow>; cut?: CutPlane; adjust?: (patch: CutPatch) => void; section?: Section | ExactSection; timedOut?: boolean; replay?: SectionCapture
 }) {
   const { axis = 1, step = 0.01 } = view
   const [aspect, setAspect] = useState(1)
@@ -105,7 +105,7 @@ export function SectionViewport({ id, section, cut, adjust, error, timedOut, ret
   else if (!drawing) content = <ViewportMessage title={status === 'coincident' ? '切面与 CAD 表面重合' : '剖面没有交线'}/>
   else {
     const { paths, contacts, loops, minX, maxX, minY, maxY } = drawing
-    const { x, y, w, h, width, middle } = sectionWindow(drawing)
+    const { x, y, w, h, width, middle } = drawingWindow ?? sectionWindow(drawing)
     const patternId = `hatch-${id}`
     content = <svg className="section-canvas" ref={svg} viewBox={`${x} ${y} ${w} ${h}`} data-motion={motion}
       aria-label={replay ? '只读剖面回放' : cut ? '精确 CAD 剖面图' : '已归档 CAD 剖面图'} tabIndex={0}
@@ -183,7 +183,7 @@ export function SectionViewport({ id, section, cut, adjust, error, timedOut, ret
 
   const statusText = replay ? '只读剖面回放' : status === 'coincident' ? '切面与 CAD 表面重合' : status === 'contact' ? '仅有点接触'
     : status === 'empty' ? '空剖面' : cut ? '精确 CAD 剖面' : '归档 CAD 剖面'
-  return <Viewer controls={controls} status={<><span>{statusText}</span>
+  return <Viewer controls={hideControls ? undefined : controls} status={<><span>{statusText}</span>
     {measurement && <strong>{measurement.label} {measurement.edge.length_mm.toFixed(2)} mm</strong>}
     <span className="status-source">{source}</span></>}>
     <div className="section-stage">

@@ -11,6 +11,7 @@ import type { EntityKind, Point } from './api'
 import { cadToWorld, worldToCad } from './modelData'
 import type { CameraPose, ModelData, Selection } from './modelData'
 import type { PlaneBasis } from './cutPlanes'
+import type { DiffSide } from './geometricDiff'
 
 export type Motion = 'orbit' | 'pan' | 'zoom'
 export type ModelTool = { mode: 'move'; motion: Motion } |
@@ -173,6 +174,29 @@ export function createModelScene({
     position: camera.position.toArray(), target: controls.target.toArray(), zoom: camera.zoom,
   })
 
+  const difference = new Group()
+  const differenceMaterial = new MeshBasicMaterial({ transparent: true, opacity: 0.82, depthTest: false, depthWrite: false })
+  scene.add(difference)
+  let differenceSide: DiffSide | undefined
+
+  function setDifference(overlay?: Group, side?: DiffSide) {
+    difference.clear()
+    differenceSide = side
+    delete host.dataset.diffSide
+    delete host.dataset.diffMeshes
+    if (overlay && side) {
+      for (const face of overlay.children as Mesh[]) {
+        face.material = differenceMaterial
+        face.renderOrder = 10
+      }
+      differenceMaterial.color.set(getComputedStyle(host).getPropertyValue(`--diff-${side}`).trim())
+      difference.add(overlay)
+      host.dataset.diffSide = side
+      host.dataset.diffMeshes = String(overlay.children.length)
+    }
+    draw()
+  }
+
   function render() {
     animation = 0
     if (!width || !height || renderer.getContext().isContextLost()) return
@@ -243,6 +267,7 @@ export function createModelScene({
     selectedFace.color.copy(color(variables.picked))
     selectedFace.emissive.copy(selectedFace.color).multiplyScalar(0.16)
     selectedEdge.color.copy(color(variables.pickedEdge))
+    if (differenceSide) differenceMaterial.color.copy(color(`--diff-${differenceSide}`))
     setPlanes(state.planes ?? [])
     const replacement = new GridHelper(longest * 5, 50, color(variables.gridMajor), color(variables.grid))
     grid.geometry.dispose()
@@ -377,7 +402,7 @@ export function createModelScene({
   theme()
 
   return {
-    theme, setState, setPose,
+    theme, setState, setPose, setDifference,
     fit: () => { setPose(undefined); savePose() },
     top: () => {
       setPose({ position: data.center.clone().add(new Vector3(0, longest * 3, longest * 0.0001)).toArray(),
@@ -398,6 +423,8 @@ export function createModelScene({
       boundaryGeometry.dispose()
       frame.geometry.dispose()
       for (const item of [material, selectedFace, edgeMaterial, selectedEdge, frameMaterial]) item.dispose()
+      difference.clear()
+      differenceMaterial.dispose()
       renderer.dispose()
       renderer.forceContextLoss()
       renderer.domElement.remove()
