@@ -545,10 +545,16 @@ PYTHONPATH="$PWD:$PWD/web/scripts" "$MARKER_CAD_PYTHON" \
 
 本次受管 Agent 从只能读取该基准的私有 socket 查询 `source-version`、下载所需的源码并校验摘要。私有 `POST /v1/attempts/{id}/build-source` 接受 `{input_revision,files}`（修改后文件映射）。API 复核冻结的变更，协调无挂载的 CAD runner，并在原预览事务里校验模型与同版源码、写入以基准 commit 为父级的新提交。这条内部路径对应用 HTTP 不开放。普通候选上传接口也不能代替源码构建归档。 [工具契约](agent-tools.md)
 
+`source-edits` 和 `source-dialogues` 另接收可选的 `mesh_profile: "compact"`。省略或传 `null` 时沿用 0.05 mm / 0.12 rad，原回执与 manifest 格式保持原样。显式选 `compact` 时，API 将 `{"profile":"compact","linear_deflection_mm":0.05,"angular_deflection_radians":0.28}` 冻结为 `meshing`，写入尝试、`acceptance_event.payload.meshing`、源码对话断点和接替事件。新请求需自行选择，历史预览未隐式继承此档。未知档或直接传数值字段返回 `422 bad_input`，不会消耗输入修订。
+
+直接 `source-edits` 显式选档时，接收事务生成 API 独占的 `cad-source-edit-checkpoint/v1`，包含 `base_preview_id`、`source_commit_id` 和 `meshing`。协调 Agent 意外退出时，接替者从该 Git 基准重新应用冻结补丁。客户端不能改写该断点。源码对话继续从已接受的补丁断点恢复。
+
+私有 `build-source` 的输入字段保持原样，API 根据该尝试内已接受的 `meshing` 构造 runner stdin。归档前核对输出 manifest 的 `meshing`，不符返回 `422 source_meshing_mismatch`。两档共用原大小限制。超限保留原候选，无自动降档。参数是网格生成偏差，实际曲面误差仍随模型变化。候选的 GLB 和 STL 都按同档生成。审批仍绑定用户所选候选的 manifest 和实际 `model.stl` SHA-256，切片读取该审批绑定的 STL。 [尺度与精确 CAD 验证](cad-mesh-tolerance-benchmark.md)
+
 ### 单次输入的源码工具回合
 
 在相同的本地回放模式，`POST /v1/sessions/{id}/source-dialogues` 接收 `{expected_input_revision,base_preview_id,text}`。文本最多 2 KiB，不带预制编辑。API 返回 `201` 和已有接收回执，并锁定基准源码 commit。已完成候选通过会话的 `preview` 事件读取。列源与读取产生 `progress`。已接受补丁产生 `checkpoint`。这些事件的 `payload.stage` 为 `source_tool`。类型化 `source_tool` 包含 `tool` 和对应的路径、范围或摘要。工具给决策器的源码片段不写入事件。
 
-文本路径的 `POST /v1/attempts/{id}/checkpoint` 使用 `{input_revision,checkpoint:{schema:"cad-source-patch/v1",expected_patches,patch:{edit,sha256},cursor:{next,turns}}}`。API 对冻结版本或上次已接受的文件快照核验补丁和摘要，再保存修改后文件、已接受补丁及恢复位置。同一修订的最后一次相同提交返回当前检查点且不重复添事件。序号或位置不符返回 `409 source_checkpoint_conflict`，过期执行返回 `409 stale_attempt`。
+文本路径的 `POST /v1/attempts/{id}/checkpoint` 使用 `{input_revision,checkpoint:{schema:"cad-source-patch/v1",expected_patches,patch:{edit,sha256},cursor:{next,turns}}}`。API 对冻结版本或上次已接受的文件快照核验补丁和摘要，再保存修改后文件、已接受补丁及恢复位置。若已接受 `compact`，API 附上冻结的 `meshing`，恢复时与 Git 基准一并校验。旧断点缺少该字段时继续沿用原默认。同一修订的最后一次相同提交返回当前检查点且不重复添事件。序号或位置不符返回 `409 source_checkpoint_conflict`，过期执行返回 `409 stale_attempt`。
 
 私有 `build-source` 仍接收 `{input_revision,files}`。文本路径的文件必须匹配 API 最后一次已接受的源码快照。直接源码入口继续使用已提交的编辑。缺少决定所需信息时，API 一次性记录追问与完成事件，`GET /v1/attempts/{id}` 返回 `state: "awaiting_input"` 及 `source_dialogue.clarification: {need,message}`。会话空闲，已归档预览和历史 Git 绑定继续有效。 [工具契约](agent-tools.md)

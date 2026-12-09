@@ -7,11 +7,38 @@ use crate::{
     store::{Error, Result, Store, fence},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const COMMAND: &str = "edit_cad_source";
 pub const WORKFLOW: &str = "cad-source-edit/v1";
+pub(crate) const DIRECT_CHECKPOINT_SCHEMA: &str = "cad-source-edit-checkpoint/v1";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceMeshProfile {
+    Compact,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceMeshing {
+    profile: SourceMeshProfile,
+    linear_deflection_mm: f64,
+    angular_deflection_radians: f64,
+}
+
+impl SourceMeshProfile {
+    fn meshing(self) -> SourceMeshing {
+        match self {
+            Self::Compact => SourceMeshing {
+                profile: self,
+                linear_deflection_mm: 0.05,
+                angular_deflection_radians: 0.28,
+            },
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,6 +46,7 @@ pub struct StartSourceEdit {
     pub expected_input_revision: i64,
     pub base_preview_id: String,
     pub edits: Vec<SourceEdit>,
+    pub mesh_profile: Option<SourceMeshProfile>,
 }
 
 #[derive(Deserialize)]
@@ -27,6 +55,7 @@ pub struct StartSourceDialogue {
     pub expected_input_revision: i64,
     pub base_preview_id: String,
     pub text: String,
+    pub mesh_profile: Option<SourceMeshProfile>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -104,9 +133,40 @@ pub struct SourceGoal {
     pub edits: Vec<SourceEdit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    meshing: Option<SourceMeshing>,
 }
 
 impl SourceGoal {
+    pub fn meshing(&self) -> Option<SourceMeshing> {
+        self.meshing
+    }
+
+    pub(crate) fn direct_checkpoint(&self, base: &str) -> Option<Value> {
+        let meshing = self.meshing.filter(|_| self.text.is_none())?;
+        Some(json!({
+            "schema": DIRECT_CHECKPOINT_SCHEMA,
+            "base_preview_id": base,
+            "source_commit_id": self.source_commit_id,
+            "meshing": meshing,
+        }))
+    }
+
+    pub(crate) fn verify_meshing(&self, manifest: &Value) -> Result<()> {
+        let expected = match self.meshing() {
+            Some(meshing) => json!(meshing),
+            None => json!({"linear_deflection_mm": 0.05, "angular_deflection_radians": 0.12}),
+        };
+        if manifest["meshing"] != expected {
+            return Err(Error::new(
+                422,
+                "source_meshing_mismatch",
+                "CAD runner meshing must match the accepted source request",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn read(goal: &str) -> Option<Self> {
         serde_json::from_str::<Self>(goal)
             .ok()
@@ -114,6 +174,14 @@ impl SourceGoal {
     }
 
     pub fn validate(&self) -> Result<()> {
+        if self
+            .meshing
+            .is_some_and(|meshing| meshing != meshing.profile.meshing())
+        {
+            return Err(Error::invalid(
+                "Source meshing must match its fixed profile",
+            ));
+        }
         match self.text.as_deref() {
             Some(text) if self.edits.is_empty() && text.len() <= 2_048 => Ok(()),
             Some(_) => Err(Error::invalid(
@@ -172,6 +240,8 @@ pub(crate) struct BuildSource {
 pub(crate) struct BuildJob {
     pub base_identity: Value,
     pub files: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meshing: Option<SourceMeshing>,
 }
 
 impl Store {
@@ -186,6 +256,7 @@ impl Store {
             input.base_preview_id,
             input.edits,
             None,
+            input.mesh_profile,
         )
     }
 
@@ -200,6 +271,7 @@ impl Store {
             input.base_preview_id,
             Vec::new(),
             Some(input.text),
+            input.mesh_profile,
         )
     }
 
@@ -210,6 +282,7 @@ impl Store {
         base_preview_id: String,
         edits: Vec<SourceEdit>,
         text: Option<String>,
+        mesh_profile: Option<SourceMeshProfile>,
     ) -> Result<StartAttempt> {
         if self.session(sid)?["state"] != "idle" {
             return Err(Error::new(409, "agent_busy", "Wait for the active attempt"));
@@ -230,6 +303,7 @@ impl Store {
             source_commit_id: commit,
             edits,
             text,
+            meshing: mesh_profile.map(SourceMeshProfile::meshing),
         };
         goal.validate()?;
         Ok(StartAttempt {
@@ -266,11 +340,19 @@ impl Store {
         let changed = if goal.text.is_some() {
             let saved: SourceCheckpoint = serde_json::from_value(row["checkpoint"].clone())
                 .map_err(|_| Error::invalid("Source dialogue requires a saved patch checkpoint"))?;
-            saved.bind(base, &goal.source_commit_id)?;
+            saved.bind(base, &goal)?;
             saved.files
         } else {
+            if goal
+                .direct_checkpoint(base)
+                .is_some_and(|saved| saved != row["checkpoint"])
+            {
+                return Err(Error::invalid(
+                    "Source edit checkpoint does not match the accepted source and meshing",
+                ));
+            }
             let mut changed = BTreeMap::new();
-            for edit in goal.edits {
+            for edit in &goal.edits {
                 let path = edit.path();
                 let updated = edit.apply(files.get(path).map(String::as_str))?;
                 changed.insert(path.to_owned(), updated);
@@ -296,13 +378,15 @@ impl Store {
         Ok(BuildJob {
             base_identity: serde_json::from_str(&identity)?,
             files,
+            meshing: goal.meshing(),
         })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::unique_fragment;
+    use super::{SourceGoal, SourceMeshProfile, unique_fragment};
+    use serde_json::json;
 
     #[test]
     fn source_fragment_must_occur_exactly_once_even_if_matches_overlap() {
@@ -310,5 +394,29 @@ mod tests {
         assert!(!unique_fragment("沉沉沉", "沉沉"));
         assert!(!unique_fragment("abc", ""));
         assert!(!unique_fragment("abc", "abd"));
+    }
+
+    #[test]
+    fn source_manifest_must_match_the_frozen_profile() {
+        let mut goal = SourceGoal::read(
+            r#"{"command":"edit_cad_source","source_commit_id":"seed","text":"change the opening"}"#,
+        )
+        .unwrap();
+        let standard =
+            json!({"meshing": {"linear_deflection_mm": 0.05, "angular_deflection_radians": 0.12}});
+        let compact = json!({"meshing": SourceMeshProfile::Compact.meshing()});
+        assert!(goal.verify_meshing(&standard).is_ok());
+        assert_eq!(
+            goal.verify_meshing(&compact).unwrap_err().code,
+            "source_meshing_mismatch"
+        );
+        goal.meshing = Some(SourceMeshProfile::Compact.meshing());
+        assert!(goal.verify_meshing(&compact).is_ok());
+        assert_eq!(
+            goal.verify_meshing(&standard).unwrap_err().code,
+            "source_meshing_mismatch"
+        );
+        goal.meshing.as_mut().unwrap().angular_deflection_radians = 0.32;
+        assert!(goal.validate().is_err());
     }
 }

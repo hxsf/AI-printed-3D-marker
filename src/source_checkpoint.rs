@@ -1,7 +1,7 @@
 //! API-owned replay state for source dialogues. The old workspace is disposable.
 use crate::{
     snapshot::hash,
-    source_edit::{SourceEdit, SourceGoal, SourceObservation, validate_edit},
+    source_edit::{SourceEdit, SourceGoal, SourceMeshing, SourceObservation, validate_edit},
     source_git::verified_tree,
     store::{Error, Result, Store, event},
 };
@@ -47,17 +47,20 @@ pub struct SourceCheckpoint {
     pub patches: Vec<AcceptedPatch>,
     pub files: BTreeMap<String, String>,
     pub cursor: SourceCursor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meshing: Option<SourceMeshing>,
 }
 
 impl SourceCheckpoint {
-    pub fn bind(&self, base: &str, commit: &str) -> Result<()> {
+    pub fn bind(&self, base: &str, goal: &SourceGoal) -> Result<()> {
         if self.schema != SOURCE_CHECKPOINT_SCHEMA
             || self.base_preview_id != base
-            || self.source_commit_id != commit
+            || self.source_commit_id != goal.source_commit_id
+            || self.meshing != goal.meshing()
             || self.patches.is_empty()
         {
             return Err(Error::invalid(
-                "Source checkpoint does not match the pinned base",
+                "Source checkpoint does not match the accepted source and meshing",
             ));
         }
         Ok(())
@@ -91,10 +94,11 @@ impl Store {
                 patches: Vec::new(),
                 files: BTreeMap::new(),
                 cursor: SourceCursor { next: 0, turns: 0 },
+                meshing: goal.meshing(),
             }
         } else {
             let saved: SourceCheckpoint = serde_json::from_value(attempt["checkpoint"].clone())?;
-            saved.bind(base, &goal.source_commit_id)?;
+            saved.bind(base, goal)?;
             saved
         };
         if input.expected_patches.checked_add(1) == Some(saved.patches.len())
@@ -169,17 +173,21 @@ impl Store {
             "UPDATE attempts SET checkpoint=?1 WHERE id=?2",
             rusqlite::params![serde_json::to_string(&saved)?, aid],
         )?;
+        let mut payload = json!({
+            "input_revision": attempt["input_revision"],
+            "stage": "source_tool", "message": "已提交源码补丁和恢复断点。",
+            "source_tool": observation, "accepted_patches": saved.patches.len(),
+        });
+        if let Some(meshing) = saved.meshing {
+            payload["meshing"] = json!(meshing);
+        }
         event(
             tx,
             attempt["session_id"].as_str().unwrap(),
             aid,
             None,
             "checkpoint",
-            json!({
-                "input_revision": attempt["input_revision"],
-                "stage": "source_tool", "message": "已提交源码补丁和恢复断点。",
-                "source_tool": observation, "accepted_patches": saved.patches.len(),
-            }),
+            payload,
         )?;
         Ok(())
     }

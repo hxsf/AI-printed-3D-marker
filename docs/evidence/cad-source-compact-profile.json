@@ -1,0 +1,357 @@
+{
+  "compact_dialogue_recovery": {
+    "assets": {
+      "model.glb": "194b2b37831b06a17e9da7cd67117f63eb2919b62c03816d04baefdfd7d485b7",
+      "model.stl": "e7fca305bd17278596f2e0997141a7c56c1941baaeca6c77b3334729d2dd02bb"
+    },
+    "base_preview": "9aa4cbb3-ff02-49a4-9d5a-dbedef0a9499",
+    "candidate_preview": "53add08b-d203-4b81-ae7a-902f58ab7d5f",
+    "clarification": {
+      "message": "开口半径要改到多少？请给出 10–15 mm 的绝对值，例如「开口半径改为 12 mm」。",
+      "need": "source_opening_value",
+      "preserved_preview": "53add08b-d203-4b81-ae7a-902f58ab7d5f",
+      "question_event": 34,
+      "request": "开口半径改为"
+    },
+    "exact_section_mm": {
+      "bore_radius": 1.9,
+      "opening_radius": 12.0
+    },
+    "meshing": {
+      "angular_deflection_radians": 0.28,
+      "linear_deflection_mm": 0.05,
+      "profile": "compact"
+    },
+    "observations": [
+      {
+        "file_count": 8,
+        "source_commit_id": "4a491fc0bd94c50dacc1a066c849dbf28b8ef758",
+        "tool": "list_source"
+      },
+      {
+        "first_line": 1,
+        "last_line": 32,
+        "path": "model.py",
+        "sha256": "a0aca605bcc7b543e7e929c271f60690bda2469f1b76483a79a7603eb76cd243",
+        "tool": "read_source"
+      },
+      {
+        "path": "model.py",
+        "sha256": "f23a70ba9e1361b19e0701e383d966ab8a759b06ce6211028bc86af6969d0030",
+        "tool": "patch_source"
+      },
+      {
+        "first_line": 1,
+        "last_line": 32,
+        "path": "model.py",
+        "sha256": "f23a70ba9e1361b19e0701e383d966ab8a759b06ce6211028bc86af6969d0030",
+        "tool": "read_source"
+      },
+      {
+        "path": "model.py",
+        "sha256": "35a640f4ac2f7be42fae57a5c0cce7f31b6764e85fa4907a5f9fb8da26b362cc",
+        "tool": "patch_source"
+      }
+    ],
+    "parent_commit": "4a491fc0bd94c50dacc1a066c849dbf28b8ef758",
+    "previous_current_preview": "ba00fdb6-c2cc-4535-9aa9-f8aea44b7def",
+    "receipt_event": 10,
+    "recovery": {
+      "accepted_patch_digest": "f23a70ba9e1361b19e0701e383d966ab8a759b06ce6211028bc86af6969d0030",
+      "late_checkpoint_and_preview": "409 stale_attempt",
+      "old_workspace_corrupted_before_kill": true,
+      "original_attempt": "7b0616df-7ffb-4dd5-8a89-821f5a590c38",
+      "original_revision": 4,
+      "other_session": {
+        "attempt_id": "4f10809a-f2cf-4c92-a774-ebfd6ed18515",
+        "candidate": "561a2025-2208-40b9-81f3-58693a0b7084",
+        "completed_during_recovery": true,
+        "same_pid_and_revision": true
+      },
+      "patch_receipt_retry_idempotent": true,
+      "replacement_attempt": "9d95d636-89ec-4ad6-85d7-7b2eefba35e7",
+      "replacement_revision": 5,
+      "restored_read_digest": "f23a70ba9e1361b19e0701e383d966ab8a759b06ce6211028bc86af6969d0030",
+      "signal": "SIGKILL"
+    },
+    "request": "开口半径改为 12 mm，通孔半径改为 1.9 mm",
+    "source_commit": "8dc51feb0ee957cbf8f524b715938a8dd5f88813",
+    "status": "passed"
+  },
+  "image_ids": {
+    "coordinator": "sha256:34245afa259db1c173976a6b40e94705fe9e4e281cb99d04e118c6db6e4fc715",
+    "recovery": "sha256:6f582f378f940dcf3a635124df75dd8f76528e50a6714f5bc570a8129c9a4977",
+    "runner": "sha256:7e016df826a2ac2301e778dc6fd33c65ad245e42f4b0c56edbb5808097304a23"
+  },
+  "runner_source": {
+    "bytes": 4582,
+    "sha256": "fbfb930df1f92810df1c294b35e10fb670b6784b1cc49a2ee8932599b448bc77"
+  },
+  "runs": {
+    "angle_028": {
+      "acceptance_event_id": 4,
+      "acceptance_meshing": {
+        "angular_deflection_radians": 0.28,
+        "linear_deflection_mm": 0.05,
+        "profile": "compact"
+      },
+      "approval": {
+        "id": "839af0bb-eff7-49b2-9cba-beaa9a2df24d",
+        "manifest_sha256": "e6321a607612bb71af6371e7fa3a224d1fed1f68172cf30a3e22987224758d2b",
+        "model_stl_sha256": "aa2aef2e39bdc4c1b8ea7da753ee2d5b59fb37e8ed9dfe6e3787c5155f16d3b6",
+        "preview_id": "4b5120ae-f068-4307-91cb-acdcd88011a0"
+      },
+      "attempt_id": "999cd4f2-b10c-47f4-93af-17c584db0d5d",
+      "candidate_holes": 192,
+      "current_preview_id": "4b5120ae-f068-4307-91cb-acdcd88011a0",
+      "decoded_bytes": 7928937,
+      "edges": 744,
+      "faces": 256,
+      "files": {
+        "geometry-index.json": {
+          "bytes": 977178,
+          "sha256": "712a5814f9fd597c838083a5b7b5c60008291f636463b01017422a188002b14a"
+        },
+        "manifest.json": {
+          "bytes": 1771,
+          "sha256": "e6321a607612bb71af6371e7fa3a224d1fed1f68172cf30a3e22987224758d2b"
+        },
+        "model.brep": {
+          "bytes": 219953,
+          "sha256": "76857bf82e0ff5142bd0927467435cd5a4aeb551d28970f67e4ba2c5bdefef4d"
+        },
+        "model.glb": {
+          "bytes": 3922920,
+          "sha256": "706f1bb057513479eab67ad4b96dd530ccb32cbacfd68912d02092dd68ab0acc"
+        },
+        "model.step": {
+          "bytes": 976305,
+          "sha256": "a45eb9c55f7b824a8233b7b455f49b04e18b5b659180201a3ae3847e073db324"
+        },
+        "model.stl": {
+          "bytes": 1829084,
+          "sha256": "aa2aef2e39bdc4c1b8ea7da753ee2d5b59fb37e8ed9dfe6e3787c5155f16d3b6"
+        },
+        "source/inventory.json": {
+          "bytes": 124,
+          "sha256": "b8f3f0658ce5286fe134d885d40469cff2189c702e977842688c62aae56acbd7"
+        },
+        "source/model.py": {
+          "bytes": 1602,
+          "sha256": "c5bd5382627e5fced1ab39ab36919b593738b017dba660f1c5f0aea2d6020478"
+        }
+      },
+      "git": {
+        "commit": "3194951470dd4f42a12ea71328f048977d583421",
+        "model_py": {
+          "bytes": 1602,
+          "sha256": "c5bd5382627e5fced1ab39ab36919b593738b017dba660f1c5f0aea2d6020478"
+        },
+        "parent_commit": "3c97d24c64d84a613585042681ad15541765a6d3"
+      },
+      "index_headroom_bytes": 71398,
+      "manifest_meshing": {
+        "angular_deflection_radians": 0.28,
+        "linear_deflection_mm": 0.05,
+        "profile": "compact"
+      },
+      "preview_ids": [
+        "4b5120ae-f068-4307-91cb-acdcd88011a0",
+        "704dd14f-fbe0-4e6b-a988-d9628a15f61b"
+      ],
+      "recovery": {
+        "checkpoint": {
+          "base_preview_id": "704dd14f-fbe0-4e6b-a988-d9628a15f61b",
+          "meshing": {
+            "angular_deflection_radians": 0.28,
+            "linear_deflection_mm": 0.05,
+            "profile": "compact"
+          },
+          "schema": "cad-source-edit-checkpoint/v1",
+          "source_commit_id": "3c97d24c64d84a613585042681ad15541765a6d3"
+        },
+        "late_checkpoint_write": "409 stale_attempt",
+        "original_attempt_id": "f80772db-20e6-4307-8a98-4125db953e32",
+        "restored_source": {
+          "bytes": 1602,
+          "sha256": "c5bd5382627e5fced1ab39ab36919b593738b017dba660f1c5f0aea2d6020478"
+        },
+        "resumed_attempt_id": "999cd4f2-b10c-47f4-93af-17c584db0d5d",
+        "resumed_event_id": 5
+      },
+      "runner": {
+        "artifacts_bytes": {
+          "geometry-index.json": 977178,
+          "model.brep": 219953,
+          "model.glb": 3922920,
+          "model.step": 976305,
+          "model.stl": 1829084
+        },
+        "runner_stdout_bytes": 10572115,
+        "seconds": {
+          "brep_step": 0.1284410360003676,
+          "cad": 0.7619554769989918,
+          "encode": 0.015051641999889398,
+          "index_manifest": 0.3612166080001771,
+          "mesh": 3.671125615999699,
+          "source": 0.0011609169996518176
+        }
+      },
+      "runner_stdout_seconds": 0.060629011000855826,
+      "seconds_to_terminal": 10.156175374000668,
+      "section": {
+        "hole_diameter_mm": 5.2,
+        "section_brep_sha256": "0426d2fbadee0b195e5b255189ccb7072c430abf9595d90b8cc593091cdb47a2",
+        "wall_x_mm": [
+          -92.6,
+          -87.4
+        ],
+        "y_mm": -70.0
+      },
+      "seed_approval": {
+        "id": "518f56de-ab7c-452a-884f-627136ad761f",
+        "manifest_sha256": "1a2e8af460a6a911e7516c5d0a80d9101f160d3aec6cf86c121ae915b5afba16",
+        "model_stl_sha256": "f332a12f671533c96a32e3ca2ae6bb5060f06af0467252d658bd47d1a5f88021",
+        "preview_id": "704dd14f-fbe0-4e6b-a988-d9628a15f61b"
+      },
+      "seed_download_unchanged": true,
+      "seed_files": {
+        "geometry-index.json": {
+          "bytes": 556203,
+          "sha256": "90e57cc61d6ac57a1b3471731087470825221a2fd36e100789e300b4e17b8d0f"
+        },
+        "manifest.json": {
+          "bytes": 1385,
+          "sha256": "1a2e8af460a6a911e7516c5d0a80d9101f160d3aec6cf86c121ae915b5afba16"
+        },
+        "model.brep": {
+          "bytes": 121502,
+          "sha256": "0663f3608e6c0de18ae744121f331b5f45ea8fe9a3723764582fc223613f1520"
+        },
+        "model.glb": {
+          "bytes": 3635720,
+          "sha256": "c964ecc75b285bb09e9637563021f2190b6cd87aaab685b8730edc32495a139b"
+        },
+        "model.step": {
+          "bytes": 545832,
+          "sha256": "9a8a0b8293f39cd1264585f89d7074b193b8ebdb894e924ac2d94296a43d4c36"
+        },
+        "model.stl": {
+          "bytes": 1913484,
+          "sha256": "f332a12f671533c96a32e3ca2ae6bb5060f06af0467252d658bd47d1a5f88021"
+        },
+        "source/inventory.json": {
+          "bytes": 124,
+          "sha256": "0d42137d64d218c0bf4213379ee52596a6d0d3518d33eff3a73255a0f1e7d15d"
+        },
+        "source/model.py": {
+          "bytes": 1601,
+          "sha256": "3555ed60763b8102b93e690024dba36b47544447a7bf70db480bc5436e44994e"
+        }
+      },
+      "seed_git": {
+        "commit": "3c97d24c64d84a613585042681ad15541765a6d3",
+        "model_py": {
+          "bytes": 1601,
+          "sha256": "3555ed60763b8102b93e690024dba36b47544447a7bf70db480bc5436e44994e"
+        },
+        "parent_commit": null
+      },
+      "seed_holes": 84,
+      "seed_preview_id": "704dd14f-fbe0-4e6b-a988-d9628a15f61b",
+      "session_id": "6ca07d49-46e9-4838-b208-f322eab8559a",
+      "state": "completed",
+      "triangles": 36580
+    },
+    "default": {
+      "acceptance_event_id": 4,
+      "acceptance_meshing": null,
+      "api_diagnostic": "marker-agent-187bd328-b8b4-462d-aa9d-2fbb80700e86 exited 2: {\"body\":{\"error\":{\"code\":\"source_build_failed\",\"message\":\"Isolated CAD runner failed to return a snapshot\"}},\"plan_source\":\"versioned_source\",\"status\":422} ",
+      "attempt_id": "187bd328-b8b4-462d-aa9d-2fbb80700e86",
+      "current_preview_id": "ed379a76-59f0-4b92-b97a-8cfe5d9d3df5",
+      "preview_ids": [
+        "ed379a76-59f0-4b92-b97a-8cfe5d9d3df5"
+      ],
+      "runner": {
+        "artifacts_bytes": {
+          "geometry-index.json": 977389,
+          "model.brep": 219953,
+          "model.glb": 7658168,
+          "model.step": 976305,
+          "model.stl": 4203084
+        },
+        "runner_stdout_bytes": 18718027,
+        "seconds": {
+          "brep_step": 0.12195538400010264,
+          "cad": 0.76978827199855,
+          "encode": 0.026012285001343116,
+          "index_manifest": 0.41084811099972285,
+          "mesh": 11.77464019800027,
+          "source": 0.0012247129998286255
+        }
+      },
+      "seconds_to_terminal": 16.345685139000125,
+      "seed_approval": {
+        "id": "d93b0c89-ae4b-458f-8326-c9ff78c05651",
+        "manifest_sha256": "80d5da03b4a4e65bef793199c2b1915a8c458e3010e428da231e744ea7ecc370",
+        "model_stl_sha256": "f332a12f671533c96a32e3ca2ae6bb5060f06af0467252d658bd47d1a5f88021",
+        "preview_id": "ed379a76-59f0-4b92-b97a-8cfe5d9d3df5"
+      },
+      "seed_download_unchanged": true,
+      "seed_files": {
+        "geometry-index.json": {
+          "bytes": 556203,
+          "sha256": "3d8638330f881afe0d91f275c2b4c697b29376df8743b176a00f101959851cdd"
+        },
+        "manifest.json": {
+          "bytes": 1385,
+          "sha256": "80d5da03b4a4e65bef793199c2b1915a8c458e3010e428da231e744ea7ecc370"
+        },
+        "model.brep": {
+          "bytes": 121502,
+          "sha256": "0663f3608e6c0de18ae744121f331b5f45ea8fe9a3723764582fc223613f1520"
+        },
+        "model.glb": {
+          "bytes": 3635720,
+          "sha256": "4ef02bac04551a20466f3e1f0f1c40780740425b91f48897ae5deaa5814d258c"
+        },
+        "model.step": {
+          "bytes": 545832,
+          "sha256": "92122d1a1af89c6565cc6afbeb3e86be1c802979e33dd5abcd6a89dbe78f28f6"
+        },
+        "model.stl": {
+          "bytes": 1913484,
+          "sha256": "f332a12f671533c96a32e3ca2ae6bb5060f06af0467252d658bd47d1a5f88021"
+        },
+        "source/inventory.json": {
+          "bytes": 124,
+          "sha256": "0d42137d64d218c0bf4213379ee52596a6d0d3518d33eff3a73255a0f1e7d15d"
+        },
+        "source/model.py": {
+          "bytes": 1601,
+          "sha256": "3555ed60763b8102b93e690024dba36b47544447a7bf70db480bc5436e44994e"
+        }
+      },
+      "seed_git": {
+        "commit": "39af1c77d0965e401cdfde1c368c22af520ec7e7",
+        "model_py": {
+          "bytes": 1601,
+          "sha256": "3555ed60763b8102b93e690024dba36b47544447a7bf70db480bc5436e44994e"
+        },
+        "parent_commit": null
+      },
+      "seed_holes": 84,
+      "seed_preview_id": "ed379a76-59f0-4b92-b97a-8cfe5d9d3df5",
+      "session_id": "4ee0255e-1127-4eb1-bfc8-daee442fbcbe",
+      "state": "failed"
+    }
+  },
+  "runtime_note": "New API and Agent binaries and one shared current runner in rootless Docker VFS lightweight test images with read-only mounted public CadQuery 2.7.0 / OCP. No LLM or slicer.",
+  "source_edit": {
+    "after": "DENSE_HOLES = 192",
+    "before": "DENSE_HOLES = 84",
+    "kind": "replace",
+    "path": "model.py"
+  },
+  "stdout_limit_bytes": 12582912
+}
