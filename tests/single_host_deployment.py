@@ -53,6 +53,7 @@ class Deployment:
             f"{self.env['XDG_RUNTIME_DIR']}/docker.sock" if self.env.get("XDG_RUNTIME_DIR")
             else "/var/run/docker.sock")
         self.process = None
+        self.url = None
 
     def start(self, label):
         log = self.output / f"{label}.log"
@@ -66,7 +67,8 @@ class Deployment:
             return next((line.removeprefix("LISTENING ") for line in lines if line.startswith("LISTENING ")), None)
 
         try:
-            return wait_for(f"{label} startup timed out; see {log}", announced, timeout=140)
+            self.url = wait_for(f"{label} startup timed out; see {log}", announced, timeout=140)
+            return self.url
         except BaseException:
             self.stop()
             raise
@@ -76,6 +78,7 @@ class Deployment:
             self.process.terminate()
             assert self.process.wait(timeout=60) == 0
         self.process = None
+        self.url = None
 
     def seed(self, url):
         return subprocess.run([LAUNCHER, "seed"], env={**self.env, "MARKER_URL": url},

@@ -228,8 +228,9 @@ def explode_panels(page, output, a, b, model_a, model_b, a_tab, b_tab, parts, na
             "close_reset_both_viewers": True, "refresh_reset": True}
 
 
-def scenario(browser, deploy, output, fixture_dir, *, explosion=False):
-    url = deploy.start("original")
+def scenario(browser, deploy, output, fixture_dir, *, explosion=False, url=None):
+    if url is None:
+        url = deploy.start("original")
     sid, (a, b) = multipart.seed(url, fixture_dir)
     context = browser.new_context(base_url=url, viewport={"width": 1660, "height": 980})
     page, api = context.new_page(), context.request
