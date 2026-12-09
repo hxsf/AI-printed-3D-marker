@@ -1,0 +1,216 @@
+{
+  "frontend": {
+    "ue08": {
+      "case": "UE-08",
+      "status": "passed",
+      "chromium": "156.0.8078.79",
+      "slice_id": "964842a0-3f10-48f1-aa09-16a4083ec257",
+      "confirmation_id": "cec5aff8-2ea0-4613-87c3-ebf1b3f40621",
+      "queue_id": "ad2791ef-4ce3-40ad-a750-b49b19711568",
+      "receipt_sha256": "7bf8e04e798ccf4ff13aa0477df4e997cec0e1f0ced28551924c12519c3448bb",
+      "plates": [
+        {
+          "sha256": "0d7f648205b6b4b623998c82643069de348a40c13a6ea03f5bacad40f63899d2",
+          "heights": [
+            0.2,
+            0.4,
+            0.6,
+            0.8,
+            1.0,
+            1.2,
+            1.4,
+            1.6,
+            1.8,
+            2.0,
+            2.2,
+            2.4,
+            2.6,
+            2.8,
+            3.0,
+            3.2,
+            3.4,
+            3.6,
+            3.8,
+            4.0,
+            4.2,
+            4.4,
+            4.6,
+            4.8,
+            5.0,
+            5.2,
+            5.4,
+            5.6,
+            5.8,
+            6.0
+          ],
+          "extruding_arcs": 0,
+          "support": false
+        },
+        {
+          "sha256": "488f3cafecf636f052a29768f3d29608206e3f3c20f1e298c11f33fc91b79d2c",
+          "heights": [
+            0.2,
+            0.4,
+            0.6,
+            0.8,
+            1.0,
+            1.2,
+            1.4,
+            1.6,
+            1.8,
+            2.0,
+            2.2,
+            2.4,
+            2.6,
+            2.8,
+            3.0,
+            3.2,
+            3.4,
+            3.6,
+            3.8,
+            4.0,
+            4.2,
+            4.4,
+            4.6,
+            4.8,
+            5.0,
+            5.2,
+            5.4,
+            5.6,
+            5.8,
+            6.0
+          ],
+          "extruding_arcs": 157,
+          "support": true
+        }
+      ],
+      "pointer_drag_layer": 18,
+      "split_layers_restored_on_reload": [
+        18,
+        1
+      ],
+      "old_reply_delivered_after_plate_change": true,
+      "corrupt_bytes_rejected_and_retried": true,
+      "queue_empty_for_slice_until_explicit_enqueue": true,
+      "lost_reply_retried_after_reload": true,
+      "queue_retry_http_status": 200,
+      "queue_plate_2_sha256_verified": true,
+      "theme_and_right_drag_preserved_layers": true,
+      "shared_toolbar_follows_slice_focus": true
+    },
+    "candidate_preview_id": "7f1b5a27-a2c8-4951-887a-bbb8963590ad",
+    "candidate_section_brep": "441d0c0fa7c57e7816b575466f9ae4bb8cb98b30238a766dd22edf7d8f3e7798",
+    "original_section_brep": "99ddf677c2b943dca7b8bf09d2fc3a2153d2e738f3e5f2ac63f80b0a495dafa7",
+    "candidate_distance_mm": 2.4,
+    "original_wall_mm": 1.8,
+    "candidate_circle": {
+      "reference": {
+        "element_id": "edge-0014",
+        "geometry_sha256": "c7085579d839eebb2183f23d1c32536692c8ee50fe902235139de3a14ef92c01",
+        "kind": "edge",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-85fa4f71a072e6c4c3a5f1369bb4ce5d04ae4e8a9f6fcac54dd74b89aee6102c",
+        "version": "b-counterbore"
+      },
+      "diameter_mm": 7.0
+    }
+  },
+  "session_id": "cc90000f-ac42-4915-a1fa-8e6cdf2a79c2",
+  "browser": "156.0.8078.79",
+  "source_reference": {
+    "entity_id": "fan-seat/face-0011",
+    "kind": "face",
+    "preview_id": "3465ad79-f850-4814-b062-aa1582002473"
+  },
+  "source_native_reference": {
+    "element_id": "face-0011",
+    "geometry_sha256": "1581efb0c00b9bce310d56635aec5f9539c12f384d3c2c6336d06e0eece51b47",
+    "kind": "face",
+    "model_uid": "fan-seat-sample",
+    "part_id": "fan-seat",
+    "preview_id": "preview-70dd110a64b4921f66777bb94611796f786f7d2c5451386444f4381b0f035bff",
+    "version": "b-counterbore"
+  },
+  "message_id": 1,
+  "attachment_id": "033e9933-8f56-4382-97a6-0cdb0f1a1348",
+  "superseded_attempt": "9051d5b3-d6b7-42ae-b499-13f98704f33c",
+  "winning_attempt": "9646c84c-746d-4069-bfa1-565fb1b511b1",
+  "winner_preview": "7f1b5a27-a2c8-4951-887a-bbb8963590ad",
+  "winner_brep_sha256": "c7085579d839eebb2183f23d1c32536692c8ee50fe902235139de3a14ef92c01",
+  "winner_stl_sha256": "815626995de4106fc00276706392f5a3f255c2bc87ea6e23b03196b3b17b4fd9",
+  "manifest_sha256": "5ed5a07bd3c63bda958be36a29419ebe295c30bdddf5e2fa9506bfc0d6fdf4db",
+  "section_wall": {
+    "start_mm": [
+      21.5,
+      18.0,
+      3.6
+    ],
+    "end_mm": [
+      21.5,
+      18.0,
+      6.0
+    ],
+    "length_mm": 2.4
+  },
+  "late_snapshot_rejected": [
+    409,
+    "stale_attempt"
+  ],
+  "slicer": {
+    "name": "Bambu Studio",
+    "version": "02.09.02.62"
+  },
+  "same_ordered_triangles_on_both_input_plates": 4136,
+  "slice_id": "964842a0-3f10-48f1-aa09-16a4083ec257",
+  "confirmation_id": "cec5aff8-2ea0-4613-87c3-ebf1b3f40621",
+  "queue_id": "ad2791ef-4ce3-40ad-a750-b49b19711568",
+  "archive_byte_equal_after_restart": 19,
+  "key_artifacts": {
+    "receipt.json": {
+      "byte_length": 4689,
+      "sha256": "7bf8e04e798ccf4ff13aa0477df4e997cec0e1f0ced28551924c12519c3448bb"
+    },
+    "effective-config.json": {
+      "byte_length": 43067,
+      "sha256": "3576a5e6e8a9658426d67664884746fd8571a709d1801b46fc7826404ae8dc6c"
+    },
+    "input.3mf": {
+      "byte_length": 97279,
+      "sha256": "bdaaf300ccebf086462e6def3cf38d44a78530435df5f9c4c72f7871f6504174"
+    },
+    "sliced.3mf": {
+      "byte_length": 563142,
+      "sha256": "c165862be3be12c1b3d2c8b9c20fce847ad6abeccc2d3127195952dcc9621dca"
+    },
+    "plate_1-input.json": {
+      "byte_length": 1080,
+      "sha256": "7362f669efefa143da8c022b2229d63cf3879b3797d092376c75d54ce85f3970"
+    },
+    "plate_1.gcode": {
+      "byte_length": 1009695,
+      "sha256": "0d7f648205b6b4b623998c82643069de348a40c13a6ea03f5bacad40f63899d2"
+    },
+    "plate_2-input.json": {
+      "byte_length": 1084,
+      "sha256": "d91c0b316f092ad84b7979981838e9acdcbdeccdeee648f7d8365682c7d7ef44"
+    },
+    "plate_2.gcode": {
+      "byte_length": 988128,
+      "sha256": "488f3cafecf636f052a29768f3d29608206e3f3c20f1e298c11f33fc91b79d2c"
+    }
+  },
+  "latest_preview_after_enqueue": "f062473f-c6c2-4e19-b495-5eeab7196eca",
+  "latest_preview_depth_mm": 2.7,
+  "duplicate_enqueue_same_id": true,
+  "original_browser_reference_after_restart": true,
+  "damaged_copy": {
+    "state": "blocked",
+    "printable": false,
+    "download_status": 409,
+    "error": {
+      "code": "queue_archive_unavailable",
+      "message": "Archived plate_2.gcode is missing or differs from its slice receipt"
+    }
+  }
+}
