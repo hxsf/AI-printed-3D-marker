@@ -12,17 +12,30 @@ const eventLabels: Record<string, string> = {
   progress: '进展',
 }
 
+function isReply(event: SessionEvent) {
+  return event.payload.stage === 'scripted_reply' ||
+    (event.kind === 'progress' && !event.payload.stage && Boolean(event.payload.message))
+}
+
+export function AgentReplies({ events }: { events: SessionEvent[] }) {
+  return <>{events.filter(isReply).map(event =>
+    <div className="conversation-reply" key={event.id}>{event.payload.message}</div>)}</>
+}
+
 export function OperationLog({ events, density, summary }: {
   events: SessionEvent[]; density: Density; summary: string
 }) {
+  const steps = events.filter(event => event.kind !== 'preview' && event.kind !== 'supplement' && !isReply(event))
+  if (!steps.length) return null
+  const highlights = steps.filter(event => Boolean(event.payload.stage) || event.payload.outcome === 'failed' || event.kind === 'attempt_resumed')
+  const visible = density === 'detail' ? steps : highlights.length ? highlights : steps.filter(event => event.kind !== 'checkpoint')
   return <details className="operation-log" key={density} open={density !== 'brief'}>
-    <summary><ChevronDown size={14}/>{density === 'brief' ? summary : density === 'summary' ? '操作要点' : '操作记录'}</summary>
-    <ul>{events.filter(event => event.kind !== 'supplement').filter(event => density === 'detail' || ['cad_build', 'scripted_reply', 'scripted_tool'].includes(event.payload.stage ?? '') || !['checkpoint', 'progress'].includes(event.kind))
-      .map(event => <li key={event.id}>
-        <span>{event.payload.message ?? eventLabels[event.kind] ?? event.kind}</span>
-        {event.payload.outcome === 'failed' && <span className="error-text">失败</span>}
-        {density === 'detail' && <small>#{event.id}</small>}
-      </li>)}</ul>
+    <summary><ChevronDown size={14}/>{summary} · {steps.length} 步</summary>
+    {visible.length > 0 && <ul>{visible.map(event => <li key={event.id}>
+      <span>{event.payload.message ?? eventLabels[event.kind] ?? event.kind}</span>
+      {event.payload.outcome === 'failed' && <span className="error-text">失败</span>}
+      {density === 'detail' && <small>#{event.id}</small>}
+    </li>)}</ul>}
   </details>
 }
 

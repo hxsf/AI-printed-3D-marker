@@ -22,7 +22,7 @@ export function Menu({ label, trigger, children, className = '', align = 'start'
       if (!node) return
       const box = node.getBoundingClientRect()
       const parent = node.closest('.tool-group')?.getBoundingClientRect() ?? box
-      const above = node.closest('.dock-bottom') || window.innerHeight - box.bottom < 265
+      const above = node.closest('.dock-bottom, .shared-toolbar[data-placement="bottom"]') || window.innerHeight - box.bottom < 265
       const left = Math.max(4, Math.min(parent.left, window.innerWidth - 220))
       setAnchor(above ? { left, bottom: window.innerHeight - box.top + 4 } : { left, top: box.bottom + 4 })
     }
@@ -62,17 +62,18 @@ export function Menu({ label, trigger, children, className = '', align = 'start'
   </div>
 }
 
-export function ResizeHandle({ direction, value, label, onStep, onDrag }: {
-  direction: 'horizontal' | 'vertical'; value: number; label: string
+export function ResizeHandle({ direction, value, label, onStep, onDrag, grip }: {
+  direction: 'horizontal' | 'vertical'; value: number; label: string; grip?: boolean
   onStep: (delta: number) => void; onDrag: (delta: number) => void
 }) {
   const start = useRef<{ position: number; update: typeof onDrag } | null>(null)
   const position = (event: { clientX: number; clientY: number }) =>
     direction === 'horizontal' ? event.clientX : event.clientY
-  return <div className={`resize-handle resize-${direction}`} tabIndex={0} role="separator"
+  return <div className={`resize-handle resize-${direction}`} tabIndex={0} role="separator" data-grip={grip || undefined}
     aria-label={label} aria-valuenow={value} aria-orientation={direction === 'horizontal' ? 'vertical' : 'horizontal'}
     onPointerDown={event => {
       if (event.button !== 0) return
+      if (grip) event.preventDefault()
       start.current = { position: position(event), update: onDrag }
       event.currentTarget.setPointerCapture(event.pointerId)
     }}

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Check, FileText, GitCommitHorizontal, MessageSquare, Send, X } from 'lucide-react'
 import type { Annotation, Preview, SessionReview } from './api'
@@ -7,7 +7,7 @@ import { elementName, previewName } from './names'
 import { IconButton } from '../workbench/controls'
 import { attachmentLabel, draftAttachment } from './conversation'
 import type { Attachment, Draft, Message } from './conversation'
-import { OperationLog, PreviewCard } from './ConversationCards'
+import { AgentReplies, OperationLog, PreviewCard } from './ConversationCards'
 import type { Density } from './ConversationCards'
 import { isSampleWall, SampleRecessEdit } from './SampleRecessEdit'
 import { baseFor } from './geometricDiff'
@@ -32,12 +32,28 @@ function AttachmentChip({ item, reveal, edit, origin }: {
 
 const densityOptions: [Density, string][] = [['brief', '简洁'], ['summary', '要点'], ['detail', '详尽']]
 
+export function ConversationDensity({ density, setDensity }: {
+  density: Density; setDensity: (density: Density) => void
+}) {
+  return <div className="segments density" role="group" aria-label="对话操作详情"
+    onDragStart={event => event.preventDefault()}>
+    {densityOptions.map(([value, label]) => <button type="button" key={value}
+      aria-pressed={density === value} onClick={() => setDensity(value)}>{label}</button>)}
+  </div>
+}
+
+function messageCaption(message: Message) {
+  const text = message.text.trim()
+  const lead = text.match(/^[^\r\n。！？!?]+[。！？!?]?/)?.[0]
+  return lead || text || (message.attachments[0] ? attachmentLabel(message.attachments[0].source) : '已发送消息')
+}
+
 export function Conversation({
-  session, sessions, switchSession, previewId, density, setDensity, open, reveal, draft, changeDraft, messages, send, status, historyError, retryHistory, namePreview, openSection, openDiff, prepareSlice, refreshProject, readError, sliceControls, materials, openMaterial,
+  session, sessions, switchSession, previewId, density, open, reveal, draft, changeDraft, messages, send, status, historyError, retryHistory, namePreview, openSection, openDiff, prepareSlice, refreshProject, readError, sliceControls, materials, openMaterial,
 }: {
   session?: SessionReview; sessions: SessionReview[]; switchSession: (id: string) => void
   materials: Materials; openMaterial: OpenMaterialSection
-  previewId?: string; density: Density; setDensity: (density: Density) => void
+  previewId?: string; density: Density
   open: (preview: Preview) => void; reveal: (item: Attachment) => void
   draft: Draft; changeDraft: (update: (draft: Draft) => Draft) => void
   messages: Message[]; send: () => void; status?: { sending?: boolean; error?: string }
@@ -46,7 +62,20 @@ export function Conversation({
   openSection: (preview: Preview) => void; openDiff: (preview: Preview) => void; prepareSlice?: (preview: Preview) => void; refreshProject: () => void; readError?: string; sliceControls?: ReactNode
 }) {
   const scroll = useRef<HTMLDivElement>(null)
+  const [jumped, setJumped] = useState<{ session?: string; id: number }>()
+  const [hint, setHint] = useState<{ session?: string; text: string }>()
   const newest = messages.at(-1)?.id
+  const anchorId = (id: number) => `user-message-${session?.id}-${id}`
+  const selected = jumped?.session === session?.id ? jumped?.id : newest
+
+  function jump(id: number) {
+    const target = document.getElementById(anchorId(id))
+    if (!target || !scroll.current) return
+    setJumped({ session: session?.id, id })
+    setHint(undefined)
+    target.focus({ preventScroll: true })
+    scroll.current.scrollTop += target.getBoundingClientRect().top - scroll.current.getBoundingClientRect().top - 8
+  }
   useEffect(() => {
     if (newest && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
   }, [newest, session?.id])
@@ -62,56 +91,65 @@ export function Conversation({
         {sessions.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
       </select>
     </label>}
-    <div className="segments density" aria-label="对话操作详情">
-      {densityOptions.map(([value, label]) => <button type="button" key={value}
-        aria-pressed={density === value} onClick={() => setDensity(value)}>{label}</button>)}
-    </div>
-    <div className="conversation-scroll" ref={scroll}>
-      {session?.fixtureReplay && <div className="fixture-label"><MessageSquare size={13}/>公开样件回放</div>}
-      {!turns.length && !messages.length && !historyError && <div className="panel-empty">暂无对话记录</div>}
-      {turns.map(attempt => {
-        const { id } = attempt
-        const events = session?.events.filter(event => event.attempt_id === id) ?? []
-        const previews = session?.previews.filter(preview => preview.attempt_id === id) ?? []
-        const outcome = events.find(event => event.kind === 'attempt_finished')?.payload.outcome
-        return <article className="turn" key={id}>
-          <div className="conversation-user">{attempt.goal}</div>
-          <OperationLog events={events} density={density}
-            summary={outcome === 'failed' ? '执行失败' : previews.length ? '预览已归档' : '执行记录'}/>
-          {events.map(event => {
-            if (event.kind === 'supplement') return null
-            if (event.payload.message) {
-              return <div className="conversation-reply" key={event.id}>{event.payload.message}</div>
-            }
-            const preview = event.kind === 'preview' && previews.find(preview => preview.id === event.preview_id)
-            return preview && <PreviewCard key={preview.id} preview={preview}
-              active={preview.id === previewId} onOpen={() => open(preview)}
-              materials={materials.get(preview.id)} openMaterial={openMaterial}/>
+    <div className="conversation-flow">
+      <div className="conversation-scroll" ref={scroll}>
+        {session?.fixtureReplay && <div className="fixture-label"><MessageSquare size={13}/>公开样件回放</div>}
+        {!turns.length && !messages.length && !historyError && <div className="panel-empty">暂无对话记录</div>}
+        {turns.map(attempt => {
+          const { id } = attempt
+          const events = session?.events.filter(event => event.attempt_id === id) ?? []
+          const previews = session?.previews.filter(preview => preview.attempt_id === id) ?? []
+          const outcome = events.find(event => event.kind === 'attempt_finished')?.payload.outcome
+          return <article className="turn" key={id}>
+            <div className="conversation-user">{attempt.goal}</div>
+            <AgentReplies events={events}/>
+            <OperationLog events={events} density={density}
+              summary={outcome === 'failed' ? '运行过程 · 执行失败' : '运行过程'}/>
+            {events.map(event => {
+              const preview = event.kind === 'preview' && previews.find(preview => preview.id === event.preview_id)
+              return preview && <PreviewCard key={preview.id} preview={preview}
+                active={preview.id === previewId} onOpen={() => open(preview)}
+                materials={materials.get(preview.id)} openMaterial={openMaterial}/>
+            })}
+            {previews.filter(preview => !events.some(event => event.kind === 'preview' && event.preview_id === preview.id))
+              .map(preview => <PreviewCard key={preview.id} preview={preview}
+                active={preview.id === previewId} onOpen={() => open(preview)}
+                materials={materials.get(preview.id)} openMaterial={openMaterial}/>)}
+          </article>
+        })}
+        {messages.map(message => <article className="turn sent-message" key={message.id} id={anchorId(message.id)} tabIndex={-1} aria-label="已发送消息">
+          {message.text.trim() && <div className="conversation-user">{message.text}</div>}
+          {message.attachments.length > 0 && <div className="attachment-list sent-attachments" aria-label="已发送附件">
+            {message.attachments.map(item => <AttachmentChip key={item.id} item={item} reveal={reveal} origin={namePreview(item.preview_id)}/>)}
+          </div>}
+          {session?.status.sample_recess_edit_available && message.attachments
+            .filter(item => isSampleWall(item, session.previews))
+            .map(item => <SampleRecessEdit key={item.id} session={session} message={message} attachment={item}
+              density={density} previewId={previewId} open={open} openSection={openSection} openDiff={openDiff} prepareSlice={prepareSlice} refresh={refreshProject}
+              readError={readError} materials={materials} openMaterial={openMaterial}/>)}
+        </article>)}
+        {otherCandidates?.map(preview => <article className="turn" key={preview.id}>
+          <PreviewCard preview={preview} active={preview.id === previewId} onOpen={() => open(preview)}
+            materials={materials.get(preview.id)} openMaterial={openMaterial}/>
+        </article>)}
+        {sliceControls}
+        {readError && session && <div className="panel-empty" role="alert">无法更新执行状态 <button type="button" onClick={refreshProject}>重试</button></div>}
+        {historyError && <div className="panel-empty" role="alert">无法读取消息记录 <button type="button" onClick={retryHistory}>重试</button></div>}
+      </div>
+      {messages.length > 0 && <nav className="message-scale" aria-label="用户消息刻度">
+        <div className="message-ticks">
+          {messages.map(message => {
+            const caption = messageCaption(message)
+            const show = () => setHint({ session: session?.id, text: caption })
+            return <button type="button" key={message.id} className="message-tick"
+              aria-label={`跳到消息：${caption}`} aria-controls={anchorId(message.id)}
+              aria-current={selected === message.id || undefined}
+              onClick={() => jump(message.id)} onMouseEnter={show} onFocus={show}
+              onMouseLeave={() => setHint(undefined)} onBlur={() => setHint(undefined)}/>
           })}
-          {previews.filter(preview => !events.some(event => event.kind === 'preview' && event.preview_id === preview.id))
-            .map(preview => <PreviewCard key={preview.id} preview={preview}
-              active={preview.id === previewId} onOpen={() => open(preview)}
-              materials={materials.get(preview.id)} openMaterial={openMaterial}/>)}
-        </article>
-      })}
-      {messages.map(message => <article className="turn sent-message" key={message.id} aria-label="已发送消息">
-        {message.text.trim() && <div className="conversation-user">{message.text}</div>}
-        {message.attachments.length > 0 && <div className="attachment-list sent-attachments" aria-label="已发送附件">
-          {message.attachments.map(item => <AttachmentChip key={item.id} item={item} reveal={reveal} origin={namePreview(item.preview_id)}/>)}
-        </div>}
-        {session?.status.sample_recess_edit_available && message.attachments
-          .filter(item => isSampleWall(item, session.previews))
-          .map(item => <SampleRecessEdit key={item.id} session={session} message={message} attachment={item}
-            density={density} previewId={previewId} open={open} openSection={openSection} openDiff={openDiff} prepareSlice={prepareSlice} refresh={refreshProject}
-            readError={readError} materials={materials} openMaterial={openMaterial}/>)}
-      </article>)}
-      {otherCandidates?.map(preview => <article className="turn" key={preview.id}>
-        <PreviewCard preview={preview} active={preview.id === previewId} onOpen={() => open(preview)}
-          materials={materials.get(preview.id)} openMaterial={openMaterial}/>
-      </article>)}
-      {sliceControls}
-      {readError && session && <div className="panel-empty" role="alert">无法更新执行状态 <button type="button" onClick={refreshProject}>重试</button></div>}
-      {historyError && <div className="panel-empty" role="alert">无法读取消息记录 <button type="button" onClick={retryHistory}>重试</button></div>}
+        </div>
+      </nav>}
+      {hint && hint.session === session?.id && <div className="message-tick-hint" role="tooltip">{hint.text}</div>}
     </div>
     <div className="conversation-draft">
       {draft.attachments.length > 0 && <div className="attachment-list" aria-label="标注附件">

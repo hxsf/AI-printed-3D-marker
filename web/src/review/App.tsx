@@ -22,7 +22,7 @@ import type { ScenePlane } from './modelScene'
 import { ArchivedSectionViewport, ExactSectionViewport, SectionReplayViewport, SectionViewport, SupplementSectionViewport } from './SectionViewport'
 import { sectionHome } from './sectionDrawing'
 import type { SectionViewState } from './sectionDrawing'
-import { AnnotationList, Conversation, History, SnapshotDetails } from './ReviewPanels'
+import { AnnotationList, Conversation, ConversationDensity, History, SnapshotDetails } from './ReviewPanels'
 import type { Density } from './ConversationCards'
 import { ReviewToolbar } from './ReviewToolbar'
 import type { ToolbarLayout } from './ReviewToolbar'
@@ -241,6 +241,8 @@ export function App() {
   const [theme, setTheme] = usePreference<Theme>('theme', 'light')
   const [dock, setDock] = usePreference('dock-v1', defaultDock)
   const [labels, setLabels] = usePreference<TabLabels>('tab-labels', 'icon')
+  const [versionMarks, setVersionMarks] = usePreference<'auto' | 'off'>('version-marks', 'auto')
+  const [toolbarPlacement, setToolbarPlacement] = usePreference<'top' | 'bottom'>('toolbar-placement', 'top')
   const [toolbarDensity, setToolbarDensity] = usePreference<ToolbarLayout>('toolbar-layout', 'single')
   const [density, setDensity] = usePreference<Density>('density', 'summary')
   const [editors, setEditors] = usePreference<EditorLayout>('editors-v1',
@@ -979,7 +981,7 @@ export function App() {
         openView(active.preview, 'section', cut)
       }}
       archiveReady={Boolean(!exploded && active?.kind === 'model' && assetUrl(active.preview, 'section.json'))}
-      openArchive={() => { if (!exploded && active?.kind === 'model') openView(active.preview, 'section') }} onLift={lift} onEnd={end}/>
+      openArchive={() => { if (!exploded && active?.kind === 'model') openView(active.preview, 'section') }} onLift={lift} onEnd={end} placement={lift ? toolbarPlacement : undefined}/>
   }
 
   function hasArchive(preview: Preview) {
@@ -1078,9 +1080,10 @@ export function App() {
     ? sessions.find(item => item.id === parameterDraft.sessionId)?.events.filter(event => event.attempt_id === parameterDraft.build?.id) ?? []
     : []
   const windows: ToolWindow[] = [
-    { id: 'chat', title: '对话', icon: MessageSquare, initialSide: 'left', render: () =>
+    { id: 'chat', railLabel: '对话', title: '对话', icon: MessageSquare, initialSide: 'left', framed: true,
+      headerActions: <ConversationDensity density={density} setDensity={setDensity}/>, render: () =>
       <Conversation session={session} sessions={sessions} materials={materials} openMaterial={openMaterial} switchSession={setSessionId} previewId={active?.preview.id}
-        density={density} setDensity={setDensity} open={preview => openView(preview, 'model')} reveal={revealAttachment}
+        density={density} open={preview => openView(preview, 'model')} reveal={revealAttachment}
         openSection={openSampleSection} openDiff={openDiff}
         prepareSlice={prepareSlice} refreshProject={data.retry} readError={data.error}
         draft={conversation.draft} messages={conversation.messages} status={conversation.status}
@@ -1091,18 +1094,18 @@ export function App() {
           handoff={sliceHandoff?.sessionId === session.id ? sliceHandoff : undefined}
           preferredPreviewId={active?.draftId && active.preview.session_id === session.id ? active.preview.id : undefined}
           open={openSlice} jobs={slice.jobs.filter(job => job.sessionId === session.id)}/>}/> },
-    { id: 'history', title: '项目版本历史', icon: HistoryIcon, initialSide: 'left', render: () =>
+    { id: 'history', railLabel: '版本', title: '项目版本历史', icon: HistoryIcon, initialSide: 'left', framed: true, render: () =>
       <><ReleaseHistory revision={releaseRevision} namePreview={nameArchivedPreview}/>
         <History sessions={sessions} materials={materials} openMaterial={openMaterial}
           current={active?.preview.id} open={preview => openView(preview, 'model')}/></> },
-    { id: 'diff', title: '变更审查', icon: GitCompare, initialSide: 'right', render: () =>
+    { id: 'diff', railLabel: '变更', title: '变更审查', icon: GitCompare, initialSide: 'right', render: () =>
       <DiffPanel candidate={active?.comparison?.highlight.pair.candidate ?? active?.preview} previews={available}
         selected={active?.comparison?.highlight} openRegion={openDiffRegion} openSections={openPairedSections}/> },
-    { id: 'navigator', title: '导航器', icon: Box, initialSide: 'right', collapsible: true, render: () =>
+    { id: 'navigator', railLabel: '导航', title: '导航器', icon: Box, initialSide: 'right', collapsible: true, render: () =>
       <Navigator active={active} state={activeState} theme={theme} aspect={aspects[active?.id] ?? 1} exploded={Boolean(activeExplosion?.amount)}
         cuts={active ? cutsFor(active) : []} frame={frames[active?.id ?? '']}
         showArchive={Boolean(active && !active.comparison && !active.draftId && hasArchive(active.preview))}/> },
-    { id: 'parts', title: '零件树', icon: Boxes, initialSide: 'right', collapsible: true, render: () =>
+    { id: 'parts', railLabel: '零件', title: '零件树', icon: Boxes, initialSide: 'right', collapsible: true, render: () =>
       <PartTree preview={partView?.preview} hidden={visiblePartMask} solo={partView && activeState.soloPart}
         selected={partView && activeState.selection ? partOf(activeState.selection.reference) : undefined}
         select={part => {
@@ -1121,7 +1124,7 @@ export function App() {
           if (partView) changePartVisibility(partView, activeState.hiddenParts,
             part === activeState.soloPart ? undefined : part)
         }}/> },
-    { id: 'explosion', title: '爆炸预览', icon: Maximize2, initialSide: 'right', collapsible: true, render: () => {
+    { id: 'explosion', railLabel: '爆炸', title: '爆炸预览', icon: Maximize2, initialSide: 'right', collapsible: true, render: () => {
       const amount = activeExplosion?.amount ?? 0
       const reason = !partView ? '在当前窗格打开普通 3D 模型' : !activeExplosion ? '正在验证当前模型的展开数据' : activeExplosion.reason
       return <div className="explosion-panel">
@@ -1136,27 +1139,27 @@ export function App() {
         </div>
       </div>
     } },
-    { id: 'annotations', title: '已保存标注', icon: Tags, initialSide: 'right', render: () =>
+    { id: 'annotations', railLabel: '标注', title: '已保存标注', icon: Tags, initialSide: 'right', render: () =>
       <><SnapshotDetails preview={active?.preview}/>
         <AnnotationList annotations={active ? annotations.data : []} error={annotations.error}
           retry={annotations.retry} selected={activeState.annotationId} open={reveal}/></> },
-    { id: 'parameters', title: '参数', icon: SlidersHorizontal, initialSide: 'right', render: () =>
+    { id: 'parameters', railLabel: '参数', title: '参数', icon: SlidersHorizontal, initialSide: 'right', render: () =>
       <ParameterPanel preview={active?.preview} draft={parameterDraft} buildEvents={parameterBuildEvents}
         input={active?.draftId ? parameters.inputs[active.draftId] : undefined} open={openParameterDraft}
         prepareSlice={active?.draftId && canSlice(active.preview) ? () => prepareSlice(active.preview) : undefined}
         change={(parameter, text, immediate) => {
           if (active?.draftId) parameters.change(active.draftId, parameter, text, immediate)
         }}/> },
-    { id: 'slice-result', title: '切片结果', icon: Layers2, initialSide: 'right', render: () =>
+    { id: 'slice-result', railLabel: '切片', title: '切片结果', icon: Layers2, initialSide: 'right', render: () =>
       <SliceResult reference={activeSlice} info={slice.infos[focusedId]} state={slice.states[focusedId]}
         select={plate => slice.selectPlate(focusedId, plate)}
         compare={() => { if (activeSlice) openSlice(activeSlice, true) }} queued={showPrintQueue}
         openSource={sliceSource ? () => openView(sliceSource, 'model') : undefined}
         sourceCommitId={sliceSource?.source_commit_id}
         published={() => setReleaseRevision(value => value + 1)}/> },
-    { id: 'print-queue', title: '本机待打印队列', icon: ListOrdered, initialSide: 'right', render: () =>
+    { id: 'print-queue', railLabel: '待打印', title: '本机待打印队列', icon: ListOrdered, initialSide: 'right', render: () =>
       <PrintQueue {...slice.queue} namePreview={nameArchivedPreview}/> },
-    { id: 'toolbar', title: '公共工具栏', icon: Wrench, initialSide: 'bottom', render: () => toolbar() },
+    { id: 'toolbar', railLabel: '工具栏', title: '公共工具栏', icon: Wrench, initialSide: 'bottom', render: () => toolbar() },
   ]
 
   const tabs: Record<string, TabDescriptor> = Object.fromEntries(Object.values(views).map(view => [
@@ -1166,6 +1169,9 @@ export function App() {
       : { id: view.id, name: view.replay ? `${view.replay.name} · 回放` : view.supplement?.title ?? view.cut?.name ?? '孔位', typeName: '剖面', source: previewName(view.preview), icon: Layers2, color: `var(${view.cut?.color ?? '--section-accent'})` },
   ]))
   for (const view of Object.values(views)) {
+    if (!view.draftId && view.preview.binding_status === 'bound' && view.preview.snapshot) {
+      tabs[view.id].archiveId = view.preview.id
+    }
     if (view.inkReplay) {
       tabs[view.id].name = `${inkLabel(view.inkReplay.drawing)} · 回放`
     } else if (view.draftId) {
@@ -1198,14 +1204,29 @@ export function App() {
             <button onClick={() => { setDock(defaultDock); close() }}><PanelLeft size={16}/>标准工作台</button>
             <button onClick={() => { setDock(reviewDock); close() }}><PanelRight size={16}/>模型审查</button>
             <button onClick={() => { setDock(bottomDock); close() }}><PanelBottom size={16}/>底部对话</button>
-            <button onClick={() => { setDock(defaultDock); setToolbarDensity('single'); close() }}><RotateCcw size={16}/>恢复默认布局</button>
+            <button onClick={() => { setDock(defaultDock); setToolbarDensity('single'); setToolbarPlacement('top'); setVersionMarks('auto'); close() }}><RotateCcw size={16}/>恢复默认布局</button>
             <hr/>
             <div className="menu-heading">标签标识</div>
             {([['icon', '仅图标'], ['prefix', '仅前缀'], ['both', '两者都显示']] as const).map(([value, label]) =>
               <button key={value} data-current={labels === value || undefined}
                 onClick={() => { setLabels(value); close() }}>{label}</button>)}
             <hr/>
+            <div className="menu-heading">归档版本标记</div>
+            {([['auto', '版本标记 Auto'], ['off', '关闭版本标记']] as const).map(([value, label]) =>
+              <button key={value} data-current={versionMarks === value || undefined}
+                onClick={() => { setVersionMarks(value); close() }}>{label}</button>)}
+            <hr/>
             <div className="menu-heading">工具栏</div>
+            {([['top', '中央区上方'], ['bottom', '中央区下方']] as const).map(([value, label]) =>
+              <button key={value} data-current={(!toolbarDocked && toolbarPlacement === value) || undefined} onClick={() => {
+                setToolbarPlacement(value)
+                setDock(dock => ({ ...dock, slots: {
+                  left: dock.slots.left.filter(id => id !== 'toolbar'),
+                  right: dock.slots.right.filter(id => id !== 'toolbar'),
+                  bottom: dock.slots.bottom.filter(id => id !== 'toolbar'),
+                }, floating: dock.floating.filter(id => id !== 'toolbar'), open: [...new Set([...dock.open, 'toolbar'])] }))
+                close()
+              }}>{label}</button>)}
             {([['single', '单行'], ['double', '双行']] as const).map(([value, label]) =>
               <button key={value} data-current={toolbarDensity === value || undefined}
                 onClick={() => { setToolbarDensity(value); close() }}>{label}</button>)}
@@ -1214,24 +1235,16 @@ export function App() {
                 ? dock.open.filter(id => id !== 'toolbar') : [...dock.open, 'toolbar'] }))
               close()
             }}>{dock.open.includes('toolbar') ? '隐藏公共工具栏' : '显示公共工具栏'}</button>
-            {toolbarDocked && <button onClick={() => {
-              setDock(dock => ({ ...dock, slots: {
-                left: dock.slots.left.filter(id => id !== 'toolbar'),
-                right: dock.slots.right.filter(id => id !== 'toolbar'),
-                bottom: dock.slots.bottom.filter(id => id !== 'toolbar'),
-              }, open: [...new Set([...dock.open, 'toolbar'])] }))
-              close()
-            }}>公共工具栏移至顶部</button>}
           </>}
         </Menu>
       </div>
     </header>
     <Dock windows={windows} layout={dock} change={changeDock}>
       {(lift, end) => <>
-        {dock.open.includes('toolbar') && !toolbarDocked && toolbar(event => lift(event, 'toolbar'), end)}
+        {toolbarPlacement === 'top' && dock.open.includes('toolbar') && !toolbarDocked && toolbar(event => lift(event, 'toolbar'), end)}
         {data.error && !data.data ? <div className="workspace-error"><ViewportMessage title="无法打开工作台" detail={data.error} action={data.retry}/></div>
           : !data.data ? <div className="workspace-error"><ViewportMessage title="正在读取评审会话…"/></div>
-          : <Editors tree={editors.tree} tabs={tabs} focused={focusedId || null} labels={labels}
+          : <Editors tree={editors.tree} tabs={tabs} focused={focusedId || null} labels={labels} versionMarks={versionMarks}
             activate={focus}
             close={id => {
               if (slice.tabs[id]) slice.forget(id)
@@ -1245,6 +1258,7 @@ export function App() {
             }))}
             resize={(id, ratio) => setEditors(layout => ({ ...layout, tree: resizeSplit(layout.tree, id, ratio) }))}
             render={renderView}/>}
+        {toolbarPlacement === 'bottom' && dock.open.includes('toolbar') && !toolbarDocked && toolbar(event => lift(event, 'toolbar'), end)}
         {loopChoice && views[loopChoice.view.id]?.preview.id === loopChoice.view.preview.id && <Modal title="选择 CAD 边环" closeLabel="关闭边环候选" dismiss={() => setLoopChoice(null)}>
           <div className="loop-options">
             {loopChoice.candidates.map(loop => <button type="button" key={loop.loop_id}

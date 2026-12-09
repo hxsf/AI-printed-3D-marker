@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import { ChevronDown, GitCompare, Layers2, Printer } from 'lucide-react'
 import { assetUrl, errorMessage, json, matchesAcceptance } from './api'
 import type { Preview, SessionAttempt, SessionEvent, SessionReview } from './api'
-import { OperationLog, PreviewCard } from './ConversationCards'
+import { AgentReplies, OperationLog, PreviewCard } from './ConversationCards'
 import type { Density } from './ConversationCards'
 import type { Attachment, Message } from './conversation'
 import { diffReport } from './geometricDiff'
@@ -86,51 +86,54 @@ export function SampleRecessEdit({ session, message, attachment, density, previe
     }
   }
 
-  return <details className="sample-edit" open={attempts.length > 0 || undefined}>
-    <summary><ChevronDown size={14}/>样件演示 · 修改孔深</summary>
-    <div className="sample-edit-body">
-      {attempts.map(attempt => {
-        const events = session.events.filter(event => event.attempt_id === attempt.id)
-        const candidate = previews.find(preview => preview.attempt_id === attempt.id)
-        const acceptance = events.find(event => matchesAcceptance(event, attempt)) ??
-          receipts.find(receipt => receipt.id === attempt.id)?.acceptance_event
-        const label = attempt.state === 'running' && attempt.input_revision < revision
-          ? '已被接替' : attemptStatus(attempt, events)
-        return <div className="sample-edit-attempt" key={attempt.id}>
-          {attempt.sample_recess_edit?.scripted_replay && <small>本地脚本回放 · 未接入真实 LLM</small>}
-          <div className="sample-edit-state" role={attempt.id === currentId ? 'status' : undefined} data-acceptance-event-id={acceptance?.id}>
-            <strong>{attempt.sample_recess_edit?.depth_mm == null ? "按消息执行" : `${attempt.sample_recess_edit.depth_mm} mm`}</strong><span>{label}</span>
-          </div>
-          <OperationLog events={density === 'detail' ? events : events.filter(event => event.id !== acceptance?.id)} density={attempt.sample_recess_edit?.scripted_replay && density === "brief" ? "summary" : density} summary="操作记录"/>
-          {candidate && <>
-            <PreviewCard preview={candidate} onOpen={() => open(candidate)}
-              active={candidate.id === previewId}
-              materials={materials.get(candidate.id)} openMaterial={openMaterial}
-              caption={candidate.id === status.current_preview_id ? '当前候选' : '历史候选'}/>
-            {assetUrl(candidate, diffReport) && <button type="button" className="sample-section-button"
-              onClick={() => openDiff(candidate)}><GitCompare size={14}/>审查变更</button>}
-            <button type="button" className="sample-section-button" onClick={() => openSection(candidate)}>
-              <Layers2 size={14}/>打开孔位精确剖面
-            </button>
-            {prepareSlice && attempt.state === 'completed' && <button type="button" className="sample-section-button"
-              onClick={() => prepareSlice(candidate)}><Printer size={14}/>准备此版本切片</button>}
-          </>}
+  return <div className="sample-edit">
+    {attempts.map(attempt => {
+      const events = session.events.filter(event => event.attempt_id === attempt.id)
+      const candidate = previews.find(preview => preview.attempt_id === attempt.id)
+      const acceptance = events.find(event => matchesAcceptance(event, attempt)) ??
+        receipts.find(receipt => receipt.id === attempt.id)?.acceptance_event
+      const label = attempt.state === 'running' && attempt.input_revision < revision
+        ? '已被接替' : attemptStatus(attempt, events)
+      return <div className="sample-edit-attempt" key={attempt.id}>
+        {attempt.sample_recess_edit?.scripted_replay && <small>本地脚本回放 · 未接入真实 LLM</small>}
+        <div className="sample-edit-state" role={attempt.id === currentId ? 'status' : undefined} data-acceptance-event-id={acceptance?.id}>
+          <strong>{attempt.sample_recess_edit?.depth_mm == null ? "按消息执行" : `${attempt.sample_recess_edit.depth_mm} mm`}</strong><span>{label}</span>
         </div>
-      })}
-      <form className="sample-edit-controls" onSubmit={event => { event.preventDefault(); void submit() }}>
-        <label>孔深（mm）
-          <input type="number" step="any" min="0" max="6" required={!status.scripted_replay}
-            value={depth ?? (status.scripted_replay ? "" : defaultDepth)}
-            onFocus={event => event.target.select()}
-            onChange={event => setDepth(event.target.value)}/>
-        </label>
-        <button type="submit" disabled={pending || invalid || Boolean(readError) || (status.state === 'running' && !active)}>
-          {active ? '提交纠偏' : '构建候选'}
-        </button>
-      </form>
-      <small>{status.scripted_replay ? "留空按消息执行，例如「孔深改为 2.10 mm」" : "范围 0–6 mm，不含端点与原孔深 1.8 mm"}</small>
-      {pending && <small role="status">等待 API 确认…</small>}
-      {error && <small className="error-text" role="alert">{error}</small>}
-    </div>
-  </details>
+        <AgentReplies events={events}/>
+        <OperationLog events={events} density={density} summary="运行过程"/>
+        {candidate && <>
+          <PreviewCard preview={candidate} onOpen={() => open(candidate)}
+            active={candidate.id === previewId}
+            materials={materials.get(candidate.id)} openMaterial={openMaterial}
+            caption={candidate.id === status.current_preview_id ? '当前候选' : '历史候选'}/>
+          {assetUrl(candidate, diffReport) && <button type="button" className="sample-section-button"
+            onClick={() => openDiff(candidate)}><GitCompare size={14}/>审查变更</button>}
+          <button type="button" className="sample-section-button" onClick={() => openSection(candidate)}>
+            <Layers2 size={14}/>打开孔位精确剖面
+          </button>
+          {prepareSlice && attempt.state === 'completed' && <button type="button" className="sample-section-button"
+            onClick={() => prepareSlice(candidate)}><Printer size={14}/>准备此版本切片</button>}
+        </>}
+      </div>
+    })}
+    <details className="sample-edit-command" open={attempts.length > 0 || undefined}>
+      <summary><ChevronDown size={14}/>样件演示 · 修改孔深</summary>
+      <div className="sample-edit-body">
+        <form className="sample-edit-controls" onSubmit={event => { event.preventDefault(); void submit() }}>
+          <label>孔深（mm）
+            <input type="number" step="any" min="0" max="6" required={!status.scripted_replay}
+              value={depth ?? (status.scripted_replay ? "" : defaultDepth)}
+              onFocus={event => event.target.select()}
+              onChange={event => setDepth(event.target.value)}/>
+          </label>
+          <button type="submit" disabled={pending || invalid || Boolean(readError) || (status.state === 'running' && !active)}>
+            {active ? '提交纠偏' : '构建候选'}
+          </button>
+        </form>
+        <small>{status.scripted_replay ? "留空按消息执行，例如「孔深改为 2.10 mm」" : "范围 0–6 mm，不含端点与原孔深 1.8 mm"}</small>
+        {pending && <small role="status">等待 API 确认…</small>}
+        {error && <small className="error-text" role="alert">{error}</small>}
+      </div>
+    </details>
+  </div>
 }

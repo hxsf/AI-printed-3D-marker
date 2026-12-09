@@ -1,18 +1,19 @@
 import { useEffect, useId, useState } from 'react'
-import type { DragEvent, PointerEventHandler, ReactNode } from 'react'
+import type { CSSProperties, DragEvent, PointerEventHandler, ReactNode } from 'react'
 import { Ellipsis, PanelBottom, PanelRight, X } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { IconButton, Menu, ResizeHandle } from './controls'
+import { groups } from './editorTree'
 import type { EditorTree, Placement } from './editorTree'
 
 export type TabLabels = 'icon' | 'prefix' | 'both'
 
 export interface TabDescriptor {
-  id: string; name: string; typeName: string; source: string; icon: LucideIcon; color?: string
+  id: string; name: string; typeName: string; source: string; icon: LucideIcon; color?: string; archiveId?: string
 }
 
-export function Editors({ tree, tabs, focused, labels, activate, close, move, resize, render }: {
-  tree: EditorTree; tabs: Record<string, TabDescriptor>; focused: string | null; labels: TabLabels
+export function Editors({ tree, tabs, focused, labels, versionMarks, activate, close, move, resize, render }: {
+  tree: EditorTree; tabs: Record<string, TabDescriptor>; focused: string | null; labels: TabLabels; versionMarks: 'auto' | 'off'
   activate: (tab: string) => void; close: (tab: string) => void
   move: (tab: string, group: string, placement: Placement, before?: string) => void
   resize: (splitId: string, ratio: number) => void; render: (tab: string) => ReactNode
@@ -54,6 +55,23 @@ export function Editors({ tree, tabs, focused, labels, activate, close, move, re
     }
   }
 
+  const archives = versionMarks === 'auto'
+    ? [...new Set(groups(tree).flatMap(group => group.tabs.map(id => tabs[id]?.archiveId))
+        .filter((id): id is string => Boolean(id)))].sort()
+    : []
+  const badges = new Map<string, { short: string; hue: number }>()
+  const usedHues = new Set<number>()
+  if (archives.length > 1) {
+    for (const id of archives) {
+      let length = 6
+      while (length < id.length && archives.some(other => other !== id && other.startsWith(id.slice(0, length)))) length += 1
+      let hue = [...id].reduce((sum, char) => (sum * 31 + char.charCodeAt(0)) % 360, 0)
+      while (usedHues.has(hue) && usedHues.size < 360) hue = (hue + 47) % 360
+      usedHues.add(hue)
+      badges.set(id, { short: id.slice(0, length), hue })
+    }
+  }
+
   function node(tree: EditorTree): ReactNode {
     if (tree.type === 'split') {
       const horizontal = tree.direction === 'horizontal'
@@ -88,6 +106,7 @@ export function Editors({ tree, tabs, focused, labels, activate, close, move, re
             const tab = tabs[id]
             if (!tab) return null
             const title = `${tab.typeName} · ${tab.name} · ${tab.source}`
+            const badge = tab.archiveId ? badges.get(tab.archiveId) : undefined
             return <div className="tab" key={id} data-active={active === id || undefined}
               draggable onDragStart={event => {
                 event.dataTransfer.setData('application/x-workbench-tab', id)
@@ -100,6 +119,8 @@ export function Editors({ tree, tabs, focused, labels, activate, close, move, re
                 {labels !== 'prefix' ? <tab.icon size={15} style={{ color: tab.color }}/> :
                   tab.color && <span className="tab-color" style={{ background: tab.color }} aria-hidden="true"/>}
                 <span>{labels !== 'icon' && `${tab.typeName}：`}{tab.name}</span>
+                {badge && <span className="tab-version" aria-hidden="true" title={tab.archiveId}
+                  style={{ '--version-hue': badge.hue } as CSSProperties}>{badge.short}</span>}
               </button>
               <IconButton label={`关闭标签 ${tab.name}`} onClick={() => close(id)}><X size={13}/></IconButton>
             </div>

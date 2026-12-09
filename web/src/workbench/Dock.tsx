@@ -1,5 +1,5 @@
-import { useLayoutEffect, useRef, useState } from 'react'
-import type { DragEvent, ReactNode } from 'react'
+import { Fragment, useLayoutEffect, useRef, useState } from 'react'
+import type { CSSProperties, DragEvent, ReactNode } from 'react'
 import { ChevronDown, ChevronRight, Grip, Pin, Plus, X } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { IconButton, Menu, ResizeHandle } from './controls'
@@ -14,6 +14,9 @@ export interface ToolWindow {
   icon: LucideIcon
   initialSide: Side
   collapsible?: boolean
+  framed?: boolean
+  railLabel?: string
+  headerActions?: ReactNode
   render: () => ReactNode
 }
 
@@ -23,6 +26,7 @@ export interface DockLayout {
   floating: string[]
   collapsed?: string[]
   sizes: Record<Side, number>
+  panelSplit?: number
 }
 
 export function Dock({ windows, layout, change, children }: {
@@ -53,7 +57,9 @@ export function Dock({ windows, layout, change, children }: {
       }
       shift = top - originalTop
       stack.style.translate = shift ? `0 ${shift}px` : ''
-      const visibleBottom = Math.min(frame.getBoundingClientRect().bottom, window.innerHeight)
+      const bottomToolbar = frame.querySelector(':scope > .shared-toolbar[data-placement="bottom"]')
+      const visibleBottom = Math.min(bottomToolbar?.getBoundingClientRect().top ??
+        frame.getBoundingClientRect().bottom, window.innerHeight)
       const availableHeight = Math.max(0, Math.floor(visibleBottom - top - 8))
       const constrained = contentHeight > availableHeight
       stack.style.maxHeight = constrained ? `${availableHeight}px` : ''
@@ -129,15 +135,16 @@ export function Dock({ windows, layout, change, children }: {
     }
   }
 
-  function panel(id: string, side: Side, floating = false) {
+  function panel(id: string, side: Side, floating = false, style?: CSSProperties) {
     const tool = tools.get(id)!
     const collapsed = Boolean(tool.collapsible && layout.collapsed?.includes(id))
     const content = `tool-content-${id}`
     return <section key={id} data-tool={id} data-collapsible={tool.collapsible || undefined} data-collapsed={collapsed || undefined}
-      className={`tool-window ${floating ? 'tool-floating' : ''}`} aria-label={tool.title}>
+      className={`tool-window ${floating ? 'tool-floating' : ''}`} data-framed={tool.framed || undefined} style={style} aria-label={tool.title}>
       <header className="tool-window-header" draggable onDragStart={event => start(event, id)} onDragEnd={end}
         {...target(side, id)}>
         <strong>{tool.title}</strong>
+        {tool.headerActions}
         <div className="window-actions">
           {tool.collapsible && <IconButton label={`${collapsed ? '展开' : '折叠'}${tool.title}`} aria-expanded={!collapsed}
             aria-controls={content} onClick={() => change(layout => ({ ...layout, collapsed: collapsed
@@ -167,10 +174,28 @@ export function Dock({ windows, layout, change, children }: {
     const handle = <ResizeHandle direction={bottom ? 'vertical' : 'horizontal'} value={layout.sizes[side]}
       label={`调整${sideName[side]}工具窗尺寸`} onStep={step => size(side, sign * step * 20)}
       onDrag={delta => size(side, sign * delta)}/>
+    const pair = ids.filter(id => tools.get(id)?.framed)
+    const adjacent = pair.length === 2 && ids.indexOf(pair[1]) === ids.indexOf(pair[0]) + 1
+    const split = Math.max(.30, Math.min(.75, layout.panelSplit ?? .64))
+    const setSplit = (ratio: number) => change(value => ({
+      ...value, panelSplit: Math.max(.30, Math.min(.75, ratio)),
+    }))
     return <div className={`dock-group dock-${side}`}>
       {side !== 'left' && handle}
       <div className="dock-stack" style={bottom ? { height: layout.sizes[side] } : { width: layout.sizes[side] }}>
-        {ids.map(id => panel(id, side))}
+        {ids.map(id => <Fragment key={id}>
+          {adjacent && id === pair[1] && <ResizeHandle grip direction={bottom ? 'horizontal' : 'vertical'}
+            label="调整对话与项目版本历史分隔" value={Math.round(split * 100)}
+            onStep={step => setSplit(split + step * .05)}
+            onDrag={delta => {
+              const first = document.getElementById(`tool-content-${pair[0]}`)?.parentElement
+              const second = document.getElementById(`tool-content-${pair[1]}`)?.parentElement
+              if (!first || !second) return
+              const size = bottom ? first.offsetWidth + second.offsetWidth : first.offsetHeight + second.offsetHeight
+              if (size) setSplit(split + delta / size)
+            }}/>}
+          {panel(id, side, false, adjacent && pair.includes(id) ? { flex: 2 * (id === pair[0] ? split : 1 - split) } : undefined)}
+        </Fragment>)}
       </div>
       {side === 'left' && handle}
     </div>
@@ -178,14 +203,15 @@ export function Dock({ windows, layout, change, children }: {
 
   function rail(side: Side) {
     return <div className={`tool-rail rail-${side}`} aria-label={`${sideName[side]}工具栏`}>
-      {slots(side).map(id => {
+      <div className="tool-rail-items">{slots(side).map(id => {
         const tool = tools.get(id)!
         const Icon = tool.icon
         return <IconButton key={id} label={tool.title} aria-pressed={layout.open.includes(id)} draggable
           onDragStart={event => start(event, id)} onDragEnd={end} onClick={() => toggle(id)}>
-          <Icon size={21} strokeWidth={1.55}/>
+          <Icon size={side === 'bottom' ? 21 : 15} strokeWidth={1.55}/>
+          {side !== 'bottom' && <span aria-hidden="true">{tool.railLabel ?? tool.title}</span>}
         </IconButton>
-      })}
+      })}</div>
       {side === 'right' && <Menu label="添加控件" align="end" trigger={<Plus size={23} strokeWidth={1.5}/>}>
         {close => windows.map(tool => <button type="button" key={tool.id} onClick={() => {
           const present = sides.some(side => slots(side).includes(tool.id))
@@ -221,10 +247,10 @@ export function Dock({ windows, layout, change, children }: {
   </div>
 }
 
-export function Toolbar({ children, onLift, onEnd, density }: {
-  children: ReactNode; onLift?: (event: DragEvent) => void; onEnd?: () => void; density?: 'single' | 'double'
+export function Toolbar({ children, onLift, onEnd, density, placement }: {
+  children: ReactNode; onLift?: (event: DragEvent) => void; onEnd?: () => void; density?: 'single' | 'double'; placement?: 'top' | 'bottom'
 }) {
-  return <div className="shared-toolbar" data-density={density} role="toolbar" aria-label="公共工具栏">
+  return <div className="shared-toolbar" data-density={density} data-placement={placement} role="toolbar" aria-label="公共工具栏">
     {onLift && <span className="toolbar-grip" draggable title="拖动工具栏" onDragStart={onLift} onDragEnd={onEnd}>
       <Grip size={16}/>
     </span>}

@@ -37,7 +37,7 @@ const DistanceIcon: Icon = props => <CadIcon {...props} symbol="distance"/>
 const DiameterIcon: Icon = props => <CadIcon {...props} symbol="diameter"/>
 
 export function ReviewToolbar({ active, density, setTool, sectionReady, openSection, archiveReady, openArchive,
-  cut, setCutMode, newCut, shortcutEnabled, onLift, onEnd }: {
+  cut, setCutMode, newCut, shortcutEnabled, onLift, onEnd, placement }: {
   active?: { kind: 'model' | 'section' | 'slice'; tool: ModelTool; cad: boolean; writable: boolean; sectionMark: boolean; ink: boolean; exploded?: boolean }
   density: ToolbarLayout
   setTool: (tool: ModelTool) => void
@@ -47,6 +47,7 @@ export function ReviewToolbar({ active, density, setTool, sectionReady, openSect
   setCutMode: (mode: CutMode, relation?: CutCommand['relation'], kind?: CutCommand['kind']) => void
   newCut: () => void
   shortcutEnabled: boolean
+  placement?: Parameters<typeof Toolbar>[0]['placement']
   onLift?: Parameters<typeof Toolbar>[0]['onLift']
   onEnd?: () => void
 }) {
@@ -142,7 +143,7 @@ export function ReviewToolbar({ active, density, setTool, sectionReady, openSect
       onClick={() => { command.run(); close?.() }}><Icon size={16} aria-hidden="true"/><span>{label}</span></button>
   }
 
-  return <Toolbar density={density} onLift={onLift} onEnd={onEnd}>
+  return <Toolbar placement={placement} density={density} onLift={onLift} onEnd={onEnd}>
     <div className="tool-groups">
       {groups.map(({ label, auto, extras }) => (
         <div className="tool-group" role="group" aria-label={label} key={auto.id}>

@@ -1,9 +1,21 @@
 .conversation { min-height: 100%; height: 100%; display: flex; flex-direction: column; }
-.density { margin: 0 12px 9px; flex: 0 0 auto; }
-.density button { flex: 1; padding: 5px 2px; font-size: 13px; }
+.density { flex: 0 0 auto; padding: 1px; }
+.density button { padding: 2px clamp(2px, 0.65vw, 7px); font-size: 11px; min-height: 23px; white-space: nowrap; }
 .density button[aria-pressed="true"] { color: var(--accent-ink); background: var(--accent); }
 .session-select { display: flex; align-items: center; justify-content: space-between; padding: 3px 12px 8px; color: var(--muted); font-size: 12px; }
-.conversation-scroll { flex: 1; min-height: 0; overflow: auto; padding: 2px 12px 11px; }
+.conversation-flow { flex: 1; position: relative; display: flex; min-height: 0; }
+.conversation-scroll { flex: 1; min-width: 0; overflow: auto; padding: 2px 9px 11px; overscroll-behavior: contain; }
+.message-scale { flex: 0 0 18px; margin: 7px 5px 7px 0; overflow-y: auto; scrollbar-width: none; }
+.message-ticks { display: flex; flex-direction: column; min-height: 100%; justify-content: space-evenly; }
+.message-tick { position: relative; flex: 0 0 22px; width: 100%; padding: 0; border: 0; background: transparent; }
+.message-tick::after { content: ''; position: absolute; inset: 0; margin: auto; width: 11px; height: 2px; background: var(--line-strong); }
+.message-tick[aria-current]::after, .message-tick:is(:hover, :focus-visible)::after { background: var(--section-accent); }
+.message-tick-hint {
+  position: absolute; z-index: 2; right: 24px; top: 4px; max-width: calc(100% - 32px);
+  padding: 4px 7px; border: 1px solid var(--line-strong); border-radius: 5px;
+  background: var(--raised); color: var(--text); pointer-events: none;
+  font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .fixture-label { display: flex; align-items: center; gap: 6px; padding: 5px 0 6px; font-size: 11px; color: var(--muted); }
 .turn { display: grid; gap: 9px; margin: 10px 0 19px; min-width: 0; }
 .conversation-user, .conversation-reply {
@@ -15,12 +27,12 @@
   font-size: 13px;
 }
 .conversation-user { margin-left: auto; background: var(--accent-surface); }
-.conversation-reply { margin-right: auto; background: var(--surface); border: 1px solid var(--line); }
-.operation-log { border: 1px solid var(--line); border-radius: 7px; background: var(--panel); }
-.operation-log summary { padding: 7px 9px; font-size: 12px; font-weight: 600; display: flex; gap: 6px; align-items: center; cursor: pointer; }
+.conversation-reply { margin-right: auto; padding: 1px 2px; border-radius: 0; }
+.operation-log { min-width: 0; }
+.operation-log summary { padding: 3px 2px; font-size: 12px; font-weight: 600; display: flex; gap: 6px; align-items: center; cursor: pointer; }
 .operation-log:not([open]) summary svg { rotate: -90deg; }
 .operation-log ul { margin: 0; padding: 0; list-style: none; }
-.operation-log li { display: flex; gap: 6px; justify-content: space-between; padding: 5px 10px 5px 28px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+.operation-log li { display: flex; gap: 6px; justify-content: space-between; padding: 2px 5px 2px 22px; color: var(--muted); font-size: 12px; }
 .preview-card {
   display: flex;
   align-items: center;
@@ -170,13 +182,13 @@
 .attachment-chip button > span { overflow: hidden; text-overflow: ellipsis; }
 .attachment-origin { flex: none; font-size: 10px; color: var(--muted); }
 
-.sample-edit { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
-.sample-edit > summary { display: flex; align-items: center; gap: 5px; padding: 8px; font-size: 12px; font-weight: 600; cursor: pointer; }
-.sample-edit:not([open]) > summary svg { rotate: -90deg; }
+.sample-edit { min-width: 0; }
+.sample-edit-command > summary { display: flex; align-items: center; gap: 5px; padding: 4px 2px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.sample-edit-command:not([open]) > summary svg { rotate: -90deg; }
 .sample-edit-body, .sample-edit-attempt { display: grid; gap: 6px; }
-.sample-edit-body { padding: 0 8px 8px; }
+.sample-edit-body { padding: 0 2px 4px; }
 .sample-edit-body > small { color: var(--muted); font-size: 11px; }
-.sample-edit-attempt { border-top: 1px solid var(--line); padding-top: 7px; }
+.sample-edit-attempt + .sample-edit-attempt { margin-top: 5px; }
 .sample-edit-state, .sample-edit-controls { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; font-size: 12px; }
 .sample-edit-state span { color: var(--muted); }
 .sample-edit-controls label { display: flex; align-items: center; gap: 5px; }
@@ -265,3 +277,19 @@
 .part-name { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; padding: 5px; text-align: left; }
 .part-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .part-name[aria-pressed="true"] { color: var(--accent); background: var(--accent-surface); }
+
+/* Conversation artifacts stay in the stream; history keeps its existing cards. */
+.conversation-scroll .preview-card { border-color: transparent; min-height: 39px; padding: 3px; }
+.conversation-scroll .preview-symbol { background: none; flex-basis: 23px; }
+.conversation-scroll .preview-materials { padding-inline: 0; }
+@media (max-height: 600px) {
+  .conversation-draft { padding: 4px 6px 6px; }
+  .conversation-draft .attachment-list { max-height: 32px; margin-bottom: 3px; }
+  .compose textarea { min-height: 29px; height: 29px; padding-block: 3px; }
+}
+@media (max-width: 590px) {
+  .tool-window[data-tool="chat"][data-framed] > .tool-window-header { padding-inline: 3px; gap: 2px; }
+  .tool-window[data-tool="chat"][data-framed] > .tool-window-header strong { font-size: 11px; }
+  .tool-window[data-tool="chat"] .window-actions .icon-button { width: 19px; }
+  .density button { font-size: 10px; padding-inline: 1px; }
+}
