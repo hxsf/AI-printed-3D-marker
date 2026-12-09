@@ -4,6 +4,7 @@ use crate::{
     snapshot::safe_name,
     source_checkpoint::{MAX_SOURCE_BYTES, SourceCheckpoint},
     source_git::{source_commit, verified_tree},
+    source_project::ProjectGoal,
     store::{Error, Result, Store, fence},
 };
 use serde::{Deserialize, Serialize};
@@ -61,6 +62,11 @@ pub struct StartSourceDialogue {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SourceObservation {
+    CreateSourceFile {
+        path: String,
+        sha256: String,
+        byte_length: usize,
+    },
     ListSource {
         source_commit_id: String,
         file_count: usize,
@@ -152,21 +158,6 @@ impl SourceGoal {
         }))
     }
 
-    pub(crate) fn verify_meshing(&self, manifest: &Value) -> Result<()> {
-        let expected = match self.meshing() {
-            Some(meshing) => json!(meshing),
-            None => json!({"linear_deflection_mm": 0.05, "angular_deflection_radians": 0.12}),
-        };
-        if manifest["meshing"] != expected {
-            return Err(Error::new(
-                422,
-                "source_meshing_mismatch",
-                "CAD runner meshing must match the accepted source request",
-            ));
-        }
-        Ok(())
-    }
-
     pub fn read(goal: &str) -> Option<Self> {
         serde_json::from_str::<Self>(goal)
             .ok()
@@ -190,6 +181,25 @@ impl SourceGoal {
             None => validate_edits(&self.edits),
         }
     }
+}
+
+pub(crate) fn is_source_goal(goal: &str) -> bool {
+    SourceGoal::read(goal).is_some() || ProjectGoal::read(goal).is_some()
+}
+
+pub(crate) fn verify_meshing(manifest: &Value, meshing: Option<SourceMeshing>) -> Result<()> {
+    let expected = match meshing {
+        Some(meshing) => json!(meshing),
+        None => json!({"linear_deflection_mm": 0.05, "angular_deflection_radians": 0.12}),
+    };
+    if manifest["meshing"] != expected {
+        return Err(Error::new(
+            422,
+            "source_meshing_mismatch",
+            "CAD runner meshing must match the accepted source request",
+        ));
+    }
+    Ok(())
 }
 
 fn validate_edits(edits: &[SourceEdit]) -> Result<()> {
@@ -238,10 +248,18 @@ pub(crate) struct BuildSource {
 
 #[derive(Serialize)]
 pub(crate) struct BuildJob {
-    pub base_identity: Value,
+    #[serde(flatten)]
+    pub identity: BuildIdentity,
     pub files: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub meshing: Option<SourceMeshing>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum BuildIdentity {
+    Existing { base_identity: Value },
+    Initial { root_identity: Value },
 }
 
 impl Store {
@@ -316,6 +334,23 @@ impl Store {
     pub(crate) fn source_build_job(&self, attempt: &str, input: BuildSource) -> Result<BuildJob> {
         let conn = self.connection()?;
         let row = fence(&conn, attempt, input.input_revision, true)?;
+        if let Some(project) = ProjectGoal::read(row["goal"].as_str().unwrap()) {
+            project.validate()?;
+            let edit = project.source();
+            let files = BTreeMap::from([(edit.path().to_owned(), edit.apply(None)?)]);
+            if files != input.files {
+                return Err(Error::invalid(
+                    "New workspace source differs from the accepted design",
+                ));
+            }
+            return Ok(BuildJob {
+                identity: BuildIdentity::Initial {
+                    root_identity: ProjectGoal::identity(&row["model_uid"]),
+                },
+                files,
+                meshing: None,
+            });
+        }
         let goal = SourceGoal::read(row["goal"].as_str().unwrap())
             .ok_or_else(|| Error::invalid("Source build requires a source edit attempt"))?;
         let base = row["base_preview_id"].as_str().ok_or_else(Error::missing)?;
@@ -376,7 +411,9 @@ impl Store {
             |row| row.get(0),
         )?;
         Ok(BuildJob {
-            base_identity: serde_json::from_str(&identity)?,
+            identity: BuildIdentity::Existing {
+                base_identity: serde_json::from_str(&identity)?,
+            },
             files,
             meshing: goal.meshing(),
         })
@@ -385,7 +422,7 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use super::{SourceGoal, SourceMeshProfile, unique_fragment};
+    use super::{SourceGoal, SourceMeshProfile, unique_fragment, verify_meshing};
     use serde_json::json;
 
     #[test]
@@ -405,15 +442,15 @@ mod tests {
         let standard =
             json!({"meshing": {"linear_deflection_mm": 0.05, "angular_deflection_radians": 0.12}});
         let compact = json!({"meshing": SourceMeshProfile::Compact.meshing()});
-        assert!(goal.verify_meshing(&standard).is_ok());
+        assert!(verify_meshing(&standard, goal.meshing()).is_ok());
         assert_eq!(
-            goal.verify_meshing(&compact).unwrap_err().code,
+            verify_meshing(&compact, goal.meshing()).unwrap_err().code,
             "source_meshing_mismatch"
         );
         goal.meshing = Some(SourceMeshProfile::Compact.meshing());
-        assert!(goal.verify_meshing(&compact).is_ok());
+        assert!(verify_meshing(&compact, goal.meshing()).is_ok());
         assert_eq!(
-            goal.verify_meshing(&standard).unwrap_err().code,
+            verify_meshing(&standard, goal.meshing()).unwrap_err().code,
             "source_meshing_mismatch"
         );
         goal.meshing.as_mut().unwrap().angular_deflection_radians = 0.32;

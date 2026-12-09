@@ -11,5 +11,6 @@ pub mod snapshot;
 pub mod source_checkpoint;
 pub mod source_edit;
 mod source_git;
+pub mod source_project;
 pub mod store;
 mod supplements;

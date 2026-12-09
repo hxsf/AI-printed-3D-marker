@@ -167,7 +167,7 @@ pub(super) fn run(
             }
             Action::Build if accepted > 0 => {
                 let source = workspace.as_ref().ok_or("ListSource must run first")?;
-                let Some(preview) = source.build(true)? else {
+                let Some(preview) = source.build("source_dialogue")? else {
                     return Ok(false);
                 };
                 Observation::Archived { preview }

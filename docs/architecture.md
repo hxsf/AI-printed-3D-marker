@@ -200,13 +200,16 @@ flowchart LR
 ```mermaid
 flowchart LR
     U["用户选择历史预览并给出增量补丁"] --> A["API 冻结基准、commit 和输入修订"]
+    N["无预览会话 · 一条尺寸文字"] --> D["本地规则 · 冻结初始尺寸"]
+    D --> H["受管 Agent · 在空工作区创建 model.py"]
+    H -->|"受限 socket · 初始文件"| V
     A --> G["受管 Agent · 只读取指定文件，在尝试目录打补丁"]
-    G -->|"受限 socket · 本轮变更"| V["API 对冻结源码复核补丁"]
+    G -->|"受限 socket · 本轮变更"| V["API 复核初始文件或增量补丁"]
     V -->|"stdin · 完整源码与显式网格设置"| C["独立 rootless CAD runner · 无挂载、无网络"]
     C -->|"stdout · CAD、STL、GLB 与 manifest"| P["API 核对源码、资产与网格设置，归档候选及 Git commit"]
 ```
 
-仅源码工作流会执行经用户选择并打补丁的项目。现有固定样件回放仍运行可信的镜像内生产代码。CAD runner 独立于有尝试 socket 的协调 Agent。API 通过 stdin 交给 runner 输入，通过有上限的 stdout 接收结果并复用完整快照校验。源码容器没有工作区、API、Git 或 Docker 挂载。 [工具契约](agent-tools.md)
+初始项目的受管 socket 没有历史预览读取范围。API 核验生成文件与冻结尺寸一致，传入会话模型 UID 派生的根身份。runner 回传实际 CAD 与无基准 manifest，API 在同一归档事务登记首候选与无父 Git 提交。已有项目继续复核用户所选基准与补丁。CAD runner 独立于有尝试 socket 的协调 Agent，API 通过 stdin 交付源码，通过有上限的 stdout 接收完整快照。源码容器没有工作区、API、Git 或 Docker 挂载。固定样件回放继续运行可信的镜像内代码。 [工具契约](agent-tools.md)
 
 同一结构可处理一条文本输入。API 冻结原文和基准，源码 Agent 的决策函数逐轮读取上次工具结果，再选择下一条读取、补丁、CAD 构建或追问。工具观察的摘要通过尝试事件公开。本地离线策略与工具执行分离。读出的片段只回传决策。补丁成功后，API 核验并将改动文件快照、补丁摘要、选定源码 commit 和决策位置写入现有检查点，与回执原子提交。
 

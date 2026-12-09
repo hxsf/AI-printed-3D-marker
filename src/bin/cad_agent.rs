@@ -154,6 +154,19 @@ fn run() -> Result<bool> {
     if attempt.state != "running" {
         return Err("Attempt must be running".into());
     }
+    let workspace = workspace_override.unwrap_or(attempt.workspace_path);
+    if let Some(goal) = marker_m1::source_project::ProjectGoal::read(&attempt.goal) {
+        if attempt.base_preview_id.is_some() {
+            return Err("Initial source project must not have a base preview".into());
+        }
+        return source::run_project(
+            &api,
+            &attempt_path,
+            attempt.input_revision,
+            &workspace,
+            goal,
+        );
+    }
     let base_id = attempt
         .base_preview_id
         .ok_or("A versioned CAD base is required")?;
@@ -164,7 +177,7 @@ fn run() -> Result<bool> {
         base_id: &base_id,
         base_path: &base_path,
         revision: attempt.input_revision,
-        workspace: workspace_override.unwrap_or(attempt.workspace_path),
+        workspace,
         python: &python,
         pause_after: pause_after.as_deref(),
     };

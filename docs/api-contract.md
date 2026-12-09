@@ -539,6 +539,12 @@ PYTHONPATH="$PWD:$PWD/web/scripts" "$MARKER_CAD_PYTHON" \
   tests/dialogue_decision_workbench.py --scratch-parent "$SCRATCH_PARENT" --output "$OUTPUT"
 ```
 
+### 从空会话创建第一个 CAD 项目
+
+启用受管本地回放后，`POST /v1/sessions/{id}/source-projects` 接收 `{expected_input_revision,text}`，返回 `201` 和 `acceptance_event`。会话必须空闲且没有预览，接收的尝试 `base_preview_id` 为 `null`。有效示例为 `创建方形垫片 边长 40 mm 孔径 8 mm 厚度 4 mm`。当前离线规则只解析这种空格分隔的尺寸请求，单位为整数毫米。边长 10–200 mm，厚度 1–30 mm，孔径 2 mm 至边长减 4 mm。未识别意图与非法尺寸分别返回 `422 source_project_intent` 与 `422 source_project_dimensions`，修订不变。会话已含预览返回 `409 source_project_not_empty`；未启用受管回放返回 `503 source_edit_disabled`。
+
+受管 Agent 只能读取本次尝试，提交工具进展并请求隔离构建。它在空工作区生成 `model.py`，`progress` 事件的 `payload.source_tool` 为 `{tool:"create_source_file",path,sha256,byte_length}`。私有 `build-source` 仍接收 `{input_revision,files}`。API 对照冻结的尺寸重建预期文件，验明源码字节，并由会话模型 UID 派生根 CAD 身份。候选 manifest 的 `base_preview_id` 为空，Git 根提交父级为空。归档完成后通过原候选接口读取和下载。第一版后续改动走 `source-edits`，提交选中的预览和一处或多处精确源码替换。失败或晚到执行无权发布候选。 [离线验收](source-project-validation.md)
+
 ### 从历史版本编辑 CAD 源码
 
 显式启用受管本地回放后，`POST /v1/sessions/{id}/source-edits` 接受 `{expected_input_revision,base_preview_id,edits}`。基准是同一会话中用户选定的一个预览，API 锁定它的 Git commit。每个可见的项目相对 `.py` 路径最多提交一条 `{kind:"create",path,text}` 或 `{kind:"replace",path,before,after}`。替换要求原文中精确出现一次。返回 `201` 和原有 `acceptance_event`。超过修订、会话忙、不可用基准、无效补丁或不合法路径不产生候选。执行阶段失败的尝试可以在原接口轮询。

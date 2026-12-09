@@ -6,6 +6,7 @@
 后续实现规格、决策记录和验收说明放在这里，并在本索引或路线图中链接；不在多个文件复制同一份清单。
 
 - [Agent 工具契约](agent-tools.md)记录每个工具的输入、输出、失败和实现状态。
+- [首次 CAD 建模验收](source-project-validation.md)从空会话创建项目并验证下一版的 Git 继承和精确剖面。
 - [CAD Agent 决策与工具](agent-runtime.md)记录实际上下文、提示词设计、工具断点和正式发布边界。
 - [API / Agent 架构图](architecture.md)：状态所有权、进程和目录边界。
 - [状态机](state-machines.md)：会话、执行、候选、切片确认和待打印队列。
