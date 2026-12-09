@@ -42,8 +42,8 @@ def model(page):
 
 
 def pose(page):
-    vid = model(page).get_attribute("data-preview-id")
-    return page.evaluate("""id => JSON.parse(localStorage.getItem('marker-workbench/views-v1'))['model-' + id].pose""", vid)
+    view_id = model(page).evaluate("node => node.closest('[role=tabpanel]').id.slice('viewer-'.length)")
+    return page.evaluate("""id => JSON.parse(localStorage.getItem('marker-workbench/views-v1'))[id].pose""", view_id)
 
 
 def project(page, point):

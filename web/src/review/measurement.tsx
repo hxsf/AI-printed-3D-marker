@@ -29,6 +29,13 @@ function sameReference(preview: Preview, api: Reference, cad: CadReference) {
     api.kind === cad.kind && api.entity_id === `${cad.part_id}/${cad.element_id}`
 }
 
+function remove<T>(record: Record<string, T | undefined>, id: string) {
+  if (!(id in record)) return record
+  const copy = { ...record }
+  delete copy[id]
+  return copy
+}
+
 export function useModelMeasurements() {
   const [results, setResults] = useState<Record<string, Measurement | undefined>>({})
   const [picks, setPicks] = useState<Record<string, Selection | undefined>>({})
@@ -49,8 +56,8 @@ export function useModelMeasurements() {
   function clear(id: string) {
     stop(id)
     first.current.delete(id)
-    setPicks(previous => ({ ...previous, [id]: undefined }))
-    show(id)
+    setPicks(previous => remove(previous, id))
+    setResults(previous => remove(previous, id))
   }
 
   useEffect(() => {

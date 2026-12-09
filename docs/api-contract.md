@@ -316,7 +316,7 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 
 手调尝试的响应及查询包含 `parameter_edit: {parameter_id,value,result_preview_id}`。运行、失败和被接替时结果 ID 为空。成功时结果和同一 `input_revision` 的 GLB/BREP 在一个事务归档。校验候选的生成参数与当前目标，拒绝不匹配结果或缺少候选的完成请求，返回 `422 parameter_snapshot_mismatch`。纠偏使用已有 `attempt_corrected` 事件、写入围栏和旧容器清理流程。Agent 的构建进度仍是会话运行事件，手调流程无须创建对话消息或标注。
 
-视图按尝试 ID 和修订等待结果，成功后可用同一 `result_preview_id` 请求模型和精确剖面。普通视图保留各自的相机、切面与历史预览身份。查阅同一快照的 CAD 响应仍须核对查询自身的切面 ID 和修订。请求超时或 CAS 冲突时读取会话和尝试状态，避免用旧修订重提。构建失败时保留上次成功结果。模型审批、切片确认和队列仍按原快照 ID 查阅，新候选需单独审批、切片与确认。 [手调结果与测量串联验收](parameter-measurement-integration.md)
+工作台用按预览读取的声明显示范围和步进。用户在参数草稿输入后停顿，或按 Enter 提交。客户端按尝试 ID、输入修订、基准和目标值核对回执，只采用仍属于当前输入的完成尝试。一次成功切换后，草稿模型、精确剖面和导航器均用该 `result_preview_id`。历史视图仍读取各自原有的预览 ID。查阅同一快照的 CAD 响应仍须核对查询自身的切面 ID 和修订。请求超时或 CAS 冲突时读取会话和尝试状态，避免用旧修订重提。构建失败时保留上次成功结果。模型审批、切片确认和队列仍按原快照 ID 查阅，新候选需单独审批、切片与确认。 [手调结果与测量串联验收](parameter-measurement-integration.md) · [UE-07 浏览器验收](parameter-workbench-validation.md)
 
 ## 事务、限制与错误
 

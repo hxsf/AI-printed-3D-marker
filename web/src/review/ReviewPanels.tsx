@@ -47,7 +47,7 @@ export function Conversation({
   useEffect(() => {
     if (newest && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
   }, [newest, session?.id])
-  const turns = Object.values(session?.attempts ?? {}).filter(attempt => !attempt.sample_recess_edit)
+  const turns = Object.values(session?.attempts ?? {}).filter(attempt => !attempt.sample_recess_edit && !attempt.parameter_edit)
   return <div className="conversation">
     {sessions.length > 1 && <label className="session-select">当前会话
       <select value={session?.id ?? ''} onChange={event => switchSession(event.target.value)}>

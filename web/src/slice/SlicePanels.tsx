@@ -8,14 +8,15 @@ import { canSlice, cancelQueued, confirmSlice, enqueueSlice, pathKey, readQueue,
 import type { Metric, QueueItem, ReadySlice, SlicePlan, SliceReference } from './api'
 import type { SliceViewInfo, SliceViewState } from './SliceViewer'
 
-export function SliceConversation({ session, jobs, handoff, created, open }: {
+export function SliceConversation({ session, jobs, handoff, created, open, preferredPreviewId }: {
   session: SessionReview; jobs: SliceReference[]; handoff?: { previewId: string }; created: (job: SliceReference) => void
   open: (job: SliceReference) => void
+  preferredPreviewId?: string
 }) {
   const candidates = session.previews.filter(canSlice)
   const [selection, setSelection] = useState<{ id: string; source: typeof handoff }>()
-  const selectedId = (selection && selection.source === handoff ? selection.id : handoff?.previewId) ?? session.status.current_preview_id
-  const preview = candidates.find(item => item.id === selectedId) ?? (!handoff ? candidates.at(-1) : undefined)
+  const selectedId = (selection && selection.source === handoff ? selection.id : handoff?.previewId) ?? preferredPreviewId ?? session.status.current_preview_id
+  const preview = candidates.find(item => item.id === selectedId) ?? (!handoff && !preferredPreviewId ? candidates.at(-1) : undefined)
   const form = useRef<HTMLDetailsElement>(null)
   useEffect(() => {
     if (!handoff || !form.current) return

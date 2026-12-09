@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   Box, ChevronDown, GitCompare, History as HistoryIcon, Layers2, LayoutTemplate, ListOrdered, MessageSquare,
-  PanelBottom, PanelLeft, PanelRight, RotateCcw, Tags, Wrench,
+  PanelBottom, PanelLeft, PanelRight, RotateCcw, SlidersHorizontal, Tags, Wrench,
 } from 'lucide-react'
 import { ThemeSwitch } from '../theme/ThemeSwitch'
 import type { Theme } from '../theme/ThemeSwitch'
@@ -50,6 +50,10 @@ import { SliceViewer } from '../slice/SliceViewer'
 import { PrintQueue, SliceConversation, SliceResult } from '../slice/SlicePanels'
 import { canSlice } from '../slice/api'
 import type { QueueItem, SliceReference } from '../slice/api'
+import { ParameterPanel } from '../parameters/ParameterPanel'
+import { draftId, useParameterWorkspace } from '../parameters/useParameterWorkspace'
+import { archivedDraftCut, cloneDraftCut, cutForRevision, placeDraftViews } from '../parameters/draftViews'
+import type { Declaration } from '../parameters/api'
 
 type ContourSource = Extract<AttachmentSource, { kind: 'section_contour' }>
 
@@ -58,11 +62,13 @@ interface View {
   id: string
   preview: Preview
   kind: ViewKind
+  draftId?: string
   cut?: CutPlane
   replay?: ContourSource
   comparison?: { kind: 'region' | 'sections'; highlight: DiffHighlight }
 }
 interface ViewState {
+  previewId?: string
   pose?: CameraPose
   sectionView?: SectionViewState
   tool?: ModelTool
@@ -75,16 +81,18 @@ interface ViewState {
 interface EditorLayout { tree: EditorTree; focused: string | null; initialized: boolean }
 interface AnnotationEditor { view: View; selection: Selection; text: string }
 interface CutOperation {
+  previewId?: string
   mode: CutMode
   pending?: { normal: Point; selection: Selection; point: Point; ghost: CutPlane }
   relation?: 'parallel' | 'perpendicular'
   kind?: 'face' | 'edge'
 }
-interface SectionFrame { points: Point[] | null; revision?: number }
+interface SectionFrame { previewId: string; points: Point[] | null; revision?: number }
 interface LoopChoice { view: View; candidates: EdgeLoop[]; hovered?: EdgeLoop }
 
 const defaultTool = (kind?: ViewKind) => kind === 'section' ? sectionDefault : modelDefault
 const viewId = (previewId: string, kind: ViewKind) => `${kind}-${previewId}`
+const measurementKey = (view: View) => view.draftId ? `${view.id}/${view.preview.id}` : view.id
 const defaultDock: DockLayout = {
   slots: { left: ['chat', 'history'], right: ['navigator'], bottom: [] },
   open: ['chat', 'navigator', 'toolbar'],
@@ -151,7 +159,7 @@ function ReviewCanvas({ view, state, theme, showArchive, cutTools, operation, ho
   if (ghost) planes.push({ id: ghost.id, color: ghost.color, selected: true,
     plane: planeBasis({ ...ghost, anchor: hover ?? ghost.anchor }) })
   const dragPlane = operation?.mode === 'drag' ? planes.find(plane => plane.id === cutTools.selected?.id) : undefined
-  return <ModelViewport preview={view.preview} theme={theme} tool={tool} pose={state.pose} cutTools={cutTools}
+  return <ModelViewport key={view.preview.id} preview={view.preview} theme={theme} tool={tool} pose={state.pose} cutTools={cutTools}
     selection={state.selection ?? null} measurement={measurement} measurementPick={measurementPick} cancelToken={cancelToken} planes={planes} dragPlane={dragPlane} loopEdges={loopEntities(loop)}
     onPick={onPick} onHover={onHover} onPose={pose => onChange({ pose })} onViewport={onViewport}/>
 }
@@ -171,7 +179,7 @@ function Navigator({ active, state, theme, aspect, cuts, frame, showArchive }: {
     : scenePlanes(availableCuts.filter(cut => cut.visible || cut === active.cut), selected?.id, archive)
   const navigator = {
     pose: state.pose, aspect, section: active.kind === 'section',
-    frame: frame?.revision === (active.cut?.revision ?? active.replay?.revision) ? frame?.points ?? undefined : undefined,
+    frame: frame?.previewId === active.preview.id && frame.revision === (active.cut?.revision ?? active.replay?.revision) ? frame?.points ?? undefined : undefined,
   }
   return <div className="navigator-content">
     <ModelViewport key={active.preview.id} mini preview={active.preview} theme={theme}
@@ -225,9 +233,10 @@ export function App() {
   const { updateDraft } = conversation
   const slice = useSliceWorkspace()
   const [sliceHandoff, setSliceHandoff] = useState<{ sessionId: string; previewId: string }>()
+  const parameters = useParameterWorkspace(sessions, data.retry)
   const panes = groups(editors.tree)
   function availableViews(previews: Preview[]): [string, View][] {
-    return previews.flatMap(preview => {
+    const archived = previews.flatMap(preview => {
       const model = viewId(preview.id, 'model')
       const archive = viewId(preview.id, 'section')
       const items: [string, View][] = [[model, { id: model, preview, kind: 'model' }]]
@@ -243,9 +252,28 @@ export function App() {
       }
       return items
     })
+    for (const draft of Object.values(parameters.drafts)) {
+      const preview = previews.find(item => item.id === draft.previewId && item.session_id === draft.sessionId)
+      if (!preview) continue
+      archived.push([draft.id, { id: draft.id, preview, kind: 'model', draftId: draft.id }])
+      for (const cut of Object.values(cuts).filter(cut => cut.previewId === draft.id)) {
+        archived.push([cut.id, { id: cut.id, preview, kind: 'section', draftId: draft.id, cut: cutForRevision(cut, preview.id) }])
+      }
+    }
+    return archived
   }
 
   const views = Object.fromEntries(availableViews(available))
+  const visibleBindings = useRef(views)
+  visibleBindings.current = views
+  const measurementBindings = useRef(views)
+  useEffect(() => {
+    const previous = measurementBindings.current
+    measurementBindings.current = views
+    for (const [id, prior] of Object.entries(previous)) {
+      if (prior.draftId && prior.preview.id !== views[id]?.preview.id) measurements.clear(measurementKey(prior))
+    }
+  })
   const hasView = (id: string | null) => Boolean(id && (views[id] || slice.tabs[id]))
   const first = panes.find(pane => hasView(pane.active))?.active
   const focusedId = hasView(editors.focused) ? editors.focused! : first ?? ''
@@ -257,7 +285,7 @@ export function App() {
   }
   const sliceSource = activeSlice && available.find(preview => preview.id === activeSlice.previewId &&
     preview.session_id === activeSlice.sessionId)
-  const activeState = viewState[active?.id] ?? {}
+  const activeState = stateFor(active)
   const activeTool = activeState.tool ?? defaultTool(active?.kind)
   const annotations = useResource(active?.preview.id, signal => readAnnotations(active.preview.id, signal), annotationRevision)
   const toolbarDocked = Object.values(dock.slots).some(list => list.includes('toolbar'))
@@ -292,7 +320,7 @@ export function App() {
       if (event.key !== 'Escape' || event.defaultPrevented || !active || annotationEditor || loopChoice ||
           (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])'))) return
       const id = active.id
-      measurements.clear(id)
+      measurements.clear(measurementKey(active))
       setCancellation(id)
       setSectionInteractions(current => {
         const section = current[id]
@@ -312,8 +340,16 @@ export function App() {
     setCancelTokens(tokens => ({ ...tokens, [id]: (tokens[id] ?? 0) + 1 }))
   }
 
+  function stateFor(view?: View, stored = view ? viewState[view.id] : undefined): ViewState {
+    if (view?.draftId && stored && stored.previewId !== view.preview.id) {
+      return { pose: stored.pose, sectionView: stored.sectionView, cutId: stored.cutId, tool: stored.tool }
+    }
+    return stored ?? {}
+  }
+
   function updateView(id: string, patch: Partial<ViewState>) {
-    setViewState(state => ({ ...state, [id]: { ...state[id], ...patch } }))
+    const view = views[id]
+    setViewState(state => ({ ...state, [id]: { ...stateFor(view, state[id]), ...patch, previewId: view?.preview.id } }))
   }
 
   function focus(id: string) {
@@ -333,7 +369,7 @@ export function App() {
       if (panes.some(pane => pane.tabs.includes(id))) {
         return { ...layout, focused: id, tree: activateTab(layout.tree, id) }
       }
-      const sibling = kind === 'section' ? viewId(preview.id, 'model') : layout.focused
+      const sibling = kind === 'section' ? views[id]?.draftId ?? viewId(preview.id, 'model') : layout.focused
       const target = panes.find(pane => sibling && pane.tabs.includes(sibling)) ?? panes[0]
       const placement: Placement = kind === 'section' && panes.length === 1 ? 'right' : 'tabs'
       const sectionGroup = kind === 'section' && panes.find(pane => pane.active && views[pane.active]?.kind === 'section')
@@ -341,6 +377,55 @@ export function App() {
       return { ...layout, focused: id, tree: placeTab(layout.tree, id, destination.id, placement) }
     })
     return id
+  }
+
+  async function openParameterDraft(preview: Preview, declaration: Declaration) {
+    const id = draftId(preview.id)
+    const sourceModel = viewId(preview.id, 'model')
+    const originalState = viewState[sourceModel] ?? {}
+    const originalSections = Object.values(cuts).filter(cut => cut.previewId === preview.id)
+    const visibleTabs = new Set(panes.flatMap(pane => pane.tabs))
+    const copies = originalSections.map(cut => ({ cut: cloneDraftCut(cut, id), from: cut.id, visible: visibleTabs.has(cut.id) }))
+    const archiveId = viewId(preview.id, 'section')
+    const initial = !parameters.drafts[id]
+    const request = ++revealRequest.current
+    if (initial && assetUrl(preview, 'section.json') && (visibleTabs.has(archiveId) || !copies.some(item => item.visible))) {
+      try {
+        const section = await loadSection(preview, AbortSignal.timeout(10_000))
+        if (request !== revealRequest.current) return
+        const cut = archivedDraftCut(id, section)
+        if (declaration.profile === 'fan-seat-b-counterbore/v1') {
+          cut.name = '孔位 · Y = 18 mm'
+          cut.verticalMeasure = { xMm: 21.5, topMm: 6, label: '实测孔深' }
+        }
+        copies.push({ cut, from: archiveId, visible: true })
+      } catch (error) {
+        if (request === revealRequest.current) setMessage(`无法为草稿打开精确剖面 · ${errorMessage(error)}`)
+        return
+      }
+    }
+    parameters.open(preview, declaration.parameters)
+    if (initial) {
+      setCuts(previous => ({ ...previous, ...Object.fromEntries(copies.map(({ cut }) => [cut.id, cut])) }))
+      setViewState(states => ({
+        ...states,
+        [id]: { pose: originalState.pose, tool: originalState.tool, previewId: preview.id,
+          cutId: copies.find(copy => copy.from === originalState.cutId)?.cut.id ?? copies[0]?.cut.id },
+        ...Object.fromEntries(copies.map(({ cut, from }) => [cut.id, { sectionView: states[from]?.sectionView, previewId: preview.id }])),
+      }))
+    }
+    const sections = initial ? copies.map(({ cut, from, visible }) => ({ id: cut.id, from, visible }))
+      : Object.values(cuts).filter(cut => cut.previewId === id).slice(0, 1).map(cut => ({ id: cut.id, from: '', visible: true }))
+    setMessage('')
+    setEditors(layout => ({
+      ...layout, focused: id,
+      tree: placeDraftViews(layout.tree, id, sourceModel, layout.focused, sections,
+        tab => views[tab]?.kind === 'section' || sections.some(section => section.id === tab)),
+    }))
+  }
+
+  function prepareSlice(preview: Preview) {
+    if (canSlice(preview)) setSliceHandoff({ sessionId: preview.session_id, previewId: preview.id })
   }
 
   function openSliceDock(tool: 'slice-result' | 'print-queue') {
@@ -421,13 +506,13 @@ export function App() {
   function chooseOperation(id: string, operation?: CutOperation) {
     cadRequests.current.get(id)?.abort()
     cadRequests.current.delete(id)
-    setOperations(operations => ({ ...operations, [id]: operation }))
+    setOperations(operations => ({ ...operations, [id]: operation && { ...operation, previewId: views[id]?.preview.id } }))
     setHoverPoints(points => ({ ...points, [id]: undefined }))
   }
 
   function newCut(view: View, anchor: Point = [0, 0, 0], normal: Point = presets.XY, source?: CutPlane['source']) {
-    const cut = { ...createCut(view.preview.id, Object.values(cuts).filter(cut => cut.previewId === view.preview.id).length,
-      anchor, normal), source }
+    const owner = view.draftId ?? view.preview.id
+    const cut = { ...createCut(owner, cutsFor(view).length, anchor, normal), source }
     setCuts(cuts => ({ ...cuts, [cut.id]: cut }))
     updateView(view.id, { cutId: cut.id })
     return cut
@@ -448,8 +533,9 @@ export function App() {
   }
 
   function selectedCut(view: View) {
-    const cut = view.cut ?? cuts[viewState[view.id]?.cutId ?? '']
-    return cut?.previewId === view.preview.id ? cut : undefined
+    const cut = view.cut ?? cuts[stateFor(view).cutId ?? '']
+    if (cut?.previewId !== (view.draftId ?? view.preview.id)) return undefined
+    return view.draftId ? cutForRevision(cut, view.preview.id) : cut
   }
 
   function changeCut(id: string, patch: CutPatch) {
@@ -458,7 +544,7 @@ export function App() {
 
   function setCutMode(view: View, mode: CutMode, relation?: CutOperation['relation'], kind?: CutOperation['kind']) {
     setMessage('')
-    measurements.stop(view.id)
+    measurements.stop(measurementKey(view))
     if (mode === 'coordinates' || mode === 'drag' || mode === 'align') {
       if (!selectedCut(view)) newCut(view)
     }
@@ -530,12 +616,11 @@ export function App() {
   }
 
   async function pick(view: View, selection: Selection | null) {
-    const state = viewState[view.id]
-    const tool = state?.tool ?? defaultTool(view.kind)
-    const operation = operations[view.id]
+    const tool = stateFor(view).tool ?? defaultTool(view.kind)
+    const operation = operations[view.id]?.previewId === view.preview.id ? operations[view.id] : undefined
     setMessage('')
     if (tool.mode === 'measure') {
-      await measurements.pick(view.id, view.preview, tool, selection)
+      await measurements.pick(measurementKey(view), view.preview, tool, selection)
       return
     }
     updateView(view.id, { selection, annotationId: undefined, loop: undefined })
@@ -555,11 +640,12 @@ export function App() {
     if (!selection?.point) { setMessage('请点选可见的 CAD 表面或边'); return }
     const controller = new AbortController()
     cadRequests.current.set(view.id, controller)
+    const current = () => !controller.signal.aborted && visibleBindings.current[view.id]?.preview.id === view.preview.id
     try {
       if (tool.mode === 'loop') {
         setMessage('正在查找 CAD 边环…')
         const result = await edgeLoops(view.preview, selection.reference, controller.signal)
-        if (controller.signal.aborted) return
+        if (!current()) return
         if (!result.candidates.every(loop => validLoop(view.preview, loop))) throw new Error('边环引用与当前快照不匹配')
         if (result.status === 'not_found') setMessage('此 CAD 边没有可用的闭环')
         else if (result.status === 'resolved' && result.candidates.length === 1) attachLoop(view, result.candidates[0])
@@ -572,7 +658,7 @@ export function App() {
       if (!operation) return
       setMessage('正在解析 CAD 拾取点…')
       const result = await pickDirection(view.preview, selection.reference, selection.point, controller.signal)
-      if (controller.signal.aborted) return
+      if (!current()) return
       setMessage('')
       const source = { reference: selection.reference, point: result.point_mm }
       if (operation.mode === 'normal-face' && !operation.pending) {
@@ -600,7 +686,7 @@ export function App() {
       }
       if (operation.mode !== 'auto') chooseOperation(view.id)
     } catch (error) {
-      if (!controller.signal.aborted) setMessage(errorMessage(error))
+      if (current()) setMessage(errorMessage(error))
     } finally {
       if (cadRequests.current.get(view.id) === controller) cadRequests.current.delete(view.id)
     }
@@ -672,7 +758,7 @@ export function App() {
         chooseOperation(id)
         if (tool.mode === 'measure' && (tool.method === 'diameter') !==
             (activeTool.mode === 'measure' && activeTool.method === 'diameter')) {
-          measurements.clear(id)
+          measurements.clear(measurementKey(active))
           setSectionInteractions(current => current[id] ? {
             ...current, [id]: { ...current[id]!, measurement: undefined, measurementPick: undefined },
           } : current)
@@ -681,7 +767,7 @@ export function App() {
         setMessage('')
       }}
       write={() => { if (active?.kind === 'model') editAnnotation(active, activeState.selection) }}
-      cut={active ? operations[active.id] : undefined}
+      cut={active && operations[active.id]?.previewId === active.preview.id ? operations[active.id] : undefined}
       setCutMode={(mode, relation, kind) => { if (active) setCutMode(active, mode, relation, kind) }}
       newCut={() => {
         if (!active) return
@@ -703,8 +789,9 @@ export function App() {
     return panes.some(pane => pane.tabs.includes(viewId(preview.id, 'section')))
   }
 
-  function cutsFor(preview: Preview) {
-    return Object.values(cuts).filter(cut => cut.previewId === preview.id)
+  function cutsFor(view: View) {
+    const owned = Object.values(cuts).filter(cut => cut.previewId === (view.draftId ?? view.preview.id))
+    return view.draftId ? owned.map(cut => cutForRevision(cut, view.preview.id)) : owned
   }
 
   function renderView(id: string) {
@@ -713,7 +800,7 @@ export function App() {
       openResult={() => openSliceDock('slice-result')}/>
     const view = views[id]
     if (!view) return null
-    const state = viewState[id] ?? {}
+    const state = stateFor(view)
     const comparison = view.comparison
     if (comparison?.kind === 'sections' && view.cut) {
       return <PairedSections key={id} highlight={comparison.highlight} cut={view.cut}/>
@@ -723,29 +810,29 @@ export function App() {
         selection={null} pose={state.pose} highlight={comparison.highlight} onPose={pose => updateView(id, { pose })}/>
     }
     const cut = selectedCut(view)
-    const operation = operations[id]
+    const operation = operations[id]?.previewId === view.preview.id ? operations[id] : undefined
     const prompt = operation?.mode === 'auto' ? '点定锚 · 边定方向 · 面定切平面'
       : operation?.mode === 'surface' ? '点选表面以贴合 CAD 切平面'
       : operation?.mode === 'normal-face' ? operation.pending ? '点选可见几何以吸附锚点' : '点选表面以确定法向'
       : operation?.mode === 'normal-edge' ? '点选 CAD 边，使用拾取点的边切线定面'
       : operation?.mode === 'align' ? '点选参照以对齐当前切面' : undefined
     const cutTools: ModelCutTools = {
-      cuts: cutsFor(view.preview), selected: cut, mode: operation?.mode, prompt,
+      cuts: cutsFor(view), selected: cut, mode: operation?.mode, prompt,
       select: cutId => { updateView(id, { cutId }); chooseOperation(id, { mode: 'drag' }) },
       toggle: cutId => setCuts(cuts => ({ ...cuts, [cutId]: { ...cuts[cutId], visible: !cuts[cutId].visible } })),
       adjust: patch => { if (cut) changeCut(cut.id, patch) },
       dismiss: () => chooseOperation(id),
     }
-    return <ReviewCanvas key={id} view={view} state={state} theme={theme} showArchive={hasArchive(view.preview)}
+    return <ReviewCanvas key={id} view={view} state={state} theme={theme} showArchive={!view.draftId && hasArchive(view.preview)}
       cutTools={cutTools} operation={operation} hover={hoverPoints[id]}
-      loop={loopChoice?.view.id === id ? loopChoice.hovered : state.loop}
-      measurement={measurements.results[id]} measurementPick={measurements.picks[id]} sectionInteraction={sectionInteractions[id]} cancelToken={cancelTokens[id]}
+      loop={loopChoice?.view.id === id && loopChoice.view.preview.id === view.preview.id ? loopChoice.hovered : state.loop}
+      measurement={measurements.results[measurementKey(view)]} measurementPick={measurements.picks[measurementKey(view)]} sectionInteraction={sectionInteractions[id]} cancelToken={cancelTokens[id]}
       onSectionInteraction={value => setSectionInteractions(current => ({ ...current, [id]: value }))}
       onPick={selection => { void pick(view, selection) }}
       onContour={capture => attachContour(view, capture)} onChange={patch => updateView(id, patch)}
       onHover={point => { if (operation?.pending) setHoverPoints(points => ({ ...points, [id]: point })) }}
       onViewport={aspect => setAspects(values => values[id] === aspect ? values : { ...values, [id]: aspect })}
-      onFrame={(points, revision) => setFrames(frames => ({ ...frames, [id]: { points, revision } }))}/>
+      onFrame={(points, revision) => setFrames(frames => ({ ...frames, [id]: { previewId: view.preview.id, points, revision } }))}/>
   }
 
   const windows: ToolWindow[] = [
@@ -753,15 +840,14 @@ export function App() {
       <Conversation session={session} sessions={sessions} switchSession={setSessionId} previewId={active?.preview.id}
         density={density} setDensity={setDensity} open={preview => openView(preview, 'model')} reveal={revealAttachment}
         openSection={openSampleSection} openDiff={openDiff}
-        prepareSlice={preview => {
-          if (canSlice(preview)) setSliceHandoff({ sessionId: preview.session_id, previewId: preview.id })
-        }} refreshProject={data.retry} readError={data.error}
+        prepareSlice={prepareSlice} refreshProject={data.retry} readError={data.error}
         draft={conversation.draft} messages={conversation.messages} status={conversation.status}
         send={conversation.send} namePreview={id => nameArchivedPreview(id) ?? '原预览不可用'}
         historyError={conversation.historyError} retryHistory={conversation.retryHistory}
         changeDraft={update => { if (session) updateDraft(session.id, update) }}
         sliceControls={session && <SliceConversation key={session.id} session={session} created={slice.remember}
           handoff={sliceHandoff?.sessionId === session.id ? sliceHandoff : undefined}
+          preferredPreviewId={active?.draftId && active.preview.session_id === session.id ? active.preview.id : undefined}
           open={openSlice} jobs={slice.jobs.filter(job => job.sessionId === session.id)}/>}/> },
     { id: 'history', title: '项目版本历史', icon: HistoryIcon, initialSide: 'left', render: () =>
       <History sessions={sessions} current={active?.preview.id} open={preview => openView(preview, 'model')}/> },
@@ -770,12 +856,19 @@ export function App() {
         selected={active?.comparison?.highlight} openRegion={openDiffRegion} openSections={openPairedSections}/> },
     { id: 'navigator', title: '导航器', icon: Box, initialSide: 'right', render: () =>
       <Navigator active={active} state={activeState} theme={theme} aspect={aspects[active?.id] ?? 1}
-        cuts={active ? cutsFor(active.preview) : []} frame={frames[active?.id ?? '']}
-        showArchive={Boolean(active && !active.comparison && hasArchive(active.preview))}/> },
+        cuts={active ? cutsFor(active) : []} frame={frames[active?.id ?? '']}
+        showArchive={Boolean(active && !active.comparison && !active.draftId && hasArchive(active.preview))}/> },
     { id: 'annotations', title: '已保存标注', icon: Tags, initialSide: 'right', render: () =>
       <><SnapshotDetails preview={active?.preview}/>
         <AnnotationList annotations={active ? annotations.data : []} error={annotations.error}
           retry={annotations.retry} selected={activeState.annotationId} open={reveal}/></> },
+    { id: 'parameters', title: '参数', icon: SlidersHorizontal, initialSide: 'right', render: () =>
+      <ParameterPanel preview={active?.preview} draft={active?.draftId ? parameters.drafts[active.draftId] : undefined}
+        input={active?.draftId ? parameters.inputs[active.draftId] : undefined} open={openParameterDraft}
+        prepareSlice={active?.draftId && canSlice(active.preview) ? () => prepareSlice(active.preview) : undefined}
+        change={(parameter, text, immediate) => {
+          if (active?.draftId) parameters.change(active.draftId, parameter, text, immediate)
+        }}/> },
     { id: 'slice-result', title: '切片结果', icon: Layers2, initialSide: 'right', render: () =>
       <SliceResult reference={activeSlice} info={slice.infos[focusedId]} state={slice.states[focusedId]}
         select={plate => slice.selectPlate(focusedId, plate)}
@@ -793,7 +886,9 @@ export function App() {
       : { id: view.id, name: view.replay ? `${view.replay.name} · 回放` : view.cut?.name ?? '孔位', typeName: '剖面', source: previewName(view.preview), icon: Layers2, color: `var(${view.cut?.color ?? '--section-accent'})` },
   ]))
   for (const view of Object.values(views)) {
-    if (view.comparison?.kind === 'region') {
+    if (view.draftId) {
+      tabs[view.id].name = view.kind === 'model' ? '参数草稿' : `草稿 · ${view.cut?.name ?? '剖面'}`
+    } else if (view.comparison?.kind === 'region') {
       tabs[view.id].name = `变更 · ${diffSideName[view.comparison.highlight.side]}`
       tabs[view.id].icon = GitCompare
       tabs[view.id].color = `var(--diff-${view.comparison.highlight.side})`
@@ -868,7 +963,7 @@ export function App() {
             }))}
             resize={(id, ratio) => setEditors(layout => ({ ...layout, tree: resizeSplit(layout.tree, id, ratio) }))}
             render={renderView}/>}
-        {loopChoice && <Modal title="选择 CAD 边环" closeLabel="关闭边环候选" dismiss={() => setLoopChoice(null)}>
+        {loopChoice && views[loopChoice.view.id]?.preview.id === loopChoice.view.preview.id && <Modal title="选择 CAD 边环" closeLabel="关闭边环候选" dismiss={() => setLoopChoice(null)}>
           <div className="loop-options">
             {loopChoice.candidates.map(loop => <button type="button" key={loop.loop_id}
               aria-pressed={loopChoice.hovered?.loop_id === loop.loop_id}

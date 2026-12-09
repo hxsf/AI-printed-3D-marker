@@ -77,17 +77,19 @@ flowchart LR
 ```mermaid
 flowchart LR
     Preview["冻结预览 · API ID + manifest 摘要"] --> Declaration["按版本注册的 CAD 参数声明"]
-    Client["参数编辑客户端"] -->|"参数 ID、数值、输入修订"| Validation["API · 校验声明与参数"]
+    Client["浏览器参数草稿 · 停顿校验与版本跟踪"] -->|"参数 ID、数值、输入修订"| Validation["API · 校验声明与参数"]
     Declaration --> Validation
     Validation --> Supervisor["既有每会话 Agent 监督器与写入围栏"]
     Supervisor --> Plan["手调检查点 · 基准预览与目标孔深"]
     Plan --> CAD["安装镜像内的风扇座 CAD producer"]
     CAD --> Commit["同一修订归档 GLB、BREP 与完成状态"]
-    Commit --> Client
+    Commit -->|"完成尝试的 result_preview_id"| Client
+    Client -->|"一个已应用归档 ID"| DraftViews["草稿模型、精确剖面、导航器"]
+    Preview --> FrozenViews["历史模型与剖面标签"]
     Preview --> Approved["旧审批、切片确认和队列继续绑定原快照"]
 ```
 
-版本声明是服务端注册的有限配方。固定 B 样件以 manifest 摘要识别，新版通过成功手调的来源和冻结参数继承配方。没有通用参数发现。手调计划只含基准与数值，使用已安装的生成模块并复用内核比对。用户输入不提供脚本、表达式或文件路径。候选写入仍由 API 在事务内检查。该增量提供前端接线所需的版本、修订和成功结果 ID，数据库 schema 维持 5。
+版本声明是服务端注册的有限配方。固定 B 样件以 manifest 摘要识别，新版通过成功手调的来源和冻结参数继承配方。没有通用参数发现。手调计划只含基准与数值，使用已安装的生成模块并复用内核比对。用户输入不提供脚本、表达式或文件路径。候选写入仍由 API 在事务内检查。浏览器为草稿和历史标签保留独立身份。草稿从所选快照复制相机、切面位置和观察状态，成功回执经尝试 ID、输入修订和预览身份核对后，所有草稿视图读取同一个新归档。几何拾取引用仍属于产生它的归档，切版后需重新拾取。数据库 schema 维持 5。 [浏览器验收](parameter-workbench-validation.md)
 
 ## 数据目录与升级
 
