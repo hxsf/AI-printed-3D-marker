@@ -1,0 +1,674 @@
+{
+  "benchmark": "local v1 preview candidates, no formal publication or slicing",
+  "kernel": {
+    "cadquery": "2.7.0",
+    "cadquery-ocp": "7.8.1.1.post1"
+  },
+  "profiles": [
+    {
+      "angular_deflection_radians": 0.12,
+      "cad_identity": {
+        "geometry_sha256": "76857bf82e0ff5142bd0927467435cd5a4aeb551d28970f67e4ba2c5bdefef4d",
+        "model_uid": "public-scale-tray",
+        "part_id": "tray",
+        "preview_id": "preview-2fead2237b7f6b55f7157ba1fa25f46db07e7c104d7ed6cba9827a285a99e26a",
+        "version": "dense"
+      },
+      "decoded_bytes": 14038300,
+      "edges": 744,
+      "errors": {
+        "glb_sampled_edge_chords": {
+          "fillet_edge_radial": {
+            "count": 56,
+            "max_mm": 0.0009152656357613864
+          },
+          "hole_rim_radial": {
+            "count": 384,
+            "max_mm": 0.00456997873748044
+          }
+        },
+        "stl_fillet_by_radius_mm": {
+          "1.0": {
+            "count": 20,
+            "max_mm": 0.00042491423403900885
+          },
+          "4.5": {
+            "count": 4,
+            "max_mm": 0.0019055565560321952
+          },
+          "8.0": {
+            "count": 4,
+            "max_mm": 0.0033872422390484047
+          }
+        },
+        "stl_support_surfaces": {
+          "fillet_cylinder_radial": {
+            "count": 28,
+            "max_mm": 0.0033872422390484047
+          },
+          "hole_cylinder_radial": {
+            "count": 192,
+            "max_mm": 0.0011665481112426157
+          },
+          "plane_normal": {
+            "count": 36,
+            "max_mm": 0.0
+          }
+        }
+      },
+      "export_s": {
+        "geometry_index": 0.28744619999997667,
+        "stl_glb": 12.527924888000598
+      },
+      "faces": 256,
+      "files": {
+        "geometry-index.json": {
+          "bytes": 977389,
+          "sha256": "7ee798e724b9a1b70a3f7f220a23a8f636d21e1701bfa6a1a49fd4ef2e92cad4"
+        },
+        "manifest.json": {
+          "bytes": 1675,
+          "sha256": "42bfe1809bf8be1e693dcd9c50e9ccb54fa85f11809b56331caa4e9b792e628b"
+        },
+        "model.brep": {
+          "bytes": 219953,
+          "sha256": "76857bf82e0ff5142bd0927467435cd5a4aeb551d28970f67e4ba2c5bdefef4d"
+        },
+        "model.glb": {
+          "bytes": 7658168,
+          "sha256": "2fe259b54e348b91db03ea659d517308cd07b401aa6b8a421e46e4aa5bf8030f"
+        },
+        "model.step": {
+          "bytes": 976305,
+          "sha256": "e62b371e70af4d1ec916c75af055883d52cd2ba8cbe7e6dbab8f8ce132ecfa98"
+        },
+        "model.stl": {
+          "bytes": 4203084,
+          "sha256": "e81658e532047d6758b2a095548ef4d316d25ee3740e28cb85cfc7ce68bd1a5c"
+        },
+        "source/inventory.json": {
+          "bytes": 124,
+          "sha256": "b8f3f0658ce5286fe134d885d40469cff2189c702e977842688c62aae56acbd7"
+        },
+        "source/model.py": {
+          "bytes": 1602,
+          "sha256": "c5bd5382627e5fced1ab39ab36919b593738b017dba660f1c5f0aea2d6020478"
+        }
+      },
+      "http": {
+        "error": {
+          "code": "bad_input",
+          "message": "Failed to buffer the request body: length limit exceeded"
+        },
+        "measured_limits_exceeded": [
+          "model.stl > 2 MiB",
+          "model.glb > 4 MiB",
+          "decoded total > 8 MiB",
+          "HTTP body > 12 MiB"
+        ],
+        "request_body_bytes": 18717988,
+        "round_trip_s": 0.015433604000463674,
+        "status": 413,
+        "transmitted_body_bytes": 12582913
+      },
+      "linear_deflection_mm": 0.05,
+      "profile": "baseline",
+      "stl_triangle_ranges_match_glb": true,
+      "triangles": 84060
+    },
+    {
+      "angular_deflection_radians": 0.12,
+      "cad_identity": {
+        "geometry_sha256": "76857bf82e0ff5142bd0927467435cd5a4aeb551d28970f67e4ba2c5bdefef4d",
+        "model_uid": "public-scale-tray",
+        "part_id": "tray",
+        "preview_id": "preview-a186a677fd15307e537ffd7f6b898b34d3a710540d82784b4cec96dfa2e291c2",
+        "version": "dense"
+      },
+      "decoded_bytes": 14038299,
+      "edges": 744,
+      "errors": {
+        "glb_sampled_edge_chords": {
+          "fillet_edge_radial": {
+            "count": 56,
+            "max_mm": 0.0009152656357613864
+          },
+          "hole_rim_radial": {
+            "count": 384,
+            "max_mm": 0.00456997873748044
+          }
+        },
+        "stl_fillet_by_radius_mm": {
+          "1.0": {
+            "count": 20,
+            "max_mm": 0.00042491423403900885
+          },
+          "4.5": {
+            "count": 4,
+            "max_mm": 0.0019055565560321952
+          },
+          "8.0": {
+            "count": 4,
+            "max_mm": 0.0033872422390484047
+          }
+        },
+        "stl_support_surfaces": {
+          "fillet_cylinder_radial": {
+            "count": 28,
+            "max_mm": 0.0033872422390484047
+          },
+          "hole_cylinder_radial": {
+            "count": 192,
+            "max_mm": 0.0011665481112426157
+          },
+          "plane_normal": {
+            "count": 36,
+            "max_mm": 0.0
+          }
+        }
+      },
+      "export_s": {
+        "geometry_index": 0.26572309299990593,
+        "stl_glb": 12.00631374600016
+      },
+      "faces": 256,
+      "files": {
+        "geometry-index.json": {
+          "bytes": 977389,
+          "sha256": "46086d4e5d9f91b5d328db7f11481e1c694196e4f87152c5e86a90f42c47e5df"
+        },
+        "manifest.json": {
+          "bytes": 1674,
+          "sha256": "0a8c286e286bf3079d159da86ef49f13cca418386e318f304d9547e71ea301c6"
+        },
+        "model.brep": {
+          "bytes": 219953,
+          "sha256": "76857bf82e0ff5142bd0927467435cd5a4aeb551d28970f67e4ba2c5bdefef4d"
+        },
+        "model.glb": {
+          "bytes": 7658168,
+          "sha256": "f474ee91d3395cca0ec30d42daf55dfe473bf56dfde3cf430e3e60c2b191c574"
+        },
+        "model.step": {
+          "bytes": 976305,
+          "sha256": "e62b371e70af4d1ec916c75af055883d52cd2ba8cbe7e6dbab8f8ce132ecfa98"
+        },
+        "model.stl": {
+          "bytes": 4203084,
+          "sha256": "e81658e532047d6758b2a095548ef4d316d25ee3740e28cb85cfc7ce68bd1a5c"
+        },
+        "source/inventory.json": {
+          "bytes": 124,
+          "sha256": "b8f3f0658ce5286fe134d885d40469cff2189c702e977842688c62aae56acbd7"
+        },
+        "source/model.py": {
+          "bytes": 1602,
+          "sha256": "c5bd5382627e5fced1ab39ab36919b593738b017dba660f1c5f0aea2d6020478"
+        }
+      },
+      "http": {
+        "error": {
+          "code": "bad_input",
+          "message": "Failed to buffer the request body: length limit exceeded"
+        },
+        "measured_limits_exceeded": [
+          "model.stl > 2 MiB",
+          "model.glb > 4 MiB",
+          "decoded total > 8 MiB",
+          "HTTP body > 12 MiB"
+        ],
+        "request_body_bytes": 18717984,
+        "round_trip_s": 0.013425081999230315,
+        "status": 413,
+        "transmitted_body_bytes": 12582913
+      },
+      "linear_deflection_mm": 0.1,
+      "profile": "linear_only",
+      "stl_triangle_ranges_match_glb": true,
+      "triangles": 84060
+    },
+    {
+      "angular_deflection_radians": 0.24,
+      "cad_identity": {
+        "geometry_sha256": "76857bf82e0ff5142bd0927467435cd5a4aeb551d28970f67e4ba2c5bdefef4d",
+        "model_uid": "public-scale-tray",
+        "part_id": "tray",
+        "preview_id": "preview-d746c3ae25fd9a2ee4fc49bea9a340c78b1a63e6e1fb064ccedc31f98a179420",
+        "version": "dense"
+      },
+      "decoded_bytes": 8742792,
+      "edges": 744,
+      "errors": {
+        "glb_sampled_edge_chords": {
+          "fillet_edge_radial": {
+            "count": 56,
+            "max_mm": 0.0031496520136009565
+          },
+          "hole_rim_radial": {
+            "count": 384,
+            "max_mm": 0.017584381886246447
+          }
+        },
+        "stl_fillet_by_radius_mm": {
+          "1.0": {
+            "count": 20,
+            "max_mm": 0.0015737195505670654
+          },
+          "4.5": {
+            "count": 4,
+            "max_mm": 0.007081220865181592
+          },
+          "8.0": {
+            "count": 4,
+            "max_mm": 0.012587751944750813
+          }
+        },
+        "stl_support_surfaces": {
+          "fillet_cylinder_radial": {
+            "count": 28,
+            "max_mm": 0.012587751944750813
+          },
+          "hole_cylinder_radial": {
+            "count": 192,
+            "max_mm": 0.004569042613042473
+          },
+          "plane_normal": {
+            "count": 36,
+            "max_mm": 0.0
+          }
+        }
+      },
+      "export_s": {
+        "geometry_index": 0.19374696199975006,
+        "stl_glb": 4.627816482000526
+      },
+      "faces": 256,
+      "files": {
+        "geometry-index.json": {
+          "bytes": 977389,
+          "sha256": "2c8bebe3527e6bb79348e17fe096cdb284ca8606dcccf88fe3edfddf5aa4e7f0"
+        },
+        "manifest.json": {
+          "bytes": 1675,
+          "sha256": "a0217c31c3c9b7b59a83c393c8709df15f14f81976bdb0708d0bc4f60ee712ed"
+        },
+        "model.brep": {
+          "bytes": 219953,
+          "sha256": "76857bf82e0ff5142bd0927467435cd5a4aeb551d28970f67e4ba2c5bdefef4d"
+        },
+        "model.glb": {
+          "bytes": 4420260,
+          "sha256": "5aa327d57ec4156ac65446bfea2688360e42d1590d606a841f2d857205395fe6"
+        },
+        "model.step": {
+          "bytes": 976305,
+          "sha256": "e62b371e70af4d1ec916c75af055883d52cd2ba8cbe7e6dbab8f8ce132ecfa98"
+        },
+        "model.stl": {
+          "bytes": 2145484,
+          "sha256": "d7aa6a8af1bdde89e11c9be9f38b457e1dc6cea806170bd54d0ff5ee883151c5"
+        },
+        "source/inventory.json": {
+          "bytes": 124,
+          "sha256": "b8f3f0658ce5286fe134d885d40469cff2189c702e977842688c62aae56acbd7"
+        },
+        "source/model.py": {
+          "bytes": 1602,
+          "sha256": "c5bd5382627e5fced1ab39ab36919b593738b017dba660f1c5f0aea2d6020478"
+        }
+      },
+      "http": {
+        "error": {
+          "code": "invalid_snapshot",
+          "message": "Snapshot file exceeds its size limit"
+        },
+        "measured_limits_exceeded": [
+          "model.stl > 2 MiB",
+          "model.glb > 4 MiB",
+          "decoded total > 8 MiB"
+        ],
+        "request_body_bytes": 11657312,
+        "round_trip_s": 0.11510862900013308,
+        "status": 422,
+        "transmitted_body_bytes": 11657312
+      },
+      "linear_deflection_mm": 0.05,
+      "profile": "angle_024",
+      "stl_triangle_ranges_match_glb": true,
+      "triangles": 42908
+    },
+    {
+      "angular_deflection_radians": 0.28,
+      "cad_identity": {
+        "geometry_sha256": "76857bf82e0ff5142bd0927467435cd5a4aeb551d28970f67e4ba2c5bdefef4d",
+        "model_uid": "public-scale-tray",
+        "part_id": "tray",
+        "preview_id": "preview-a49b6aed5bd3ca7f5717cd04db8c735de43316ee3cd3f1bd8cc236f6d8c0fa4a",
+        "version": "dense"
+      },
+      "decoded_bytes": 7928841,
+      "edges": 744,
+      "errors": {
+        "glb_sampled_edge_chords": {
+          "fillet_edge_radial": {
+            "count": 56,
+            "max_mm": 0.0031496520136009565
+          },
+          "hole_rim_radial": {
+            "count": 384,
+            "max_mm": 0.02421996553269956
+          }
+        },
+        "stl_fillet_by_radius_mm": {
+          "1.0": {
+            "count": 20,
+            "max_mm": 0.002142441939839479
+          },
+          "4.5": {
+            "count": 4,
+            "max_mm": 0.009636310784575386
+          },
+          "8.0": {
+            "count": 4,
+            "max_mm": 0.017130120212417665
+          }
+        },
+        "stl_support_surfaces": {
+          "fillet_cylinder_radial": {
+            "count": 28,
+            "max_mm": 0.017130120212417665
+          },
+          "hole_cylinder_radial": {
+            "count": 192,
+            "max_mm": 0.006336470596505439
+          },
+          "plane_normal": {
+            "count": 36,
+            "max_mm": 0.0
+          }
+        }
+      },
+      "export_s": {
+        "geometry_index": 0.19449015600002895,
+        "stl_glb": 3.335761452999577
+      },
+      "faces": 256,
+      "files": {
+        "geometry-index.json": {
+          "bytes": 977178,
+          "sha256": "07776d6bbea36fd626956ea49d4a297719ff9332964efc68ed7d0002397ac525"
+        },
+        "manifest.json": {
+          "bytes": 1675,
+          "sha256": "85f66a203748aaee2b3330a2763833e30e7e176fef045e172758d83b4d5a6583"
+        },
+        "model.brep": {
+          "bytes": 219953,
+          "sha256": "76857bf82e0ff5142bd0927467435cd5a4aeb551d28970f67e4ba2c5bdefef4d"
+        },
+        "model.glb": {
+          "bytes": 3922920,
+          "sha256": "14b6382cbae2c89247866b1ace152530415dcc6a4525dc2361ffe4cf2df41949"
+        },
+        "model.step": {
+          "bytes": 976305,
+          "sha256": "e62b371e70af4d1ec916c75af055883d52cd2ba8cbe7e6dbab8f8ce132ecfa98"
+        },
+        "model.stl": {
+          "bytes": 1829084,
+          "sha256": "aa2aef2e39bdc4c1b8ea7da753ee2d5b59fb37e8ed9dfe6e3787c5155f16d3b6"
+        },
+        "source/inventory.json": {
+          "bytes": 124,
+          "sha256": "b8f3f0658ce5286fe134d885d40469cff2189c702e977842688c62aae56acbd7"
+        },
+        "source/model.py": {
+          "bytes": 1602,
+          "sha256": "c5bd5382627e5fced1ab39ab36919b593738b017dba660f1c5f0aea2d6020478"
+        }
+      },
+      "http": {
+        "archived_preview_id": "6c32b519-b0b5-4451-a2e7-cf3284a05f74",
+        "frozen_exact_section_brep": "0426d2fbadee0b195e5b255189ccb7072c430abf9595d90b8cc593091cdb47a2",
+        "measured_limits_exceeded": [],
+        "request_body_bytes": 10572040,
+        "round_trip_s": 0.9063279309993959,
+        "source_commit_id": "03597ed737446d123812e28e01424cd7f601f457",
+        "status": 201,
+        "transmitted_body_bytes": 10572040
+      },
+      "linear_deflection_mm": 0.05,
+      "profile": "angle_028",
+      "stl_triangle_ranges_match_glb": true,
+      "triangles": 36580
+    },
+    {
+      "angular_deflection_radians": 0.32,
+      "cad_identity": {
+        "geometry_sha256": "76857bf82e0ff5142bd0927467435cd5a4aeb551d28970f67e4ba2c5bdefef4d",
+        "model_uid": "public-scale-tray",
+        "part_id": "tray",
+        "preview_id": "preview-77fe73a25a62fda5203b82ee839c7dc6b6eea6ea67199df228b116731580e0cc",
+        "version": "dense"
+      },
+      "decoded_bytes": 7407355,
+      "edges": 744,
+      "errors": {
+        "glb_sampled_edge_chords": {
+          "fillet_edge_radial": {
+            "count": 56,
+            "max_mm": 0.0031502710391775324
+          },
+          "hole_rim_radial": {
+            "count": 384,
+            "max_mm": 0.03201434511233803
+          }
+        },
+        "stl_fillet_by_radius_mm": {
+          "1.0": {
+            "count": 20,
+            "max_mm": 0.0030829547798574275
+          },
+          "4.5": {
+            "count": 4,
+            "max_mm": 0.01387303342685886
+          },
+          "8.0": {
+            "count": 4,
+            "max_mm": 0.024662747695471943
+          }
+        },
+        "stl_support_surfaces": {
+          "fillet_cylinder_radial": {
+            "count": 28,
+            "max_mm": 0.024662747695471943
+          },
+          "hole_cylinder_radial": {
+            "count": 192,
+            "max_mm": 0.008016441924806106
+          },
+          "plane_normal": {
+            "count": 36,
+            "max_mm": 0.0
+          }
+        }
+      },
+      "export_s": {
+        "geometry_index": 0.19269097599953966,
+        "stl_glb": 2.3085226180000973
+      },
+      "faces": 256,
+      "files": {
+        "geometry-index.json": {
+          "bytes": 977164,
+          "sha256": "4a4217a3de2f62570888ea865c7b3b9dfd4296caafe0ef4a9c1a99cdfde9ac71"
+        },
+        "manifest.json": {
+          "bytes": 1675,
+          "sha256": "aa4705e33246b02492ee0b04122e33b34a61a4ad45436b35ea53936937ad57e3"
+        },
+        "model.brep": {
+          "bytes": 219953,
+          "sha256": "76857bf82e0ff5142bd0927467435cd5a4aeb551d28970f67e4ba2c5bdefef4d"
+        },
+        "model.glb": {
+          "bytes": 3602648,
+          "sha256": "65fe51a9b69079e9e68e7b29c8bfa21820221927bd18e68b46abf74481abb635"
+        },
+        "model.step": {
+          "bytes": 976305,
+          "sha256": "e62b371e70af4d1ec916c75af055883d52cd2ba8cbe7e6dbab8f8ce132ecfa98"
+        },
+        "model.stl": {
+          "bytes": 1627884,
+          "sha256": "3b5c528e26036d21a07aa9f65cdfb532d320c4e271a0ec83654aa1fbdd81d859"
+        },
+        "source/inventory.json": {
+          "bytes": 124,
+          "sha256": "b8f3f0658ce5286fe134d885d40469cff2189c702e977842688c62aae56acbd7"
+        },
+        "source/model.py": {
+          "bytes": 1602,
+          "sha256": "c5bd5382627e5fced1ab39ab36919b593738b017dba660f1c5f0aea2d6020478"
+        }
+      },
+      "http": {
+        "archived_preview_id": "3aed327f-8b63-4151-abac-d0e4f889b213",
+        "frozen_exact_section_brep": "0426d2fbadee0b195e5b255189ccb7072c430abf9595d90b8cc593091cdb47a2",
+        "measured_limits_exceeded": [],
+        "request_body_bytes": 9876728,
+        "round_trip_s": 0.863914119000583,
+        "source_commit_id": "cfaa8532896ad3579767e5458efc8af89693b574",
+        "status": 201,
+        "transmitted_body_bytes": 9876728
+      },
+      "linear_deflection_mm": 0.05,
+      "profile": "angle_032",
+      "stl_triangle_ranges_match_glb": true,
+      "triangles": 32556
+    },
+    {
+      "angular_deflection_radians": 0.32,
+      "cad_identity": {
+        "geometry_sha256": "76857bf82e0ff5142bd0927467435cd5a4aeb551d28970f67e4ba2c5bdefef4d",
+        "model_uid": "public-scale-tray",
+        "part_id": "tray",
+        "preview_id": "preview-12565139fd4b8c1d24ce03b1650f680dc1ef13a596d663ce8539de27aeb8aadd",
+        "version": "dense"
+      },
+      "decoded_bytes": 7405242,
+      "edges": 744,
+      "errors": {
+        "glb_sampled_edge_chords": {
+          "fillet_edge_radial": {
+            "count": 56,
+            "max_mm": 0.006837117544965743
+          },
+          "hole_rim_radial": {
+            "count": 384,
+            "max_mm": 0.03201434511233803
+          }
+        },
+        "stl_fillet_by_radius_mm": {
+          "1.0": {
+            "count": 20,
+            "max_mm": 0.0030829547798574275
+          },
+          "4.5": {
+            "count": 4,
+            "max_mm": 0.01387303342685886
+          },
+          "8.0": {
+            "count": 4,
+            "max_mm": 0.024662747695471943
+          }
+        },
+        "stl_support_surfaces": {
+          "fillet_cylinder_radial": {
+            "count": 28,
+            "max_mm": 0.024662747695471943
+          },
+          "hole_cylinder_radial": {
+            "count": 192,
+            "max_mm": 0.008016441924806106
+          },
+          "plane_normal": {
+            "count": 36,
+            "max_mm": 0.0
+          }
+        }
+      },
+      "export_s": {
+        "geometry_index": 0.2321942479993595,
+        "stl_glb": 2.752803952999784
+      },
+      "faces": 256,
+      "files": {
+        "geometry-index.json": {
+          "bytes": 977164,
+          "sha256": "42c420956933a47eb6e878af94a5a803b4669d11448ec53a5a6da48478e486b4"
+        },
+        "manifest.json": {
+          "bytes": 1674,
+          "sha256": "befda6b1dc732042d2422206783d2913dc4a899fd7c42b9483b5835fd71d3ec2"
+        },
+        "model.brep": {
+          "bytes": 219953,
+          "sha256": "76857bf82e0ff5142bd0927467435cd5a4aeb551d28970f67e4ba2c5bdefef4d"
+        },
+        "model.glb": {
+          "bytes": 3600536,
+          "sha256": "2089a260a3fca159972ec38291691449bd5b7a89da7ed5b208d0488b0a81e076"
+        },
+        "model.step": {
+          "bytes": 976305,
+          "sha256": "e62b371e70af4d1ec916c75af055883d52cd2ba8cbe7e6dbab8f8ce132ecfa98"
+        },
+        "model.stl": {
+          "bytes": 1627884,
+          "sha256": "ee8ff02f04602a943b53c8a17b4086659fc5ecda10e4cb4b37fbf8930db89f03"
+        },
+        "source/inventory.json": {
+          "bytes": 124,
+          "sha256": "b8f3f0658ce5286fe134d885d40469cff2189c702e977842688c62aae56acbd7"
+        },
+        "source/model.py": {
+          "bytes": 1602,
+          "sha256": "c5bd5382627e5fced1ab39ab36919b593738b017dba660f1c5f0aea2d6020478"
+        }
+      },
+      "http": {
+        "archived_preview_id": "6ea1b9e6-bbe7-4c7c-aeaf-e80ff304940d",
+        "frozen_exact_section_brep": "0426d2fbadee0b195e5b255189ccb7072c430abf9595d90b8cc593091cdb47a2",
+        "measured_limits_exceeded": [],
+        "request_body_bytes": 9873908,
+        "round_trip_s": 1.0241654250003194,
+        "source_commit_id": "13cf827693e3faeed62038727e205896bae2b103",
+        "status": 201,
+        "transmitted_body_bytes": 9873908
+      },
+      "linear_deflection_mm": 0.1,
+      "profile": "combined",
+      "stl_triangle_ranges_match_glb": true,
+      "triangles": 32556
+    }
+  ],
+  "reference": "#90 frozen 192-hole tray",
+  "reference_brep": {
+    "bytes": 219953,
+    "sha256": "76857bf82e0ff5142bd0927467435cd5a4aeb551d28970f67e4ba2c5bdefef4d"
+  },
+  "reference_identity": {
+    "geometry_sha256": "76857bf82e0ff5142bd0927467435cd5a4aeb551d28970f67e4ba2c5bdefef4d",
+    "model_uid": "public-scale-tray",
+    "part_id": "tray",
+    "preview_id": "preview-d8a88efa967f6c74c4b5b7f413a9a46c3ee6796470364511e5b8eedfa9f7aa39",
+    "version": "dense"
+  },
+  "reference_section_brep_sha256": "0426d2fbadee0b195e5b255189ccb7072c430abf9595d90b8cc593091cdb47a2",
+  "reference_step": {
+    "bytes": 976305,
+    "sha256": "e62b371e70af4d1ec916c75af055883d52cd2ba8cbe7e6dbab8f8ce132ecfa98"
+  },
+  "successful_sections_match_original": true
+}
