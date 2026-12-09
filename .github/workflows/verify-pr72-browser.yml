@@ -59,22 +59,11 @@ jobs:
           echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
           echo "MARKER_DOCKER_SOCKET=$MARKER_DOCKER_SOCKET" >> "$GITHUB_ENV"
           echo "MARKER_AGENT_IMAGE=marker-agent:pr72-final" >> "$GITHUB_ENV"
-      - name: Build exact candidate and the ordinary release image
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = 1158f904f550ea10bef0afe9128bd789918a6dc4
-          rustup toolchain install 1.96.0 --profile minimal
-          export RUSTUP_TOOLCHAIN=1.96.0
-          python -m pip install -r cad_samples/requirements.txt playwright
-          ./deploy/workbench build
-          docker --host "unix://$MARKER_DOCKER_SOCKET" image inspect "$MARKER_AGENT_IMAGE" \
-            --format '{{.Id}}' | tee "$RUNNER_TEMP/marker-proof/agent-image.txt"
       - name: Install and verify the project's Bambu CLI release
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get install -y libgtk-3-0 libwebkit2gtk-4.0-37 libsecret-1-0 libglu1-mesa libtiff5
+          sudo apt-get install -y libgtk-3-0 libwebkit2gtk-4.1-0 libsecret-1-0 libglu1-mesa libtiff5
           bambu="$RUNNER_TEMP/marker-bambu"
           mkdir -p "$bambu"
           cd "$bambu"
@@ -87,8 +76,20 @@ jobs:
           chmod +x "$bambu/squashfs-root/AppRun"
           profiles="$(find "$bambu/squashfs-root" -type d -path '*/resources/profiles/BBL' -print -quit)"
           test -n "$profiles"
+          python "$GITHUB_WORKSPACE/slicer/bambu_job.py" --check "$bambu/squashfs-root/AppRun" "$profiles"
           echo "BAMBU_STUDIO=$bambu/squashfs-root/AppRun" >> "$GITHUB_ENV"
           echo "BAMBU_PROFILES=$profiles" >> "$GITHUB_ENV"
+      - name: Build exact candidate and the ordinary release image
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 1158f904f550ea10bef0afe9128bd789918a6dc4
+          rustup toolchain install 1.96.0 --profile minimal
+          export RUSTUP_TOOLCHAIN=1.96.0
+          python -m pip install -r cad_samples/requirements.txt playwright
+          ./deploy/workbench build
+          docker --host "unix://$MARKER_DOCKER_SOCKET" image inspect "$MARKER_AGENT_IMAGE" \
+            --format '{{.Id}}' | tee "$RUNNER_TEMP/marker-proof/agent-image.txt"
       - name: Run Chromium against the same-origin release API and real Agent
         shell: bash
         run: |
