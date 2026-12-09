@@ -180,18 +180,23 @@ textarea { resize: none; }
   z-index: 4;
 }
 .shared-toolbar:has(.menu-popover) { z-index: 6; }
-.tool-window .shared-toolbar { height: auto; min-height: 42px; flex-wrap: wrap; padding: 5px; }
-.shared-toolbar > .menu > button { font-size: 14px; padding: 0 10px; }
-.shared-toolbar > .menu > button[data-current] { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
-.shared-toolbar .menu + .menu::before {
-  content: '';
-  position: absolute;
-  left: -3px;
-  width: 1px;
-  height: 17px;
-  top: calc(50% - 8px);
-  background: var(--line);
+/* The group scrolls as one strip, with menu popovers positioned against the viewport. */
+.dock-center:has(> .shared-toolbar[data-density="double"]) { --toolbar-height: 86px; }
+.tool-window .shared-toolbar { height: auto; min-height: 42px; padding: 5px; }
+.tool-groups { display: flex; gap: 7px; min-width: 0; max-width: 100%; overflow-x: auto; align-self: stretch;
+  align-items: center; scrollbar-width: thin; }
+.tool-group { display: flex; flex: none; align-items: center; gap: 2px; padding-inline-end: 7px; border-inline-end: 1px solid var(--line); }
+.tool-group:last-child { border: 0; }
+.tool-group > button { display: inline-flex; align-items: center; gap: 5px; min-height: 31px; padding: 2px 7px;
+  white-space: nowrap; background: transparent; border-color: transparent; }
+.tool-group > button[data-current] { background: var(--accent-surface); border-color: var(--accent-outline); color: var(--text); }
+.tool-group .menu > button { min-width: 26px; justify-content: center; padding: 0 4px; }
+.tool-group .menu-floating { position: fixed; min-width: 200px; max-height: min(55vh, 430px); overflow-y: auto; overscroll-behavior: contain; }
+.dock-bottom .tool-window .menu-floating { top: auto; bottom: auto; }
+.shared-toolbar[data-density="double"] .tool-group {
+  display: grid; grid-template-rows: repeat(2, 30px); grid-auto-flow: column; align-items: stretch;
 }
+.shared-toolbar[data-density="double"] .tool-group > button { min-height: 0; font-size: 12px; }
 .toolbar-grip { display: grid; place-items: center; width: 24px; height: 28px; cursor: grab; color: var(--muted); }
 
 .editors { display: flex; flex: 1; min-height: 0; padding: 7px 7px 8px; }
@@ -283,8 +288,7 @@ textarea { resize: none; }
   .top-actions { gap: 6px; }
   .header-divider { display: none; }
   .shared-toolbar { padding: 4px; gap: 2px; }
-  .shared-toolbar > .menu > button { font-size: 12px; gap: 3px; padding: 2px 3px; }
-  .shared-toolbar > .menu > button > svg:first-child { display: none; }
+  .tool-group > button { font-size: 12px; gap: 3px; padding: 2px 5px; }
   .toolbar-grip { width: 14px; }
   .tool-rail { width: 34px; padding-left: 2px; padding-right: 2px; }
   .split-horizontal { flex-direction: column; }

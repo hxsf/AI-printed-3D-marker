@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react'
 import { usePreference } from '../workbench/preferences'
+import type { Motion } from '../review/picking'
 import type { SliceReference } from './api'
 import type { SliceViewInfo, SliceViewState } from './SliceViewer'
 
@@ -32,6 +33,10 @@ export function useSliceWorkspace() {
     setStates(states => ({ ...states, [id]: { ...states[id], plate } }))
   }
 
+  function setMotion(id: string, motion: Motion) {
+    setStates(states => ({ ...states, [id]: { ...states[id], motion } }))
+  }
+
   function changePlate(id: string, plate: number, patch: NonNullable<SliceViewState['views']>[number]) {
     setStates(states => {
       const state = states[id]
@@ -45,5 +50,5 @@ export function useSliceWorkspace() {
     setQueue(queue => ({ revision: queue.revision + 1, selected: selected ?? queue.selected }))
   }
 
-  return { jobs, tabs, states, infos, queue, report, remember, registerTab, forget, selectPlate, changePlate, queueChanged }
+  return { jobs, tabs, states, infos, queue, report, remember, registerTab, forget, selectPlate, setMotion, changePlate, queueChanged }
 }

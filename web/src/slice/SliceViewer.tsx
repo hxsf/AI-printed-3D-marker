@@ -3,6 +3,7 @@ import { Viewer } from '../workbench/Editors'
 import { ViewportMessage } from '../workbench/controls'
 import { errorMessage } from '../review/api'
 import { useResource } from '../review/useResource'
+import type { Motion } from '../review/picking'
 import type { CameraPose } from '../review/modelData'
 import type { Theme } from '../theme/ThemeSwitch'
 import { pathKey, readSlice, readToolpath } from './api'
@@ -12,13 +13,13 @@ import { roles } from './gcode'
 import type { Toolpath } from './gcode'
 
 interface PlateView { layer?: number; pose?: CameraPose }
-export interface SliceViewState { plate?: number; views?: Record<number, PlateView> }
+export interface SliceViewState { plate?: number; motion?: Motion; views?: Record<number, PlateView> }
 export interface SliceViewInfo { archive?: SliceArchive; verifiedKey?: string; error?: string }
 
 const roleLabels = { wall: '轮廓', fill: '填充', support: '支撑', other: '其他挤出' }
 
-function ToolpathCanvas({ path, plate, state, theme, change, rendered }: {
-  path: Toolpath; plate: Plate; state?: PlateView; theme: Theme
+function ToolpathCanvas({ path, plate, state, motion, theme, change, rendered }: {
+  path: Toolpath; plate: Plate; state?: PlateView; motion: Motion; theme: Theme
   change: (update: PlateView) => void; rendered: (ready: boolean) => void
 }) {
   const host = useRef<HTMLDivElement>(null)
@@ -56,10 +57,11 @@ function ToolpathCanvas({ path, plate, state, theme, change, rendered }: {
 
   useEffect(() => { scene.current?.theme() }, [theme, retry])
   useEffect(() => { scene.current?.setLayer(layer) }, [layer, path, retry])
+  useEffect(() => { scene.current?.setMotion(motion) }, [motion, path, plate, retry])
 
   return <>
     <div className="slice-canvas" ref={host} data-arc-moves={path.arcMoves}
-      data-wall-segments={path.layers[layer - 1].end.wall / 2}
+      data-motion={motion} data-wall-segments={path.layers[layer - 1].end.wall / 2}
       data-fill-segments={path.layers[layer - 1].end.fill / 2}
       data-support-segments={path.layers[layer - 1].end.support / 2}/>
     {error ? <ViewportMessage title="无法显示刀路" detail={error} action={() => setRetry(value => value + 1)}/> : <>
@@ -104,7 +106,7 @@ export function SliceViewer({ id, reference, theme, state, change, report, openR
     <span>{plate ? `盘 ${plate.plate} · 归档 G-code` : '切片归档'}</span>
     <button type="button" className="slice-text-button" onClick={openResult}>切片结果</button>
   </>}>
-    <div className="slice-view" data-slice-id={reference.sliceId} data-plate={plate?.plate}
+    <div className="slice-view" data-slice-id={reference.sliceId} data-preview-id={reference.previewId} data-plate={plate?.plate}
       data-gcode-sha256={plate && ready?.receipt.artifacts[plate.gcode_artifact].sha256}>
       {job.error ? <ViewportMessage title="无法读取切片归档" detail={job.error} action={job.retry}/>
         : job.data?.state === 'failed' ? <ViewportMessage title="切片失败" detail={job.data.failure.code}/>
@@ -112,7 +114,7 @@ export function SliceViewer({ id, reference, theme, state, change, report, openR
         : path.error ? <ViewportMessage title="无法读取该盘刀路" detail={path.error} action={path.retry}/>
         : !path.data || !plate ? <ViewportMessage title="正在校验并读取刀路…"/>
         : <ToolpathCanvas key={key} path={path.data} plate={plate} theme={theme}
-            state={state?.views?.[plate.plate]} change={update => change(plate.plate, update)}
+            state={state?.views?.[plate.plate]} motion={state?.motion ?? 'auto'} change={update => change(plate.plate, update)}
             rendered={value => setRenderedKey(value ? key : current => current === key ? undefined : current)}/>}
     </div>
   </Viewer>

@@ -168,10 +168,10 @@ export function Dock({ windows, layout, change, children }: {
   </div>
 }
 
-export function Toolbar({ children, onLift, onEnd }: {
-  children: ReactNode; onLift?: (event: DragEvent) => void; onEnd?: () => void
+export function Toolbar({ children, onLift, onEnd, density }: {
+  children: ReactNode; onLift?: (event: DragEvent) => void; onEnd?: () => void; density?: 'single' | 'double'
 }) {
-  return <div className="shared-toolbar" role="toolbar" aria-label="公共工具栏">
+  return <div className="shared-toolbar" data-density={density} role="toolbar" aria-label="公共工具栏">
     {onLift && <span className="toolbar-grip" draggable title="拖动工具栏" onDragStart={onLift} onDragEnd={onEnd}>
       <Grip size={16}/>
     </span>}

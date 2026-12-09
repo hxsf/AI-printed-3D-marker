@@ -54,30 +54,44 @@ def check_path(pane, plate, expected, layer=None):
 
 def scenario(browser, url, output):
     context = browser.new_context(viewport={"width": 1440, "height": 940}, base_url=url)
+    page = context.new_page()
+    try:
+        page.goto(url)
+        return exercise(page, output)
+    finally:
+        context.close()
+
+
+def exercise(page, output, prepare=None, *, preview_id=None, open_source=None):
     # Make the original HTTP request finish even if the Viewer aborts its consumer.
-    context.add_init_script(r"""{
+    keep_fetch = r"""{
       const fetch = window.fetch.bind(window);
       window.fetch = (url, options) =>
         /\/plate_[12]\.gcode$/.test(String(url))
           ? fetch(url, {...options, signal: undefined}) : fetch(url, options);
-    }""")
-    page = context.new_page()
+    }"""
+    page.add_init_script(keep_fetch)
+    page.evaluate(keep_fetch)
     writes = []
     errors = []
     page.on("request", lambda request: writes.append((request.url, request.post_data_json))
             if request.method == "POST" and re.search(r"/(?:approve|slices|confirm|print-queue)$", request.url) else None)
     page.on("pageerror", lambda error: errors.append(str(error)))
-    api = context.request
+    api = page.request
     before_queue = api.get("/v1/print-queue?limit=20").json()["items"]
 
-    page.goto(url)
     chat = page.get_by_role("region", name="对话", exact=True)
-    chat.get_by_text("准备切片", exact=True).click()
-    chat.get_by_label("归档模型").select_option(label="修订版 · 平底沉孔")
+    if prepare is None:
+        chat.get_by_text("准备切片", exact=True).click()
+        chat.get_by_label("归档模型").select_option(label="修订版 · 平底沉孔")
+    else:
+        prepare()
+        expect(chat.get_by_label("归档模型")).to_have_value(preview_id)
+        assert writes == []  # The handoff only prepares the form.
     expect(chat.get_by_role("checkbox", name="启用支撑")).to_be_checked()
     with page.expect_response(lambda response: "/model-approvals/" in response.url and response.request.method == "POST") as started:
         chat.get_by_role("button", name="审批模型并切片").click()
-    assert started.value.status == 202
+    assert started.value.status == 202, started.value.text()
     slice_id = started.value.json()["job"]["slice_id"]
     chat.get_by_role("button", name="打开切片结果 1").click()
     panel = page.get_by_role("region", name="切片结果", exact=True)
@@ -89,6 +103,13 @@ def scenario(browser, url, output):
     plates = archive_expectations(api, ready)
     left = page.get_by_role("tabpanel").filter(has=page.locator(".slice-view")).first
     check_path(left, 1, plates[0])
+    if preview_id:
+        assert ready["job"]["approval"]["preview_id"] == preview_id
+        expect(path_locator(left)).to_have_attribute("data-preview-id", preview_id)
+    if open_source:
+        open_source(panel)
+        chat.get_by_role("button", name="打开切片结果 1").click()
+        check_path(left, 1, plates[0])
     plate2 = panel.get_by_role("region", name="盘 2 切片数据")
     expect(plate2.get_by_text("有支撑", exact=True)).to_be_visible()
     expect(plate2.get_by_text("不可用", exact=True)).to_be_visible()
@@ -145,6 +166,22 @@ def scenario(browser, url, output):
     expect(page.locator(".workbench")).to_have_attribute("data-theme", "dark")
     check_path(left, 2, plates[1], 18)
     check_path(right, 1, plates[0])
+    # The toolbar controls only the focused Viewer, including a slice on either side.
+    toolbar = page.get_by_role("toolbar", name="公共工具栏")
+    left.get_by_role("slider").focus()
+    expect(toolbar.get_by_role("button", name="选择", exact=True)).to_be_disabled()
+    expect(toolbar.get_by_role("button", name="测量", exact=True)).to_be_disabled()
+    toolbar.get_by_role("button", name="移动工具菜单").click()
+    toolbar.get_by_role("button", name="旋转视图", exact=True).click()
+    expect(left.locator(".slice-canvas")).to_have_attribute("data-motion", "orbit")
+    expect(right.locator(".slice-canvas")).to_have_attribute("data-motion", "auto")
+    page.get_by_role("button", name="布局", exact=True).click()
+    page.get_by_role("button", name="双行", exact=True).click()
+    expect(toolbar.get_by_role("button", name="旋转视图", exact=True)).to_have_attribute("aria-pressed", "true")
+    toolbar.get_by_role("button", name="移动 Auto", exact=True).click()
+    expect(left.locator(".slice-canvas")).to_have_attribute("data-motion", "auto")
+    page.get_by_role("button", name="布局", exact=True).click()
+    page.get_by_role("button", name="单行", exact=True).click()
     canvas_box = left.locator("canvas").bounding_box()
     canvas_center = (canvas_box["x"] + canvas_box["width"] * 0.4, canvas_box["y"] + canvas_box["height"] / 2)
     page.mouse.move(*canvas_center)
@@ -231,7 +268,10 @@ def scenario(browser, url, output):
     item = queued.value.json()
     assert item["id"] == accepted[0]["id"] and writes[-1][1] == selection
     queue = page.get_by_role("region", name="本机待打印队列", exact=True)
-    expect(queue.locator(f'[data-queue-id="{item["id"]}"]')).to_be_visible()
+    row = queue.locator(f'[data-queue-id="{item["id"]}"]')
+    expect(row).to_be_visible()
+    expected_source = preview_id or ready["job"]["approval"]["preview_id"]
+    expect(row.locator("small").first).to_have_attribute("title", expected_source)
     matching = [entry for entry in api.get("/v1/print-queue?limit=20").json()["items"]
                 if entry["binding"]["selection"]["slice_id"] == slice_id]
     assert matching == [item]
@@ -240,15 +280,14 @@ def scenario(browser, url, output):
     assert len(writes) == 5 and not errors, errors
     page.screenshot(path=str(output / "ue08-queue.png"))
 
-    result = {"case": "UE-08", "status": "passed", "chromium": browser.version,
+    result = {"case": "UE-08", "status": "passed", "chromium": page.context.browser.version,
               "slice_id": slice_id, "confirmation_id": confirmation["id"], "queue_id": item["id"],
               "receipt_sha256": confirmation["receipt_sha256"], "plates": plates,
               "pointer_drag_layer": dragged, "split_layers_restored_on_reload": [18, 1],
               "old_reply_delivered_after_plate_change": True, "corrupt_bytes_rejected_and_retried": True,
               "queue_empty_for_slice_until_explicit_enqueue": True, "lost_reply_retried_after_reload": True,
               "queue_retry_http_status": queued.value.status, "queue_plate_2_sha256_verified": True,
-              "theme_and_right_drag_preserved_layers": True}
-    context.close()
+              "theme_and_right_drag_preserved_layers": True, "shared_toolbar_follows_slice_focus": True}
     return result
 
 

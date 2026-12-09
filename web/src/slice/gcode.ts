@@ -163,11 +163,14 @@ export function parseToolpath(source: string): Toolpath {
             const value = words[axis]
             return value === undefined ? position[index] : absolute ? value : position[index] + value
           }) as Point
-          const delta = words.E === undefined ? 0 : extrusionAbsolute ? words.E - extrusion : words.E
-          if (words.E !== undefined) extrusion = extrusionAbsolute ? words.E : extrusion + words.E
+          const relativeExtrusion = !absolute || !extrusionAbsolute
+          const nextExtrusion = words.E === undefined ? extrusion
+            : relativeExtrusion ? extrusion + words.E : words.E
+          const delta = nextExtrusion - extrusion
+          extrusion = nextExtrusion
           const arc = command === 'G2' || command === 'G3'
-          const moves = next.some((value, index) => value !== position[index])
-          if (role && layerStarted && delta > 0.000001 && (moves || arc)) {
+          const movesXY = next[0] !== position[0] || next[1] !== position[1]
+          if (role && layerStarted && delta > 0.000001 && (movesXY || arc)) {
             const layer = declared && layers.at(-1)
             if (!layer) throw new Error('发现没有层高度的挤出路径')
             const vertices = positions[role]

@@ -10,7 +10,7 @@ function dot(a: Point, b: Point) {
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-function toModel(u: number, v: number, plane: PlaneBasis): Point {
+export function toModel(u: number, v: number, plane: PlaneBasis): Point {
   const { origin, horizontal_axis, vertical_axis } = plane
   return origin.map((value, i) => value + u * horizontal_axis[i] + v * vertical_axis[i]) as Point
 }
@@ -51,7 +51,7 @@ export function sectionDrawing(section: Section | ExactSection, display: PlaneBa
       loops.push(`M ${chain.map(point => point.join(' ')).join(' L ')} Z`)
     }
   }
-  return { paths, loops, contacts, minX, maxX, minY, maxY }
+  return { paths, loops, contacts, project, minX, maxX, minY, maxY }
 }
 
 export type SectionDrawing = NonNullable<ReturnType<typeof sectionDrawing>>

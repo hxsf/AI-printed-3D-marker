@@ -2,10 +2,12 @@ import { Box3, LineSegments, Material, Mesh, Vector3 } from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { loadGlb, loadIndex, RequestError, sameIdentity } from './api'
 import type { CadReference, Point, Preview, Reference } from './api'
+import type { SnapKind } from './picking'
 
 export interface Selection {
   reference: Reference
   point?: Point // CAD millimetres, Z-up
+  snap?: SnapKind
 }
 
 export interface CameraPose {
@@ -31,6 +33,9 @@ export async function loadModel(preview: Preview, signal: AbortSignal) {
   const scene = gltf.scenes[sceneIndex]
   const entries = new Map([...index.faces, ...index.edges].map(entry => [entry.glb_node, entry.reference]))
   const faces: Mesh[] = []
+  const edgeTypes = new Map(index.edges.map(entry => [
+    `${entry.reference.part_id}/${entry.element_id}`, entry.description?.geometry_type,
+  ]))
   const edges: LineSegments[] = []
   const lookup = new Map<string, Mesh | LineSegments>()
   const apiRefs = new Set(preview.geometry_refs.map(ref => `${ref.kind}/${ref.entity_id}`))
@@ -77,7 +82,7 @@ export async function loadModel(preview: Preview, signal: AbortSignal) {
   faces.forEach(face => bounds.expandByObject(face))
   const center = bounds.getCenter(new Vector3())
   const extent = bounds.getSize(new Vector3())
-  return { faces, edges, lookup, identity, bounds, center, extent, dispose }
+  return { faces, edges, edgeTypes, lookup, identity, previewId: preview.id, bounds, center, extent, dispose }
 }
 
 export type ModelData = Awaited<ReturnType<typeof loadModel>>

@@ -45,8 +45,8 @@ def request_from_click(page, suffix, action):
     return response.json()
 
 
-def scenario(browser, url, output):
-    page = browser.new_page(viewport={"width": 1540, "height": 960})
+def scenario(browser, url, output, after_section=None):
+    page = browser.new_page(viewport={"width": 1540, "height": 960}, base_url=url)
     page.set_default_timeout(25000)
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -166,6 +166,7 @@ def scenario(browser, url, output):
         expect(in_page.get_by_role("tab", name=f"模型 · 风扇座 · {review.B}", exact=True)).to_have_attribute("aria-selected", "true")
         review.selected(in_page, review.FACE)
 
+    front_end = after_section(page, turn, winner, base, section, wall, output) if after_section else None
     reveal(page)
     page.reload()
     expect(button(message_turn(page), f"打开预览 {label}")).to_contain_text("当前候选")
@@ -178,6 +179,7 @@ def scenario(browser, url, output):
     assert not errors, errors
     return {
         "status": "passed",
+        **({"frontend": front_end} if front_end else {}),
         "browser": browser.version,
         "viewport_css_px": [1540, 960],
         "base_preview_id": base_id,

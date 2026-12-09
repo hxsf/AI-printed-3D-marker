@@ -42,10 +42,11 @@ function ParameterField({ parameter, original, input, buildingValue, change }: {
   </form>
 }
 
-export function ParameterPanel({ preview, draft, input, open, change }: {
+export function ParameterPanel({ preview, draft, input, open, change, prepareSlice }: {
   preview?: Preview; draft?: ParameterDraft; input?: ParameterInput
   open: (preview: Preview, declaration: Declaration) => Promise<void>
   change: (parameter: Parameter, text: string, immediate?: boolean) => void
+  prepareSlice?: () => void
 }) {
   const source = useResource(preview?.id, signal => readDeclaration(preview!.id, signal))
   if (!preview) return <div className="panel-empty">打开模型或剖面以查看参数</div>
@@ -65,6 +66,8 @@ export function ParameterPanel({ preview, draft, input, open, change }: {
       <small>{previewName(preview)}</small>
     </header>
     {status && <p className="parameter-progress" role="status">{status}</p>}
+    {prepareSlice && <button type="button" className="parameter-open" onClick={prepareSlice}
+      disabled={Boolean(status)}>准备已应用版本切片</button>}
     {draft && declaration.manual_rebuild_available ? declaration.parameters.map(parameter =>
       <ParameterField key={parameter.id} parameter={parameter} original={draft.originalValues[parameter.id]}
         input={input?.parameterId === parameter.id ? input : undefined}

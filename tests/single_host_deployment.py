@@ -3,11 +3,15 @@
 
 import argparse
 from hashlib import sha256
+from importlib import import_module
 import ipaddress
 import json
 import os
 from pathlib import Path
+import re
+from shutil import copytree
 import subprocess
+import sys
 import tempfile
 import time
 from urllib.parse import urlsplit
@@ -17,6 +21,10 @@ from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = ROOT / "deploy" / "workbench"
+sys.path.insert(0, str(ROOT / "web" / "scripts"))
+cad_ui = import_module("check-cad-review")
+measure_ui = import_module("check-measurement-toolbar")
+slice_ui = import_module("check-slice-workbench")
 DOCKER_ENV = {"DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"}
 
 
@@ -122,7 +130,7 @@ def agent_mounts(deploy, attempt):
             "network_mode": config["NetworkMode"], "read_only_rootfs": config["ReadonlyRootfs"]}
 
 
-def rewrite(page, api, deploy, original):
+def rewrite(page, api, deploy, original, sections):
     pane = page.get_by_role("tabpanel").filter(has=page.locator(".model-canvas"))
     page.get_by_role("button", name="打开预览 修订版 · 平底沉孔").click()
     before = next(entry["sha256"] for entry in original["snapshot"]["artifacts"] if entry["name"] == "model.glb")
@@ -147,31 +155,66 @@ def rewrite(page, api, deploy, original):
     secure_model(page, pane, winner_id, digest)
     wait_for("Completed Agent socket was not removed",
              lambda: not (deploy.data / "agent-sockets" / f"{attempt['id']}.sock").exists())
+    measured = measure_candidate(page, api, winner, original["id"], sections)
     return winner, {"preview_id": winner_id, "attempt_id": attempt["id"], "browser_glb_sha256": digest,
-                    "exact_depth_mm": 2.4, "agent": mounts}
+                    "exact_depth_mm": 2.4, "measurements": measured, "agent": mounts}
+
+
+def measure_candidate(page, api, winner, original_id, sections):
+    draft_id = f"parameters-{original_id}"
+    cut_id = draft_id + "-archive-cut"
+    model = page.locator(f"#viewer-{draft_id}")
+    section = page.locator(f"#viewer-{cut_id}")
+    model.get_by_role("button", name="顶视图", exact=True).click()
+    cad_ui.choose(page, "测量", "孔径")
+    circle = cad_ui.response_to(page, "measure_circle",
+                                lambda: page.mouse.click(*measure_ui.project(page, (18, 14.5, 6))))
+    assert circle["identity"] == winner["cad_identity"] and circle["diameter_mm"] == 7
+    expect(model.get_by_label("测量读数")).to_contain_text("Ø7.00 mm")
+
+    cut = next(body for preview, body in sections if preview == winner["id"] and body["section_id"] == cut_id)
+    assert cut["origin_mm"][1] == 18
+    exact = result(api.post(f"/v1/previews/{winner['id']}/cad-review", data=cut))["result"]
+    assert exact["identity"] == winner["cad_identity"]
+    expect(section.locator(".section-canvas")).to_have_attribute("data-section-digest", exact["brep"]["sha256"])
+    wall, = (edge for edge in exact["edges"] if edge["geometry_type"] == "LINE"
+             and all(abs(x - 21.5) < 1e-7 and abs(y - 18) < 1e-7
+                     for x, y, _ in (edge["start_mm"], edge["end_mm"])))
+    assert abs(wall["length_mm"] - 2.4) < 1e-7
+
+    page.get_by_role("tab", name=re.compile(r"^剖面 · 草稿")).click()
+    cad_ui.choose(page, "测量", "两点距离")
+    for fraction in (0, 1):
+        page.mouse.click(*measure_ui.section_xy(page, exact, wall, fraction))
+    expect(section.get_by_label("测量读数")).to_contain_text("距离 2.40 mm")
+    page.get_by_role("tab", name=re.compile(r"^模型 · 参数草稿")).click()
+    expect(model.get_by_label("测量读数")).to_contain_text("Ø7.00 mm")
+    return {"preview_id": winner["id"], "circle_mm": circle["diameter_mm"],
+            "section_distance_mm": wall["length_mm"], "section_brep_sha256": exact["brep"]["sha256"]}
 
 
 def finish_slice(page, api, winner):
     chat = page.get_by_role("region", name="对话", exact=True)
-    chat.get_by_text("准备切片", exact=True).click()
-    chat.get_by_label("归档模型").select_option(value=winner["id"])
+    parameters = page.get_by_role("region", name="参数", exact=True)
+    parameters.get_by_role("button", name="准备已应用版本切片").click()
+    expect(chat.get_by_label("归档模型")).to_have_value(winner["id"])
     with page.expect_response(lambda r: "/model-approvals/" in r.url and r.request.method == "POST") as accepted:
         chat.get_by_role("button", name="审批模型并切片").click()
     job = result(accepted.value, 202)["job"]
-    assert job["approval"]["preview_id"] == winner["id"]
+    approval = job["approval"]
+    digests = {asset["name"]: asset["sha256"] for asset in winner["snapshot"]["artifacts"]}
+    assert approval["preview_id"] == winner["id"]
+    assert approval["manifest_sha256"] == digests["manifest.json"]
+    assert approval["model_stl_sha256"] == digests["model.stl"]
     chat.get_by_role("button", name="打开切片结果 1").click()
     panel = page.get_by_role("region", name="切片结果", exact=True)
     expect(panel.get_by_role("button", name="确认此切片结果")).to_be_enabled(timeout=110_000)
     record = result(api.get(f"/v1/slices/{job['slice_id']}"))
     assert record["state"] == "ready"
-    digests = record["confirm_with"]["plate_gcode_sha256"]
-    assert len(digests) == 2 and digests[0] != digests[1]
-    panel.get_by_role("button", name="盘 2", exact=True).click()
-    view = page.locator(f'.slice-view[data-slice-id="{job["slice_id"]}"]')
-    expect(view.locator("canvas")).to_be_visible(timeout=25_000)
-    expect(view).to_have_attribute("data-plate", "2")
-    expect(view).to_have_attribute("data-gcode-sha256", digests[1])
-    page.wait_for_function("hash => window.archiveDigests.includes(hash)", arg=digests[1])
+    view = page.get_by_role("tabpanel").filter(has=page.locator(".slice-view"))
+    expect(view.locator(".slice-view")).to_have_attribute("data-preview-id", winner["id"])
+    plates = slice_ui.archive_expectations(api, record)
+    replay_plates(page, record, plates)
     expect(panel.get_by_role("button", name="加入本机待打印队列")).to_be_disabled()
     panel.get_by_role("button", name="确认此切片结果").click()
     expect(panel.get_by_role("button", name="切片结果已确认")).to_be_visible()
@@ -180,7 +223,17 @@ def finish_slice(page, api, winner):
         panel.get_by_role("button", name="加入本机待打印队列").click()
     entry = result(queued.value, 201)
     expect(page.locator(f'[data-queue-id="{entry["id"]}"]')).to_be_visible()
-    return result(api.get(f"/v1/slices/{job['slice_id']}")), entry
+    return result(api.get(f"/v1/slices/{job['slice_id']}")), entry, plates
+
+
+def replay_plates(page, sliced, plates):
+    slice_id = sliced["job"]["slice_id"]
+    panel = page.get_by_role("region", name="切片结果", exact=True)
+    pane = page.get_by_role("tabpanel").filter(has=page.locator(f'.slice-view[data-slice-id="{slice_id}"]'))
+    for number, expected in enumerate(plates, 1):
+        panel.get_by_role("button", name=f"盘 {number}", exact=True).click()
+        slice_ui.check_path(pane, number, expected)
+        page.wait_for_function("hash => window.archiveDigests.includes(hash)", arg=expected["sha256"])
 
 
 def archives(api, item):
@@ -225,13 +278,22 @@ def scenario(browser, deploy, lan_ip):
 
     page = context.new_page()
     requests = []
-    page.on("request", lambda request: requests.append(request.url))
+    sections = []
+
+    def observe(request):
+        requests.append(request.url)
+        if request.method == "POST" and request.url.endswith("/cad-review"):
+            body = request.post_data_json
+            if body["operation"] == "section":
+                sections.append((request.url.split("/")[-2], body))
+
+    page.on("request", observe)
     page.goto(url)
     secure = context_status(page)
     assert secure == {"isSecureContext": True, "crypto_subtle": True}
-    winner, cad = rewrite(page, api, deploy, original)
+    winner, cad = rewrite(page, api, deploy, original, sections)
     page.screenshot(path=str(deploy.output / "production-cad.png"))
-    sliced, item = finish_slice(page, api, winner)
+    sliced, item, plates = finish_slice(page, api, winner)
     original_archive = archives(api, item)
     page.screenshot(path=str(deploy.output / "production-slice.png"))
     assert requests and all(urlsplit(address).netloc == origin.netloc for address in requests)
@@ -258,14 +320,35 @@ def scenario(browser, deploy, lan_ip):
     assert result(api.get(f"/v1/slices/{sid}")) == sliced
     assert archives(api, item) == original_archive
     page.reload()
-    plate2 = sliced["confirm_with"]["plate_gcode_sha256"][1]
-    expect(page.locator(f'.slice-view[data-slice-id="{sid}"][data-plate="2"] canvas')).to_be_visible(timeout=30_000)
-    page.wait_for_function("hash => window.archiveDigests.includes(hash)", arg=plate2)
+    replay_plates(page, sliced, plates)
     expect(page.locator(f'[data-queue-id="{item["id"]}"]')).to_be_visible()
+
+    deploy.stop()
+    # Use a whole, stopped copy of the public test database and start on that
+    # directory. The original database is never opened by the restored process.
+    backup = deploy.data.with_name("restored")
+    copytree(deploy.data, backup)
+    database = deploy.data / "state.sqlite3"
+    database_digest = sha256(database.read_bytes()).hexdigest()
+    assert sha256((backup / "state.sqlite3").read_bytes()).hexdigest() == database_digest
+    restored = Deployment(backup, deploy.output)
+    restored.env["MARKER_BIND"] = origin.netloc
+    try:
+        assert restored.start("restored-copy") == url
+        assert result(api.get("/workbench-sessions.json")) == catalog
+        assert result(api.get(session_route))["current_preview_id"] == winner["id"]
+        assert result(api.get(f"/v1/print-queue/{item['id']}")) == item
+        assert result(api.get(f"/v1/slices/{sid}")) == sliced
+        assert archives(api, item) == original_archive
+        page.reload()
+        replay_plates(page, sliced, plates)
+        expect(page.locator(f'[data-queue-id="{item["id"]}"]')).to_be_visible()
+    finally:
+        restored.stop()
+    assert sha256(database.read_bytes()).hexdigest() == database_digest
     context.close()
 
     negative = None
-    deploy.stop()
     if lan_ip:
         deploy.env["MARKER_BIND"] = f"{lan_ip}:0"
         lan = deploy.start("insecure-lan")
@@ -285,10 +368,14 @@ def scenario(browser, deploy, lan_ip):
         "startup_failure": failure, "single_origin": True, "production_assets": True, "seed_idempotent": True,
         "cad": cad, "slice": {"id": sid, "archive_digest_count": len(original_archive),
         "slicer": sliced["result"]["slicer_observations"]["slicer"], "observations": sliced["result"]["slicer_observations"]["plates"],
-        "browser_plate_2_sha256": plate2, "queue_item": item["id"]},
+        "browser_plates": plates, "queue_item": item["id"]},
         "restart": {"interrupted_attempt": active["id"], "state": "failed", "owned_container_removed": True,
         "attempt_sockets_removed": True, "queue_and_19_archives_equal": len(original_archive) == 19,
-        "reopened_plate_2_in_chromium": True},
+        "reopened_both_plates_in_chromium": True},
+        "offline_restore": {"independent_copy": True, "queue_id": item["id"], "original_database_unchanged": True,
+        "copied_database_sha256": database_digest,
+        "archive_sha256": {name: sha256(data).hexdigest() for name, data in original_archive.items()},
+        "reopened_both_plates_in_chromium": True},
     }
 
 

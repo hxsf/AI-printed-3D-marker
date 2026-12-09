@@ -1,5 +1,7 @@
 # MVP 单机部署
 
+生产候选合并了 [#42 的单机入口](https://github.com/hxsf/AI-printed-3D-marker/commit/7c1899eb71e5457c262667ce79bac82bc0f4041a) 和 [#41 的全量前端](https://github.com/hxsf/AI-printed-3D-marker/commit/d21dba59056fcb2ded60ffabb8d4d7ec2174c839)。检出候选后，本页两条 `build`、`run` 命令包含所需的全部项目构建和启动步骤。
+
 面向一台可信 Linux 主机和单个使用者。Rust API 在一个端口提供生产 Web、`/health` 和 `/v1/`。SQLite、CAD 快照、切片确认与本机待打印队列落在同一数据目录。CAD Agent 由 API 在 rootless Docker 中按会话启动。Bambu Studio CLI 和配套预设由操作者在宿主机安装。[Issue #40](https://github.com/hxsf/AI-printed-3D-marker/issues/40)
 
 ## 第一次启动
@@ -52,7 +54,7 @@ API 面向可信单机使用，缺少内建身份验证和权限控制，请勿�
 
 ## 云端冷启动验收
 
-使用以上 `build` 生成的发行产物，并在验收 Python 中安装 Playwright。验收脚本为每次运行新建独立 SQLite 目录，通过实际启动器跑生产启动、样件、Chromium 真实 CAD 和双盘切片、确认、队列、SIGTERM 与重新启动。
+使用以上 `build` 生成的发行产物，并在验收 Python 中安装 Playwright。验收脚本为每次运行新建独立 SQLite 目录。从公开 B 样件的参数草稿真实重建 2.40 mm 候选，在 Chromium 量取同一版的 Ø7.00 mm 和 Y=18 mm 剖面的 2.40 mm，再从该草稿进入 H2C 双盘切片、确认与本机入队。重启后重新回放两盘。随后停止服务，把整个测试数据目录复制到独立路径，用副本启动并核对原队列 ID、原切片凭证及 19 份归档的 SHA-256。
 
 ```sh
 .venv/bin/python -m pip install playwright
@@ -61,6 +63,6 @@ API 面向可信单机使用，缺少内建身份验证和权限控制，请勿�
 
 若 Docker 只能访问工作区内的绑定路径，可用 `--scratch-parent` 选一个宿主机可见且较短的目录。可额外传入 `--lan-ip` 加测验收机隔离的私有 IPv4 上的普通 HTTP。受管云测试提供了该私有地址。验收需要已安装的 Chromium，也可用 `--chromium` 指定路径。
 
-[冷启动和重启证据](evidence/single-host-deployment.json) · [生产 Web 的真实 CAD](evidence/single-host-cad.png) · [生产 Web 的切片与队列](evidence/single-host-slice.png)
+[合流冷启动、重启和备份恢复证据](evidence/production-mvp.json) · [同版 CAD 测量](evidence/production-mvp-cad.png) · [双盘切片与队列](evidence/production-mvp-slice.png) · [#42 单机基线证据](evidence/single-host-deployment.json)
 
 本次在项目 Linux 云环境实测，尚未在用户机器、用户的 HTTPS 反代或实体设备上验证。

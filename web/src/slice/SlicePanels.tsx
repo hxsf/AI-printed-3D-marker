@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Layers2 } from 'lucide-react'
 import { errorMessage } from '../review/api'
 import type { Preview, SessionReview } from '../review/api'
@@ -8,14 +8,21 @@ import { canSlice, cancelQueued, confirmSlice, enqueueSlice, pathKey, readQueue,
 import type { Metric, QueueItem, ReadySlice, SlicePlan, SliceReference } from './api'
 import type { SliceViewInfo, SliceViewState } from './SliceViewer'
 
-export function SliceConversation({ session, jobs, created, open, preferredPreviewId }: {
-  session: SessionReview; jobs: SliceReference[]; created: (job: SliceReference) => void
+export function SliceConversation({ session, jobs, handoff, created, open, preferredPreviewId }: {
+  session: SessionReview; jobs: SliceReference[]; handoff?: { previewId: string }; created: (job: SliceReference) => void
   open: (job: SliceReference) => void
   preferredPreviewId?: string
 }) {
   const candidates = session.previews.filter(canSlice)
-  const [model, setModel] = useState('')
-  const preview = candidates.find(item => item.id === (model || preferredPreviewId || session.status.current_preview_id)) ?? candidates.at(-1)
+  const [selection, setSelection] = useState<{ id: string; source: typeof handoff }>()
+  const selectedId = (selection && selection.source === handoff ? selection.id : handoff?.previewId) ?? preferredPreviewId ?? session.status.current_preview_id
+  const preview = candidates.find(item => item.id === selectedId) ?? (!handoff && !preferredPreviewId ? candidates.at(-1) : undefined)
+  const form = useRef<HTMLDetailsElement>(null)
+  useEffect(() => {
+    if (!handoff || !form.current) return
+    form.current.open = true
+    form.current.scrollIntoView({ block: 'nearest' })
+  }, [handoff])
   const [twoPlates, setTwoPlates] = useState(true)
   const [support, setSupport] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -40,11 +47,11 @@ export function SliceConversation({ session, jobs, created, open, preferredPrevi
   }
 
   return <section className="slice-conversation" aria-label="切片">
-    {preview && <details className="slice-start">
+    {preview && <details ref={form} className="slice-start">
       <summary>准备切片</summary>
       <form onSubmit={event => { event.preventDefault(); void submit(preview) }}>
         <label>归档模型
-          <select value={preview.id} onChange={event => setModel(event.target.value)} disabled={busy}>
+          <select value={preview.id} onChange={event => setSelection({ id: event.target.value, source: handoff })} disabled={busy}>
             {candidates.map(candidate => <option key={candidate.id} value={candidate.id}>{previewName(candidate)}</option>)}
           </select>
         </label>
@@ -122,9 +129,9 @@ function SliceActions({ slice, verified, queued }: {
   </div>
 }
 
-export function SliceResult({ reference, info, state, select, compare, queued }: {
+export function SliceResult({ reference, info, state, select, compare, queued, openSource }: {
   reference?: SliceReference; info?: SliceViewInfo; state?: SliceViewState
-  select: (plate: number) => void; compare: () => void; queued: (item?: QueueItem) => void
+  select: (plate: number) => void; compare: () => void; queued: (item?: QueueItem) => void; openSource?: () => void
 }) {
   if (!reference) return <div className="panel-empty">从对话打开切片标签</div>
   const archive = info?.archive
@@ -133,6 +140,7 @@ export function SliceResult({ reference, info, state, select, compare, queued }:
       <strong>{reference.label}</strong>
       <small title={reference.sliceId}>切片 {reference.sliceId.slice(0, 8)}</small>
     </div>
+    {openSource && <button type="button" className="slice-secondary" onClick={openSource}>打开来源模型</button>}
     {archive?.state === 'failed' && <div role="alert">
       <p className="error-text">切片失败 · {archive.failure.code}</p>
       {archive.failure.log_url && <a href={archive.failure.log_url} download>下载切片日志</a>}
@@ -175,7 +183,9 @@ export function SliceResult({ reference, info, state, select, compare, queued }:
 const grams = (value: number) => `${value.toFixed(2)} g`
 const queueState = { pending: '待打印', cancelled: '已取消', blocked: '归档异常' }
 
-export function PrintQueue({ revision, selected }: { revision: number; selected?: string }) {
+export function PrintQueue({ revision, selected, namePreview }: {
+  revision: number; selected?: string; namePreview: (previewId: string) => string | undefined
+}) {
   const [after, setAfter] = useState<number[]>([0])
   const page = after.at(-1)!
   const queue = useResource(`queue/${page}/${revision}`, signal => readQueue(page, signal))
@@ -206,7 +216,11 @@ export function PrintQueue({ revision, selected }: { revision: number; selected?
       : <ul className="queue-items">{queue.data.items.map(item => <li key={item.id}
         data-queue-id={item.id} data-selected={item.id === selected || undefined}>
         <header><strong>#{item.sequence} · {queueState[item.state]}</strong></header>
-        <small title={item.binding.selection.slice_id}>{item.binding.cad_identity.version} · 切片 {item.binding.selection.slice_id.slice(0, 8)}</small>
+        <small title={item.binding.approval.preview_id}>
+          {namePreview(item.binding.approval.preview_id) ??
+            `${item.binding.cad_identity.version} · ${item.binding.approval.preview_id.slice(0, 8)}`}
+          {' · 切片 '}{item.binding.selection.slice_id.slice(0, 8)}
+        </small>
         {item.archive.error && <p role="alert" className="error-text">{item.archive.error.message}</p>}
         {item.archive.status === 'verified' && <details>
           <summary>下载归档</summary>

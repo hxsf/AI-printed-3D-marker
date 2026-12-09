@@ -1,8 +1,10 @@
 import {
-  BufferAttribute, BufferGeometry, Color, GridHelper, LineBasicMaterial, LineSegments, MOUSE,
+  BufferAttribute, BufferGeometry, Color, GridHelper, LineBasicMaterial, LineSegments,
   OrthographicCamera, Scene, Vector3, WebGLRenderer,
 } from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
+import { setOrbitMotion } from '../workbench/orbitMotion'
+import type { Motion } from '../review/picking'
 import { roles } from './gcode'
 import type { Toolpath } from './gcode'
 import type { CameraPose } from '../review/modelData'
@@ -13,6 +15,7 @@ export function createSliceScene(host: HTMLDivElement, path: Toolpath, center: [
   const canvas = document.createElement('canvas')
   const context = canvas.getContext('webgl2', { antialias: true, alpha: false })
   if (!context) throw new Error('当前浏览器无法创建 WebGL 2 上下文')
+  canvas.tabIndex = 0
   canvas.setAttribute('aria-label', '归档 G-code 三维刀路')
   const renderer = new WebGLRenderer({ canvas, context, antialias: true, alpha: false })
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
@@ -44,7 +47,7 @@ export function createSliceScene(host: HTMLDivElement, path: Toolpath, center: [
   camera.zoom = pose?.zoom ?? 1
   const controls = new OrbitControls(camera, canvas)
   controls.target.fromArray(pose?.target ?? [0, maxZ / 2, 0])
-  controls.mouseButtons = { LEFT: MOUSE.PAN, MIDDLE: MOUSE.DOLLY, RIGHT: MOUSE.ROTATE }
+  setOrbitMotion(controls, 'auto')
   controls.minZoom = 0.15
   controls.maxZoom = 18
   controls.update()
@@ -104,7 +107,7 @@ export function createSliceScene(host: HTMLDivElement, path: Toolpath, center: [
   theme()
   resize()
 
-  return { setLayer, theme, dispose: () => {
+  return { setLayer, theme, setMotion: (motion: Motion) => setOrbitMotion(controls, motion), dispose: () => {
     observer.disconnect()
     controls.dispose()
     canvas.removeEventListener('webglcontextlost', lost)

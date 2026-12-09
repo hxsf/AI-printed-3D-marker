@@ -1,0 +1,20 @@
+{
+  "public_fixture": "fan-seat-sample",
+  "chromium": "156.0.8078.79",
+  "transport_u_axis_dot": 0.0,
+  "max_nearest_display_line_endpoint_shift_mm": 0.054671818927463776,
+  "split_neighbor_unchanged": true,
+  "navigator_follows_focus": true,
+  "pick_direction_a_and_b": true,
+  "two_pick_direction_preserved": true,
+  "model_drag_updates_exact_section": true,
+  "late_real_response_ignored": true,
+  "straight_edge_sets_plane": true,
+  "parallel_face_alignment_preserves_origin": true,
+  "coincident_empty_and_retry_verified": true,
+  "timeout_http_504_injected": true,
+  "hole_loop_edges": 1,
+  "shared_edge_candidates": 2,
+  "one_attachment_per_selected_ring": true,
+  "draft_ring_highlight_restored_after_reload": true
+}

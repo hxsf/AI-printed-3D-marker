@@ -3,6 +3,7 @@
 
 import argparse
 from hashlib import sha256
+from importlib import import_module
 import json
 from pathlib import Path
 import re
@@ -14,6 +15,9 @@ from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
 WRITE = re.compile(r"/(?:parameter-edits|correct-parameters)$")
+cad = import_module("check-cad-review")
+measure = import_module("check-measurement-toolbar")
+slice_ui = import_module("check-slice-workbench")
 
 
 def reply(response, status=200):
@@ -67,28 +71,62 @@ def assert_depth(pane, depth):
     expect(pane.get_by_text(f"实测孔深 {depth:.2f} mm", exact=True)).to_be_visible(timeout=30_000)
 
 
-def freeze_slice(page, api):
+def freeze_slice(page, api, *, preview, index=1, prepare=None):
     chat = page.get_by_role("region", name="对话", exact=True)
-    chat.get_by_text("准备切片", exact=True).click()
-    chat.get_by_label("归档模型").select_option(label="修订版 · 平底沉孔")
+    if prepare:
+        prepare()
+        expect(chat.get_by_label("归档模型")).to_have_value(preview["id"])
+    else:
+        chat.get_by_text("准备切片", exact=True).click()
+        chat.get_by_label("归档模型").select_option(preview["id"])
+    before = reply(api.get("/v1/print-queue"))["items"]
     with page.expect_response(lambda response: "/model-approvals/" in response.url and response.request.method == "POST") as response:
         chat.get_by_role("button", name="审批模型并切片").click()
-    sid = reply(response.value, 202)["job"]["slice_id"]
-    chat.get_by_role("button", name="打开切片结果 1").click()
+    job = reply(response.value, 202)["job"]
+    approval = job["approval"]
+    expected = {asset["name"]: asset["sha256"] for asset in preview["snapshot"]["artifacts"]}
+    assert approval["preview_id"] == preview["id"]
+    assert approval["manifest_sha256"] == expected["manifest.json"]
+    assert approval["model_stl_sha256"] == expected["model.stl"]
+
+    sid = job["slice_id"]
+    chat.get_by_role("button", name=f"打开切片结果 {index}", exact=True).click()
     panel = page.get_by_role("region", name="切片结果", exact=True)
     confirm = panel.get_by_role("button", name="确认此切片结果")
     expect(confirm).to_be_enabled(timeout=90_000)
-    confirm.click()
+    ready = reply(api.get(f"/v1/slices/{sid}"))
+    view = page.locator(f'.slice-view[data-slice-id="{sid}"]')
+    expect(view).to_have_attribute("data-preview-id", preview["id"])
+    plates = slice_ui.archive_expectations(api, ready)
+    for number, plate in enumerate(plates, 1):
+        panel.get_by_role("button", name=f"盘 {number}", exact=True).click()
+        slice_ui.check_path(view.locator("xpath=ancestor::*[@role='tabpanel']"), number, plate)
+
     enqueue = panel.get_by_role("button", name="加入本机待打印队列")
+    expect(enqueue).to_be_disabled()
+    with page.expect_response(f"**/v1/slices/{sid}/confirm") as confirmed:
+        confirm.click()
+    confirmation = reply(confirmed.value)
+    assert reply(api.get("/v1/print-queue"))["items"] == before
+    assert confirmation["receipt_sha256"] == ready["confirm_with"]["receipt_sha256"]
     expect(enqueue).to_be_enabled()
     with page.expect_response(lambda response: response.url.endswith("/v1/print-queue") and
                               response.request.method == "POST") as queued:
         enqueue.click()
     item = reply(queued.value, 201)
+    assert item["binding"]["cad_identity"] == preview["cad_identity"]
+    assert item["binding"]["approval"] == approval
+    assert item["binding"]["selection"] == {
+        "slice_id": sid, "confirmation_id": confirmation["id"], "receipt_sha256": confirmation["receipt_sha256"],
+    }
+    assert item["binding"]["artifacts"]["sliced.3mf"]["sha256"] == ready["confirm_with"]["sliced_3mf_sha256"]
+    for number, plate in enumerate(plates, 1):
+        assert item["binding"]["artifacts"][f"plate_{number}.gcode"]["sha256"] == plate["sha256"]
+
     frozen = reply(api.get(f"/v1/slices/{sid}"))
-    expect(page.locator(f'[data-queue-id="{item["id"]}"]')).to_be_visible()
-    page.get_by_role("button", name="关闭本机待打印队列", exact=True).click()
-    page.get_by_role("button", name="关闭切片结果", exact=True).click()
+    row = page.locator(f'[data-queue-id="{item["id"]}"]')
+    expect(row).to_be_visible()
+    expect(row.locator("small").first).to_have_attribute("title", preview["id"])
     return frozen, item
 
 
@@ -124,7 +162,9 @@ def scenario(page, args):
 
     page.on("request", observe)
     page.on("pageerror", lambda error: errors.append(str(error)))
-    frozen, item = freeze_slice(page, api)
+    frozen, item = freeze_slice(page, api, preview=b)
+    page.get_by_role("button", name="关闭本机待打印队列", exact=True).click()
+    page.get_by_role("button", name="关闭切片结果", exact=True).click()
     slice_id = frozen["job"]["slice_id"]
     archived = archive_digests(api, item)
 
@@ -139,8 +179,7 @@ def scenario(page, args):
     expect(panel.get_by_role("textbox")).to_have_count(0)
 
     open_b.click()
-    page.get_by_role("button", name="剖面", exact=True).click()
-    page.get_by_role("button", name="打开剖面 归档", exact=True).click()
+    cad.choose(page, "剖面", "打开剖面 归档")
     expect(page.locator(f"#viewer-section-{b['id']}").get_by_role("img", name="已归档 CAD 剖面图")).to_be_visible()
     open_b.click()
     expect(panel.get_by_text("1.80 mm", exact=True)).to_be_visible()
@@ -171,6 +210,26 @@ def scenario(page, args):
     expect(field).to_have_value("1.8")
     pose = page.evaluate("""id => JSON.parse(localStorage.getItem('marker-workbench/views-v1'))[id].pose""", draft_id)
     assert pose and len(pose["position"]) == 3
+
+    cad.choose(page, "测量", "孔径")
+    target = (18, 14.5, 6)
+    circle = lambda: page.mouse.click(*measure.project(page, target))
+    before_circle = cad.response_to(page, "measure_circle", circle)
+    assert before_circle["identity"] == b["cad_identity"] and before_circle["diameter_mm"] == 7
+    expect(model.get_by_label("测量读数")).to_contain_text("Ø7.00 mm")
+    held_circle = []
+
+    def hold_circle(route):
+        if route.request.post_data_json.get("operation") != "measure_circle" or held_circle:
+            route.continue_()
+            return
+        held_circle.append((route, route.fetch()))
+
+    old_circle_url = f"**/v1/previews/{b['id']}/cad-review"
+    page.route(old_circle_url, hold_circle)
+    circle()
+    wait_for(page, "original circle reply did not arrive", lambda: held_circle)
+    expect(model.get_by_label("测量读数")).to_have_attribute("data-phase", "pending")
 
     waits = []
 
@@ -226,6 +285,33 @@ def scenario(page, args):
     page.wait_for_timeout(300)
     assert_model(model, winner)
     assert_depth(section, 2.4)
+    expect(model.get_by_label("测量读数")).to_have_count(0)
+    circle_route, circle_reply = held_circle[0]
+    assert reply(circle_reply)["result"]["identity"] == b["cad_identity"]
+    circle_route.fulfill(response=circle_reply)
+    page.unroute(old_circle_url, hold_circle)
+    expect(model.get_by_label("测量读数")).to_have_count(0)
+
+    winner_preview = reply(api.get(f"/v1/previews/{winner}"))
+    measured_circle = cad.response_to(page, "measure_circle", circle)
+    assert measured_circle["identity"] == winner_preview["cad_identity"]
+    assert measured_circle["diameter_mm"] == 7
+    expect(model.get_by_label("测量读数")).to_contain_text("Ø7.00 mm")
+
+    exact = reply(api.post(f"/v1/previews/{winner}/cad-review", data=winner_cut))["result"]
+    assert exact["identity"] == winner_preview["cad_identity"]
+    expect(section.locator(".section-canvas")).to_have_attribute("data-section-digest", exact["brep"]["sha256"])
+    wall, = (edge for edge in exact["edges"] if edge["geometry_type"] == "LINE"
+             and all(abs(point[0] - 21.5) < 1e-7 and abs(point[1] - 18) < 1e-7
+                     for point in (edge["start_mm"], edge["end_mm"])))
+    assert abs(wall["length_mm"] - 2.4) < 1e-7
+    page.get_by_role("tab", name=re.compile(r"^剖面 · 草稿")).click()
+    cad.choose(page, "测量", "两点距离")
+    for fraction in (0, 1):
+        page.mouse.click(*measure.section_xy(page, exact, wall, fraction))
+    expect(section.get_by_label("测量读数")).to_contain_text("距离 2.40 mm")
+    page.get_by_role("tab", name=re.compile(r"^模型 · 参数草稿")).click()
+    expect(model.get_by_label("测量读数")).to_contain_text("Ø7.00 mm")
     page.screenshot(path=str(args.output / "ue07-draft.png"))
 
     field.fill("6.10")
@@ -257,10 +343,23 @@ def scenario(page, args):
     assert_depth(section, 2.4)
     assert reply(api.get(annotation_path)) == [annotation]
 
+    candidate_frozen, candidate_item = freeze_slice(page, api, preview=winner_preview, index=2,
+        prepare=lambda: panel.get_by_role("button", name="准备已应用版本切片").click())
+    candidate_archives = archive_digests(api, candidate_item)
+    candidate_slice = candidate_frozen["job"]["slice_id"]
+    assert candidate_slice != slice_id and candidate_item["id"] != item["id"]
+    assert candidate_item["binding"]["approval"]["model_stl_sha256"] != item["binding"]["approval"]["model_stl_sha256"]
+    page.screenshot(path=str(args.output / "ue07-winner-queue.png"))
+    slice_panel = page.get_by_role("region", name="切片结果", exact=True)
+    slice_panel.get_by_role("button", name="打开来源模型").click()
+    assert_model(cad.focused(page), winner)
+    assert_model(history, b["id"])
+
     # The previously confirmed slice still opens the same plate bytes from the chat.
     chat.get_by_role("button", name="打开切片结果 1", exact=True).click()
     slice_panel = page.get_by_role("region", name="切片结果", exact=True)
     expect(slice_panel.get_by_role("button", name="切片结果已确认")).to_be_visible(timeout=25_000)
+    slice_panel.get_by_role("button", name="盘 1", exact=True).click()
     expect(page.locator(f'.slice-view[data-slice-id="{slice_id}"]')).to_have_attribute(
         "data-gcode-sha256", frozen["confirm_with"]["plate_gcode_sha256"][0])
     assert reply(api.get(f"/v1/slices/{slice_id}")) == frozen
@@ -274,6 +373,12 @@ def scenario(page, args):
             "late_running_reply_released_after_success": True, "invalid_input_sent_no_request": True,
             "failed_worker_and_recovery_kept_last_success": True, "historical_model_kept_original_preview": True,
             "original_annotation_preserved": True,
+            "late_old_measurement_discarded": True, "candidate_circle_mm": measured_circle["diameter_mm"],
+            "candidate_section_distance_mm": wall["length_mm"], "candidate_cad_identity": exact["identity"],
+            "candidate_section_brep_sha256": exact["brep"]["sha256"],
+            "candidate_approval": candidate_item["binding"]["approval"], "candidate_slice_id": candidate_slice,
+            "candidate_confirmation": candidate_frozen["confirmation"], "candidate_queue_id": candidate_item["id"],
+            "candidate_archive_digests": candidate_archives,
             "frozen_slice_id": slice_id, "queue_id": item["id"], "frozen_archive_digests": archived}
 
 
@@ -294,7 +399,8 @@ def main():
         context = browser.new_context(base_url=args.url, viewport={"width": 1620, "height": 940})
         context.add_init_script(r"""{
             const fetch = window.fetch.bind(window);
-            window.fetch = (url, init) => /\/v1\/attempts\/[^/]+$/.test(String(url))
+            window.fetch = (url, init) => (/\/v1\/attempts\/[^/]+$/.test(String(url)) ||
+                (/\/cad-review$/.test(String(url)) && init?.body?.includes('"operation":"measure_circle"')))
                 ? fetch(url, {...init, signal: undefined}) : fetch(url, init);
         }""")
         page = context.new_page()

@@ -9,7 +9,11 @@ import { CutFineControls } from './CutControls'
 import type { CutPatch } from './CutControls'
 import type { SectionCapture } from './conversation'
 import { IconButton, ViewportMessage } from '../workbench/controls'
-import type { Motion } from './modelScene'
+import { pickKind, sectionDefault } from './picking'
+import type { ModelTool, Motion } from './picking'
+import { MeasurementReadout } from './measurement'
+import { measureSection, pickSection } from './sectionPicking'
+import type { SectionInteraction, SectionPick } from './sectionPicking'
 import { Viewer } from '../workbench/Editors'
 
 import { sectionDrawing, sectionFrame, sectionHome, sectionWindow } from './sectionDrawing'
@@ -22,6 +26,10 @@ interface ViewProps {
   view: SectionViewState
   change: (view: SectionViewState) => void
   motion: Motion
+  tool?: ModelTool
+  interaction?: SectionInteraction
+  onInteraction?: (value: SectionInteraction) => void
+  cancelToken?: number
   source: string
   onViewport: (aspect: number) => void
   onFrame: (points: Point[] | null, revision?: number) => void
@@ -37,7 +45,15 @@ export function ExactSectionViewport({ cut, preview, adjust, ...props }: Omit<Vi
     timedOut={state.phase === 'timeout'} section={state.phase === 'ready' ? state.result : undefined}/>
 }
 
-export function SectionReplayViewport({ capture, preview, ...props }: Pick<ViewProps, 'id' | 'source' | 'onFrame' | 'onViewport'> & {
+export function ArchivedSectionViewport({ preview, archive, ...props }: ViewProps & { preview: Preview; archive: Section }) {
+  const exactRequired = preview.binding_status === 'bound' && Boolean(props.interaction || (props.tool && props.tool.mode !== 'move'))
+  const { state, retry } = useSectionQuery(preview, props.id, 0, archive.plane, undefined, exactRequired)
+  if (!exactRequired) return <SectionViewport {...props} section={archive}/>
+  return <SectionViewport {...props} retry={retry} section={state.phase === 'ready' ? state.result : undefined}
+    error={state.phase === 'error' || state.phase === 'timeout' ? state.detail : undefined} timedOut={state.phase === 'timeout'}/>
+}
+
+export function SectionReplayViewport({ capture, preview, ...props }: Omit<ViewProps, 'retry' | 'error' | 'selectedContour' | 'selectContour'> & {
   capture: SectionCapture & { section?: ExactSection }
   preview: Preview
 }) {
@@ -45,7 +61,7 @@ export function SectionReplayViewport({ capture, preview, ...props }: Pick<ViewP
     capture.brep_sha256, !capture.section)
   const section = capture.section ?? (state.phase === 'ready' ? state.result : undefined)
   return <SectionViewport {...props} replay={capture} selectedContour={capture} section={section}
-    view={capture.view} change={() => {}} motion="pan" retry={retry}
+    retry={retry}
     error={state.phase === 'error' || state.phase === 'timeout' ? state.detail : undefined}
     timedOut={state.phase === 'timeout'}/>
 }
@@ -60,7 +76,9 @@ function verticalMeasure(section?: ExactSection, cut?: CutPlane) {
   if (matches.length === 1) return { label: target.label, edge: matches[0] }
 }
 
-export function SectionViewport({ id, section, cut, adjust, error, timedOut, retry, view, change, motion, source, onViewport, onFrame, replay, selectContour, selectedContour, drawingWindow, hideControls }: ViewProps & {
+export function SectionViewport({ id, section, cut, adjust, error, timedOut, retry, view, change, motion,
+  tool = sectionDefault, interaction, onInteraction, cancelToken, source, onViewport, onFrame, replay, selectContour,
+  selectedContour, drawingWindow, hideControls }: ViewProps & {
   hideControls?: boolean; drawingWindow?: ReturnType<typeof sectionWindow>; cut?: CutPlane; adjust?: (patch: CutPatch) => void; section?: Section | ExactSection; timedOut?: boolean; replay?: SectionCapture
 }) {
   const { axis = 1, step = 0.01 } = view
@@ -69,17 +87,35 @@ export function SectionViewport({ id, section, cut, adjust, error, timedOut, ret
   const drawing = useMemo(() => section ? sectionDrawing(section, display) : null, [section, display])
   const latest = useRef({ onFrame, onViewport })
   latest.current = { onFrame, onViewport }
-  const revision = cut?.revision ?? replay?.revision
+  const revision = cut?.revision ?? replay?.revision ?? (section?.schema === 'cad-plane-section/v1' ? section.revision : undefined)
   useEffect(() => {
-    latest.current.onFrame(drawing && display ? sectionFrame(drawing, display, view, aspect) : null, revision)
-  }, [drawing, display, view, aspect, revision])
+    latest.current.onFrame(drawing && display ? sectionFrame(drawing, display, view, aspect) : null, cut?.revision ?? replay?.revision)
+  }, [drawing, display, view, aspect, cut?.revision, replay?.revision])
   const exact = section?.schema === 'cad-plane-section/v1' ? section : undefined
   const status = exact?.status
-  const measurement = verticalMeasure(exact, cut)
+  const depth = verticalMeasure(exact, cut)
+  const geometryKey = exact && `${exact.identity.preview_id}/${exact.section_id}/${exact.revision}/${exact.brep?.sha256}`
+  const current = interaction?.key === geometryKey ? interaction : undefined
+  const [hover, setHover] = useState<{ key: string; hit: SectionPick }>()
+  const hovering = hover?.key === geometryKey ? hover?.hit : undefined
+  const measurement = current?.measurement
+  const picked = current?.selection
+  const confirmed = tool.mode === 'measure' ? current?.measurementPick : picked
   const selected = selectedContour && selectedContour.brep_sha256 === exact?.brep?.sha256 && selectedContour?.revision === revision
     ? selectedContour.edge_ordinal : undefined
   const svg = useRef<SVGSVGElement>(null)
-  const drag = useRef<{ x: number; y: number; view: SectionViewState } | null>(null)
+  const geometry = useRef<SVGGElement>(null)
+  const drag = useRef<{ x: number; y: number; id: number; view: SectionViewState; moved: boolean } | null>(null)
+  const latestChange = useRef(change)
+  latestChange.current = change
+  useEffect(() => {
+    setHover(undefined)
+  }, [tool, geometryKey])
+  useEffect(() => {
+    if (drag.current?.moved) latestChange.current(drag.current.view)
+    drag.current = null
+    setHover(undefined)
+  }, [cancelToken])
   useEffect(() => {
     const node = svg.current
     if (!node) return
@@ -95,9 +131,10 @@ export function SectionViewport({ id, section, cut, adjust, error, timedOut, ret
   const controls = <>
     <span className="section-color" style={cut && { background: `var(${cut.color})` }}/>
     <span className="section-equation">{replay ? `${replay.name} · 修订 ${replay.revision}` : cut?.name ?? (section?.schema === 'cad-section/v1' ? section.plane.equation : '孔位')}</span>
-    {!replay && <><IconButton label="适合剖面窗口" onClick={() => change({ ...view, ...sectionHome, flipped: view.flipped })}><Scan size={16}/></IconButton>
+    <IconButton label="适合剖面窗口" onClick={() => change({ ...view, ...sectionHome, flipped: view.flipped })}><Scan size={16}/></IconButton>
     <IconButton label="翻转剖面观察方向" aria-pressed={view.flipped}
-      onClick={() => change({ ...view, flipped: !view.flipped })}><ArrowLeftRight size={16}/></IconButton></>}
+      onClick={() => change({ ...view, flipped: !view.flipped })}><ArrowLeftRight size={16}/></IconButton>
+    {tool.mode === 'measure' && <span className="viewer-help">{tool.method === 'diameter' ? '点选剖面圆边' : '依次点选两个位置'}</span>}
   </>
   let content
   if (error) content = <ViewportMessage title={timedOut ? 'CAD 剖切超时' : cut || replay ? '无法读取精确剖面' : '无法加载归档剖面'} detail={error} action={retry}/>
@@ -107,10 +144,36 @@ export function SectionViewport({ id, section, cut, adjust, error, timedOut, ret
     const { paths, contacts, loops, minX, maxX, minY, maxY } = drawing
     const { x, y, w, h, width, middle } = drawingWindow ?? sectionWindow(drawing)
     const patternId = `hatch-${id}`
+    const kind = pickKind(tool)
+    const resolve = (event: { clientX: number; clientY: number }) => {
+      const matrix = geometry.current?.getScreenCTM()
+      if (!matrix || !exact || !display || !kind || !onInteraction) return
+      return pickSection({ section: exact, drawing, display, matrix, cursor: [event.clientX, event.clientY], kind,
+        measuring: tool.mode === 'measure' && tool.method !== 'diameter', marking: tool.mode === 'mark' })
+    }
+    const confirmContour = (edge: number, endpoint?: SectionCapture['endpoint']) => {
+      if (!exact?.brep || !display) return
+      selectContour?.({
+        section_id: exact.section_id, revision: exact.revision, name: cut?.name ?? '归档剖面', plane: display,
+        view: { x: view.x, y: view.y, zoom: view.zoom, flipped: view.flipped },
+        brep_sha256: exact.brep.sha256, edge_ordinal: edge, endpoint,
+      })
+    }
+    const mark = (point: Point, className: string, key: string | number) => {
+      const [cx, cy] = drawing.project(point)
+      // The marker radius stays constant in screen pixels at any pan, zoom, or split width.
+      const scale = geometry.current?.getScreenCTM()
+      return <circle key={key} className={className} cx={cx} cy={cy} r={5 / Math.max(0.01, Math.abs(scale?.a ?? 5))}/>
+    }
+    const points = measurement && measurement.phase !== 'error' ? measurement.points.map(drawing.project) : []
+    const [first, second] = points
     content = <svg className="section-canvas" ref={svg} viewBox={`${x} ${y} ${w} ${h}`} data-motion={motion}
       aria-label={replay ? '只读剖面回放' : cut ? '精确 CAD 剖面图' : '已归档 CAD 剖面图'} tabIndex={0}
       data-section-revision={revision} data-observation-flipped={view.flipped}
-      data-section-digest={exact?.brep?.sha256}
+      data-section-digest={exact?.brep?.sha256} data-hover-reference={hovering?.edge?.brep_edge_ordinal}
+      data-hover-anchor={hovering?.point.join(',')} data-hover-kind={hovering?.kind}
+      data-pick-reference={confirmed?.edge?.brep_edge_ordinal} data-pick-anchor={confirmed?.point.join(',')}
+      data-pick-kind={confirmed?.kind} data-picking={Boolean(kind && onInteraction)}
       onKeyDown={event => {
         if (!cut || !adjust || event.altKey || event.ctrlKey || event.metaKey) return
         const delta = ['ArrowUp', 'ArrowRight'].includes(event.key) ? step :
@@ -125,15 +188,25 @@ export function SectionViewport({ id, section, cut, adjust, error, timedOut, ret
         event.preventDefault()
       }}
       onPointerDown={event => {
-        if (replay || event.button !== 0) return
-        drag.current = { x: event.clientX, y: event.clientY, view }
+        if (event.button !== 0) return
+        drag.current = { x: event.clientX, y: event.clientY, id: event.pointerId, view, moved: false }
         event.currentTarget.setPointerCapture(event.pointerId)
       }}
       onLostPointerCapture={() => { drag.current = null }}
+      onPointerCancel={() => { drag.current = null; setHover(undefined) }}
+      onPointerLeave={() => setHover(undefined)}
       onPointerMove={event => {
         const start = drag.current
+        if (!start) {
+          const hit = resolve(event)
+          const visible = tool.mode !== 'measure' || tool.method !== 'diameter' || hit?.edge?.geometry_type === 'CIRCLE'
+          setHover(geometryKey && hit && visible ? { key: geometryKey, hit } : undefined)
+          return
+        }
         const matrix = svg.current?.getScreenCTM()
-        if (!start || !matrix) return
+        if (!matrix || (!start.moved && Math.hypot(event.clientX - start.x, event.clientY - start.y) <= 4)) return
+        start.moved = true
+        setHover(undefined)
         if (motion === 'zoom') {
           const zoom = Math.max(0.4, Math.min(8, start.view.zoom * Math.exp((start.y - event.clientY) * 0.006)))
           change({ ...start.view, zoom })
@@ -142,37 +215,58 @@ export function SectionViewport({ id, section, cut, adjust, error, timedOut, ret
             y: start.view.y + (event.clientY - start.y) / matrix.d })
         }
       }}
-      onWheel={event => !replay && change({ ...view, zoom: Math.max(0.4, Math.min(8, view.zoom * Math.exp(-event.deltaY * 0.0015))) })}>
+      onPointerUp={event => {
+        const start = drag.current
+        drag.current = null
+        if (!start || start.id !== event.pointerId || start.moved || !geometryKey || !kind) return
+        const hit = resolve(event)
+        if (tool.mode === 'measure') {
+          const next = measureSection(tool, hit, measurement)
+          onInteraction?.({ ...current, key: geometryKey, measurementPick: next.phase === 'error' ? undefined : hit, measurement: next })
+        } else if (tool.mode === 'mark') {
+          if (hit?.edge) {
+            onInteraction?.({ ...current, key: geometryKey, selection: hit })
+            confirmContour(hit.edge.brep_edge_ordinal, hit.endpoint)
+          }
+        } else onInteraction?.({ ...current, key: geometryKey, selection: hit })
+      }}
+      onWheel={event => change({ ...view, zoom: Math.max(0.4, Math.min(8, view.zoom * Math.exp(-event.deltaY * 0.0015))) })}>
       <defs>
         <pattern id={patternId} patternUnits="userSpaceOnUse" width="1.5" height="1.5" patternTransform="rotate(45)">
           <line className="section-hatch" x1="0" y1="0" x2="0" y2="1.5"/>
         </pattern>
       </defs>
-      <g transform={`translate(${view.x + middle} ${view.y}) scale(${(view.flipped ? -1 : 1) * view.zoom} ${view.zoom}) translate(${-middle} 0)`}>
+      <g ref={geometry} transform={`translate(${view.x + middle} ${view.y}) scale(${(view.flipped ? -1 : 1) * view.zoom} ${view.zoom}) translate(${-middle} 0)`}>
         <path fill={`url(#${patternId})`} fillRule="evenodd" d={loops.join(' ')}/>
         {paths.map((points, index) => {
           const ordinal = exact?.edges[index].brep_edge_ordinal
           const coordinates = points.map(point => point.join(',')).join(' ')
           return <polyline className="section-edge" key={index} points={coordinates}
-            data-selected={ordinal !== undefined && selected === ordinal || undefined}
-            data-measured={measurement && ordinal === measurement.edge.brep_edge_ordinal || undefined}/>
+            data-selected={ordinal !== undefined && ((selected === ordinal && !selectedContour?.endpoint) ||
+              (picked?.kind === 'edge' && picked.edge?.brep_edge_ordinal === ordinal)) || undefined}
+            data-hover={ordinal !== undefined && hovering?.kind === 'edge' && hovering.edge?.brep_edge_ordinal === ordinal || undefined}
+            data-measured={ordinal !== undefined && (ordinal === depth?.edge.brep_edge_ordinal ||
+              (measurement?.phase === 'diameter' && ordinal === measurement.edge)) || undefined}/>
         })}
-        {cut && exact?.brep && display && selectContour && paths.map((points, index) => {
-          const pick = () => selectContour({
-            section_id: cut.id, revision: cut.revision, name: cut.name, plane: display,
-            view: { x: view.x, y: view.y, zoom: view.zoom, flipped: view.flipped },
-            brep_sha256: exact.brep!.sha256, edge_ordinal: exact.edges[index].brep_edge_ordinal,
-          })
+        {exact?.brep && selectContour && paths.map((points, index) => {
+          const ordinal = exact.edges[index].brep_edge_ordinal
           return <path className="section-edge-hit" key={index} role="button" tabIndex={0}
-            aria-label={`标注剖面轮廓 ${exact.edges[index].brep_edge_ordinal}`}
+            aria-label={`标注剖面轮廓 ${ordinal}`}
             d={`M ${points.map(point => point.join(' ')).join(' L ')}`}
-            onPointerDown={event => event.stopPropagation()} onClick={pick}
             onKeyDown={event => {
               if (event.key !== 'Enter' && event.key !== ' ') return
               event.preventDefault()
-              pick()
+              const edge = exact.edges[index]
+              if (kind !== 'point' || !edge.closed) confirmContour(ordinal, kind === 'point' ? 'start' : undefined)
             }}/>
         })}
+        {first && second && <line className="measurement-line" x1={first[0]} y1={first[1]} x2={second[0]} y2={second[1]}/>}
+        {measurement && measurement.phase !== 'error' &&
+          measurement.points.map((point, index) => mark(point, 'measurement-point', index))}
+        {picked?.kind === 'vertex' && mark(picked.point, 'snap-point', 'selected')}
+        {selected !== undefined && selectedContour?.endpoint && exact?.edges.filter(edge => edge.brep_edge_ordinal === selected)
+          .map(edge => mark(selectedContour.endpoint === 'start' ? edge.start_mm : edge.end_mm, 'snap-point', 'replayed'))}
+        {hovering && mark(hovering.point, 'snap-point snap-hover', 'hover')}
         {contacts.map(([cx, cy], index) => <circle className="section-contact" key={index} {...{ cx, cy }} r={0.45}/>)}
       </g>
       <text className="section-caption" x={middle} y={maxY + width * 0.08} textAnchor="middle">
@@ -184,13 +278,14 @@ export function SectionViewport({ id, section, cut, adjust, error, timedOut, ret
   const statusText = replay ? '只读剖面回放' : status === 'coincident' ? '切面与 CAD 表面重合' : status === 'contact' ? '仅有点接触'
     : status === 'empty' ? '空剖面' : cut ? '精确 CAD 剖面' : '归档 CAD 剖面'
   return <Viewer controls={hideControls ? undefined : controls} status={<><span>{statusText}</span>
-    {measurement && <strong>{measurement.label} {measurement.edge.length_mm.toFixed(2)} mm</strong>}
+    {depth && <strong>{depth.label} {depth.edge.length_mm.toFixed(2)} mm</strong>}
+    {picked && <span>{picked.kind === 'vertex' ? '剖面端点' : '剖面曲线'} {picked.edge?.brep_edge_ordinal}</span>}
     <span className="status-source">{source}</span></>}>
     <div className="section-stage">
-      {selectContour && <div className="section-mark-help">点选剖面轮廓以添加到对话草稿</div>}
+      {selectContour && <div className="section-mark-help">点选剖面几何以添加到对话草稿</div>}
       {cut && adjust && <CutFineControls cut={cut} change={adjust} axis={axis}
         setAxis={axis => change({ ...view, axis })} step={step} setStep={step => change({ ...view, step })}/>}
-      <div className="section-picture">{content}</div>
+      <div className="section-picture">{content}<MeasurementReadout value={measurement}/></div>
     </div>
   </Viewer>
 }
