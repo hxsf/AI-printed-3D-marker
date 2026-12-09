@@ -1,0 +1,140 @@
+{
+  "status": "passed",
+  "browser": "156.0.8078.79",
+  "viewport_css_px": [
+    1540,
+    960
+  ],
+  "base_preview_id": "e774bd5f-c19e-4226-bd91-ac674c4cd8da",
+  "source_message_id": 1,
+  "source_attachment_id": "f7f31c11-2e4b-4eca-8635-ced6d2b41c82",
+  "source_reference": {
+    "entity_id": "fan-seat/face-0011",
+    "kind": "face",
+    "preview_id": "e774bd5f-c19e-4226-bd91-ac674c4cd8da"
+  },
+  "superseded_attempt": {
+    "id": "d1b8d9a8-3e02-4865-956a-f754873d61ec",
+    "depth_mm": 2.1,
+    "events": [
+      {
+        "attempt_id": "d1b8d9a8-3e02-4865-956a-f754873d61ec",
+        "id": 7,
+        "kind": "attempt_started",
+        "payload": {
+          "input_revision": 3
+        },
+        "preview_id": null,
+        "session_id": "68467847-1cf2-4b38-8d48-915f051964f5"
+      },
+      {
+        "attempt_id": "d1b8d9a8-3e02-4865-956a-f754873d61ec",
+        "id": 8,
+        "kind": "checkpoint",
+        "payload": {
+          "input_revision": 3
+        },
+        "preview_id": null,
+        "session_id": "68467847-1cf2-4b38-8d48-915f051964f5"
+      },
+      {
+        "attempt_id": "d1b8d9a8-3e02-4865-956a-f754873d61ec",
+        "id": 9,
+        "kind": "progress",
+        "payload": {
+          "message": "CAD 内核正在构建候选",
+          "stage": "cad_build"
+        },
+        "preview_id": null,
+        "session_id": "68467847-1cf2-4b38-8d48-915f051964f5"
+      }
+    ]
+  },
+  "winning_attempt": {
+    "id": "11199edb-ae0a-4172-9b89-09151d7e9a13",
+    "depth_mm": 2.4,
+    "events": [
+      {
+        "attempt_id": "11199edb-ae0a-4172-9b89-09151d7e9a13",
+        "id": 10,
+        "kind": "attempt_corrected",
+        "payload": {
+          "input_revision": 4,
+          "previous_attempt_id": "d1b8d9a8-3e02-4865-956a-f754873d61ec"
+        },
+        "preview_id": null,
+        "session_id": "68467847-1cf2-4b38-8d48-915f051964f5"
+      },
+      {
+        "attempt_id": "11199edb-ae0a-4172-9b89-09151d7e9a13",
+        "id": 11,
+        "kind": "checkpoint",
+        "payload": {
+          "input_revision": 4
+        },
+        "preview_id": null,
+        "session_id": "68467847-1cf2-4b38-8d48-915f051964f5"
+      },
+      {
+        "attempt_id": "11199edb-ae0a-4172-9b89-09151d7e9a13",
+        "id": 12,
+        "kind": "progress",
+        "payload": {
+          "message": "CAD 内核正在构建候选",
+          "stage": "cad_build"
+        },
+        "preview_id": null,
+        "session_id": "68467847-1cf2-4b38-8d48-915f051964f5"
+      },
+      {
+        "attempt_id": "11199edb-ae0a-4172-9b89-09151d7e9a13",
+        "id": 13,
+        "kind": "preview",
+        "payload": {
+          "preview_id": "d8340437-5597-4e33-a8da-e246539e0fee"
+        },
+        "preview_id": "d8340437-5597-4e33-a8da-e246539e0fee",
+        "session_id": "68467847-1cf2-4b38-8d48-915f051964f5"
+      },
+      {
+        "attempt_id": "11199edb-ae0a-4172-9b89-09151d7e9a13",
+        "id": 14,
+        "kind": "attempt_finished",
+        "payload": {
+          "outcome": "completed"
+        },
+        "preview_id": null,
+        "session_id": "68467847-1cf2-4b38-8d48-915f051964f5"
+      }
+    ]
+  },
+  "winning_preview_id": "d8340437-5597-4e33-a8da-e246539e0fee",
+  "winning_model_brep_sha256": "c7085579d839eebb2183f23d1c32536692c8ee50fe902235139de3a14ef92c01",
+  "section_brep_sha256": "441d0c0fa7c57e7816b575466f9ae4bb8cb98b30238a766dd22edf7d8f3e7798",
+  "section_wall": {
+    "start_mm": [
+      21.5,
+      18.0,
+      3.6
+    ],
+    "end_mm": [
+      21.5,
+      18.0,
+      6.0
+    ],
+    "length_mm": 2.4
+  },
+  "invalid_attachment": [
+    422,
+    "invalid_reference"
+  ],
+  "late_valid_snapshot": [
+    409,
+    "stale_attempt"
+  ],
+  "late_correction": [
+    409,
+    "stale_attempt"
+  ],
+  "original_reference_reopened_after_reload_and_fresh_context": true
+}

@@ -5,6 +5,7 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut root = PathBuf::from("data");
     let mut bind: SocketAddr = "127.0.0.1:3000".parse()?;
+    let mut cad_python = None;
     let mut agent_image = None;
     let mut bambu_studio = None;
     let mut bambu_profiles = None;
@@ -14,6 +15,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         match arg.as_str() {
             "--data-dir" => root = args.next().ok_or("Missing --data-dir value")?.into(),
             "--bind" => bind = args.next().ok_or("Missing --bind value")?.parse()?,
+            "--cad-python" => {
+                cad_python = Some(args.next().ok_or("Missing --cad-python value")?.into())
+            }
             "--agent-image" => {
                 agent_image = Some(args.next().ok_or("Missing --agent-image value")?)
             }
@@ -28,7 +32,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--help" | "-h" => {
                 println!(
-                    "marker-api [--data-dir DIR] [--bind 127.0.0.1:3000] [--agent-image IMAGE] [--docker-socket PATH] [--bambu-studio PATH --bambu-profiles DIR]\nLocal, trusted-client API. Managed Agents require a prebuilt image and rootless Docker."
+                    "marker-api [--data-dir DIR] [--bind 127.0.0.1:3000] [--cad-python PYTHON] [--agent-image IMAGE] [--docker-socket PATH] [--bambu-studio PATH --bambu-profiles DIR]\nLocal, trusted-client API. Managed Agents require a prebuilt image and rootless Docker."
                 );
                 return Ok(());
             }
@@ -55,7 +59,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("LISTENING http://{}", listener.local_addr()?);
     axum::serve(
         listener,
-        api::router_with_slicing(store, supervisor.clone(), slicer),
+        api::router_with_services(store, cad_python, supervisor.clone(), slicer),
     )
     .with_graceful_shutdown(async move {
         let mut terminate =

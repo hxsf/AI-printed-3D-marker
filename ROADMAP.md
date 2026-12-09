@@ -32,6 +32,12 @@
 
 - [#23 本机持久待打印队列](https://github.com/hxsf/AI-printed-3D-marker/issues/23)
 
+## MVP · 同版全链路集成
+
+验收出口为用真实工作台的孔壁标注和 CAD 纠偏产生候选，再对同一版完成审批、切片确认和本机入队。两线旧库可升级并保留原数据。
+
+- [#26 组合真实 CAD、切片确认与本机队列](https://github.com/hxsf/AI-printed-3D-marker/issues/26)
+
 ## 首版以外
 
 [会话续接与模型 Git 分叉](docs/session-and-forks.md)先设计，实施阶段另排，不挡 M1；暂不做合并。零件库、独立 Agent 复核、角色拆分、多租户、外部农场对接和计费，等单人闭环验证后再排。

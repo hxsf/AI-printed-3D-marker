@@ -1,0 +1,275 @@
+export type Point = [number, number, number]
+export type EntityKind = 'face' | 'edge' | 'part'
+
+export interface Reference {
+  preview_id: string
+  kind: EntityKind
+  entity_id: string
+}
+
+export interface CadIdentity {
+  model_uid: string
+  preview_id: string
+  part_id: string
+  version: string
+  geometry_sha256: string
+}
+
+export interface CadReference extends CadIdentity {
+  kind: 'face' | 'edge'
+  element_id: string
+}
+
+interface Locator {
+  element_id: string
+  glb_node: number
+  reference: CadReference
+}
+
+export interface GeometryIndex {
+  schema: 'cad-geometry-index/v1'
+  identity: CadIdentity
+  faces: Locator[]
+  edges: Locator[]
+}
+
+export interface Preview {
+  id: string
+  session_id: string
+  attempt_id: string
+  binding_status: 'bound' | 'legacy_unverified'
+  cad_identity: CadIdentity | null
+  base_preview_id: string | null
+  parameters?: { edited_recess_depth_mm?: number }
+  sample_recess_wall?: string
+  geometry_refs: Omit<Reference, 'preview_id'>[]
+  snapshot: { artifacts: { name: string; download_url: string }[] } | null
+}
+
+export interface Section {
+  schema: 'cad-section/v1'
+  identity: CadIdentity
+  plane: {
+    equation: string
+    origin: Point
+    normal: Point
+    horizontal_axis: Point
+    vertical_axis: Point
+  }
+  edges: { geometry_type: string; start_mm: Point; end_mm: Point }[]
+}
+
+export interface Annotation {
+  id: string
+  reference: Reference
+  text: string
+}
+
+export interface SessionSource { id: string; name: string; fixtureReplay?: boolean }
+export interface SessionEvent {
+  id: number
+  attempt_id: string
+  preview_id: string | null
+  kind: string
+  payload: { message?: string; outcome?: string; stage?: "cad_build" }
+}
+
+export interface SessionAttempt {
+  id: string
+  input_revision: number
+  goal: string
+  state: 'running' | 'superseded' | 'completed' | 'failed'
+  sample_recess_edit?: { message_id: number; attachment_id: string; depth_mm: number }
+}
+
+interface SessionState {
+  input_revision: number
+  current_attempt_id: string | null
+  current_preview_id: string | null
+  state: 'idle' | 'running'
+  sample_recess_edit_available?: boolean
+}
+
+export interface SessionReview extends SessionSource {
+  previews: Preview[]
+  events: SessionEvent[]
+  attempts: Record<string, SessionAttempt>
+  status: SessionState
+}
+
+export interface ReviewProject { project: string; sessions: SessionReview[] }
+
+export class RequestError extends Error {
+  constructor(readonly code: string, message: string, readonly status?: number) {
+    super(message)
+  }
+}
+
+async function request(path: string, signal?: AbortSignal, body?: unknown) {
+  const response = await fetch(path, body === undefined ? { signal } : {
+    signal,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  if (!response.ok) {
+    const error = await response.json().catch(() => null)
+    throw new RequestError(error?.error?.code ?? 'http_error',
+      error?.error?.message ?? `请求失败（HTTP ${response.status}）`, response.status)
+  }
+  return response
+}
+
+export async function json<T>(path: string, signal?: AbortSignal, body?: unknown): Promise<T> {
+  return (await request(path, signal, body)).json()
+}
+
+export async function loadProject(signal: AbortSignal, previous?: ReviewProject): Promise<ReviewProject> {
+  const session = new URLSearchParams(location.search).get('session')
+  const catalog = previous ?? (session
+    ? { project: 'AI-printed-3D-marker', sessions: [{ id: session, name: '模型评审' }] }
+    : await json<{ project: string; sessions: SessionSource[] }>('/workbench-sessions.json', signal))
+  if (!Array.isArray(catalog.sessions)) throw new Error('找不到工作台会话配置')
+  const sessions = await Promise.all(catalog.sessions.map(source =>
+    loadSession(source, signal, previous?.sessions.find(item => item.id === source.id))))
+  return previous && sessions.every((session, i) => session === previous.sessions[i])
+    ? previous : { project: catalog.project, sessions }
+}
+
+async function loadSession(source: SessionSource, signal: AbortSignal, previous?: SessionReview): Promise<SessionReview> {
+  const root = `/v1/sessions/${encodeURIComponent(source.id)}`
+  const updates: SessionEvent[] = []
+  let cursor = previous?.events.at(-1)?.id ?? 0
+  while (true) {
+    const page = await json<SessionEvent[]>(`${root}/events?after=${cursor}`, signal)
+    updates.push(...page)
+    if (page.length < 1000) break
+    cursor = page[page.length - 1].id
+  }
+  const [status, previews] = await Promise.all([
+    json<SessionState>(root, signal),
+    !previous || updates.some(event => event.kind === 'preview')
+      ? json<Preview[]>(`${root}/previews`, signal).then(fresh => fresh.map(preview =>
+        previous?.previews.find(saved => saved.id === preview.id) ?? preview))
+      : Promise.resolve(previous.previews),
+  ])
+  if (previous && !updates.length &&
+      status.input_revision === previous.status.input_revision && status.state === previous.status.state &&
+      status.current_preview_id === previous.status.current_preview_id &&
+      status.sample_recess_edit_available === previous.status.sample_recess_edit_available &&
+      !Object.values(previous.attempts).some(attempt => attempt.state === 'running' && attempt.id !== status.current_attempt_id)) {
+    return previous
+  }
+  const attemptIds = new Set(updates.map(event => event.attempt_id))
+  if (!previous) previews.forEach(preview => attemptIds.add(preview.attempt_id))
+  for (const attempt of Object.values(previous?.attempts ?? {})) {
+    if (attempt.state === 'running') attemptIds.add(attempt.id)
+  }
+  if (status.current_attempt_id) attemptIds.add(status.current_attempt_id)
+  const attempts = { ...previous?.attempts, ...Object.fromEntries(await Promise.all([...attemptIds].map(async id =>
+    [id, await json<SessionAttempt>(`/v1/attempts/${encodeURIComponent(id)}`, signal)] as const))) }
+  return { ...source, status, previews, attempts, events: [...previous?.events ?? [], ...updates] }
+}
+
+function previewPath(id: string) {
+  return `/v1/previews/${encodeURIComponent(id)}`
+}
+
+export async function cadQuery<T extends { schema: string }>(
+  preview: Preview, schema: T['schema'], body: unknown, signal: AbortSignal,
+): Promise<T> {
+  // The local CAD worker serves two jobs at once. An open split can briefly use both slots.
+  for (let attempt = 0; ; attempt += 1) {
+    signal.throwIfAborted()
+    try {
+      const reply = await json<{ preview_id: string; cad_identity: CadIdentity; result: T & { identity?: CadIdentity } }>(
+        `${previewPath(preview.id)}/cad-review`, signal, body,
+      )
+      const identity = preview.cad_identity
+      if (!identity || reply.preview_id !== preview.id || !sameIdentity(reply.cad_identity, identity) ||
+          reply.result.schema !== schema || (reply.result.identity && !sameIdentity(reply.result.identity, identity))) {
+        throw new RequestError('invalid_reference', 'CAD 结果与当前归档快照不匹配')
+      }
+      return reply.result
+    } catch (error) {
+      if (!(error instanceof RequestError) || error.code !== 'cad_busy' || attempt === 8) throw error
+      await new Promise<void>((resolve, reject) => {
+        const timer = window.setTimeout(() => {
+          signal.removeEventListener('abort', stop)
+          resolve()
+        }, Math.min(350 * (attempt + 1), 1000))
+        function stop() {
+          clearTimeout(timer)
+          reject(signal.reason)
+        }
+        if (signal.aborted) stop()
+        else signal.addEventListener('abort', stop, { once: true })
+      })
+    }
+  }
+}
+
+export function assetUrl(preview: Preview, name: string) {
+  const artifact = preview.snapshot?.artifacts.find(item => item.name === name)
+  const path = `${previewPath(preview.id)}/artifacts/${name}`
+  return artifact?.download_url === path ? path : undefined
+}
+
+function requireAsset(preview: Preview, name: string) {
+  const path = assetUrl(preview, name)
+  if (!path) throw new RequestError('missing_asset', `快照缺少 ${name}`)
+  return path
+}
+
+export function loadIndex(preview: Preview, signal: AbortSignal) {
+  return json<GeometryIndex>(requireAsset(preview, 'geometry-index.json'), signal)
+}
+
+export async function loadGlb(preview: Preview, signal: AbortSignal) {
+  return (await request(requireAsset(preview, 'model.glb'), signal)).arrayBuffer()
+}
+
+export function sameIdentity(a: CadIdentity, b: CadIdentity) {
+  return a.model_uid === b.model_uid && a.preview_id === b.preview_id &&
+    a.part_id === b.part_id && a.version === b.version && a.geometry_sha256 === b.geometry_sha256
+}
+
+export async function loadSection(preview: Preview, signal: AbortSignal) {
+  const section = await json<Section>(requireAsset(preview, 'section.json'), signal)
+  if (section.schema !== 'cad-section/v1' || !preview.cad_identity ||
+      !sameIdentity(section.identity, preview.cad_identity)) {
+    throw new RequestError('invalid_reference', '剖面与当前快照不匹配')
+  }
+  return section
+}
+
+export function readAnnotations(previewId: string, signal: AbortSignal) {
+  return json<Annotation[]>(`${previewPath(previewId)}/annotations`, signal)
+}
+
+export async function checkReference(preview: Preview, reference: Reference) {
+  if (preview.id !== reference.preview_id || !preview.cad_identity ||
+      !preview.geometry_refs.some(item => item.kind === reference.kind && item.entity_id === reference.entity_id)) {
+    throw new RequestError('invalid_reference', '几何引用不属于当前预览')
+  }
+  if (reference.kind === 'part') return
+  const resolved = await json<{ api_reference: Reference; cad_reference: CadReference }>(
+    `${previewPath(preview.id)}/resolve`, undefined, reference,
+  )
+  if (resolved.api_reference.preview_id !== reference.preview_id ||
+      resolved.api_reference.kind !== reference.kind ||
+      resolved.api_reference.entity_id !== reference.entity_id ||
+      !sameIdentity(resolved.cad_reference, preview.cad_identity) ||
+      resolved.cad_reference.kind !== reference.kind ||
+      `${resolved.cad_reference.part_id}/${resolved.cad_reference.element_id}` !== reference.entity_id) {
+    throw new RequestError('invalid_reference', '几何引用与归档快照不匹配')
+  }
+}
+
+export function saveAnnotation(reference: Reference, text: string) {
+  return json<Annotation>(`${previewPath(reference.preview_id)}/annotations`, undefined, { reference, text })
+}
+
+export function errorMessage(error: unknown) {
+  return error instanceof Error ? error.message : '请求未完成'
+}

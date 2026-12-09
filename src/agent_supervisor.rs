@@ -1,7 +1,7 @@
 //! Single-host lifecycle of managed CAD Agent containers.
 use crate::{
     api::agent_socket_router,
-    contract::{FinishAttempt, Outcome, ResumeAttempt, StartAttempt},
+    contract::{CorrectRecessEdit, FinishAttempt, Outcome, ResumeAttempt, StartAttempt},
     store::{Error, Result, Store},
 };
 use serde_json::Value;
@@ -207,9 +207,14 @@ impl Drop for AgentSocket {
     }
 }
 
+enum ReplacementInput {
+    Resume(ResumeAttempt),
+    Correct(CorrectRecessEdit),
+}
+
 struct Replacement {
     attempt_id: String,
-    input: ResumeAttempt,
+    input: ReplacementInput,
     response: oneshot::Sender<Result<Value>>,
 }
 
@@ -333,7 +338,28 @@ impl AgentSupervisor {
     }
 
     pub async fn replace(&self, attempt_id: String, input: ResumeAttempt) -> Result<Value> {
+        self.request_replacement(attempt_id, ReplacementInput::Resume(input))
+            .await
+    }
+
+    pub async fn correct(&self, attempt_id: String, input: CorrectRecessEdit) -> Result<Value> {
+        self.request_replacement(attempt_id, ReplacementInput::Correct(input))
+            .await
+    }
+
+    async fn request_replacement(
+        &self,
+        attempt_id: String,
+        input: ReplacementInput,
+    ) -> Result<Value> {
         let attempt = self.store.attempt(&attempt_id)?;
+        if attempt["state"] != "running" {
+            return Err(Error::new(
+                409,
+                "stale_attempt",
+                "Attempt is no longer running",
+            ));
+        }
         let sessions = self.sessions.lock().await;
         let sender = sessions
             .get(attempt["session_id"].as_str().unwrap())
@@ -432,7 +458,11 @@ impl AgentSupervisor {
                         }
                         // Install the fence before terminating any process. A queued
                         // upload can complete only if it won this transaction race.
-                        match self.store.resume_attempt(id, request.input) {
+                        let replacement = match request.input {
+                            ReplacementInput::Resume(input) => self.store.resume_attempt(id, input),
+                            ReplacementInput::Correct(input) => self.store.correct_recess_edit(id, input),
+                        };
+                        match replacement {
                             Ok(next) => break Exit::Replace(next, request.response),
                             Err(error) => { let _ = request.response.send(Err(error)); }
                         }

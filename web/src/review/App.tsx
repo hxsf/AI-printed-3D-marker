@@ -1,0 +1,698 @@
+import { useEffect, useRef, useState } from 'react'
+import {
+  Box, ChevronDown, History as HistoryIcon, Layers2, LayoutTemplate, MessageSquare,
+  PanelBottom, PanelLeft, PanelRight, RotateCcw, Tags, Wrench,
+} from 'lucide-react'
+import { ThemeSwitch } from '../theme/ThemeSwitch'
+import type { Theme } from '../theme/ThemeSwitch'
+import { Dock } from '../workbench/Dock'
+import type { DockLayout, ToolWindow } from '../workbench/Dock'
+import { Editors, Modal } from '../workbench/Editors'
+import type { TabDescriptor, TabLabels } from '../workbench/Editors'
+import { activateTab, closeTab, group, groups, placeTab, resizeSplit } from '../workbench/editorTree'
+import type { EditorTree, Placement } from '../workbench/editorTree'
+import { Menu, ViewportMessage } from '../workbench/controls'
+import { usePreference } from '../workbench/preferences'
+import { assetUrl, checkReference, errorMessage, loadSection, readAnnotations, sameIdentity, saveAnnotation } from './api'
+import type { Annotation, Point, Preview } from './api'
+import { elementName, previewName } from './names'
+import { ModelViewport } from './ModelViewport'
+import type { CameraPose, Selection } from './modelData'
+import type { ModelTool, ScenePlane } from './modelScene'
+import { ExactSectionViewport, SectionReplayViewport, SectionViewport } from './SectionViewport'
+import { sectionHome } from './sectionDrawing'
+import type { SectionViewState } from './sectionDrawing'
+import { AnnotationList, Conversation, History, SnapshotDetails } from './ReviewPanels'
+import type { Density } from './ConversationCards'
+import { ReviewToolbar } from './ReviewToolbar'
+import { useResource } from './useResource'
+import { useReviewProject } from './useReviewProject'
+import { adjustCut, alignedNormal, createCut, cutNormal, planeBasis, presets } from './cutPlanes'
+import type { CutMode, CutPlane } from './cutPlanes'
+import type { CutPatch } from './CutControls'
+import type { ModelCutTools } from './ModelCutTools'
+import { edgeLoops, pickDirection } from './cadReview'
+import type { EdgeLoop } from './cadReview'
+import { useConversation } from './conversation'
+import type { Attachment, AttachmentSource, ModelAttachmentView, SectionCapture } from './conversation'
+
+type ContourSource = Extract<AttachmentSource, { kind: 'section_contour' }>
+
+type ViewKind = 'model' | 'section'
+interface View {
+  id: string
+  preview: Preview
+  kind: ViewKind
+  cut?: CutPlane
+  replay?: ContourSource
+}
+interface ViewState {
+  pose?: CameraPose
+  sectionView?: SectionViewState
+  tool?: ModelTool
+  selection?: Selection | null
+  annotationId?: string
+  cutId?: string
+  loop?: EdgeLoop
+  markingContour?: boolean
+  contour?: SectionCapture
+}
+interface EditorLayout { tree: EditorTree; focused: string | null; initialized: boolean }
+interface AnnotationEditor { view: View; selection: Selection; text: string }
+interface CutOperation {
+  mode: CutMode
+  pending?: { normal: Point; selection: Selection; point: Point; ghost: CutPlane }
+  relation?: 'parallel' | 'perpendicular'
+  kind?: 'face' | 'edge'
+}
+interface SectionFrame { points: Point[] | null; revision?: number }
+interface LoopChoice { view: View; candidates: EdgeLoop[]; hovered?: EdgeLoop }
+
+const defaultTool: ModelTool = { mode: 'pick', kind: 'face' }
+const viewId = (previewId: string, kind: ViewKind) => `${kind}-${previewId}`
+const defaultDock: DockLayout = {
+  slots: { left: ['chat', 'history'], right: ['navigator'], bottom: [] },
+  open: ['chat', 'navigator', 'toolbar'],
+  floating: ['navigator'],
+  sizes: { left: 290, right: 254, bottom: 220 },
+}
+const bottomDock: DockLayout = {
+  ...defaultDock,
+  slots: { left: ['history'], right: ['navigator'], bottom: ['chat'] },
+  open: ['chat', 'navigator', 'toolbar'],
+  floating: [],
+}
+const reviewDock: DockLayout = {
+  ...defaultDock,
+  slots: { left: ['chat', 'history'], right: ['navigator', 'annotations'], bottom: [] },
+  open: ['history', 'annotations', 'toolbar'],
+  floating: ['navigator'],
+}
+
+function validLoop(preview: Preview, loop: EdgeLoop) {
+  const identity = preview.cad_identity
+  return Boolean(identity && loop.edge_references.length && loop.edge_references.every(ref =>
+    ref.kind === 'edge' && sameIdentity(ref, identity) &&
+    preview.geometry_refs.some(item => item.kind === 'edge' && item.entity_id === `${ref.part_id}/${ref.element_id}`)))
+}
+
+const loopEntities = (loop?: EdgeLoop) => loop?.edge_references.map(ref => `${ref.part_id}/${ref.element_id}`)
+
+function scenePlanes(cuts: CutPlane[], activeId?: string, archive?: ScenePlane): ScenePlane[] {
+  const planes = cuts.filter(cut => cut.visible || cut.id === activeId).map(cut => ({
+    id: cut.id, color: cut.color, selected: cut.id === activeId, plane: planeBasis(cut),
+  }))
+  return archive ? [archive, ...planes] : planes
+}
+
+function ReviewCanvas({ view, state, theme, showArchive, cutTools, operation, hover, loop, onChange, onPick, onContour, onHover, onViewport, onFrame }: {
+  view: View; state: ViewState; theme: Theme; showArchive: boolean
+  cutTools: ModelCutTools; operation?: CutOperation; hover?: Point; loop?: EdgeLoop
+  onChange: (change: Partial<ViewState>) => void; onPick: (selection: Selection | null) => void
+  onContour: (capture: SectionCapture) => void
+  onHover: (point?: Point) => void; onViewport: (ratio: number) => void
+  onFrame: (points: Point[] | null, revision?: number) => void
+}) {
+  const section = useResource(!view.cut && !view.replay && (view.kind === 'section' || showArchive) ? view.preview.id : undefined,
+    signal => loadSection(view.preview, signal))
+  const tool = state.tool ?? defaultTool
+  if (view.replay) return <SectionReplayViewport capture={view.replay} preview={view.preview} id={view.id}
+    source={previewName(view.preview)} onViewport={onViewport} onFrame={onFrame}/>
+  if (view.kind === 'section') {
+    const props = { id: view.id, view: state.sectionView ?? sectionHome,
+      change: (sectionView: SectionViewState) => onChange({ sectionView }), onViewport, onFrame,
+      motion: tool.mode === 'move' ? tool.motion : 'pan' as const, source: previewName(view.preview),
+      selectContour: state.markingContour ? onContour : undefined, selectedContour: state.contour }
+    return view.cut ? <ExactSectionViewport {...props} cut={view.cut} preview={view.preview} adjust={cutTools.adjust}/>
+      : <SectionViewport {...props} section={section.data} error={section.error} retry={section.retry}/>
+  }
+  const archive = section.data && { id: 'archive', plane: section.data.plane, color: '--section-accent' }
+  const visible = cutTools.cuts.filter(cut => cut.visible)
+  const planes = scenePlanes(visible, cutTools.selected?.id, archive)
+  const ghost = operation?.pending?.ghost
+  if (ghost) planes.push({ id: ghost.id, color: ghost.color, selected: true,
+    plane: planeBasis({ ...ghost, anchor: hover ?? ghost.anchor }) })
+  const dragPlane = operation?.mode === 'drag' ? planes.find(plane => plane.id === cutTools.selected?.id) : undefined
+  return <ModelViewport preview={view.preview} theme={theme} tool={tool} pose={state.pose} cutTools={cutTools}
+    selection={state.selection ?? null} planes={planes} dragPlane={dragPlane} loopEdges={loopEntities(loop)}
+    onPick={onPick} onHover={onHover} onPose={pose => onChange({ pose })} onViewport={onViewport}/>
+}
+
+function Navigator({ active, state, theme, aspect, cuts, frame, showArchive }: {
+  active?: View; state: ViewState; theme: Theme; aspect: number; cuts: CutPlane[]; frame?: SectionFrame; showArchive: boolean
+}) {
+  const section = useResource(active && !active.cut && !active.replay && showArchive ? active.preview.id : undefined,
+    signal => loadSection(active!.preview, signal))
+  if (!active) return <div className="panel-empty">打开一个视图以查看总览</div>
+  const archive = section.data && { id: 'archive', plane: section.data.plane, color: '--section-accent' }
+  const selected = active.cut ?? cuts.find(cut => cut.id === state.cutId)
+  const activeBasis = active.replay?.plane ?? (selected && planeBasis(selected))
+  const planes = active.replay
+    ? [{ id: active.id, color: '--section-accent', plane: active.replay.plane, selected: true }]
+    : scenePlanes(cuts.filter(cut => cut.visible || cut === active.cut), selected?.id, archive)
+  const navigator = {
+    pose: state.pose, aspect, section: active.kind === 'section',
+    frame: frame?.revision === (active.cut?.revision ?? active.replay?.revision) ? frame?.points ?? undefined : undefined,
+  }
+  return <div className="navigator-content">
+    <ModelViewport key={active.preview.id} mini preview={active.preview} theme={theme}
+      tool={defaultTool} selection={state.selection ?? null} planes={planes}
+      loopEdges={loopEntities(state.loop)} navigator={navigator}/>
+    <div className="navigator-caption">
+      {active.kind === 'section' ? active.replay?.name ?? active.cut?.name ?? section.data?.plane.equation ?? '归档剖面' : '模型总览'}
+      {activeBasis && <small>{active.kind === 'model' ? `${selected?.name} · ` : ''}
+        {activeBasis.origin.map((value, i) => `${'XYZ'[i]} ${value.toFixed(2)}`).join(' · ')} mm</small>}
+      <small>{previewName(active.preview)}</small>
+    </div>
+  </div>
+}
+
+export function App() {
+  const [theme, setTheme] = usePreference<Theme>('theme', 'light')
+  const [dock, setDock] = usePreference('dock-v1', defaultDock)
+  const [labels, setLabels] = usePreference<TabLabels>('tab-labels', 'icon')
+  const [density, setDensity] = usePreference<Density>('density', 'summary')
+  const [editors, setEditors] = usePreference<EditorLayout>('editors-v1',
+    { tree: group('primary'), focused: null, initialized: false })
+  const [viewState, setViewState] = usePreference<Record<string, ViewState>>('views-v1', {})
+  const [cuts, setCuts] = usePreference<Record<string, CutPlane>>('cut-planes-v1', {})
+  const [operations, setOperations] = useState<Record<string, CutOperation | undefined>>({})
+  const [hoverPoints, setHoverPoints] = useState<Record<string, Point | undefined>>({})
+  const [frames, setFrames] = useState<Record<string, SectionFrame>>({})
+  const [loopChoice, setLoopChoice] = useState<LoopChoice | null>(null)
+  const cadRequests = useRef(new Map<string, AbortController>())
+  const [sessionId, setSessionId] = usePreference<string | null>('session', null)
+  const [replays, setReplays] = useState<Record<string, { previewId: string; source: ContourSource }>>({})
+  const [annotationViews, setAnnotationViews] = usePreference<Record<string, ModelAttachmentView>>('annotation-views', {})
+  const [annotationRevision, setAnnotationRevision] = useState(0)
+  const [annotationEditor, setAnnotationEditor] = useState<AnnotationEditor | null>(null)
+  const [message, setMessage] = useState('')
+  const [modalError, setModalError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const pendingSave = useRef(false)
+  const [aspects, setAspects] = useState<Record<string, number>>({})
+  const revealRequest = useRef(0)
+
+  const data = useReviewProject()
+  const sessions = data.data?.sessions ?? []
+  const session = sessions.find(session => session.id === sessionId) ?? sessions[0]
+  const available = sessions.flatMap(session => session.previews)
+  const conversation = useConversation(session?.id)
+  const { updateDraft } = conversation
+  const panes = groups(editors.tree)
+  function availableViews(previews: Preview[]): [string, View][] {
+    return previews.flatMap(preview => {
+      const model = viewId(preview.id, 'model')
+      const archive = viewId(preview.id, 'section')
+      const items: [string, View][] = [[model, { id: model, preview, kind: 'model' }]]
+      if (assetUrl(preview, 'section.json')) items.push([archive, { id: archive, preview, kind: 'section' }])
+      for (const cut of Object.values(cuts).filter(cut => cut.previewId === preview.id)) {
+        items.push([cut.id, { id: cut.id, preview, kind: 'section', cut }])
+      }
+      for (const [id, replay] of Object.entries(replays)) {
+        if (replay.previewId === preview.id) items.push([id, { id, preview, kind: 'section', replay: replay.source }])
+      }
+      return items
+    })
+  }
+
+  const views = Object.fromEntries(availableViews(available))
+  const first = panes.find(pane => pane.active && views[pane.active])?.active
+  const active = views[editors.focused ?? ''] ?? views[first ?? '']
+  const activeState = viewState[active?.id] ?? {}
+  const activeTool = activeState.tool ?? defaultTool
+  const annotations = useResource(active?.preview.id, signal => readAnnotations(active.preview.id, signal), annotationRevision)
+  const toolbarDocked = Object.values(dock.slots).some(list => list.includes('toolbar'))
+
+  useEffect(() => {
+    const project = data.data
+    if (!project) return
+    setEditors(layout => {
+      const validIds = new Set(availableViews(project.sessions.flatMap(session => session.previews)).map(([id]) => id))
+      const open = groups(layout.tree).flatMap(pane => pane.tabs)
+      const invalid = open.filter(id => !validIds.has(id))
+      if (layout.initialized && open.length !== invalid.length) {
+        if (!invalid.length) return layout
+        const tree = invalid.reduce(closeTab, layout.tree)
+        return { ...layout, tree, focused: groups(tree)[0].active }
+      }
+      if (layout.initialized && !open.length) return layout
+      const preview = project.sessions[0]?.previews.find(preview => preview.binding_status === 'bound') ??
+        project.sessions[0]?.previews[0]
+      if (!preview) return { ...layout, initialized: true }
+      const model = viewId(preview.id, 'model')
+      const left = group('primary', [model])
+      const tree = assetUrl(preview, 'section.json')
+        ? placeTab(left, viewId(preview.id, 'section'), left.id, 'right')
+        : left
+      return { tree, focused: model, initialized: true }
+    })
+  }, [data.data, setEditors])
+
+  function updateView(id: string, patch: Partial<ViewState>) {
+    setViewState(state => ({ ...state, [id]: { ...state[id], ...patch } }))
+  }
+
+  function focus(id: string) {
+    revealRequest.current += 1
+    setMessage('')
+    setEditors(layout => layout.focused === id ? layout : ({
+      ...layout, focused: id, tree: activateTab(layout.tree, id),
+    }))
+  }
+
+  function openView(preview: Preview, kind: ViewKind, cut?: CutPlane, replayId?: string) {
+    revealRequest.current += 1
+    const id = replayId ?? cut?.id ?? viewId(preview.id, kind)
+    setMessage('')
+    setEditors(layout => {
+      const panes = groups(layout.tree)
+      if (panes.some(pane => pane.tabs.includes(id))) {
+        return { ...layout, focused: id, tree: activateTab(layout.tree, id) }
+      }
+      const sibling = kind === 'section' ? viewId(preview.id, 'model') : layout.focused
+      const target = panes.find(pane => sibling && pane.tabs.includes(sibling)) ?? panes[0]
+      const placement: Placement = kind === 'section' && panes.length === 1 ? 'right' : 'tabs'
+      const sectionGroup = kind === 'section' && panes.find(pane => pane.active && views[pane.active]?.kind === 'section')
+      const destination = sectionGroup || target
+      return { ...layout, focused: id, tree: placeTab(layout.tree, id, destination.id, placement) }
+    })
+    return id
+  }
+
+  function editAnnotation(view: View, selection: Selection | null | undefined) {
+    if (!selection) {
+      setMessage('请先在当前模型上选择表面、边或零件')
+      return
+    }
+    setModalError('')
+    setAnnotationEditor({ view, selection, text: '' })
+  }
+
+  function chooseOperation(id: string, operation?: CutOperation) {
+    cadRequests.current.get(id)?.abort()
+    cadRequests.current.delete(id)
+    setOperations(operations => ({ ...operations, [id]: operation }))
+    setHoverPoints(points => ({ ...points, [id]: undefined }))
+  }
+
+  function newCut(view: View, anchor: Point = [0, 0, 0], normal: Point = presets.XY, source?: CutPlane['source']) {
+    const cut = { ...createCut(view.preview.id, Object.values(cuts).filter(cut => cut.previewId === view.preview.id).length,
+      anchor, normal), source }
+    setCuts(cuts => ({ ...cuts, [cut.id]: cut }))
+    updateView(view.id, { cutId: cut.id })
+    return cut
+  }
+
+  function openSampleSection(preview: Preview) {
+    const id = `sample-recess-${preview.id}`
+    const cut = cuts[id] ?? {
+      ...createCut(preview.id, 0, [0, 18, 0], presets.XZ),
+      id, name: '孔位 · Y = 18 mm',
+      verticalMeasure: { xMm: 21.5, topMm: 6, label: '实测孔深' },
+    }
+    setCuts(planes => planes[id] ? planes : { ...planes, [id]: cut })
+    const model = viewId(preview.id, 'model')
+    updateView(model, { cutId: id })
+    openView(preview, 'model')
+    openView(preview, 'section', cut)
+  }
+
+  function selectedCut(view: View) {
+    const cut = view.cut ?? cuts[viewState[view.id]?.cutId ?? '']
+    return cut?.previewId === view.preview.id ? cut : undefined
+  }
+
+  function changeCut(id: string, patch: CutPatch) {
+    setCuts(cuts => cuts[id] ? { ...cuts, [id]: adjustCut(cuts[id], patch) } : cuts)
+  }
+
+  function setCutMode(view: View, mode: CutMode, relation?: CutOperation['relation'], kind?: CutOperation['kind']) {
+    setMessage('')
+    if (mode === 'coordinates' || mode === 'drag' || mode === 'align') {
+      if (!selectedCut(view)) newCut(view)
+    }
+    chooseOperation(view.id, { mode, relation, kind })
+    if (mode === 'surface' || mode === 'normal-face' || mode === 'normal-edge' || mode === 'align') {
+      updateView(view.id, { tool: { mode: 'pick', kind: kind ?? (mode === 'normal-edge' ? 'edge' : 'face') }, loop: undefined })
+    } else if (mode === 'drag' || mode === 'coordinates') {
+      updateView(view.id, { tool: defaultTool, loop: undefined })
+    }
+  }
+
+  function attachLoop(view: View, loop: EdgeLoop) {
+    const version = crypto.randomUUID()
+    const camera = { pose: viewState[view.id]?.pose }
+    updateView(view.id, { loop, selection: null, annotationId: undefined })
+    updateDraft(view.preview.session_id, draft => {
+      if (draft.attachments.some(item => 'ring' in item && item.previewId === view.preview.id &&
+          item.ring.loop_id === loop.loop_id)) return draft
+      return { ...draft, attachments: [...draft.attachments,
+        { ring: loop, previewId: view.preview.id, checked: true, view: camera, version }] }
+    })
+    setLoopChoice(null)
+    setMessage('已将完整 CAD 边环添加到对话草稿')
+  }
+
+  function attachContour(view: View, contour: SectionCapture) {
+    const id = crypto.randomUUID()
+    updateView(view.id, { contour })
+    updateDraft(view.preview.session_id, draft => ({ ...draft,
+      attachments: [...draft.attachments, { contour, previewId: view.preview.id, id, checked: true, version: id }],
+    }))
+    setMessage('已将剖面轮廓添加到对话草稿')
+  }
+
+  function revealAttachment(item: Attachment) {
+    const preview = available.find(preview => preview.id === item.preview_id)
+    if (!preview) { setMessage('原标注的预览不可用'); return }
+    const source = item.source
+    if (source.kind === 'annotation') {
+      if (source.annotation.reference.preview_id !== preview.id) { setMessage('标注引用与原预览不匹配'); return }
+      void reveal(source.annotation, source.view)
+    } else if (source.kind === 'edge_loop') {
+      if (!validLoop(preview, source.ring)) { setMessage('原边环的几何引用不可用'); return }
+      const id = openView(preview, 'model')
+      chooseOperation(id)
+      updateView(id, { loop: source.ring, selection: null, annotationId: undefined,
+        ...(source.view?.pose ? { pose: source.view.pose } : {}) })
+    } else {
+      if (source.section && (!preview.cad_identity || !source.section.identity ||
+          !sameIdentity(preview.cad_identity, source.section.identity) ||
+          source.section.section_id !== source.section_id || source.section.revision !== source.revision ||
+          source.section.brep?.sha256 !== source.brep_sha256)) {
+        setMessage('历史剖面与原预览或切面修订不匹配')
+        return
+      }
+      const id = `contour-${item.id}`
+      setReplays(views => ({ ...views, [id]: { previewId: preview.id, source } }))
+      openView(preview, 'section', undefined, id)
+    }
+  }
+
+  async function pick(view: View, selection: Selection | null) {
+    const state = viewState[view.id]
+    const tool = state?.tool ?? defaultTool
+    const operation = operations[view.id]
+    updateView(view.id, { selection, annotationId: undefined, loop: undefined })
+    setMessage('')
+    const needsDirection = operation && ['surface', 'normal-face', 'normal-edge', 'align'].includes(operation.mode)
+    if (!needsDirection && tool.mode !== 'loop') {
+      if (tool.mode === 'mark') editAnnotation(view, selection)
+      return
+    }
+    cadRequests.current.get(view.id)?.abort()
+    if (!selection?.point) { setMessage('请点选可见的 CAD 表面或边'); return }
+    const controller = new AbortController()
+    cadRequests.current.set(view.id, controller)
+    try {
+      if (tool.mode === 'loop') {
+        setMessage('正在查找 CAD 边环…')
+        const result = await edgeLoops(view.preview, selection.reference, controller.signal)
+        if (controller.signal.aborted) return
+        if (!result.candidates.every(loop => validLoop(view.preview, loop))) throw new Error('边环引用与当前快照不匹配')
+        if (result.status === 'not_found') setMessage('此 CAD 边没有可用的闭环')
+        else if (result.status === 'resolved' && result.candidates.length === 1) attachLoop(view, result.candidates[0])
+        else if (result.status === 'ambiguous' && result.candidates.length > 1) {
+          setMessage('')
+          setLoopChoice({ view, candidates: result.candidates })
+        } else throw new Error('CAD 边环候选响应不完整')
+        return
+      }
+      if (!operation) return
+      setMessage('正在解析 CAD 拾取点…')
+      const result = await pickDirection(view.preview, selection.reference, selection.point, controller.signal)
+      if (controller.signal.aborted) return
+      setMessage('')
+      const source = { reference: selection.reference, point: result.point_mm }
+      if (operation.mode === 'normal-face' && !operation.pending) {
+        const ghost = createCut(view.preview.id, Object.values(cuts).filter(cut => cut.previewId === view.preview.id).length,
+          result.point_mm, result.direction)
+        setOperations(operations => ({ ...operations, [view.id]: { ...operation,
+          pending: { normal: result.direction, selection, point: result.point_mm, ghost } } }))
+        return
+      }
+      if (operation.mode === 'align' && operation.relation && operation.kind) {
+        const cut = selectedCut(view)
+        if (!cut) return
+        const direction = alignedNormal(cutNormal(cut), result.direction, operation.kind, operation.relation)
+        if (!direction) { setMessage('无法确定唯一的就近方向，请换一个对齐参照'); return }
+        changeCut(cut.id, { anchor: planeBasis(cut).origin, offset: 0, baseNormal: direction, angles: [0, 0, 0],
+          aligned: true, alignment: { reference: selection.reference, relation: operation.relation } })
+      } else {
+        const pending = operation.pending
+        newCut(view, result.point_mm, pending?.normal ?? result.direction,
+          pending ? { reference: pending.selection.reference, point: pending.point } : source)
+      }
+      chooseOperation(view.id)
+    } catch (error) {
+      if (!controller.signal.aborted) setMessage(errorMessage(error))
+    } finally {
+      if (cadRequests.current.get(view.id) === controller) cadRequests.current.delete(view.id)
+    }
+  }
+
+  async function submitAnnotation(event: React.FormEvent) {
+    event.preventDefault()
+    if (!annotationEditor || pendingSave.current) return
+    const { view, selection } = annotationEditor
+    const text = annotationEditor.text.trim()
+    if (!text) return
+    if (new TextEncoder().encode(text).length > 32768) {
+      setModalError('标注文字超过 32 KiB')
+      return
+    }
+    pendingSave.current = true
+    setSaving(true)
+    setModalError('')
+    try {
+      await checkReference(view.preview, selection.reference)
+      const annotation = await saveAnnotation(selection.reference, text)
+      const saved = { pose: viewState[view.id]?.pose, point: selection.point }
+      setAnnotationViews(state => ({ ...state, [annotation.id]: saved }))
+      updateDraft(view.preview.session_id, draft => ({ ...draft,
+        attachments: [...draft.attachments, { annotation, checked: true, view: saved, version: annotation.id }],
+      }))
+      updateView(view.id, { annotationId: annotation.id })
+      setAnnotationRevision(value => value + 1)
+      setAnnotationEditor(null)
+      setMessage('标注已保存，并附加到所属会话的草稿')
+    } catch (error) {
+      setModalError(errorMessage(error))
+    } finally {
+      setSaving(false)
+      pendingSave.current = false
+    }
+  }
+
+  async function reveal(annotation: Annotation, original?: ModelAttachmentView) {
+    const sequence = ++revealRequest.current
+    const preview = available.find(preview => preview.id === annotation.reference.preview_id)
+    try {
+      if (!preview) throw new Error('原标注引用的预览不可用')
+      await checkReference(preview, annotation.reference)
+      if (sequence !== revealRequest.current) return
+      const id = openView(preview, 'model')
+      const saved = original ?? annotationViews[annotation.id]
+      chooseOperation(id)
+      updateView(id, { loop: undefined, selection: { reference: annotation.reference, point: saved?.point },
+        annotationId: annotation.id, ...(saved?.pose ? { pose: saved.pose } : {}) })
+    } catch (error) {
+      if (sequence === revealRequest.current) setMessage(errorMessage(error))
+    }
+  }
+
+  function dismissEditor() {
+    if (!pendingSave.current) setAnnotationEditor(null)
+  }
+
+  function toolbar(lift?: Parameters<typeof ReviewToolbar>[0]['onLift'], end?: () => void) {
+    const cut = active && selectedCut(active)
+    return <ReviewToolbar active={active && !active.replay ? { kind: active.kind, tool: activeTool } : undefined}
+      setTool={tool => {
+        if (active) { chooseOperation(active.id); updateView(active.id, { tool, markingContour: false }) }
+        setMessage('')
+      }}
+      write={() => { if (active?.kind === 'model') editAnnotation(active, activeState.selection) }}
+      contour={activeState.markingContour}
+      setContour={active?.cut ? () => updateView(active.id, { markingContour: !activeState.markingContour }) : undefined}
+      cadReady={active?.kind === 'model' && active.preview.binding_status === 'bound'}
+      cutMode={active ? operations[active.id]?.mode : undefined}
+      setCutMode={(mode, relation, kind) => { if (active) setCutMode(active, mode, relation, kind) }}
+      newCut={() => {
+        if (!active) return
+        newCut(active)
+        chooseOperation(active.id, { mode: 'coordinates' })
+        updateView(active.id, { tool: defaultTool })
+      }}
+      sectionReady={Boolean(active?.kind === 'model' && cut)}
+      openSection={() => {
+        if (!active || !cut) return
+        chooseOperation(active.id)
+        openView(active.preview, 'section', cut)
+      }}
+      archiveReady={Boolean(active && assetUrl(active.preview, 'section.json'))}
+      openArchive={() => { if (active) openView(active.preview, 'section') }} onLift={lift} onEnd={end}/>
+  }
+
+  function hasArchive(preview: Preview) {
+    return panes.some(pane => pane.tabs.includes(viewId(preview.id, 'section')))
+  }
+
+  function cutsFor(preview: Preview) {
+    return Object.values(cuts).filter(cut => cut.previewId === preview.id)
+  }
+
+  function renderView(id: string) {
+    const view = views[id]
+    if (!view) return null
+    const state = viewState[id] ?? {}
+    const cut = selectedCut(view)
+    const operation = operations[id]
+    const prompt = operation?.mode === 'surface' ? '点选表面以贴合 CAD 切平面'
+      : operation?.mode === 'normal-face' ? operation.pending ? '点选可见表面以吸附锚点' : '点选表面以确定法向'
+      : operation?.mode === 'normal-edge' ? '点选 CAD 边，使用拾取点的边切线定面'
+      : operation?.mode === 'align' ? '点选参照以对齐当前切面' : undefined
+    const cutTools: ModelCutTools = {
+      cuts: cutsFor(view.preview), selected: cut, mode: operation?.mode, prompt,
+      select: cutId => { updateView(id, { cutId }); chooseOperation(id, { mode: 'drag' }) },
+      toggle: cutId => setCuts(cuts => ({ ...cuts, [cutId]: { ...cuts[cutId], visible: !cuts[cutId].visible } })),
+      adjust: patch => { if (cut) changeCut(cut.id, patch) },
+      dismiss: () => chooseOperation(id),
+    }
+    return <ReviewCanvas key={id} view={view} state={state} theme={theme} showArchive={hasArchive(view.preview)}
+      cutTools={cutTools} operation={operation} hover={hoverPoints[id]}
+      loop={loopChoice?.view.id === id ? loopChoice.hovered : state.loop}
+      onPick={selection => { void pick(view, selection) }}
+      onContour={capture => attachContour(view, capture)} onChange={patch => updateView(id, patch)}
+      onHover={point => { if (operation?.pending) setHoverPoints(points => ({ ...points, [id]: point })) }}
+      onViewport={aspect => setAspects(values => values[id] === aspect ? values : { ...values, [id]: aspect })}
+      onFrame={(points, revision) => setFrames(frames => ({ ...frames, [id]: { points, revision } }))}/>
+  }
+
+  const windows: ToolWindow[] = [
+    { id: 'chat', title: '对话', icon: MessageSquare, initialSide: 'left', render: () =>
+      <Conversation session={session} sessions={sessions} switchSession={setSessionId} previewId={active?.preview.id}
+        density={density} setDensity={setDensity} open={preview => openView(preview, 'model')} reveal={revealAttachment}
+        openSection={openSampleSection} refreshProject={data.retry} readError={data.error}
+        draft={conversation.draft} messages={conversation.messages} status={conversation.status}
+        send={conversation.send} namePreview={id => {
+          const preview = available.find(preview => preview.id === id)
+          return preview ? previewName(preview) : '原预览不可用'
+        }} historyError={conversation.historyError} retryHistory={conversation.retryHistory}
+        changeDraft={update => { if (session) updateDraft(session.id, update) }}/> },
+    { id: 'history', title: '项目版本历史', icon: HistoryIcon, initialSide: 'left', render: () =>
+      <History sessions={sessions} current={active?.preview.id} open={preview => openView(preview, 'model')}/> },
+    { id: 'navigator', title: '导航器', icon: Box, initialSide: 'right', render: () =>
+      <Navigator active={active} state={activeState} theme={theme} aspect={aspects[active?.id] ?? 1}
+        cuts={active ? cutsFor(active.preview) : []} frame={frames[active?.id ?? '']}
+        showArchive={Boolean(active && hasArchive(active.preview))}/> },
+    { id: 'annotations', title: '已保存标注', icon: Tags, initialSide: 'right', render: () =>
+      <><SnapshotDetails preview={active?.preview}/>
+        <AnnotationList annotations={active ? annotations.data : []} error={annotations.error}
+          retry={annotations.retry} selected={activeState.annotationId} open={reveal}/></> },
+    { id: 'toolbar', title: '公共工具栏', icon: Wrench, initialSide: 'bottom', render: () => toolbar() },
+  ]
+
+  const tabs: Record<string, TabDescriptor> = Object.fromEntries(Object.values(views).map(view => [
+    view.id,
+    view.kind === 'model'
+      ? { id: view.id, name: '风扇座', typeName: '模型', source: previewName(view.preview), icon: Box }
+      : { id: view.id, name: view.replay ? `${view.replay.name} · 回放` : view.cut?.name ?? '孔位', typeName: '剖面', source: previewName(view.preview), icon: Layers2, color: `var(${view.cut?.color ?? '--section-accent'})` },
+  ]))
+  for (const view of Object.values(views)) {
+    if (view.kind === 'model' && view.preview.cad_identity?.model_uid !== 'fan-seat-sample') {
+      tabs[view.id].name = view.preview.cad_identity?.part_id ?? '历史模型'
+    }
+  }
+
+  return <div className="workbench" data-theme={theme}>
+    <header className="project-header">
+      <h1><Box size={29} strokeWidth={1.45}/>{data.data?.project ?? 'AI-printed-3D-marker'}</h1>
+      <div className="top-actions">
+        <ThemeSwitch value={theme} change={setTheme}/>
+        <div className="header-divider"/>
+        <Menu label="布局" align="end" trigger={<><LayoutTemplate size={17}/>布局<ChevronDown size={14}/></>}>
+          {close => <>
+            <div className="menu-heading">布局预设</div>
+            <button onClick={() => { setDock(defaultDock); close() }}><PanelLeft size={16}/>标准工作台</button>
+            <button onClick={() => { setDock(reviewDock); close() }}><PanelRight size={16}/>模型审查</button>
+            <button onClick={() => { setDock(bottomDock); close() }}><PanelBottom size={16}/>底部对话</button>
+            <button onClick={() => { setDock(defaultDock); close() }}><RotateCcw size={16}/>恢复默认布局</button>
+            <hr/>
+            <div className="menu-heading">标签标识</div>
+            {([['icon', '仅图标'], ['prefix', '仅前缀'], ['both', '两者都显示']] as const).map(([value, label]) =>
+              <button key={value} data-current={labels === value || undefined}
+                onClick={() => { setLabels(value); close() }}>{label}</button>)}
+            <hr/>
+            <button onClick={() => {
+              setDock(dock => ({ ...dock, open: dock.open.includes('toolbar')
+                ? dock.open.filter(id => id !== 'toolbar') : [...dock.open, 'toolbar'] }))
+              close()
+            }}>{dock.open.includes('toolbar') ? '隐藏公共工具栏' : '显示公共工具栏'}</button>
+            {toolbarDocked && <button onClick={() => {
+              setDock(dock => ({ ...dock, slots: {
+                left: dock.slots.left.filter(id => id !== 'toolbar'),
+                right: dock.slots.right.filter(id => id !== 'toolbar'),
+                bottom: dock.slots.bottom.filter(id => id !== 'toolbar'),
+              }, open: [...new Set([...dock.open, 'toolbar'])] }))
+              close()
+            }}>公共工具栏移至顶部</button>}
+          </>}
+        </Menu>
+      </div>
+    </header>
+    <Dock windows={windows} layout={dock} change={setDock}>
+      {(lift, end) => <>
+        {dock.open.includes('toolbar') && !toolbarDocked && toolbar(event => lift(event, 'toolbar'), end)}
+        {data.error && !data.data ? <div className="workspace-error"><ViewportMessage title="无法打开工作台" detail={data.error} action={data.retry}/></div>
+          : !data.data ? <div className="workspace-error"><ViewportMessage title="正在读取评审会话…"/></div>
+          : <Editors tree={editors.tree} tabs={tabs} focused={active?.id ?? null} labels={labels}
+            activate={focus}
+            close={id => setEditors(layout => {
+              const tree = closeTab(layout.tree, id)
+              return { ...layout, tree, focused: layout.focused === id ? groups(tree)[0].active : layout.focused }
+            })}
+            move={(id, dest, placement, before) => setEditors(layout => ({
+              ...layout, tree: placeTab(layout.tree, id, dest, placement, before), focused: id,
+            }))}
+            resize={(id, ratio) => setEditors(layout => ({ ...layout, tree: resizeSplit(layout.tree, id, ratio) }))}
+            render={renderView}/>}
+        {loopChoice && <Modal title="选择 CAD 边环" closeLabel="关闭边环候选" dismiss={() => setLoopChoice(null)}>
+          <div className="loop-options">
+            {loopChoice.candidates.map(loop => <button type="button" key={loop.loop_id}
+              aria-pressed={loopChoice.hovered?.loop_id === loop.loop_id}
+              onFocus={() => setLoopChoice(choice => choice && { ...choice, hovered: loop })}
+              onPointerEnter={() => setLoopChoice(choice => choice && { ...choice, hovered: loop })}
+              onClick={() => attachLoop(loopChoice.view, loop)}>
+              {loop.face_boundaries.map(boundary => boundary.face_reference.element_id).join(' / ')}
+              {' · '}{loop.edge_references.length} 条边
+            </button>)}
+          </div>
+        </Modal>}
+        {message && <div className="workbench-notice" role="status">{message}</div>}
+        {annotationEditor && <Modal title="文字标注" dismiss={dismissEditor}>
+          <form onSubmit={submitAnnotation}>
+            <div className="annotation-reference">
+              <span>{elementName(annotationEditor.selection.reference)}</span>
+              <small>{previewName(annotationEditor.view.preview)}</small>
+            </div>
+            <textarea autoFocus aria-label="标注文字" placeholder="写下对选中位置的说明…" rows={3}
+              value={annotationEditor.text} disabled={saving}
+              onChange={event => {
+                const text = event.target.value
+                setAnnotationEditor(editor => editor && { ...editor, text })
+              }}/>
+            {modalError && <div role="alert" className="error-text">{modalError}</div>}
+            <div className="modal-actions">
+              <button type="button" disabled={saving} onClick={dismissEditor}>取消</button>
+              <button type="submit" className="primary" disabled={saving || !annotationEditor.text.trim()}>
+                {saving ? '正在保存…' : '保存标注'}
+              </button>
+            </div>
+          </form>
+        </Modal>}
+      </>}
+    </Dock>
+  </div>
+}

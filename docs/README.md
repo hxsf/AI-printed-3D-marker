@@ -8,12 +8,14 @@
 - [API / Agent 架构图](architecture.md)：状态所有权、进程和目录边界。
 - [状态机](state-machines.md)：会话、执行、候选、切片确认和待打印队列。
 - [API 契约与验证](api-contract.md)：SQLite 持久化、预览读取、标注引用和 HTTP 验收。
+- [MVP 同版全链路验收](mvp-integration-validation.md)记录浏览器标注、真实 CAD、双盘切片、入队与两线旧库升级。
 - [M4 本机待打印队列验收](m4-queue-validation.md)记录并发入队、重启下载、取消历史和归档错误。
 - [M3 H2C 切片与确认验收](m3-slice-validation.md)记录真实多盘作业、配置与产物追溯。
 - [M2 受管理 Agent](managed-agent-validation.md)记录 rootless Docker、目录和进程隔离以及自动接替。
 - [M2 Agent 恢复验收](m2-agent-validation.md)记录真实 CAD 编辑、迟到拒绝和进程接替。
 - [M1 集成验证](m1-integration-validation.md)：样件重建、HTTP、浏览器复跑步骤及验收边界。
 - [CAD 样件与预览](cad-samples.md)：可复跑的真实模型、同位置剖面、版本化引用与内核差异定位。
+- [CAD 查询与 HTTP 验收](cad-review-geometry.md)涵盖精确剖面、拾取方向、边环和 A/B 重启复现。
 - [模型预览与审查](model-review.md)：必备 3D 产物、增量补充、版本对比和正式交付。
 - [会话续接与模型 Git 分叉](session-and-forks.md)：续接与分叉的区别、数据边界和验收场景；本阶段不做合并。
 - [Web 审查交接](web-review-handoff.md)：首个可演示增量、真剖面用例和依赖。

@@ -46,13 +46,31 @@ stateDiagram-v2
     Launching --> Failed: 创建或启动失败
     Running --> Cleaning: 完成、失败、停止或容器异常退出
     Running --> Cleaning: 显式接替，事务先更新写入围栏
-    Cleaning --> Launching: 确认清理，启动继承检查点的新尝试
+    Cleaning --> Launching: 确认清理，启动接替尝试
     Cleaning --> Failed: 无检查点或一次自动接替后仍失败
     Cleaning --> Blocked: 无法确认旧容器的移除
     Cleaning --> [*]: 完成或已由其他目标接管
 ```
 
 监督器等待容器退出。意外退出被观察到后，API 在事务中复制当前尝试的持久检查点并让旧尝试失效。显式接替也先更新写入围栏。新进程使用新的尝试 ID、修订和目录。两种路径均须确认旧容器移除后才启动接替者。一个受管理的会话若由普通尝试抢先接管，监督器清理失效容器。未能确认清理时保留会话占位，避免并行启动另一容器。运行范围与验证见 [rootless Docker 验收](managed-agent-validation.md)。
+
+## 工作台样件命令与纠偏
+
+```mermaid
+stateDiagram-v2
+    [*] --> Attached: 对话回执已保存原 B 版孔壁附件
+    Attached --> Accepted: 命令入库，推进输入修订
+    Accepted --> Building: Agent 启动 CAD 子进程并写入 cad_build 事件
+    Accepted --> Failed: 受管启动失败
+    Building --> Failed: 构建失败且无法恢复
+    Building --> Archived: 当前尝试事务归档并完成
+    Building --> Superseded: 修正孔深，事务内切换写入围栏
+    Accepted --> Superseded: 排队或准备阶段也可修正
+    Superseded --> Accepted: 新尝试用原附件和基准重建计划
+    Archived --> Reviewed: 显式打开候选的 3D 或精确剖面
+```
+
+每一次纠偏产生独立尝试，事件携带前序 ID，旧尝试保留在同一条消息下。进程恢复复制检查点，孔深纠偏按新参数建立计划。冻结的 B 版标注与候选的剖面使用各自的预览 ID。读取失败保留已打开视图并显示重试，刷新后从 API 恢复历史和当前候选。会话当前预览在完成归档前继续指向上一次成功快照。
 
 ## 预览与标注不变量
 
@@ -79,6 +97,39 @@ flowchart LR
 schema 1 历史快照在升级后保留 `legacy_unverified` 状态；模型、元数据和标注仍可读，`resolve` 返回 `409 unbound_preview`。升级不把旧预览转成 `bound`；需要新执行提交完整包来创建新的绑定预览。
 
 HTTP 验收覆盖 A+A、B+B 完整包、混装拒绝、原生引用解析与升级保留；同步屏障让旧假 Agent 明确晚于新版提交，检查旧预览与检查点被拒绝，通过实际下载核对资产字节；另外覆盖另一会话和 API 重启读回。详细步骤见[契约验收](api-contract.md#可复现验收)。
+
+## 附属 CAD 查询
+
+```mermaid
+flowchart LR
+    Request["固定 API 预览 ID 与查询参数"] --> Archive["读取归档 BREP 与索引"]
+    Archive --> Kernel["CAD 子进程"]
+    Kernel --> Result["剖面 / 拾取方向 / 边环结果"]
+    Request -->|"无效引用或无绑定"| Error["查询错误"]
+    Kernel -->|"失败或超时"| Error
+    Result --> Apply["调用方核对预览、BREP 摘要、切面 ID 与修订"]
+    Apply -->|"仍匹配"| Current["显示对应切面结果"]
+    Apply -->|"已过期"| Discard["丢弃该响应"]
+```
+
+剖面实切、重合、空、点接触均是正常结果。边环可返回多候选，由调用方选定。查询允许判断历史快照，也允许同一切面的不同修订独立返回。查询前后会话状态、候选指针、预览及归档保持一致。晚到结果由调用方按切面身份过滤，API 不维护切面的“当前修订”。重启后从归档重新计算。[HTTP 契约](api-contract.md#实时-cad-查询)
+
+## 对话提交与历史回放
+
+```mermaid
+stateDiagram-v2
+    [*] --> Editable: 会话草稿
+    Editable --> Pending: 冻结文字、勾选项、版本和提交 UUID
+    Pending --> Pending: 可继续编辑下一份草稿
+    Pending --> Editable: 明确拒绝，保留草稿并允许修正
+    Pending --> Retryable: 服务错误或回执不可用
+    Retryable --> Pending: 用原 UUID 和原载荷重试
+    Pending --> Editable: 核对持久回执，清除已接收且未再更改的项
+```
+
+- 会话消息在独立事务中追加，用户发送时不推进 `input_revision`，不创建或替换执行。重试相同 UUID 和载荷返回已提交记录，同 UUID 的不同载荷返回冲突。附件无效则整条拒绝。
+- 草稿归属会话。文字编辑、勾选变更和重新添加附件都更新本地版本。回执仅对当次提交的版本生效。明确拒绝后输入仍可编辑，结果未确认时可用原提交重试。
+- 历史边环取冻结的 CAD 边集合。历史剖面单独打开只读标签，用原预览、修订、截线、显示方向和观察状态回放。活跃切面调整后仍可回看旧修订，API 重启后也无需重新求交。
 
 ## M3 · 模型审批和切片确认
 
@@ -116,3 +167,20 @@ stateDiagram-v2
 持久化的是不可变队列绑定和可一次写入的取消时间。API 对未取消项按当次完整性核对派生 `pending` 或 `blocked`，不把旧的可用状态缓存成结果。取消优先显示 `cancelled`，归档状态仍独立核对。对同一次确认的重试会保留原队列项及取消时间，归档异常时返回错误。若要再次加入队列，可创建并确认新的切片作业。
 
 `printable` 只表示未取消且归档完整的本机待打印项。状态机止于等待、阻塞或取消。 [HTTP 契约](api-contract.md#m4--本机待打印队列)
+
+
+## MVP · 同一候选从标注进入队列
+
+```mermaid
+flowchart LR
+    Note["浏览器选择旧版孔壁，随消息保存"] --> Old["尝试 2.1 mm · 实际 CAD 构建"]
+    Old -->|"保留来源并递增输入修订"| Winner["纠偏尝试 2.4 mm · 归档新 CAD"]
+    Old --> Fenced["原尝试 superseded，禁止晚到发布"]
+    Winner -->|"按预览 ID 和 manifest 取得冻结 STL"| Job["审批并实切两盘"]
+    Job -->|"用同次凭证与逐盘摘要确认"| Queue["唯一的本机队列项"]
+    Winner -->|"同一原标注还能生成更新候选"| Later["最新预览改为 2.7 mm"]
+    Queue -->|"原确认仍指向 2.4 mm，重启后读回"| Read["原始归档"]
+    Queue -->|"任一盘归档异常"| Blocked["blocked · 下载被拒"]
+```
+
+最新候选指针只影响工作台的当前预览。审批、切片、确认和队列使用明确版本。在 API 重启和从两条旧库升级后，历史附件、已保存检查点与归档身份沿用。 [同版全链路复现](mvp-integration-validation.md)

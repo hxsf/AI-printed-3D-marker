@@ -17,7 +17,7 @@
 
 ## 运行 API
 
-当前代码提供独立的 Rust API 和假 Agent，以 SQLite 保存会话、执行、完整 CAD 候选快照及标注。假 Agent 提交仓库内从 [PR #6](https://github.com/hxsf/AI-printed-3D-marker/pull/6) 固定的真实 CAD A/B 快照；API 绑定 GLB/STL、几何索引、完整源码包与原始 CAD 身份，校验后统一归档。可按需启用确定性 CAD Agent 和真实切片。已确认的切片可加入 SQLite 持久化待打印队列。运行 A/B 快照、审批、切片和入队无需付费 LLM。
+Rust API 归档 CAD 快照、标注、消息及其附件。工作台可查询原版几何、通过受管 Agent 提交和纠偏孔深编辑。启用 Bambu Studio 后，可从同一 API 确认模型、运行真实切片并将确认结果加入本机待打印队列。仓库的公开 A/B 样件可独立复跑。 [MVP 运行与验收](docs/mvp-integration-validation.md)
 
 需要 Rust stable、C 编译器；`cargo test` 内的 HTTP 验收另需 Python 3。SQLite 随 Rust 依赖编译，不需要单独启动数据库服务。
 

@@ -1,6 +1,8 @@
 use crate::{
     agent_supervisor::AgentSupervisor,
+    cad_review::CadWorker,
     contract::*,
+    conversation::{self, MessageInput},
     print_queue::{QueuePage, QueueSelection},
     slicing::{ConfirmationInput, SlicePlan, Slicer},
     store::{Error, Result, Store},
@@ -17,7 +19,7 @@ use axum::{
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
@@ -51,7 +53,7 @@ where
 }
 
 pub fn router(store: Arc<Store>) -> Router {
-    router_managed(store, None)
+    router_with_options(store, None, None)
 }
 
 pub fn router_managed(store: Arc<Store>, supervisor: Option<Arc<AgentSupervisor>>) -> Router {
@@ -60,6 +62,23 @@ pub fn router_managed(store: Arc<Store>, supervisor: Option<Arc<AgentSupervisor>
 
 pub fn router_with_slicing(
     store: Arc<Store>,
+    supervisor: Option<Arc<AgentSupervisor>>,
+    slicer: Option<Arc<Slicer>>,
+) -> Router {
+    router_with_services(store, None, supervisor, slicer)
+}
+
+pub fn router_with_options(
+    store: Arc<Store>,
+    python: Option<PathBuf>,
+    supervisor: Option<Arc<AgentSupervisor>>,
+) -> Router {
+    router_with_services(store, python, supervisor, None)
+}
+
+pub fn router_with_services(
+    store: Arc<Store>,
+    python: Option<PathBuf>,
     supervisor: Option<Arc<AgentSupervisor>>,
     slicer: Option<Arc<Slicer>>,
 ) -> Router {
@@ -78,8 +97,20 @@ pub fn router_with_slicing(
         .route("/v1/sessions/{id}", get(read_session))
         .route("/v1/sessions/{id}/attempts", post(start_attempt))
         .route("/v1/sessions/{id}/managed-attempts", post(start_managed))
+        .route(
+            "/v1/sessions/{id}/sample-recess-edits",
+            post(start_recess_edit),
+        )
+        .route(
+            "/v1/attempts/{id}/correct-sample-recess",
+            post(correct_recess_edit),
+        )
         .route("/v1/sessions/{id}/previews", get(list_previews))
         .route("/v1/sessions/{id}/events", get(list_events))
+        .route(
+            "/v1/sessions/{id}/messages",
+            get(list_messages).post(send_message),
+        )
         .route("/v1/attempts/{id}", get(read_attempt))
         .route("/v1/attempts/{id}/checkpoint", post(checkpoint))
         .route("/v1/attempts/{id}/resume", post(resume_attempt))
@@ -96,6 +127,7 @@ pub fn router_with_slicing(
             get(download_artifact),
         )
         .route("/v1/previews/{id}/resolve", post(resolve_reference))
+        .route("/v1/previews/{id}/cad-review", post(cad_review))
         .route(
             "/v1/previews/{id}/annotations",
             get(list_annotations).post(annotate),
@@ -107,6 +139,7 @@ pub fn router_with_slicing(
             )
         })
         .layer(DefaultBodyLimit::max(12 * 1024 * 1024))
+        .layer(Extension(python.map(CadWorker::new).map(Arc::new)))
         .layer(Extension(supervisor))
         .layer(Extension(slicer))
         .with_state(store)
@@ -119,6 +152,7 @@ pub(crate) fn agent_socket_router(store: Arc<Store>, attempt_id: &str, base_id: 
     let annotations = format!("{base}/annotations");
     let resolve = format!("{base}/resolve");
     let checkpoint = format!("{attempt}/checkpoint");
+    let events = format!("{attempt}/events");
     let previews = format!("{attempt}/previews");
     router(store).layer(middleware::from_fn(move |request: Request, next: Next| {
         let path = request.uri().path();
@@ -129,7 +163,9 @@ pub(crate) fn agent_socket_router(store: Arc<Store>, attempt_id: &str, base_id: 
                     || path == annotations
                     || path.starts_with(&artifacts)
             }
-            Method::POST => path == checkpoint || path == previews || path == resolve,
+            Method::POST => {
+                path == checkpoint || path == previews || path == resolve || path == events
+            }
             _ => false,
         };
         async move {
@@ -147,7 +183,7 @@ pub(crate) fn agent_socket_router(store: Arc<Store>, attempt_id: &str, base_id: 
     }))
 }
 
-async fn run<T, F>(store: Arc<Store>, operation: F) -> Result<T>
+pub(crate) async fn run<T, F>(store: Arc<Store>, operation: F) -> Result<T>
 where
     T: Send + 'static,
     F: FnOnce(&Store) -> Result<T> + Send + 'static,
@@ -170,11 +206,32 @@ async fn create_session(
         Json(run(s, Store::create_session).await?),
     ))
 }
-async fn read_session(State(s): State<Arc<Store>>, Path(id): Path<String>) -> Result<Json<Value>> {
-    Ok(Json(run(s, move |s| s.session(&id)).await?))
+async fn read_session(
+    State(s): State<Arc<Store>>,
+    Extension(supervisor): Extension<Option<Arc<AgentSupervisor>>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    let mut session = run(s, move |s| s.session(&id)).await?;
+    if supervisor.is_some() {
+        session["sample_recess_edit_available"] = json!(true);
+    }
+    Ok(Json(session))
 }
 async fn read_attempt(State(s): State<Arc<Store>>, Path(id): Path<String>) -> Result<Json<Value>> {
-    Ok(Json(run(s, move |s| s.attempt(&id)).await?))
+    let mut attempt = run(s, move |s| s.attempt(&id)).await?;
+    if let Some(goal) = attempt["goal"]
+        .as_str()
+        .and_then(|goal| serde_json::from_str::<RecessGoal>(goal).ok())
+        && goal.command == RECESS_COMMAND
+        && let Some(source) = goal.demo
+    {
+        attempt["sample_recess_edit"] = json!({
+            "message_id": source.message_id,
+            "attachment_id": source.attachment_id,
+            "depth_mm": goal.depth_mm,
+        });
+    }
+    Ok(Json(attempt))
 }
 async fn start_attempt(
     State(s): State<Arc<Store>>,
@@ -196,6 +253,32 @@ async fn start_managed(
     Ok((
         StatusCode::CREATED,
         Json(supervisor.start(id, input).await?),
+    ))
+}
+
+async fn start_recess_edit(
+    State(s): State<Arc<Store>>,
+    Extension(supervisor): Extension<Option<Arc<AgentSupervisor>>>,
+    Path(id): Path<String>,
+    Body(input): Body<StartRecessEdit>,
+) -> Result<impl IntoResponse> {
+    let supervisor = supervisor
+        .ok_or_else(|| Error::new(503, "agents_disabled", "Managed Agents are not configured"))?;
+    let sid = id.clone();
+    let goal = run(s, move |s| s.recess_edit_goal(&sid, input)).await?;
+    Ok((StatusCode::CREATED, Json(supervisor.start(id, goal).await?)))
+}
+
+async fn correct_recess_edit(
+    Extension(supervisor): Extension<Option<Arc<AgentSupervisor>>>,
+    Path(id): Path<String>,
+    Body(input): Body<CorrectRecessEdit>,
+) -> Result<impl IntoResponse> {
+    let supervisor = supervisor
+        .ok_or_else(|| Error::new(503, "agents_disabled", "Managed Agents are not configured"))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(supervisor.correct(id, input).await?),
     ))
 }
 
@@ -312,6 +395,40 @@ async fn resolve_reference(
     Ok(Json(
         run(s, move |s| s.resolve_reference(&id, reference)).await?,
     ))
+}
+async fn cad_review(
+    State(store): State<Arc<Store>>,
+    Extension(worker): Extension<Option<Arc<CadWorker>>>,
+    Path(id): Path<String>,
+    Body(input): Body<CadReviewInput>,
+) -> Response {
+    let mut context = json!({"status":"error","preview_id":id});
+    if let CadReviewInput::Section {
+        section_id,
+        revision,
+        ..
+    } = &input
+    {
+        context["section_id"] = json!(section_id);
+        context["revision"] = json!(revision);
+    }
+    let result = match worker {
+        Some(worker) => worker.query(store, id, input).await,
+        None => Err(Error::new(
+            503,
+            "cad_unavailable",
+            "CAD worker is not configured",
+        )),
+    };
+    match result {
+        Ok(result) => Json(result).into_response(),
+        Err(error) => {
+            let status =
+                StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            context["error"] = json!({"code":error.code,"message":error.message});
+            (status, Json(context)).into_response()
+        }
+    }
 }
 async fn annotate(
     State(s): State<Arc<Store>>,
@@ -486,4 +603,33 @@ async fn download_queued_artifact(
         header::HeaderValue::from_static("attachment"),
     );
     Ok(response)
+}
+
+async fn send_message(
+    State(store): State<Arc<Store>>,
+    Extension(worker): Extension<Option<Arc<CadWorker>>>,
+    Path(id): Path<String>,
+    Body(input): Body<MessageInput>,
+) -> Result<impl IntoResponse> {
+    let (created, message) = conversation::send(store, worker, id, input).await?;
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(message)))
+}
+
+async fn list_messages(
+    State(store): State<Arc<Store>>,
+    Path(id): Path<String>,
+    query: std::result::Result<Query<Cursor>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<Vec<Value>>> {
+    let Query(cursor) = query.map_err(|error| Error::new(400, "bad_input", error.body_text()))?;
+    Ok(Json(
+        run(store, move |store| {
+            conversation::list(store, &id, cursor.after)
+        })
+        .await?,
+    ))
 }

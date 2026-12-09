@@ -1,0 +1,138 @@
+{
+  "browser_to_queue": {
+    "session_id": "95e9cd5a-3e6f-422a-acb8-498cae63830f",
+    "browser": "156.0.8078.79",
+    "source_reference": {
+      "entity_id": "fan-seat/face-0011",
+      "kind": "face",
+      "preview_id": "48ed3903-ba71-43a4-90c3-7a7078b11894"
+    },
+    "source_native_reference": {
+      "element_id": "face-0011",
+      "geometry_sha256": "1581efb0c00b9bce310d56635aec5f9539c12f384d3c2c6336d06e0eece51b47",
+      "kind": "face",
+      "model_uid": "fan-seat-sample",
+      "part_id": "fan-seat",
+      "preview_id": "preview-70dd110a64b4921f66777bb94611796f786f7d2c5451386444f4381b0f035bff",
+      "version": "b-counterbore"
+    },
+    "message_id": 1,
+    "attachment_id": "f26d6bd6-67d4-4af4-8fc8-d53179cb61c1",
+    "superseded_attempt": "2f65d588-93b3-4505-bcee-03e76017a909",
+    "winning_attempt": "f4aa495b-a0b0-4baf-9988-b2e9efc3daf5",
+    "winner_preview": "fab60ce4-4cb2-4bc8-875a-24cb69b9cc16",
+    "winner_brep_sha256": "c7085579d839eebb2183f23d1c32536692c8ee50fe902235139de3a14ef92c01",
+    "winner_stl_sha256": "815626995de4106fc00276706392f5a3f255c2bc87ea6e23b03196b3b17b4fd9",
+    "manifest_sha256": "5ed5a07bd3c63bda958be36a29419ebe295c30bdddf5e2fa9506bfc0d6fdf4db",
+    "section_wall": {
+      "start_mm": [
+        21.5,
+        18.0,
+        3.6
+      ],
+      "end_mm": [
+        21.5,
+        18.0,
+        6.0
+      ],
+      "length_mm": 2.4
+    },
+    "late_snapshot_rejected": [
+      409,
+      "stale_attempt"
+    ],
+    "slicer": {
+      "name": "Bambu Studio",
+      "version": "02.09.02.62"
+    },
+    "same_ordered_triangles_on_both_input_plates": 4136,
+    "slice_id": "f7b4144e-982b-4ce5-84ce-4334702ebdfd",
+    "confirmation_id": "3beb1183-1804-48c9-adf3-f943dc2359b0",
+    "queue_id": "a90649fb-017c-478b-abf6-479b88c49006",
+    "archive_byte_equal_after_restart": 19,
+    "key_artifacts": {
+      "receipt.json": {
+        "byte_length": 4665,
+        "sha256": "76a750ad9d99ffcadb7bf706eda185130271f30777e2d04c17b6a9a862e18269"
+      },
+      "effective-config.json": {
+        "byte_length": 43067,
+        "sha256": "552cdcf1ab1575af65b9fea8e422f7bef4774adebdd1866e8f9a49760177a9fc"
+      },
+      "input.3mf": {
+        "byte_length": 97284,
+        "sha256": "9862138f7298306a1c6b2c5070b7c1eb630e48ea987d13f642b2a9eea9dfd41e"
+      },
+      "sliced.3mf": {
+        "byte_length": 549717,
+        "sha256": "cde5644be0ec463b72c8cc2473c59076b592351e916ed45341e07ee1abfaf7d7"
+      },
+      "plate_1-input.json": {
+        "byte_length": 1080,
+        "sha256": "cfaba24145ed8df659b7d121d2f86a0a23a5e148e5ef8f9fc7ec1bb2220eef1e"
+      },
+      "plate_1.gcode": {
+        "byte_length": 1009903,
+        "sha256": "ef698871b82cb74cd93a67652baecc4d06fae32e8aae4c65bcb724c14974a10f"
+      },
+      "plate_2-input.json": {
+        "byte_length": 1084,
+        "sha256": "fa1d720596839bf51b5458221e82d4c3d4792bf06c1404664d80b1d4eb81ca1f"
+      },
+      "plate_2.gcode": {
+        "byte_length": 972092,
+        "sha256": "0fcd84bc3af56fb85f876e8387c1448426f1db2a59cfdd44da240488a37fa698"
+      }
+    },
+    "latest_preview_after_enqueue": "b9f184a3-0d65-458c-9eeb-518df8f2f8fb",
+    "latest_preview_depth_mm": 2.7,
+    "duplicate_enqueue_same_id": true,
+    "original_browser_reference_after_restart": true,
+    "damaged_copy": {
+      "state": "blocked",
+      "printable": false,
+      "download_status": 409,
+      "error": {
+        "code": "queue_archive_unavailable",
+        "message": "Archived plate_2.gcode is missing or differs from its slice receipt"
+      }
+    }
+  },
+  "schema_upgrades": {
+    "web_24": {
+      "before_version": 3,
+      "after_version": 5,
+      "session_id": "35ef2401-94bd-400b-b2f8-cffd24a515b3",
+      "attachment_kinds": [
+        "annotation",
+        "edge_loop",
+        "section_contour"
+      ],
+      "old_and_winning_checkpoint_equal": true,
+      "source_resolved_reference": {
+        "element_id": "face-0011",
+        "geometry_sha256": "1581efb0c00b9bce310d56635aec5f9539c12f384d3c2c6336d06e0eece51b47",
+        "kind": "face",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-70dd110a64b4921f66777bb94611796f786f7d2c5451386444f4381b0f035bff",
+        "version": "b-counterbore"
+      },
+      "candidate_assets_byte_equal": 23,
+      "winner_brep_sha256": "c7085579d839eebb2183f23d1c32536692c8ee50fe902235139de3a14ef92c01",
+      "message_idempotency_and_browser_replay": true
+    },
+    "queue_25": {
+      "before_version": 4,
+      "after_version": 5,
+      "slice_id": "985c581e-f97b-4655-af00-2bfb06a41ad1",
+      "receipt_sha256": "51409ea72ed0f2f190b8bc9bd594b22f436bd2f819c28c6851779d7d9333045a",
+      "confirmation_id": "e0309b53-8745-4cc9-859f-03868abd22d4",
+      "queue_id": "a762a672-d712-4642-8937-ddbfbd2820b1",
+      "queue_state": "cancelled",
+      "same_cancelled_at": true,
+      "messages_initially_empty": true,
+      "slice_assets_byte_equal": 19
+    }
+  }
+}

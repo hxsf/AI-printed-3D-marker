@@ -18,6 +18,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from uuid import uuid4
 
 from cad_snapshot_contract import SAMPLE_ROOT, bundle, decode, encode, fixture_dir, modify_glb, replace_artifact
 
@@ -71,6 +72,7 @@ class HttpContract(unittest.TestCase):
         self.api = subprocess.Popen(
             [str(BIN_DIR / "marker-api"), "--data-dir", str(self.data_dir),
              "--bind", "127.0.0.1:0", *self.api_args],
+            cwd=ROOT,
             stdout=subprocess.PIPE, stderr=self.api_stderr, text=True,
         )
         self.processes.append(self.api)
@@ -192,6 +194,64 @@ class HttpContract(unittest.TestCase):
         self.assertEqual(resolved, {"api_reference": api_reference, "cad_reference": cad_reference,
                                     "locator": expected_entry})
         return api_reference
+
+    def test_conversation_receipts_are_atomic_idempotent_and_independent_of_attempt_state(self):
+        session = self.session()
+        sid = session["id"]
+        a = self.fake(self.start(session, 0))
+        path = f"/v1/sessions/{sid}"
+        messages = path + "/messages"
+        state = self.request("GET", path)
+        events = self.request("GET", path + "/events")
+        annotation = self.annotate(a)
+        source = {"kind": "annotation", "annotation_id": annotation["id"]}
+        attachment = {"id": annotation["id"], "preview_id": a["id"], "source": source}
+        payload = {"submission_id": str(uuid4()), "text": "Check this CAD detail.",
+                   "attachments": [attachment]}
+        bad = {**payload, "attachments": [attachment, {
+            **attachment, "id": "unknown", "source": {**source, "annotation_id": "unknown"},
+        }]}
+        self.reject("POST", messages, bad, "invalid_reference", status=422)
+        self.assertEqual(self.request("GET", messages), [])
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            def submit():
+                try:
+                    reply = urllib.request.urlopen(urllib.request.Request(
+                        self.url + messages, json.dumps(payload).encode(),
+                        headers={"Content-Type": "application/json"}, method="POST",
+                    ), timeout=10)
+                    with reply:
+                        return reply.status, json.load(reply)
+                except urllib.error.HTTPError as error:
+                    raise AssertionError(error.read().decode()) from error
+
+            responses = list(pool.map(lambda _: submit(), range(2)))
+        self.assertEqual(sorted(status for status, _ in responses), [200, 201])
+        receipt = responses[0][1]
+        self.assertEqual(responses[1][1], receipt)
+        self.assertEqual(receipt["role"], "user")
+        self.assertEqual(receipt["attachments"][0]["source"]["annotation"]["reference"], annotation["reference"])
+        self.reject("POST", messages, {**payload, "text": "different"}, "submission_conflict")
+        follow_up = self.request("POST", messages, {
+            "submission_id": str(uuid4()), "text": "Follow-up text only.", "attachments": [],
+        }, expected=201)
+        self.assertEqual(self.request("GET", messages + f"?after={receipt['id']}"), [follow_up])
+        self.assertEqual(self.request("GET", path), state)
+        self.assertEqual(self.request("GET", path + "/events"), events)
+        self.stop(self.api)
+        self.start_api()
+        self.assertEqual(self.request("GET", messages), [receipt, follow_up])
+        self.assertEqual(self.request("POST", messages, payload), receipt)
+
+    def test_cad_review_reports_missing_worker(self):
+        request = {"operation": "section", "section_id": "cut", "revision": 7,
+                   "origin_mm": [0, 0, 5.1], "normal": [0, 0, 1]}
+        response = self.request("POST", "/v1/previews/selected/cad-review", request, expected=503)
+        self.assertEqual(response["error"]["code"], "cad_unavailable")
+        self.assertEqual(response["status"], "error")
+        self.assertEqual((response["preview_id"], response["section_id"], response["revision"]),
+                         ("selected", "cut", 7))
 
     def reject_snapshot_without_effects(self, attempt, payload, codes):
         session_path = f"/v1/sessions/{attempt['session_id']}"

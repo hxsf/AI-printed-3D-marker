@@ -10,16 +10,25 @@ flowchart LR
     Agent -->|"HTTP · 完整快照、执行 ID、输入修订号"| API["marker-api · Rust 进程"]
     API --> Validate["profile、摘要、索引、GLB 绑定校验"]
     Validate -->|"同一事务检查当前执行与 CAD 基准"| Store["API 独占 SQLite"]
-    Store --> State["会话、执行、检查点、标注、事件"]
+    Store --> State["会话、执行、检查点、标注、事件、对话消息"]
     Store --> Snapshots["不可变资产字节 + 原始 CAD 身份 + API 预览关联"]
-    Client["HTTP 客户端 · 浏览器验收脚本"] <-->|"下载、标注、resolve"| API
-    Client -->|"创建受管尝试或请求接替"| API
+    Client["HTTP 客户端 · Web 与验收脚本"] <-->|"下载、标注、resolve、CAD 查询与对话提交"| API
+    Snapshots -->|"按固定预览 ID 读取归档"| ReviewScratch["API 私有 · 单次 CAD 查询暂存"]
+    ReviewScratch --> Review["可信 cad_samples.review · 独立 Python / OCP 进程"]
+    Review -->|"剖面、方向或边环"| API
+    API -->|"按会话核验并冻结附件"| Messages["事务追加用户消息与附件"]
+    Messages --> Store
+    Client -->|"发送消息后单独启动样件命令，或修正当前孔深"| API
+    Messages -->|"原消息、附件与 B 版快照"| Edit["确定性孔深命令"]
+    API --> Edit
+    Edit -->|"SQLite 递增输入修订，围栏旧尝试"| Store
     API -->|"独占 Docker 控制，按会话限制一个活动容器"| Supervisor["API 内监督器 · 启动、等待、清理、接替"]
     Supervisor -->|"rootless Docker · 本次 hostpath 与受限 Unix socket"| CadAgent["cad-agent · 独立 PID 命名空间"]
     API -->|"受限 HTTP · 冻结基准、标注与保存的计划"| CadAgent
     CadAgent -->|"编辑可信 CAD 源，调用 CadQuery"| Worker["CAD worker · 源、模型与布尔差异"]
     Worker --> Scratch
-    CadAgent -->|"检查点与最终快照"| API
+    CadAgent -->|"检查点、实际构建事件与最终快照"| API
+    API -->|"游标事件、当前候选、指定版本剖面"| Client
     Client -->|"审批预览清单、提交摆放、确认已查看的切片摘要"| API
     Snapshots -->|"按审批取冻结 manifest 和 STL"| API
     API -->|"私有目录、CLI、固定预设与逐盘输入"| Slicer["Bambu Studio · 本机一次性 worker"]
@@ -39,8 +48,16 @@ flowchart LR
 - **Agent** 通过 HTTP 读取输入、提交检查点和完整快照。一次尝试由独立的 `cad-agent` 进程运行，接替进程使用新尝试 ID 和新目录。手动模式由操作者停止旧进程并调用恢复端点。受管模式由 API 观察容器退出并接替，或响应替换请求。API 复制已保存的计划，新进程从冻结基准重建。
 - **CAD 编辑** 从绑定到基础预览的面标注起步。Agent 暂存 API 归档的模型，修改可信本地 CAD 源的孔深参数并构建。归档中的代码用于回放和审计。构建通过内核对比后，把新源、模型、版本化引用和差异资产一起冻结。
 - **执行目录** 由 API 按会话/尝试分配。请求传入原始文件字节和包内相对名称，不接受宿主机文件路径。目录内容是可变暂存；接受后重写暂存模型、索引或源码不会改变已归档结果。
-- **浏览器** 从某个 API 预览读取 GLB/STL 和索引。面/边标注显式绑定预览 UUID 与 `part_id/element_id`；`resolve` 从同一快照取出完整 CAD reference 和索引定位信息。无需外部 sidecar，也不猜测跨版本面/边映射。正式工作台将采用 Three.js + WebGL 2，本地完成显示、拾取、基础测量和标注交互。顶点、边环、剖面轮廓和对话附件的产品设计见[标注规格](chat-and-annotation.md)。
+- **CAD 查询** 由 API 从 SQLite 读取指定预览的归档清单和模型资产，单独暂存后调用仓库内 `cad_samples.review`。进程只接收 API 暂存的输入和本次查询参数，归档中的 Python 源不执行。查询结束后清理暂存文件，结果随 HTTP 返回。查询计算期间不持有 SQLite 锁，结果不写入候选或事件。运行环境仍为可信本机进程。
+- **浏览器** 从某个 API 预览读取 GLB/STL 和索引。面/边标注显式绑定预览 UUID 与 `part_id/element_id`；`resolve` 从同一快照取出完整 CAD reference 和索引定位信息。无需外部 sidecar，也不猜测跨版本面/边映射。工作台用 Three.js + WebGL 2 显示模型并拾取原版几何。停靠、工具栏、主题、分屏和通用查看器不持有会话或附件数据。审查模块管理会话草稿，草稿与历史共用附件标签及定位动作，历史剖面复用剖面查看器的只读模式。
+- **对话提交** 由 API 按会话和提交 UUID 幂等落库。API 核对原预览归属，读取已有标注或调用相同 CAD worker 验证边环和截线。计算期间不持有 SQLite 事务。通过验证后原子写入文字和附件，回执仅在提交成功后返回。剖面历史保存验证过的截线显示数据、原切面修订、显示基与观察状态，读取时直接使用冻结记录。消息只追加审查记录。样件操作通过独立命令解析已保存的附件。[对话提交契约](api-contract.md#对话消息与附件)
 - **Docker 与工具** 在受管模式下，API 拥有 rootless Docker 接口。每个活动尝试只有自己的可写 hostpath、只读镜像、独立 PID 命名空间和本地临时目录。Agent 通过尝试专属的 Unix socket 下载冻结输入，API 为它限制可读的基准和可写的尝试。Docker socket、SQLite 和其他会话目录在容器之外。专用云的 cgroup driver 为 `none`，CPU 和内存配额未启用。
+
+## 样件命令在工作台中的位置
+
+- 对话使用同一附件定位和候选卡。动作仅出现在符合条件的已发送孔壁标注下，并复用操作详情档位。停靠、主题与标签由工作台外框持有，3D 和实时剖面由既有查看器显示。浏览器按事件游标读取 API，用户显式打开候选。
+- API 从 SQLite 查找固定消息和已冻结的标注，核对公开 B 的原始 CAD 身份和孔壁引用后派生 Agent 输入。初次接收与途中纠偏都使用每会话监督器。纠偏在同一事务内建立新输入及旧写入围栏，保留来源与基准，按新参数生成计划。只在确认旧容器移除后启动接替者。
+- 归档候选按自身 API 预览 ID 请求 `Y = 18 mm` 剖面。尺寸来自实际 BREP 截出的对应直线边，改动预设切面后收起这项指定孔位的读数。剖面查询独立于 Agent 写入。
 
 ## 数据目录与升级
 
@@ -62,11 +79,11 @@ data/
         candidate/             生成中的候选和差异
 ```
 
-schema 2 加性新增快照关联与资产表，保留 schema 1 的原预览行、STL 和标注。旧预览显示 `legacy_unverified`，新完整快照显示 `bound`。旧数据没有原生 CAD 身份与索引，会保留原始绑定状态。新导入创建独立预览。详见[升级语义](snapshot-validation.md#原子接受与旧数据)。schema 3 加性新增模型审批、切片作业、作业资产和切片确认表。schema 4 加性新增队列表，现有审批、切片和确认原样保留。已有确认需显式入队。SQLite 日志、异常终止残留目录、大文件存储和备份策略仍需在部署阶段处理。
+schema 2 加性新增快照关联与资产表，保留 schema 1 的原预览行、STL 和标注。旧预览继续显示 `legacy_unverified`。合流前两线共享 schema 2 的快照结构，#24 增加 schema 3 的消息表，#25 增加审批、切片归档及 schema 4 的队列表。合流 schema 5 在同一 SQLite 事务内创建缺失的表、索引和触发器，再更新版本。已有行、ID、原始引用及归档字节沿用，已有确认需显式入队。升级范围见 [MVP 实测](mvp-integration-validation.md)。
 
 ## 候选预览与正式交付
 
-预览保存 API UUID、原始 CAD 身份、明确基准、完整来源及资产摘要，可以回看和作为编辑基准，不自动分配正式发布版本。API 同时保存 STL、GLB、索引与包内 CAD/剖面文件；文字通过事件追加。新增剖面或图片的动态上传接口、变化审查和正式 Web 尚未实现。
+预览保存 API UUID、原始 CAD 身份、明确基准、完整来源及资产摘要，可以回看和作为编辑基准，不自动分配正式发布版本。API 同时保存 STL、GLB、索引与包内 CAD/剖面文件。Agent 文字进展通过事件追加，用户评审文字和附件经会话消息入口保存。动态上传图片及将新剖面作为候选预览产物仍是独立工作。
 
 ## M3 切片信任边界
 

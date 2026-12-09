@@ -9,6 +9,21 @@ pub struct Store {
     root: PathBuf,
 }
 
+enum AttemptOrigin<'a> {
+    Resume {
+        previous: &'a str,
+        checkpoint: &'a Value,
+    },
+    Correction {
+        previous: &'a str,
+    },
+}
+
+pub(crate) struct CadSnapshot {
+    pub identity: Value,
+    pub files: Vec<(String, Vec<u8>)>,
+}
+
 #[derive(Debug)]
 pub struct Error {
     pub status: u16,
@@ -31,13 +46,13 @@ impl Error {
         eprintln!("API error: {}", message.into());
         Self::new(500, "internal_error", "Internal storage error")
     }
-    fn missing() -> Self {
+    pub(crate) fn missing() -> Self {
         Self::new(404, "not_found", "Resource not found")
     }
-    fn invalid(message: impl Into<String>) -> Self {
+    pub(crate) fn invalid(message: impl Into<String>) -> Self {
         Self::new(422, "bad_input", message)
     }
-    fn reference(message: impl Into<String>) -> Self {
+    pub(crate) fn reference(message: impl Into<String>) -> Self {
         Self::new(422, "invalid_reference", message)
     }
 }
@@ -69,7 +84,7 @@ fn text(value: &str, name: &str, max: usize) -> Result<()> {
     }
     Ok(())
 }
-fn parse(value: String) -> rusqlite::Result<Value> {
+pub(crate) fn parse(value: String) -> rusqlite::Result<Value> {
     serde_json::from_str(&value).map_err(|e| {
         rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
     })
@@ -90,7 +105,7 @@ impl Store {
         )?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version > 4 {
+        if version > 5 {
             return Err(Error::internal("Database schema is newer than this API"));
         }
         tx.execute_batch(include_str!("schema.sql"))?;
@@ -156,6 +171,70 @@ impl Store {
         Ok(result)
     }
 
+    pub(crate) fn recess_edit_goal(
+        &self,
+        sid: &str,
+        input: StartRecessEdit,
+    ) -> Result<StartAttempt> {
+        validate_demo_depth(input.depth_mm)?;
+        let conn = self.connection()?;
+        if session(&conn, sid)?["state"] != "idle" {
+            return Err(Error::new(
+                409,
+                "agent_busy",
+                "Wait for the active attempt or use its correction command",
+            ));
+        }
+        let source = RecessSource {
+            message_id: input.message_id,
+            attachment_id: input.attachment_id,
+        };
+        let (base, goal) = recess_goal(&conn, sid, source, input.depth_mm)?;
+        Ok(StartAttempt {
+            expected_input_revision: input.expected_input_revision,
+            base_preview_id: Some(base),
+            goal: serde_json::to_string(&goal)?,
+        })
+    }
+
+    pub(crate) fn correct_recess_edit(&self, aid: &str, input: CorrectRecessEdit) -> Result<Value> {
+        validate_demo_depth(input.depth_mm)?;
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let previous = fence(&tx, aid, input.input_revision, true)?;
+        let goal: RecessGoal = serde_json::from_str(previous["goal"].as_str().unwrap())
+            .ok()
+            .filter(|goal: &RecessGoal| goal.command == RECESS_COMMAND && goal.demo.is_some())
+            .ok_or_else(|| {
+                Error::invalid("Only the sample recess edit supports depth correction")
+            })?;
+        if goal.depth_mm == input.depth_mm {
+            return Err(Error::invalid(
+                "The correction must change the requested depth",
+            ));
+        }
+        let sid = previous["session_id"].as_str().unwrap();
+        let (base, corrected) = recess_goal(&tx, sid, goal.demo.unwrap(), input.depth_mm)?;
+        if previous["base_preview_id"] != base || goal.annotation_id != corrected.annotation_id {
+            return Err(Error::reference(
+                "The attempt does not match its saved sample annotation",
+            ));
+        }
+        let next = StartAttempt {
+            expected_input_revision: input.input_revision,
+            base_preview_id: Some(base),
+            goal: serde_json::to_string(&corrected)?,
+        };
+        let result = self.replace_attempt(
+            &tx,
+            sid,
+            next,
+            Some(AttemptOrigin::Correction { previous: aid }),
+        )?;
+        tx.commit()?;
+        Ok(result)
+    }
+
     pub fn resume_attempt(&self, aid: &str, input: ResumeAttempt) -> Result<Value> {
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -173,7 +252,15 @@ impl Store {
             base_preview_id: previous["base_preview_id"].as_str().map(str::to_owned),
             goal: previous["goal"].as_str().unwrap().to_owned(),
         };
-        let result = self.replace_attempt(&tx, sid, next, Some((aid, &previous["checkpoint"])))?;
+        let result = self.replace_attempt(
+            &tx,
+            sid,
+            next,
+            Some(AttemptOrigin::Resume {
+                previous: aid,
+                checkpoint: &previous["checkpoint"],
+            }),
+        )?;
         tx.commit()?;
         Ok(result)
     }
@@ -183,7 +270,7 @@ impl Store {
         tx: &Connection,
         sid: &str,
         input: StartAttempt,
-        resume: Option<(&str, &Value)>,
+        origin: Option<AttemptOrigin<'_>>,
     ) -> Result<Value> {
         let revision = input
             .expected_input_revision
@@ -196,16 +283,23 @@ impl Store {
             "UPDATE attempts SET state='superseded' WHERE session_id=?1 AND state='running'",
             [sid],
         )?;
-        let checkpoint = resume.map(|(_, checkpoint)| checkpoint.to_string());
+        let checkpoint = match &origin {
+            Some(AttemptOrigin::Resume { checkpoint, .. }) => Some(checkpoint.to_string()),
+            _ => None,
+        };
         tx.execute("INSERT INTO attempts(id,session_id,input_revision,base_preview_id,goal,workspace_path,checkpoint) VALUES (?1,?2,?3,?4,?5,?6,?7)",
             params![aid,sid,revision,input.base_preview_id,input.goal,workspace.to_string_lossy(),checkpoint])?;
         tx.execute("UPDATE sessions SET current_attempt_id=?1,input_revision=?2,state='running' WHERE id=?3", params![aid,revision,sid])?;
-        let (kind, payload) = match resume {
-            Some((previous, _)) => (
+        let (kind, payload) = match origin {
+            Some(AttemptOrigin::Resume { previous, .. }) => (
                 "attempt_resumed",
                 json!({
                     "input_revision": revision, "previous_attempt_id": previous,
                 }),
+            ),
+            Some(AttemptOrigin::Correction { previous }) => (
+                "attempt_corrected",
+                json!({"input_revision": revision, "previous_attempt_id": previous}),
             ),
             None => ("attempt_started", json!({"input_revision":revision})),
         };
@@ -342,6 +436,36 @@ impl Store {
             .optional()?.ok_or_else(Error::missing)
     }
 
+    pub(crate) fn cad_snapshot(&self, pid: &str) -> Result<CadSnapshot> {
+        let conn = self.connection()?;
+        let Some((identity, _)) = snapshot_binding(&conn, pid)? else {
+            let exists = conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM previews WHERE id=?1)",
+                [pid],
+                |row| row.get::<_, bool>(0),
+            )?;
+            return Err(if exists {
+                Error::new(
+                    409,
+                    "unbound_preview",
+                    "Legacy preview has no verified CAD snapshot binding",
+                )
+            } else {
+                Error::missing()
+            });
+        };
+        // The CAD CLI verifies every manifest artifact. The archived source tree
+        // is a separate namespace and is never staged as executable code.
+        let mut stmt = conn.prepare(
+            "SELECT name,content FROM snapshot_artifacts WHERE preview_id=?1 AND name NOT LIKE 'source/%'
+             UNION ALL SELECT 'model.stl',stl FROM previews WHERE id=?1",
+        )?;
+        let files = stmt
+            .query_map([pid], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(CadSnapshot { identity, files })
+    }
+
     pub fn resolve_reference(&self, pid: &str, reference: GeometryReference) -> Result<Value> {
         let conn = self.connection()?;
         let p = preview(&conn, pid)?;
@@ -454,13 +578,20 @@ impl Store {
         } else {
             "progress"
         };
+        let mut payload = json!({"message": input.message});
+        if let Some(stage) = input.stage {
+            if input.preview_id.is_some() || a["state"] != "running" {
+                return Err(Error::invalid("A build stage requires a running attempt"));
+            }
+            payload["stage"] = json!(stage);
+        }
         let result = event(
             &tx,
             a["session_id"].as_str().unwrap(),
             aid,
             input.preview_id.as_deref(),
             kind,
-            json!({"message":input.message}),
+            payload,
         )?;
         tx.commit()?;
         Ok(result)
@@ -476,6 +607,51 @@ impl Store {
         Ok(stmt.query_map(params![sid,after], |r| Ok(json!({"id":r.get::<_,i64>(0)?,"session_id":sid,"attempt_id":r.get::<_,String>(1)?,"preview_id":r.get::<_,Option<String>>(2)?,"kind":r.get::<_,String>(3)?,"payload":parse(r.get(4)?)?})))?
             .collect::<std::result::Result<Vec<_>,_>>()?)
     }
+}
+
+fn recess_goal(
+    conn: &Connection,
+    sid: &str,
+    demo: RecessSource,
+    depth_mm: f64,
+) -> Result<(String, RecessGoal)> {
+    let attachment =
+        crate::conversation::saved_attachment(conn, sid, demo.message_id, &demo.attachment_id)?;
+    let pid = attachment["preview_id"]
+        .as_str()
+        .ok_or_else(Error::missing)?;
+    let preview = preview(conn, pid)?;
+    let source = &attachment["source"];
+    let reference = &source["annotation"]["reference"];
+    if source["kind"] != "annotation"
+        || reference["preview_id"] != pid
+        || reference["kind"] != "face"
+        || preview["sample_recess_wall"].is_null()
+        || reference["entity_id"] != preview["sample_recess_wall"]
+    {
+        return Err(Error::reference(
+            "The demo requires a saved annotation on the original B sample counterbore wall",
+        ));
+    }
+    let annotation_id = source["annotation"]["id"]
+        .as_str()
+        .ok_or_else(Error::missing)?;
+    let goal = RecessGoal {
+        command: RECESS_COMMAND.into(),
+        annotation_id: annotation_id.into(),
+        depth_mm,
+        demo: Some(demo),
+    };
+    Ok((pid.into(), goal))
+}
+
+fn validate_demo_depth(depth_mm: f64) -> Result<()> {
+    if !(depth_mm > 0.0 && depth_mm < 6.0) || depth_mm == 1.8 {
+        return Err(Error::invalid(
+            "Depth must be between 0 and 6 mm and differ from the original 1.8 mm",
+        ));
+    }
+    Ok(())
 }
 
 fn session(conn: &Connection, sid: &str) -> Result<Value> {
@@ -506,6 +682,26 @@ fn preview(conn: &Connection, pid: &str) -> Result<Value> {
         model["name"] = json!("model.stl");
         artifacts.push(model);
         result["binding_status"] = json!("bound");
+        // Pin the command to the archived public sample and its exact wall reference.
+        let wall: Value = serde_json::from_str(include_str!(
+            "../artifacts/cad-sample/b-counterbore/references/face.json"
+        ))?;
+        if [
+            "model_uid",
+            "preview_id",
+            "part_id",
+            "version",
+            "geometry_sha256",
+        ]
+        .into_iter()
+        .all(|key| identity[key] == wall[key])
+        {
+            result["sample_recess_wall"] = json!(format!(
+                "{}/{}",
+                wall["part_id"].as_str().unwrap(),
+                wall["element_id"].as_str().unwrap()
+            ));
+        }
         result["cad_identity"] = identity;
         result["snapshot"] = json!({"manifest_sha256":digest,"artifacts":artifacts,
             "manifest_url":format!("/v1/previews/{pid}/artifacts/manifest.json")});

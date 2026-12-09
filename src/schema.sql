@@ -137,4 +137,14 @@ WHEN OLD.cancelled_at IS NOT NULL OR NEW.cancelled_at IS NULL
 BEGIN SELECT RAISE(ABORT,'Only the first cancellation can change a queue item'); END;
 CREATE TRIGGER IF NOT EXISTS immutable_print_queue_delete BEFORE DELETE ON print_queue
 BEGIN SELECT RAISE(ABORT,'Queue history is immutable'); END;
-PRAGMA user_version=4;
+CREATE TABLE IF NOT EXISTS conversation_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    submission_id TEXT NOT NULL,
+    request_sha256 TEXT NOT NULL,
+    text TEXT NOT NULL,
+    attachments TEXT NOT NULL,
+    UNIQUE(session_id,submission_id)
+);
+CREATE INDEX IF NOT EXISTS conversation_messages_session ON conversation_messages(session_id,id);
+PRAGMA user_version=5;

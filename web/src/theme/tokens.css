@@ -1,0 +1,86 @@
+:root {
+  font-family: Inter, "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+.workbench {
+  color-scheme: light;
+  --shell: #eaf0fc;
+  --bar: #edf2fc;
+  --panel: #eef2fc;
+  --surface: #f3f6fd;
+  --raised: #f4f7ff;
+  --canvas: #e8eefb;
+  --canvas-grid: #dce5f5;
+  --canvas-grid-major: #cad9f0;
+  --line: #cbd7ec;
+  --line-strong: #afbfdb;
+  --text: #151c30;
+  --muted: #4d5c76;
+  --accent: #0068e6;
+  --accent-ink: #ffffff;
+  --accent-surface: #dceaff;
+  --accent-outline: #8dbcfb;
+  --hover: #e0e9f8;
+  --warning: #9a310d;
+  --selection: #ff961f;
+  --selection-edge: #f57d0c;
+  --model-surface: #80899a;
+  --model-edges: #485466;
+  --section-accent: #1776e5;
+  --section-ink: #223552;
+  --axis-x: #be3c3a;
+  --axis-y: #087c7f;
+  --axis-z: #116de3;
+  --shadow: 0 4px 8px #22304c17, 0 12px 26px #26375515;
+}
+
+.workbench[data-theme="dark"] {
+  color-scheme: dark;
+  --shell: #171c25;
+  --bar: #1c222d;
+  --panel: #191f2a;
+  --surface: #232a36;
+  --raised: #232a36;
+  --canvas: #1b212d;
+  --canvas-grid: #232b3a;
+  --canvas-grid-major: #30394c;
+  --line: #333c4d;
+  --line-strong: #4e5b71;
+  --text: #e8eef9;
+  --muted: #afbdd2;
+  --accent: #2b61b2;
+  --accent-ink: #fff;
+  --accent-surface: #283e61;
+  --accent-outline: #6ba5fb;
+  --hover: #293344;
+  --warning: #ffad86;
+  --selection: #ff9c35;
+  --selection-edge: #ffad4e;
+  --model-surface: #7b8798;
+  --model-edges: #28303b;
+  --section-accent: #68a6f4;
+  --section-ink: #d2ddeb;
+  --axis-x: #fa786f;
+  --axis-y: #63d1c1;
+  --axis-z: #74adff;
+  --shadow: 0 4px 8px #0005, 0 12px 26px #0005;
+}
+
+.segments { display: flex; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.segments button { border: 0; border-radius: 5px; }
+.segments button[aria-pressed="true"] { background: var(--accent-surface); color: var(--text); }
+.theme-switch .icon-button { width: 39px; height: 30px; }
+.theme-switch .icon-button[aria-pressed="true"] { color: var(--section-accent); }
+
+.workbench {
+  --section-secondary: #0d806e;
+  --section-tertiary: #8254bf;
+  --section-quaternary: #aa4c30;
+}
+.workbench[data-theme="dark"] {
+  --section-secondary: #51cfb7;
+  --section-tertiary: #c1a0fa;
+  --section-quaternary: #fa9b76;
+}

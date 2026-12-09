@@ -1,6 +1,6 @@
 # M1 Web 审查工作台：定稿交接与验收
 
-状态：交互稿待确认。此页只定验收与依赖，不宣布 Web、动态剖面 API 或零件树已实现。[设计 #1](https://github.com/hxsf/AI-printed-3D-marker/issues/1) 管确认稿，[实施 #4](https://github.com/hxsf/AI-printed-3D-marker/issues/4) 管实现与验收。与模型快照交互遵守[预览与审查契约](model-review.md)。
+此页记录 Web 验收和依赖。[设计 #1](https://github.com/hxsf/AI-printed-3D-marker/issues/1) 管确认稿，[实施 #4](https://github.com/hxsf/AI-printed-3D-marker/issues/4) 管实现与验收。与模型快照交互遵守[预览与审查契约](model-review.md)。
 
 ## 首版 3D 渲染
 
@@ -44,7 +44,7 @@
 ## CAD / API 边界
 
 - 视角、导航与切面拖动可即时在浏览器预览，不逐帧发请求。贴面时拾取的网格点和面身份用于定位；以同版 BREP 的裁剪后曲面及精确法线为准，不用三角面法线冒充。GLB 坐标为米、Y 向上，CAD 为毫米、Z 向上；点同时换轴、换尺度，方向只换轴。
-- [当前快照 API](api-contract.md)可下载已归档剖面，不会动态求交。任意切面需要独立 CAD 求交能力：API 固定源预览和 BREP 摘要，输入模型空间的点与方向，返回该平面的线或曲线、状态和来源。生成的是附属结果，不改原预览清单，不调用 LLM。第一个浏览器增量可用固定剖面验收，但不得宣称支持任意角度。
+- [CAD 查询 API](api-contract.md#实时-cad-查询)固定源预览和归档 BREP 摘要，支持任意切面、拾取方向和真实边环。剖面结果回显切面 ID 和修订号，Web 按仍匹配的请求身份应用结果。随快照导入的固定剖面仍能下载，实时求交产物随查询响应返回。
 - 当前标注 API 接收单个零件、面或边及文字，原生解析支持面和边。顶点、环选、剖面圈画及对话附件的交互仍按[标注规格](chat-and-annotation.md)验收。
 
 这一步不引入真实 Agent、切片、入队、Git 分支合并或第三方插件系统。

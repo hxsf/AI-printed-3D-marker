@@ -1,5 +1,6 @@
 //! Run a single deterministic CAD attempt, in the workspace allocated by marker-api.
 use base64::{Engine, engine::general_purpose::STANDARD};
+use marker_m1::contract::{ProgressStage, RECESS_COMMAND, RecessGoal};
 use reqwest::blocking::{Client, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -11,7 +12,7 @@ use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     time::Duration,
 };
 
@@ -26,14 +27,6 @@ struct Attempt {
     workspace_path: PathBuf,
     state: String,
     checkpoint: Option<Plan>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Goal {
-    command: String,
-    annotation_id: String,
-    depth_mm: f64,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -150,8 +143,8 @@ fn run() -> Result<bool> {
         .base_preview_id
         .ok_or("A versioned CAD base is required")?;
     let base_path = format!("/v1/previews/{base_id}");
-    let goal: Goal = serde_json::from_str(&attempt.goal)?;
-    if goal.command != "set_recess_depth"
+    let goal: RecessGoal = serde_json::from_str(&attempt.goal)?;
+    if goal.command != RECESS_COMMAND
         || goal.annotation_id.is_empty()
         || !(goal.depth_mm > 0.0 && goal.depth_mm < 6.0)
     {
@@ -209,7 +202,7 @@ fn run() -> Result<bool> {
     let workspace = workspace_override.unwrap_or(attempt.workspace_path);
     fs::write(workspace.join("plan.json"), serde_json::to_vec(&plan)?)?;
     download_base(&api, &base_path, &workspace.join("base"))?;
-    let worker = Command::new(python)
+    let mut child = Command::new(python)
         .args([
             "-E",
             "-s",
@@ -219,7 +212,27 @@ fn run() -> Result<bool> {
             "--workspace",
         ])
         .arg(&workspace)
-        .output()?;
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if goal.demo.is_some() {
+        let progress = api
+            .post(
+                &format!("{attempt_path}/events"),
+                json!({
+                    "input_revision": revision,
+                    "stage": ProgressStage::CadBuild,
+                    "message": "CAD 内核正在构建候选",
+                }),
+            )
+            .and_then(|response| Ok(response.error_for_status()?));
+        if let Err(error) = progress {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+    }
+    let worker = child.wait_with_output()?;
     if !worker.status.success() {
         return Err(String::from_utf8_lossy(&worker.stderr).into_owned().into());
     }
