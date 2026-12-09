@@ -1,0 +1,126 @@
+import { useEffect, useRef, useState } from 'react'
+import { Box, Crosshair, Move, Scan, ZoomIn } from 'lucide-react'
+import type { Point, Preview, Section } from './api'
+import { errorMessage } from './api'
+import { createModelScene } from './modelScene'
+import type { ModelTool, SceneState } from './modelScene'
+import { loadModel } from './modelData'
+import type { CameraPose, Selection } from './modelData'
+import { elementName, previewName } from './names'
+import { IconButton, ViewportMessage } from '../workbench/controls'
+import { Viewer } from '../workbench/Editors'
+
+type SceneHandle = ReturnType<typeof createModelScene>
+const initialAxes: [number, number][] = [[1, 0], [0.35, -0.45], [0, -1]]
+
+function Axes({ vectors }: { vectors: [number, number][] }) {
+  const axes = ['X', 'Y', 'Z']
+  return <svg viewBox="0 0 82 78" className="orientation-axes" aria-label="CAD 模型坐标轴">
+    <circle cx="41" cy="39" r="3" className="axis-origin"/>
+    {vectors.map(([x, y], index) => {
+      const endX = 41 + x * 25
+      const endY = 39 + y * 25
+      return <g key={axes[index]} className={`axis-${axes[index]}`} opacity={Math.hypot(x, y) > 0.12 ? 1 : 0.3}>
+        <line x1="41" y1="39" x2={endX} y2={endY}/>
+        <circle cx={endX} cy={endY} r="2.5"/>
+        <text x={41 + x * 36} y={39 + y * 36 + 4} textAnchor="middle">{axes[index]}</text>
+      </g>
+    })}
+  </svg>
+}
+
+const toolHelp = (tool: ModelTool) => tool.mode === 'move'
+  ? { orbit: '拖动旋转 · 滚轮缩放', pan: '拖动平移 · 滚轮缩放', zoom: '拖动或滚轮缩放' }[tool.motion]
+  : `${tool.mode === 'mark' ? '标注' : '选择'}${{ face: '表面', edge: '边', part: '零件' }[tool.kind]}`
+
+export function ModelViewport({
+  preview, pose, theme, tool, selection: requestedSelection, section, navigator, onPick, onPose, onViewport, mini = false,
+}: {
+  preview: Preview; pose?: CameraPose; theme: string; tool: ModelTool; selection: Selection | null
+  section?: Section; navigator?: SceneState['navigator']; mini?: boolean
+  onPick?: (selection: Selection | null) => void; onPose?: (pose: CameraPose) => void
+  onViewport?: (aspect: number) => void
+}) {
+  const selection = requestedSelection?.reference.preview_id === preview.id &&
+    preview.geometry_refs.some(reference => reference.kind === requestedSelection.reference.kind &&
+      reference.entity_id === requestedSelection.reference.entity_id) ? requestedSelection : null
+  const mount = useRef<HTMLDivElement>(null)
+  const scene = useRef<SceneHandle | null>(null)
+  const latest = useRef({ pose, tool, selection, section, navigator, onPick, onPose, onViewport })
+  latest.current = { pose, tool, selection, section, navigator, onPick, onPose, onViewport }
+  const [result, setResult] = useState<{ state: 'loading' | 'ready' | 'error'; detail?: string }>({ state: 'loading' })
+  const [retry, setRetry] = useState(0)
+  const [extent, setExtent] = useState<Point>()
+  const [cursor, setCursor] = useState<Point>()
+  const [axes, setAxes] = useState(initialAxes)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let disposeModel: (() => void) | undefined
+    setResult({ state: 'loading' })
+    setCursor(undefined)
+    loadModel(preview, controller.signal).then(data => {
+      disposeModel = data.dispose
+      if (controller.signal.aborted || !mount.current) {
+        data.dispose()
+        return
+      }
+      const host = mount.current
+      scene.current = createModelScene({
+        host, data, readOnly: mini, initialPose: latest.current.pose,
+        onPick: pick => latest.current.onPick?.(pick && {
+          ...pick, reference: { ...pick.reference, preview_id: preview.id },
+        }),
+        onPose: value => latest.current.onPose?.(value),
+        onViewport: aspect => latest.current.onViewport?.(aspect),
+        onCursor: point => setCursor(point),
+        onLost: () => setResult({ state: 'error', detail: 'WebGL 2 图形上下文已丢失' }),
+        onRendered: vectors => { if (!mini) setAxes(vectors) },
+      })
+      scene.current.setState(latest.current)
+      setExtent([data.extent.x * 1000, data.extent.z * 1000, data.extent.y * 1000])
+      setResult({ state: 'ready' })
+    }).catch(error => {
+      if (!controller.signal.aborted) setResult({ state: 'error', detail: errorMessage(error) })
+    })
+    return () => {
+      controller.abort()
+      scene.current?.dispose()
+      scene.current = null
+      disposeModel?.()
+    }
+  }, [preview, mini, retry])
+
+  useEffect(() => { scene.current?.theme() }, [theme])
+  useEffect(() => { if (pose) scene.current?.setPose(pose) }, [pose])
+  useEffect(() => { scene.current?.setState({ tool, selection, section, navigator }) }, [tool, selection, section, navigator])
+
+  const readout = selection?.point ?? cursor
+  const content = <div className={`model-stage ${mini ? 'model-mini' : ''}`} data-state={result.state}>
+    <div className="model-canvas" ref={mount}/>
+    {result.state === 'loading' && <ViewportMessage title="正在加载模型…"/>}
+    {result.state === 'error' && <ViewportMessage title="无法加载模型" detail={result.detail} action={() => setRetry(retry + 1)}/>}
+    {!mini && result.state === 'ready' && <Axes vectors={axes}/>}
+  </div>
+
+  if (mini) return content
+
+  const MotionIcon = tool.mode === 'move' && tool.motion === 'pan' ? Move :
+    tool.mode === 'move' && tool.motion === 'zoom' ? ZoomIn : Crosshair
+  return <Viewer
+    controls={<>
+      <IconButton label="适合窗口" disabled={result.state !== 'ready'} onClick={() => scene.current?.fit()}><Scan size={16}/></IconButton>
+      <IconButton label="顶视图" disabled={result.state !== 'ready'} onClick={() => scene.current?.top()}><Box size={16}/></IconButton>
+      <span className="viewer-help"><MotionIcon size={13}/>{toolHelp(tool)}</span>
+    </>}
+    status={<>
+      <span data-selection={selection ? selection.reference.kind : undefined}>
+        {selection ? elementName(selection.reference) : '未选中几何'}
+      </span>
+      {result.state === 'ready' && <span className="coordinates">{readout ? readout.map((v, i) =>
+        `${'XYZ'[i]} ${v.toFixed(2)}`).join('  ·  ') + ' mm' : extent?.map(v => Number(v.toFixed(2))).join(' × ') + ' mm'}</span>}
+      <span className="status-source" title={previewName(preview)}>{previewName(preview)}</span>
+    </>}>
+    {content}
+  </Viewer>
+}

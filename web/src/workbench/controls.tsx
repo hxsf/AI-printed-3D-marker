@@ -1,0 +1,75 @@
+import { useEffect, useRef, useState } from 'react'
+import type { ButtonHTMLAttributes, ReactNode } from 'react'
+
+export function IconButton({ label, children, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & {
+  label: string; children: ReactNode
+}) {
+  return <button type="button" className="icon-button" aria-label={label} title={label} {...props}>{children}</button>
+}
+
+export function Menu({ label, trigger, children, className = '', align = 'start', pressed }: {
+  label: string; trigger: ReactNode; children: (close: () => void) => ReactNode
+  className?: string; align?: 'start' | 'end'; pressed?: boolean
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  const button = useRef<HTMLButtonElement>(null)
+  const [open, setOpen] = useState(false)
+  useEffect(() => {
+    if (!open) return
+    function outside(event: PointerEvent) {
+      if (!ref.current?.contains(event.target as Node)) setOpen(false)
+    }
+    function escape(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        event.stopPropagation()
+        setOpen(false)
+        button.current?.focus()
+      }
+    }
+    document.addEventListener('pointerdown', outside)
+    document.addEventListener('keydown', escape, true)
+    return () => {
+      document.removeEventListener('pointerdown', outside)
+      document.removeEventListener('keydown', escape, true)
+    }
+  }, [open])
+  return <div className={`menu ${className}`} ref={ref}>
+    <button type="button" ref={button} title={label} aria-label={label} aria-expanded={open}
+      data-current={pressed || undefined} onClick={() => setOpen(!open)}>{trigger}</button>
+    {open && <div className={`menu-popover menu-${align}`}>
+      {children(() => { setOpen(false); button.current?.focus() })}
+    </div>}
+  </div>
+}
+
+export function ResizeHandle({ direction, value, label, onStep, onDrag }: {
+  direction: 'horizontal' | 'vertical'; value: number; label: string
+  onStep: (delta: number) => void; onDrag: (delta: number) => void
+}) {
+  const start = useRef<{ position: number; update: typeof onDrag } | null>(null)
+  const position = (event: { clientX: number; clientY: number }) =>
+    direction === 'horizontal' ? event.clientX : event.clientY
+  return <div className={`resize-handle resize-${direction}`} tabIndex={0} role="separator"
+    aria-label={label} aria-valuenow={value} aria-orientation={direction === 'horizontal' ? 'vertical' : 'horizontal'}
+    onPointerDown={event => {
+      if (event.button !== 0) return
+      start.current = { position: position(event), update: onDrag }
+      event.currentTarget.setPointerCapture(event.pointerId)
+    }}
+    onPointerMove={event => start.current?.update(position(event) - start.current.position)}
+    onLostPointerCapture={() => { start.current = null }}
+    onKeyDown={event => {
+      const keys = direction === 'horizontal' ? ['ArrowLeft', 'ArrowRight'] : ['ArrowUp', 'ArrowDown']
+      if (!keys.includes(event.key)) return
+      event.preventDefault()
+      onStep(event.key === keys[0] ? -1 : 1)
+    }} />
+}
+
+export function ViewportMessage({ title, detail, action }: { title: string; detail?: string; action?: () => void }) {
+  return <div className="viewport-message" role="status">
+    <strong>{title}</strong>
+    {detail && <p>{detail}</p>}
+    {action && <button type="button" onClick={action}>重试</button>}
+  </div>
+}

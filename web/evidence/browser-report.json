@@ -1,0 +1,22 @@
+{
+  "chromium": "156.0.8078.79",
+  "public_fixture": "fan-seat-sample",
+  "face": "face-0011",
+  "edge": "edge-0014",
+  "a_annotations": 2,
+  "b_inherited_annotations": 0,
+  "invalid_reference_status": 422,
+  "browser_context_readback": true,
+  "themes": [
+    "light",
+    "dark"
+  ],
+  "drag_dock": true,
+  "tab_drag": true,
+  "split": "vertical",
+  "archived_sections": [
+    "A Y=18",
+    "B Y=18"
+  ],
+  "api_restart_readback": true
+}
