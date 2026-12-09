@@ -3,9 +3,10 @@ use crate::{
     api::agent_socket_router,
     cad_review::CadWorker,
     contract::{
-        CorrectParameterEdit, CorrectRecessEdit, FinishAttempt, Outcome, RecessGoal, ResumeAttempt,
-        StartAttempt,
+        CorrectParameterEdit, CorrectRecessEdit, FinishAttempt, Outcome, PreviewInput, RecessGoal,
+        ResumeAttempt, SnapshotInput, StartAttempt,
     },
+    source_edit::{BuildJob, BuildSource, SourceGoal},
     store::{Error, Result, Store},
 };
 use serde_json::Value;
@@ -15,10 +16,12 @@ use std::{
     fs::{self, File, OpenOptions},
     os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
+    process::Stdio,
     sync::Arc,
     time::Duration,
 };
 use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
     net::UnixListener,
     process::Command,
     sync::{Mutex, Notify, mpsc, oneshot, watch},
@@ -34,6 +37,7 @@ const CONTAINER_SOCKET: &str = "/run/marker-agent.sock";
 struct Docker {
     host: String,
     image: String,
+    source_agent_image: Option<String>,
     owner: String,
     user: Option<String>,
 }
@@ -108,6 +112,11 @@ impl Docker {
     }
 
     async fn launch(&self, name: &str, attempt: &Value, socket: &Path) -> Result<()> {
+        let image = if SourceGoal::read(attempt["goal"].as_str().unwrap()).is_some() {
+            self.source_agent_image.as_ref().unwrap_or(&self.image)
+        } else {
+            &self.image
+        };
         let workspace = attempt["workspace_path"].as_str().unwrap();
         let owner = fs::metadata(socket)?;
         let host_user = format!("{}:{}", owner.uid(), owner.gid());
@@ -161,7 +170,7 @@ impl Docker {
                 "--user",
                 user,
                 "--init",
-                &self.image,
+                image,
                 "--attempt",
                 id,
                 "--api",
@@ -174,6 +183,115 @@ impl Docker {
         )
         .await?;
         Ok(())
+    }
+
+    async fn build_source(&self, job: &BuildJob) -> Result<SnapshotInput> {
+        let input = serde_json::to_vec(job)?;
+        let name = format!("marker-cad-source-{}", uuid::Uuid::new_v4());
+        let result = async {
+            self.call(&[
+                "create",
+                "--name",
+                &name,
+                "--label",
+                &self.owner,
+                "--pull",
+                "never",
+                "--interactive",
+                "--network",
+                "none",
+                "--read-only",
+                "--cap-drop",
+                "ALL",
+                "--security-opt",
+                "no-new-privileges",
+                "--user",
+                "65532:65532",
+                "--ulimit",
+                "cpu=45:50",
+                "--ulimit",
+                "nproc=32:32",
+                "--ulimit",
+                "fsize=8388608:8388608",
+                "--tmpfs",
+                "/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777",
+                "--log-driver",
+                "none",
+                "--entrypoint",
+                "/usr/bin/env",
+                &self.image,
+                "-i",
+                "PATH=/usr/local/bin:/usr/bin:/bin",
+                "HOME=/tmp",
+                "XDG_CACHE_HOME=/tmp",
+                "OMP_NUM_THREADS=1",
+                "OPENBLAS_NUM_THREADS=1",
+                "python",
+                "-I",
+                "-B",
+                "/app/cad_samples/source_runner/__main__.py",
+            ])
+            .await?;
+            let outcome = timeout(Duration::from_secs(70), async {
+                let mut child = self
+                    .command(&["start", "--attach", "--interactive", &name])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()?;
+                let mut stdin = child.stdin.take().unwrap();
+                let mut stdout = child.stdout.take().unwrap().take(12 * 1024 * 1024 + 1);
+                let mut bytes = Vec::new();
+                let (_, size, status) = tokio::try_join!(
+                    async {
+                        stdin.write_all(&input).await?;
+                        drop(stdin);
+                        Ok(())
+                    },
+                    async {
+                        let size = stdout.read_to_end(&mut bytes).await?;
+                        if stdout.limit() == 0 {
+                            return Err(std::io::Error::other("CAD result exceeds limit"));
+                        }
+                        Ok(size)
+                    },
+                    child.wait(),
+                )?;
+                if status.success() && size > 0 {
+                    Ok(bytes)
+                } else {
+                    Err(std::io::Error::other(
+                        "CAD runner did not return a snapshot",
+                    ))
+                }
+            })
+            .await;
+            let bytes = outcome
+                .map_err(|_| {
+                    Error::new(
+                        422,
+                        "source_build_timeout",
+                        "CAD build exceeded its time limit",
+                    )
+                })?
+                .map_err(|_| {
+                    Error::new(
+                        422,
+                        "source_build_failed",
+                        "Isolated CAD runner failed to return a snapshot",
+                    )
+                })?;
+            serde_json::from_slice(&bytes).map_err(|_| {
+                Error::new(
+                    422,
+                    "source_build_failed",
+                    "CAD runner output was not a snapshot",
+                )
+            })
+        }
+        .await;
+        self.remove(&name).await?;
+        result
     }
 
     async fn check_mounts(&self, store: &Store, socket_dir: &Path) -> Result<String> {
@@ -289,6 +407,7 @@ impl AgentSocket {
         cad: Option<Arc<CadWorker>>,
         directory: &Path,
         attempt: &Value,
+        source_runner: Option<Arc<AgentSupervisor>>,
     ) -> Result<Self> {
         let id = attempt["id"].as_str().unwrap();
         let base = attempt["base_preview_id"].as_str().unwrap();
@@ -298,7 +417,7 @@ impl AgentSocket {
             let _ = fs::remove_file(&path);
             return Err(error.into());
         }
-        let router = agent_socket_router(store, cad, id, base);
+        let router = agent_socket_router(store, cad, id, base, source_runner);
         let task = tokio::spawn(async move {
             if let Err(error) = axum::serve(listener, router).await {
                 eprintln!("Agent socket: {error}");
@@ -367,6 +486,7 @@ impl AgentSupervisor {
         check_mounts: bool,
         cad_python: Option<PathBuf>,
         scripted_replay: bool,
+        source_agent_image: Option<String>,
     ) -> Result<Arc<Self>> {
         let lock = OpenOptions::new()
             .read(true)
@@ -384,6 +504,7 @@ impl AgentSupervisor {
         let mut docker = Docker {
             host: format!("unix://{}", socket.display()),
             image,
+            source_agent_image: None,
             user: None,
             owner: format!(
                 "{OWNER_LABEL}={:x}",
@@ -404,6 +525,13 @@ impl AgentSupervisor {
         docker.image = docker
             .call(&["image", "inspect", "--format", "{{.Id}}", &docker.image])
             .await?;
+        if let Some(image) = source_agent_image {
+            docker.source_agent_image = Some(
+                docker
+                    .call(&["image", "inspect", "--format", "{{.Id}}", &image])
+                    .await?,
+            );
+        }
         let owner_filter = format!("label={}", docker.owner);
         let orphans = docker
             .call(&[
@@ -450,7 +578,9 @@ impl AgentSupervisor {
     }
 
     pub async fn start(self: Arc<Self>, sid: String, input: StartAttempt) -> Result<Value> {
-        if RecessGoal::scripted(&input.goal).is_some() && !self.scripted_replay {
+        if (RecessGoal::scripted(&input.goal).is_some() || SourceGoal::read(&input.goal).is_some())
+            && !self.scripted_replay
+        {
             return Err(Error::invalid("Scripted replay is disabled"));
         }
         if input.base_preview_id.is_none() {
@@ -482,6 +612,38 @@ impl AgentSupervisor {
         drop(sessions);
         tokio::spawn(async move { self.supervise(&sid, latest, requests).await });
         Ok(attempt)
+    }
+
+    pub(crate) async fn build_source(&self, id: String, input: BuildSource) -> Result<Value> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let revision = input.input_revision;
+        let attempt = id.clone();
+        let store = self.store.clone();
+        let job = crate::api::run(store, move |s| s.source_build_job(&attempt, input)).await?;
+        let snapshot = self.docker.build_source(&job).await?;
+        if snapshot.source_files.len() != job.files.len() + 1
+            || !snapshot.source_files.contains_key("inventory.json")
+            || job
+                .files
+                .iter()
+                .any(|(name, text)| snapshot.source_files.get(name) != Some(&STANDARD.encode(text)))
+        {
+            return Err(Error::invalid(
+                "CAD runner did not return the exact edited source",
+            ));
+        }
+        crate::api::run(self.store.clone(), move |s| {
+            s.archive_preview(
+                &id,
+                PreviewInput {
+                    input_revision: revision,
+                    snapshot,
+                    complete: true,
+                },
+                true,
+            )
+        })
+        .await
     }
 
     pub async fn replace(&self, attempt_id: String, input: ResumeAttempt) -> Result<Value> {
@@ -613,7 +775,7 @@ impl AgentSupervisor {
     }
 
     async fn supervise(
-        &self,
+        self: &Arc<Self>,
         sid: &str,
         mut latest: watch::Receiver<Value>,
         mut requests: mpsc::Receiver<ResumeRequest>,
@@ -706,7 +868,7 @@ impl AgentSupervisor {
     }
 
     async fn run_agent(
-        &self,
+        self: &Arc<Self>,
         sid: &str,
         attempt: &Value,
         name: &str,
@@ -720,6 +882,8 @@ impl AgentSupervisor {
             self.cad_worker(),
             &self.socket_dir,
             attempt,
+            (self.scripted_replay && SourceGoal::read(attempt["goal"].as_str().unwrap()).is_some())
+                .then(|| self.clone()),
         ) {
             Ok(socket) => socket,
             Err(error) => {

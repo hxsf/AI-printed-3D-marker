@@ -399,7 +399,10 @@ fn validate_index(
         return Err(invalid("Unsupported geometry index profile"));
     }
     let coordinates = string(&index["coordinate_system"], "coordinate_system")?;
-    if coordinates != "right-handed CAD XYZ; plate bottom Z=0; top Z=6" {
+    if !matches!(
+        coordinates,
+        "right-handed CAD XYZ" | "right-handed CAD XYZ; plate bottom Z=0; top Z=6"
+    ) {
         return Err(invalid("Unsupported geometry index coordinate system"));
     }
     same(&index["identity"], identity, "Geometry index identity")?;

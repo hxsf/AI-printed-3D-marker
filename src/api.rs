@@ -6,6 +6,7 @@ use crate::{
     print_queue::{QueuePage, QueueSelection},
     releases::{ReleasePage, ReleaseSelection},
     slicing::{ConfirmationInput, SlicePlan, Slicer},
+    source_edit::{BuildSource, StartSourceEdit},
     store::{Error, Result, Store},
     supplements::{self, SupplementInput},
 };
@@ -113,6 +114,7 @@ fn router_with_worker(
         .route("/v1/sessions/{id}", get(read_session))
         .route("/v1/sessions/{id}/attempts", post(start_attempt))
         .route("/v1/sessions/{id}/managed-attempts", post(start_managed))
+        .route("/v1/sessions/{id}/source-edits", post(start_source_edit))
         .route(
             "/v1/sessions/{id}/sample-recess-edits",
             post(start_recess_edit),
@@ -190,6 +192,7 @@ pub(crate) fn agent_socket_router(
     cad: Option<Arc<CadWorker>>,
     attempt_id: &str,
     base_id: &str,
+    source_runner: Option<Arc<AgentSupervisor>>,
 ) -> Router {
     let attempt = format!("/v1/attempts/{attempt_id}");
     let base = format!("/v1/previews/{base_id}");
@@ -200,42 +203,57 @@ pub(crate) fn agent_socket_router(
     let events = format!("{attempt}/events");
     let previews = format!("{attempt}/previews");
     let supplement_prefix = format!("{previews}/");
-    router_with_worker(store, cad, None, None).layer(middleware::from_fn(
-        move |request: Request, next: Next| {
-            let path = request.uri().path();
-            let allowed = match *request.method() {
-                Method::GET => {
-                    path == attempt
-                        || path == base
-                        || path == annotations
-                        || path.starts_with(&artifacts)
-                }
-                Method::POST => {
-                    path == checkpoint
-                        || path == previews
-                        || path == resolve
-                        || path == events
-                        || path
-                            .strip_prefix(&supplement_prefix)
-                            .and_then(|tail| tail.strip_suffix("/supplements"))
-                            .is_some_and(|preview| uuid::Uuid::parse_str(preview).is_ok())
-                }
-                _ => false,
-            };
-            async move {
-                if allowed {
-                    next.run(request).await
-                } else {
-                    Error::new(
-                        403,
-                        "agent_scope",
-                        "Route is outside this Agent's attempt and base preview",
-                    )
-                    .into_response()
-                }
+    let build_source = format!("{attempt}/build-source");
+    let source_version = format!("{base}/source-version");
+    let source_enabled = source_runner.is_some();
+    let mut router = router_with_worker(store, cad, None, None);
+    if let Some(runner) = source_runner {
+        router = router.merge(
+            Router::new()
+                .route(
+                    "/v1/attempts/{id}/build-source",
+                    post(build_source_candidate),
+                )
+                .layer(DefaultBodyLimit::max(1024 * 1024))
+                .layer(Extension(runner)),
+        );
+    }
+    router.layer(middleware::from_fn(move |request: Request, next: Next| {
+        let path = request.uri().path();
+        let allowed = match *request.method() {
+            Method::GET => {
+                path == attempt
+                    || path == base
+                    || path == annotations
+                    || (source_enabled && path == source_version)
+                    || path.starts_with(&artifacts)
             }
-        },
-    ))
+            Method::POST => {
+                (source_enabled && path == build_source)
+                    || path == checkpoint
+                    || path == previews
+                    || path == resolve
+                    || path == events
+                    || path
+                        .strip_prefix(&supplement_prefix)
+                        .and_then(|tail| tail.strip_suffix("/supplements"))
+                        .is_some_and(|preview| uuid::Uuid::parse_str(preview).is_ok())
+            }
+            _ => false,
+        };
+        async move {
+            if allowed {
+                next.run(request).await
+            } else {
+                Error::new(
+                    403,
+                    "agent_scope",
+                    "Route is outside this Agent's attempt and base preview",
+                )
+                .into_response()
+            }
+        }
+    }))
 }
 
 pub(crate) async fn run<T, F>(store: Arc<Store>, operation: F) -> Result<T>
@@ -340,6 +358,37 @@ async fn start_managed(
         StatusCode::CREATED,
         Json(supervisor.start(id, input).await?),
     ))
+}
+
+async fn start_source_edit(
+    State(store): State<Arc<Store>>,
+    Extension(supervisor): Extension<Option<Arc<AgentSupervisor>>>,
+    Path(id): Path<String>,
+    Body(input): Body<StartSourceEdit>,
+) -> Result<impl IntoResponse> {
+    let supervisor = supervisor
+        .filter(|manager| manager.scripted_replay())
+        .ok_or_else(|| {
+            Error::new(
+                503,
+                "source_edit_disabled",
+                "Enable managed local scripted replay",
+            )
+        })?;
+    let sid = id.clone();
+    let goal = run(store, move |s| s.source_edit_goal(&sid, input)).await?;
+    Ok((StatusCode::CREATED, Json(supervisor.start(id, goal).await?)))
+}
+
+async fn build_source_candidate(
+    Extension(supervisor): Extension<Arc<AgentSupervisor>>,
+    Path(id): Path<String>,
+    Body(input): Body<BuildSource>,
+) -> Result<impl IntoResponse> {
+    let preview = tokio::spawn(async move { supervisor.build_source(id, input).await })
+        .await
+        .map_err(|error| Error::internal(error.to_string()))??;
+    Ok((StatusCode::CREATED, Json(preview)))
 }
 
 async fn read_editable_parameters(

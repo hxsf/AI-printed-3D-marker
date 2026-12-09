@@ -103,6 +103,7 @@ def section(snapshot: Path, output: Path, *, section_id: str, revision: int, ori
         raise ValueError("Section output must be outside the source snapshot")
     plane, frame = make_plane(origin, normal)
     manifest, index, shape = load_snapshot(snapshot)
+    frame["coordinate_system"] = index["coordinate_system"]
     identity = manifest["identity"]
     coincident = coincident_faces(plane, shape, index, identity)
 

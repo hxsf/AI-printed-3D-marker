@@ -3,6 +3,8 @@
 mod decision;
 #[path = "cad_agent/replay.rs"]
 mod replay;
+#[path = "cad_agent/source.rs"]
+mod source;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use marker_m1::contract::{
     ManualRecessGoal, ProgressStage, RECESS_COMMAND, RecessGoal, manual_recess_value,
@@ -164,6 +166,9 @@ fn run() -> Result<bool> {
     };
     if let Some(goal) = RecessGoal::scripted(&attempt.goal) {
         return replay::run(&context, goal, attempt.checkpoint);
+    }
+    if let Some(goal) = marker_m1::source_edit::SourceGoal::read(&attempt.goal) {
+        return source::run(&context, goal);
     }
     run_fixed(&context, &attempt.goal, attempt.checkpoint)
 }

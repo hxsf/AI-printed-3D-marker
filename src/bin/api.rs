@@ -34,6 +34,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut web_dir = None;
     let mut cad_python = None;
     let mut agent_image = None;
+    let mut source_agent_image = None;
     let mut bambu_studio = None;
     let mut bambu_profiles = None;
     let mut docker_socket = PathBuf::from("/var/run/docker.sock");
@@ -52,6 +53,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--agent-image" => {
                 agent_image = Some(args.next().ok_or("Missing --agent-image value")?)
             }
+            "--source-agent-image" => {
+                source_agent_image = Some(args.next().ok_or("Missing --source-agent-image value")?)
+            }
             "--scripted-replay" => scripted_replay = true,
             "--docker-socket" => {
                 docker_socket = args.next().ok_or("Missing --docker-socket value")?.into()
@@ -64,12 +68,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--help" | "-h" => {
                 println!(
-                    "marker-api [--data-dir DIR] [--bind 127.0.0.1:3000] [--web-dir DIST] [--cad-python PYTHON] [--agent-image IMAGE] [--docker-socket PATH] [--bambu-studio PATH --bambu-profiles DIR]\nLocal, trusted-client API. Managed Agents require a prebuilt image and rootless Docker."
+                    "marker-api [--data-dir DIR] [--bind 127.0.0.1:3000] [--web-dir DIST] [--cad-python PYTHON] [--agent-image IMAGE] [--scripted-replay [--source-agent-image IMAGE]] [--docker-socket PATH] [--bambu-studio PATH --bambu-profiles DIR]\nLocal, trusted-client API. Managed Agents require a prebuilt image and rootless Docker."
                 );
                 return Ok(());
             }
             _ => return Err(format!("Unknown argument: {arg}").into()),
         }
+    }
+    if source_agent_image.is_some() && !scripted_replay {
+        return Err("--source-agent-image requires --scripted-replay".into());
     }
     if scripted_replay
         && (!bind.ip().is_loopback() || agent_image.is_none() || cad_python.is_none())
@@ -140,6 +147,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 web_dir.is_some(),
                 cad_python.clone(),
                 scripted_replay,
+                source_agent_image,
             )
             .await
             .map_err(|error| error.message)?,

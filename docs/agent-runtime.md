@@ -34,6 +34,12 @@ Agent 可读本次尝试及其冻结基准的归档和标注，可通过私有 U
 
 API 是会话、输入修订、接收回执、检查点、状态、冻结资产和 Git 来源的唯一持久化责任方。监督器负责容器；运行中的 Agent 退出后，API 可以用已经提交的检查点接替一次。断点前未提交的 CAD 计算可以重做，已归档的候选沿用原 UUID。旧修订的晚到写入被拒绝，不得替换新版的当前预览。追问结束的 Agent 无需保活，补答作为新尝试开始。接替保证的范围是 API 进程仍在运行时的 Agent 退出。
 
+## 从已冻结源码继续编辑
+
+版本化源码命令可从用户指定的任一可核验、同会话历史预览开始。API 冻结预览与其 Git commit，受管 Agent 列出清单、仅下载本轮要改的文件，在本次尝试的目录创建文件或应用精确片段替换。API 对同一基准复核编辑后，把完整可运行项目流式交给独立的 CAD runner。runner 无网络、无宿主机挂载、无 API socket，运行在非 root 身份和有界临时目录。API 收到结果先比对该次源码，再按现有围栏归档新候选和新 commit。候选的 Git 父版本是用户选中的基准，即使工作台当时另有当前预览。
+
+首版入口使用已有本地回放开关和结构化编辑请求。Python 项目提供 `model.py` 中的 `make_model(variant)`，返回一个有效的 CadQuery 实体。它可创建并导入新的项目文件，使用固定镜像内的依赖及快照导出器。运行一次完整重算，输出真实 BREP、STEP、STL、GLB 与几何索引。历史源码与预览冻结，增量补丁失败或 CAD 失败保留现有候选。 [工具、失败与三种范围](agent-tools.md) · [HTTP 复现](#复跑源码工作流)
+
 ## 候选、发布和桥接
 
 `BuildPreview` 是工作台候选归档。它保留版本化 CAD 身份、冻结字节和 Git 来源，供审查或作为后续操作基准。`AttachSection` 只补同版审查材料。显式审批、切片和确认后，独立的 `POST /v1/sessions/{id}/releases` 才能校验被选候选、Git commit、已确认的切片凭证与摘要，并以 SemVer 保存不可变正式记录。正式下载读取原始归档 3MF，打印入队仍是单独动作。 [正式发布契约](api-contract.md#本地正式发布)
@@ -55,3 +61,21 @@ python3 tests/agent_clarification_http.py \
 ```
 
 [HTTP 验收记录](evidence/agent-clarification-http.json)保存了追问、补答回执、真实构建的纠偏、过期写入拒绝以及归档 GLB 和剖面的验证。验收覆盖 API 与 Agent，未重测浏览器、真实模型服务、切片或打印。
+
+## 复跑源码工作流
+
+在 rootless Docker 和能导入 CadQuery 的 Python 环境中运行。标准 CAD Agent 镜像既可协调也可执行隔离 CAD。配置可选的轻量协调镜像可以减少本地 Docker 存储占用；CAD runner 始终使用完整镜像。
+
+```sh
+cargo build --locked --bins
+docker build -f Dockerfile.agent --target release \
+  --build-arg AGENT_BINARY=target/debug/cad-agent -t marker-agent:versioned-source .
+docker build -f Dockerfile.agent --target source-agent \
+  --build-arg AGENT_BINARY=target/debug/cad-agent -t marker-agent:versioned-source-control .
+python3 tests/source_edit_http.py --socket /path/to/rootless-docker.sock \
+  --image marker-agent:versioned-source --source-agent-image marker-agent:versioned-source-control
+```
+
+[源码工作流验收记录](evidence/source-edit-http.json)保存两轮的具体文件补丁、预览 ID、父 commit 与新 commit，以及 STL/GLB 摘要和同版精确剖面。验收使用公开样件、本地 API 和真实 CAD，未涉及 Web、模型服务或正式发布。
+
+本次 Cloud 的 rootless VFS 因磁盘不足无法创建完整 release 镜像容器。记录中的 CAD runner 使用同一入口、非 root 用户和无网络容器，额外只读挂载已安装的公共 CadQuery/OCP 和系统库。项目、Agent socket、Git 和 SQLite 仍未挂载。完整 release 镜像的无挂载启动需要在空间足够的环境复跑。

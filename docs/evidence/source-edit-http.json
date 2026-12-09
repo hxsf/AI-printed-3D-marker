@@ -1,0 +1,62 @@
+{
+  "status": "passed",
+  "entry": "managed Agent and separate rootless CAD runner",
+  "historical_base_selected_over_current": "3e41221f-02a7-4052-a442-9f329d81cb4f",
+  "rounds": [
+    {
+      "receipt_event": 7,
+      "patches": {
+        "source/features.py": "--- /dev/null\n+++ source/features.py\n@@ -0,0 +1,12 @@\n+import os\n+from pathlib import Path\n+import socket\n+\n+assert os.geteuid() == 65532\n+assert {name for _, name in socket.if_nameindex()} == {\"lo\"}\n+assert not Path(\"/run/marker-agent.sock\").exists()\n+assert not Path(\"/var/run/docker.sock\").exists()\n+assert not Path(\"/work\").exists()\n+assert os.statvfs(\"/app\").f_flag & os.ST_RDONLY\n+\n+RECESS_DEPTH_MM = 2.35\n",
+        "source/model.py": "--- source/model.py\n+++ source/model.py\n@@ -39,7 +39,9 @@\n         bore = cq.Solid.makeCylinder(p[\"hole_radius\"], 6, (x, y, 0))\n         origin = (x, y, p[\"thickness\"] - p[\"recess_depth\"])\n         if [x, y] == p[\"edited_hole\"] and recess == \"flat\":\n-            pocket = cq.Solid.makeCylinder(p[\"recess_radius\"], p[\"recess_depth\"], origin)\n+            from .features import RECESS_DEPTH_MM\n+            origin = (x, y, p[\"thickness\"] - RECESS_DEPTH_MM)\n+            pocket = cq.Solid.makeCylinder(p[\"recess_radius\"], RECESS_DEPTH_MM, origin)\n         else:\n             pocket = cq.Solid.makeCone(p[\"hole_radius\"], p[\"recess_radius\"], p[\"recess_depth\"], origin)\n         solid = solid.cut(bore.fuse(pocket))\n"
+      },
+      "chosen_base_preview": "070ab262-9367-4690-be67-c738275a91b8",
+      "parent_source_commit": "d4d3a1346485a3a8cd19c243b7f1e42cd7b4a5e9",
+      "candidate_preview": "627b5658-a77c-49cf-aa76-53989225717e",
+      "source_commit": "2fb24f7d4ef4af0705cd386ad6d33db3e3258de7",
+      "cad_identity": {
+        "geometry_sha256": "1c4c4fc2b556075e8b11af0f096a1e70a4e4146346fe6e00d90a4d2f47fbfb62",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-cc13f471faf4b4df3c35f97c47a0f84164c54c90e673b8cb6d1ed8810a930dc9",
+        "version": "b-counterbore"
+      },
+      "assets": {
+        "model.glb": "f4e4b08fdde51ae1b84e1d21af2548abf34f6a147ef7c8bb829a23c2665e897f",
+        "model.stl": "189e68828d7d31d95eccf0f5f5e005dd6c483229ef95779c75c663c0ab00caf4"
+      },
+      "section_depth_mm": 2.35,
+      "section_opening_radius_mm": 13
+    },
+    {
+      "receipt_event": 14,
+      "patches": {
+        "source/model.py": "--- source/model.py\n+++ source/model.py\n@@ -10,7 +10,7 @@\n     \"units\": \"mm\",\n     \"width\": 48.0,\n     \"thickness\": 6.0,\n-    \"fan_opening_radius\": 13.0,\n+    \"fan_opening_radius\": 12.0,\n     \"hole_centres\": [[-18.0, -18.0], [-18.0, 18.0], [18.0, -18.0], [18.0, 18.0]],\n     \"hole_radius\": 1.7,\n     \"recess_radius\": 3.5,\n"
+      },
+      "chosen_base_preview": "627b5658-a77c-49cf-aa76-53989225717e",
+      "parent_source_commit": "2fb24f7d4ef4af0705cd386ad6d33db3e3258de7",
+      "candidate_preview": "796da362-44ec-483a-8752-569491cc47eb",
+      "source_commit": "2bfd1ad0f2e3562aabf7f979aaaa9c455d18f010",
+      "cad_identity": {
+        "geometry_sha256": "847116126f98656d636601cdf004c138b756573a9afa193f9cb2060e8213b83f",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-259f94bfad023d63ff7c37d9f92d951e8b480f6f73c0408b305f72711ed5a77b",
+        "version": "b-counterbore"
+      },
+      "assets": {
+        "model.glb": "4a6fa48ae437bbefd66a60e41c55d0dcd309a2fc901809fe235997ffdbcfba74",
+        "model.stl": "423a7a5ae12e9c5670e4a454ce946cadfbb8b7b8a807c9cbe10b8c900a106d9c"
+      },
+      "section_depth_mm": 2.35,
+      "section_opening_radius_mm": 12
+    }
+  ],
+  "negative_cases": {
+    "invalid_path": "invalid_snapshot",
+    "ambiguous_patch": "failed",
+    "invalid_cad_source": "failed",
+    "preserved_preview": "796da362-44ec-483a-8752-569491cc47eb"
+  },
+  "releases_and_print_queue_empty": true,
+  "runtime_note": "Cloud VFS could not create the full release image. The same runtime entry point ran in a separate rootless container with read-only public CadQuery 2.7.0/OCP 7.8.1.1.post1 and system libraries; no source workspace, API socket, Git, database, Docker socket or network was available."
+}

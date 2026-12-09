@@ -181,6 +181,23 @@ impl Store {
                 ));
             }
         }
+        if let Some(goal) = crate::source_edit::SourceGoal::read(&input.goal) {
+            goal.validate()?;
+            let base = input
+                .base_preview_id
+                .as_deref()
+                .ok_or_else(Error::missing)?;
+            if current["state"] != "idle" {
+                return Err(Error::new(409, "agent_busy", "Wait for the active attempt"));
+            }
+            if crate::source_git::source_commit(&tx, base)?.as_deref()
+                != Some(&goal.source_commit_id)
+            {
+                return Err(Error::reference(
+                    "Source commit does not bind the selected preview",
+                ));
+            }
+        }
         let result = self.replace_attempt(&tx, sid, input, None)?;
         tx.commit()?;
         Ok(result)
@@ -428,7 +445,9 @@ impl Store {
             ) && goal.demo.is_some()
         });
         if matches!(kind, "attempt_started" | "attempt_corrected")
-            && (sample_edit || ManualRecessGoal::read(&input.goal).is_some())
+            && (sample_edit
+                || ManualRecessGoal::read(&input.goal).is_some()
+                || crate::source_edit::SourceGoal::read(&input.goal).is_some())
         {
             result["acceptance_event"] = accepted;
         }
@@ -492,6 +511,13 @@ impl Store {
             ));
         }
         if matches!(input.outcome, Outcome::Completed)
+            && crate::source_edit::SourceGoal::read(a["goal"].as_str().unwrap()).is_some()
+        {
+            return Err(Error::invalid(
+                "Source edits complete by archiving their build",
+            ));
+        }
+        if matches!(input.outcome, Outcome::Completed)
             && ManualRecessGoal::read(a["goal"].as_str().unwrap()).is_some()
         {
             return Err(Error::new(
@@ -511,6 +537,15 @@ impl Store {
     }
 
     pub fn add_preview(&self, aid: &str, input: PreviewInput) -> Result<Value> {
+        self.archive_preview(aid, input, false)
+    }
+
+    pub(crate) fn archive_preview(
+        &self,
+        aid: &str,
+        input: PreviewInput,
+        source_build: bool,
+    ) -> Result<Value> {
         let snapshot = crate::snapshot::validate(input.snapshot)?;
         let model = snapshot
             .artifacts
@@ -528,6 +563,13 @@ impl Store {
         // No expensive decoding or parsing inside the transaction. Eligibility and
         // CAD/base association are still checked under the same write lock as commit.
         let a = fence(&tx, aid, input.input_revision, true)?;
+        if crate::source_edit::SourceGoal::read(a["goal"].as_str().unwrap()).is_some()
+            != source_build
+        {
+            return Err(Error::invalid(
+                "Source snapshots must come from the isolated build runner",
+            ));
+        }
         let sid = a["session_id"].as_str().unwrap();
         validate_cad_base(
             &tx,

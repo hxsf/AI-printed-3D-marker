@@ -59,10 +59,10 @@ pub(crate) fn archived_sources(
     Ok(files)
 }
 
-struct SourceTree {
+pub(crate) struct SourceTree {
     uid: String,
     parent: Option<String>,
-    files: BTreeMap<String, Vec<u8>>,
+    pub(crate) files: BTreeMap<String, Vec<u8>>,
 }
 
 fn source_tree(conn: &Connection, preview: &str) -> Result<SourceTree> {
@@ -351,17 +351,28 @@ pub(crate) struct SourceVersion {
     files: Vec<SourceFile>,
 }
 
-pub(crate) fn verified_source(
+pub(crate) fn verified_tree(
     root: &Path,
     conn: &Connection,
     preview: &str,
-) -> Result<Option<SourceVersion>> {
+) -> Result<Option<(String, SourceTree)>> {
     let Some(commit) = source_commit(conn, preview)? else {
         return Ok(None);
     };
     let source = source_tree(conn, preview)?;
     let repo = Repository::at(root, &source.uid)?;
     repo.verify(preview, &commit, &source)?;
+    Ok(Some((commit, source)))
+}
+
+pub(crate) fn verified_source(
+    root: &Path,
+    conn: &Connection,
+    preview: &str,
+) -> Result<Option<SourceVersion>> {
+    let Some((commit, source)) = verified_tree(root, conn, preview)? else {
+        return Ok(None);
+    };
     Ok(Some(SourceVersion {
         source_commit_id: commit,
         model_uid: source.uid,
