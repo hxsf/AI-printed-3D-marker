@@ -49,4 +49,10 @@ python3 tests/combined_schema_migration.py \
 
 两种 schema 6 分别由原提交在独立目录写入公开测试数据。schema 5 使用 `c7b6d84` 的运行代码，#44 的 `a3ff385` 只增补文档和验收证据。原试用目录的停机备份另作恢复演练。 [迁移与恢复逐项证据](evidence/combined-schema7-migration.json)
 
+已验证 #47 与 #48 的旧程序拒绝打开升级后的独立副本，原数据保持一致。
+
+两条既有固定样件回归均已在合流生产构建复跑。Rust fmt、Clippy 和 HTTP 契约回归通过。 [补充材料独立回归](evidence/combined-fixed-supplements.json) · [正式发布独立回归](evidence/combined-fixed-release.json)
+
+原 5173 试用入口在停机备份恢复演练通过后，使用运行代码 `70ca8a2` 原地升级。SQLite 文件、原会话、两条队列和 57 份切片 BLOB 保持原值。生产 Chromium 重新核对了原 GLB 摘要并打开正式发布历史。 [原地升级核对](evidence/combined-5173-cutover.json)
+
 测试范围为 Linux 云端和公开样件。用户机器和用户的 HTTPS 反代未实测。

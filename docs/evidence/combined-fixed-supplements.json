@@ -1,0 +1,79 @@
+{
+  "browser": "156.0.8078.79",
+  "session": "2ab0acbf-542a-488f-9878-3243c6070fc7",
+  "a": "2ce7cac3-6610-426d-b46b-9b7e15058089",
+  "b": "1a188470-54fc-4043-ad2e-e2628da572a3",
+  "winner": "c483a417-02ee-4b02-af90-364531da8494",
+  "cad_identity": {
+    "geometry_sha256": "1581efb0c00b9bce310d56635aec5f9539c12f384d3c2c6336d06e0eece51b47",
+    "model_uid": "fan-seat-sample",
+    "part_id": "fan-seat",
+    "preview_id": "preview-70dd110a64b4921f66777bb94611796f786f7d2c5451386444f4381b0f035bff",
+    "version": "b-counterbore"
+  },
+  "model_files": {
+    "manifest.json": "bd2ef810de1b5242bd7cbea29db082dd5e3e903e2be1b0ed50b54d22c168cc69",
+    "model.brep": "1581efb0c00b9bce310d56635aec5f9539c12f384d3c2c6336d06e0eece51b47",
+    "model.glb": "11e8433727c000be51b58a082d689099ff8ad50a37622c8ee3ea094fc2a77b2f",
+    "model.stl": "e1f5dd7840fe9aa92e14aaf2d872258771be902ad5a836f3438c4e55d969102c"
+  },
+  "events": {
+    "text": 7,
+    "image": 9,
+    "section": 10
+  },
+  "section_plane": {
+    "coordinate_system": "right-handed CAD XYZ; plate bottom Z=0; top Z=6",
+    "horizontal_axis": [
+      -1.0,
+      0.0,
+      0.0
+    ],
+    "normal": [
+      0.0,
+      -1.0,
+      0.0
+    ],
+    "origin": [
+      0.0,
+      18.0,
+      0.0
+    ],
+    "units": "mm",
+    "vertical_axis": [
+      0.0,
+      0.0,
+      1.0
+    ],
+    "view_direction": [
+      0.0,
+      -1.0,
+      0.0
+    ]
+  },
+  "section_brep_sha256": "99ddf677c2b943dca7b8bf09d2fc3a2153d2e738f3e5f2ac63f80b0a495dafa7",
+  "image_sha256": "abf8a3d357da34f107a12c0f725cd630de740994d60150e5a781d654fda903a2",
+  "slice": "2870b4b5-c74a-4d0a-b9a2-a8326eac170d",
+  "queue_item": "2f5272eb-c8c7-4d31-9285-e94b9d69864f",
+  "queue_artifacts": {
+    "effective-config.json": "d03a9bb046d6258f15e123c613dd073b6af7fc51ac3c9cf8f315b8a0339cc5a8",
+    "filament.json": "71353ee0c68052c6b7049dc21b8f1b4e7677df354c70931a71fc9772b5442f5e",
+    "input.3mf": "b3433722cc012b86a2c398ad017461ce7dea8819eef16b5dec561b78ef9d5d79",
+    "job.json": "b705984efca6bf9fcf84528a0cd08ff7c6781a38b5cad299c46a6adc50bcc8e6",
+    "machine.json": "edc3fbae03c642800852efe1e51140e3119c390c40b0d123bb5eb3e7a446b1b6",
+    "model-settings.xml": "14db299c3dd4818f766355a78e17cbbf6945178d6ced52c38fcf4a0234d3926d",
+    "plate_1-input.json": "5b400f35d69a5e439dd3aedb94f6b3a393bc87da5c532d127a2802644f9e4980",
+    "plate_1.gcode": "a81ef520e70c8d2fdb74576a69f662fe5f57889da5040ddc530d7d397641a8a3",
+    "plate_1.json": "6001282c3129aae3d290c2e35f5e7707f262a5e7e749478e22cb0b95213c88c7",
+    "plate_2-input.json": "b3b0e4c033bfc73f29773d862239a1d151d48318ddcb912ca29632a6efea4732",
+    "plate_2.gcode": "2471c75ededb59f844ed9f5463e6f57aefc5074b821f2e5cac0ad3378b842fee",
+    "plate_2.json": "701f246ed08bb3ebb48852528bc7aae01b4b697622fc51fd8ccacb53fdd040e7",
+    "preset-sources.json": "416828433ee32938f4fdbc75245228e25e0460db887d5093579704c6ecd71f69",
+    "process.json": "527085628be077bbae6658caef862118e32a130732b683ace5390a1455e8bf52",
+    "receipt.json": "d51c5ca123328297aacc7ba7d584691cba3a5c7cea3570d9f4dc5a98605bcc68",
+    "result.json": "de1ddef4dff4a4424153dd882dc1d06e142f9a0492eb6bbec5db395bdf977702",
+    "slice-info.xml": "691c3157289301607bb382795e555a2714685d13294a4f2c618fb51bc5613d1f",
+    "slice.log": "0b31eded93e032f4b2532fca21717d0047bb56973b3348a9e3d9de9692178d6d",
+    "sliced.3mf": "a314889301853cb5f6b9947a75097f646347acc3b7902f302b6cfdfb589beeaf"
+  }
+}
