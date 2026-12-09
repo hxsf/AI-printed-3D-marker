@@ -18,6 +18,14 @@ python3 tests/review_text_arrow_browser.py --output /tmp/multipart-review-callou
 
 在独立试用数据目录中也可以运行 `python3 -m cad_samples.multipart_fixture --output /tmp/multipart-fixture`，再用 `python3 web/scripts/seed-multipart.py --api "$API" --fixture /tmp/multipart-fixture` 归档样件。打开输出会话对应的 `/?session=<session UUID>`。以该路径打开工作台可切换该样件的两个归档。
 
+## 实测结果
+
+Chromium 156 通过生产静态构建和 Rust API 打开两版样件。两个 Viewer 分别显示完整模型和独看的底座，导航器跟随切换焦点，滚轮与拖拽未改变相机。隐藏时无法拾取圆柱。恢复可见后定位 `pin/face-0008`，归档解析拒绝把它改绑到 `base`。内核测得同版圆边 Ø8.00 mm。仅显示圆柱的情况下，原 CAD 的 XZ 剖面仍截到两个实体。模型笔迹保存捕获时的显隐，历史面标注可恢复圆柱，进程重启后原笔迹与显隐一起回放。 [分屏](../web/evidence/multipart-review/multipart-viewers.png) · [重启后历史](../web/evidence/multipart-review/multipart-history.png) · [浏览器断言](../web/evidence/multipart-review/browser.json)
+
+在 Viewer 隐藏圆柱时，经工作台审批该预览，实际用 Bambu Studio 02.09.02.62 切 H2C 两盘、回放两份刀路、确认并加入隔离环境的本机待打印队列。逐盘比对输入 3MF 顶点与原 STL，两盘均使用包含两个实体的完整集合。两个归档预览的 API 记录和原 STL 保持一致，重启后再次核对队列所有文件的 SHA-256。 [产物摘要](../web/evidence/multipart-review/browser.json)
+
+复跑 UE‑05 原有的 [CAD 边环与精确剖面轮廓](../web/evidence/multipart-review/ue05-native-attachments.json)、[圈选与画笔](../web/evidence/multipart-review/ue05-ink.json) 和[文字与箭头](../web/evidence/multipart-review/ue05-text-arrow.json)。已验证晚回执、错版、未勾选、历史原视图或缩放回放等各脚本覆盖的既有条件。多工件、圈选与文字回归使用轻量 Python 镜像执行生产启动的挂载检查，真实 CAD 查询由宿主机内核执行，切片由已安装的 Bambu Studio 执行。Rust 1.96 Clippy 与契约测试、13 项 CAD 样件测试和 Web 构建也通过。
+
 ## 验收范围
 
 本轮切片采用等高样件。最初 4 mm 底座与 6 mm 圆柱的组合在翻转盘触发了已有的 Bambu 回执 XY 校验，适配器拒绝归档。本轮没有更改切片器或扩展其摆放能力。浏览器与离线切片均使用公开样件。没有验证私有装配、其他浏览器、连接打印机或实物打印。
