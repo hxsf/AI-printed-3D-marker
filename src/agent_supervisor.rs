@@ -317,22 +317,26 @@ impl Drop for AgentSocket {
     }
 }
 
-enum ReplacementInput {
-    Resume(ResumeAttempt),
-    Correct(CorrectRecessEdit),
-    CorrectParameters(CorrectParameterEdit),
-}
-
-struct Replacement {
+struct ResumeRequest {
     attempt_id: String,
-    input: ReplacementInput,
+    input: ResumeAttempt,
     response: oneshot::Sender<Result<Value>>,
 }
 
 enum Exit {
     Stopped,
+    Revised,
+    LaunchFailed(Option<Error>),
     Unplanned(Option<String>),
-    Replace(Value, Option<oneshot::Sender<Result<Value>>>),
+    Resumed(Value, oneshot::Sender<Result<Value>>),
+}
+
+struct ManagedSession {
+    // The receipt is already committed when it is published here. Docker only
+    // reconciles the latest target, which may change during launch or cleanup.
+    target: watch::Sender<Value>,
+    resume: mpsc::Sender<ResumeRequest>,
+    blocked: bool,
 }
 
 pub struct AgentSupervisor {
@@ -341,7 +345,7 @@ pub struct AgentSupervisor {
     docker: Docker,
     socket_dir: PathBuf,
     _lock: File,
-    sessions: Mutex<HashMap<String, mpsc::Sender<Replacement>>>,
+    sessions: Mutex<HashMap<String, ManagedSession>>,
     shutdown: watch::Sender<bool>,
     changed: Notify,
 }
@@ -455,64 +459,32 @@ impl AgentSupervisor {
             ));
         }
         let attempt = self.store.start_attempt(&sid, input)?;
-        let (sender, requests) = mpsc::channel(1);
-        sessions.insert(sid.clone(), sender);
+        let (resume, requests) = mpsc::channel(1);
+        let (target, latest) = watch::channel(attempt.clone());
+        sessions.insert(
+            sid.clone(),
+            ManagedSession {
+                target,
+                resume,
+                blocked: false,
+            },
+        );
         drop(sessions);
-        let initial = attempt.clone();
-        tokio::spawn(async move {
-            if self.supervise(initial, requests).await {
-                self.sessions.lock().await.remove(&sid);
-                self.changed.notify_one();
-            }
-        });
+        tokio::spawn(async move { self.supervise(&sid, latest, requests).await });
         Ok(attempt)
     }
 
     pub async fn replace(&self, attempt_id: String, input: ResumeAttempt) -> Result<Value> {
-        self.request_replacement(attempt_id, ReplacementInput::Resume(input))
-            .await
-    }
-
-    pub async fn correct(&self, attempt_id: String, input: CorrectRecessEdit) -> Result<Value> {
-        self.request_replacement(attempt_id, ReplacementInput::Correct(input))
-            .await
-    }
-
-    pub async fn correct_parameters(
-        &self,
-        attempt_id: String,
-        input: CorrectParameterEdit,
-    ) -> Result<Value> {
-        self.request_replacement(attempt_id, ReplacementInput::CorrectParameters(input))
-            .await
-    }
-
-    async fn request_replacement(
-        &self,
-        attempt_id: String,
-        input: ReplacementInput,
-    ) -> Result<Value> {
-        let attempt = self.store.attempt(&attempt_id)?;
-        if attempt["state"] != "running" {
-            return Err(Error::new(
-                409,
-                "stale_attempt",
-                "Attempt is no longer running",
-            ));
-        }
+        let attempt = self.running_attempt(&attempt_id)?;
         let sessions = self.sessions.lock().await;
-        let sender = sessions
-            .get(attempt["session_id"].as_str().unwrap())
-            .ok_or_else(|| {
-                Error::new(
-                    409,
-                    "agent_not_managed",
-                    "No managed Agent owns this session",
-                )
-            })?;
+        let slot = self.ready_session(
+            &sessions,
+            attempt["session_id"].as_str().unwrap(),
+            &attempt_id,
+        )?;
         let (response, receiver) = oneshot::channel();
-        sender
-            .try_send(Replacement {
+        slot.resume
+            .try_send(ResumeRequest {
                 attempt_id,
                 input,
                 response,
@@ -534,6 +506,81 @@ impl AgentSupervisor {
         })?
     }
 
+    pub async fn correct(&self, attempt_id: String, input: CorrectRecessEdit) -> Result<Value> {
+        self.accept_correction(&attempt_id, |store, id| {
+            store.correct_recess_edit(id, input)
+        })
+        .await
+    }
+
+    pub async fn correct_parameters(
+        &self,
+        attempt_id: String,
+        input: CorrectParameterEdit,
+    ) -> Result<Value> {
+        self.accept_correction(&attempt_id, |store, id| {
+            store.correct_parameter_edit(id, input)
+        })
+        .await
+    }
+
+    async fn accept_correction(
+        &self,
+        id: &str,
+        commit: impl FnOnce(&Store, &str) -> Result<Value>,
+    ) -> Result<Value> {
+        let attempt = self.running_attempt(id)?;
+        let sessions = self.sessions.lock().await;
+        let slot = self.ready_session(&sessions, attempt["session_id"].as_str().unwrap(), id)?;
+        // The Store transaction fences the previous revision before this
+        // receipt is returned, even if Docker has not finished its first run.
+        let receipt = commit(&self.store, id)?;
+        slot.target.send_replace(receipt.clone());
+        Ok(receipt)
+    }
+
+    fn running_attempt(&self, id: &str) -> Result<Value> {
+        let attempt = self.store.attempt(id)?;
+        if attempt["state"] != "running" {
+            return Err(Error::new(
+                409,
+                "stale_attempt",
+                "Attempt is no longer running",
+            ));
+        }
+        Ok(attempt)
+    }
+
+    fn ready_session<'a>(
+        &self,
+        sessions: &'a HashMap<String, ManagedSession>,
+        sid: &str,
+        id: &str,
+    ) -> Result<&'a ManagedSession> {
+        let slot = sessions.get(sid).ok_or_else(|| {
+            Error::new(
+                409,
+                "agent_not_managed",
+                "No managed Agent owns this session",
+            )
+        })?;
+        if slot.target.borrow()["id"] != id {
+            return Err(Error::new(
+                409,
+                "stale_attempt",
+                "Attempt no longer owns the Agent",
+            ));
+        }
+        if slot.blocked || *self.shutdown.borrow() {
+            return Err(Error::new(
+                409,
+                "agent_busy",
+                "Managed Agent is being cleaned up",
+            ));
+        }
+        Ok(slot)
+    }
+
     pub async fn stop(&self) {
         self.shutdown.send_replace(true);
         if timeout(DOCKER_TIMEOUT + DOCKER_TIMEOUT, async {
@@ -548,168 +595,213 @@ impl AgentSupervisor {
         .await
         .is_err()
         {
+            for slot in self.sessions.lock().await.values() {
+                self.fail_target(&slot.target.borrow());
+            }
             eprintln!("Some managed Agent containers require cleanup on API restart");
         }
     }
 
     async fn supervise(
         &self,
-        mut attempt: Value,
-        mut requests: mpsc::Receiver<Replacement>,
-    ) -> bool {
-        let mut retried = false;
+        sid: &str,
+        mut latest: watch::Receiver<Value>,
+        mut requests: mpsc::Receiver<ResumeRequest>,
+    ) {
+        let mut retried_id = None;
         let mut shutdown = self.shutdown.subscribe();
         loop {
+            let attempt = {
+                let mut sessions = self.sessions.lock().await;
+                let attempt = latest.borrow_and_update().clone();
+                if *shutdown.borrow() || !self.is_running(attempt["id"].as_str().unwrap()) {
+                    if *shutdown.borrow() {
+                        self.fail_target(&attempt);
+                    }
+                    sessions.remove(sid);
+                    self.changed.notify_one();
+                    return;
+                }
+                attempt
+            };
             let id = attempt["id"].as_str().unwrap();
-            let revision = attempt["input_revision"].as_i64().unwrap();
-            if *shutdown.borrow() {
-                self.fail(id, revision);
-                return true;
-            }
-            if !self.is_running(id) {
-                return true;
-            }
             let name = format!("marker-agent-{id}");
-            let socket = match AgentSocket::bind(
-                self.store.clone(),
-                self.cad_worker(),
-                &self.socket_dir,
-                &attempt,
-            ) {
-                Ok(socket) => socket,
-                Err(error) => {
-                    eprintln!("Could not bind Agent socket: {}", error.message);
-                    self.fail(id, revision);
-                    return true;
-                }
-            };
-            if let Err(error) = self.docker.launch(&name, &attempt, &socket.path).await {
-                eprintln!("Could not launch managed Agent: {}", error.message);
-                self.fail(id, revision);
-                let removed = self.docker.remove(&name).await.is_ok();
-                // A timed-out create can still be in flight inside the daemon.
-                // Keep the slot fenced until startup can reconcile owned containers.
-                return removed && error.code != "docker_timeout";
-            }
-
-            let wait_args = ["wait", &name];
-            let wait = self.docker.output(&wait_args);
-            tokio::pin!(wait);
-            let mut poll = interval(Duration::from_millis(500));
-            let exit = loop {
-                tokio::select! {
-                    biased;
-                    _ = shutdown.changed() => break Exit::Stopped,
-                    Some(request) = requests.recv() => {
-                        if request.attempt_id != id {
-                            let _ = request.response.send(Err(Error::new(409, "stale_attempt", "Attempt no longer owns the Agent")));
-                            continue;
-                        }
-                        // Install the fence before terminating any process. A queued
-                        // upload can complete only if it won this transaction race.
-                        let correction = !matches!(request.input, ReplacementInput::Resume(_));
-                        let replacement = match request.input {
-                            ReplacementInput::Resume(input) => self.store.resume_attempt(id, input),
-                            ReplacementInput::Correct(input) => self.store.correct_recess_edit(id, input),
-                            ReplacementInput::CorrectParameters(input) => self.store.correct_parameter_edit(id, input),
-                        };
-                        match replacement {
-                            Ok(next) if correction => {
-                                let _ = request.response.send(Ok(next.clone()));
-                                break Exit::Replace(next, None);
-                            }
-                            Ok(next) => break Exit::Replace(next, Some(request.response)),
-                            Err(error) => { let _ = request.response.send(Err(error)); }
-                        }
-                    }
-                    status = &mut wait => {
-                        break match status {
-                            Ok(code) => Exit::Unplanned((code != "0").then_some(code)),
-                            Err(error) => {
-                                eprintln!("Cannot wait for Agent: {}", error.message);
-                                Exit::Unplanned(None)
-                            }
-                        };
-                    }
-                    _ = poll.tick() => {
-                        if self.store.attempt(id).is_ok_and(|entry| matches!(entry["state"].as_str(), Some("superseded" | "failed"))) {
-                            break Exit::Stopped;
-                        }
-                    }
-                }
-            };
-            drop(socket);
-            let (next, response, failure_code) = match exit {
-                Exit::Stopped => (None, None, None),
-                Exit::Replace(next, response) => {
-                    retried = false;
-                    (Some(next), response, None)
-                }
-                Exit::Unplanned(code) => {
-                    let mut next = None;
-                    if !*shutdown.borrow() && self.is_running(id) {
-                        if !retried {
-                            // Fence the old attempt as soon as its exit is seen.
-                            // Launch stays deferred until removal is confirmed.
-                            next = self
-                                .store
-                                .resume_attempt(
-                                    id,
-                                    ResumeAttempt {
-                                        input_revision: revision,
-                                    },
-                                )
-                                .ok();
-                        }
-                        if next.is_some() {
-                            retried = true;
-                        } else {
-                            self.fail(id, revision);
-                        }
-                    }
-                    (next, None, code)
-                }
-            };
-            if let Some(code) = failure_code
-                && let Ok(Ok(logs)) = timeout(
-                    Duration::from_secs(5),
-                    self.docker
-                        .command(&["logs", "--tail", "10", &name])
-                        .output(),
+            let exit = self
+                .run_agent(
+                    sid,
+                    &attempt,
+                    &name,
+                    &mut latest,
+                    &mut requests,
+                    &mut shutdown,
                 )
-                .await
-            {
-                eprintln!(
-                    "Agent {id} exited {code}: {} {}",
-                    String::from_utf8_lossy(&logs.stdout).trim(),
-                    String::from_utf8_lossy(&logs.stderr).trim()
-                );
+                .await;
+            if matches!(exit, Exit::Unplanned(_) | Exit::LaunchFailed(_)) {
+                let sessions = self.sessions.lock().await;
+                let slot = &sessions[sid];
+                if slot.target.borrow()["id"] == id && self.is_running(id) {
+                    // Fence an exited Agent as soon as its exit is seen. A
+                    // concurrent correction may already have fenced this ID.
+                    if matches!(exit, Exit::Unplanned(_))
+                        && !*shutdown.borrow()
+                        && retried_id.as_deref() != Some(id)
+                        && let Ok(next) = self.store.resume_attempt(
+                            id,
+                            ResumeAttempt {
+                                input_revision: attempt["input_revision"].as_i64().unwrap(),
+                            },
+                        )
+                    {
+                        retried_id = next["id"].as_str().map(str::to_owned);
+                        slot.target.send_replace(next);
+                    } else {
+                        self.fail_target(&attempt);
+                    }
+                }
             }
-            if let Err(error) = self.docker.remove(&name).await {
-                let failed = next.as_ref().unwrap_or(&attempt);
-                self.fail(
-                    failed["id"].as_str().unwrap(),
-                    failed["input_revision"].as_i64().unwrap(),
-                );
-                if let Some(response) = response {
+            let cleanup = self.clean_agent(&name, &exit).await;
+            let resume_reply = match exit {
+                Exit::Resumed(next, response) => Some((next, response)),
+                _ => None,
+            };
+
+            // Admission and retiring or blocking a session share this lock.
+            // A correction committed during cleanup must be run or failed, never lost.
+            let mut sessions = self.sessions.lock().await;
+            let slot = sessions.get_mut(sid).unwrap();
+            let desired = slot.target.borrow().clone();
+            if let Err(error) = cleanup {
+                self.fail_target(&desired);
+                slot.blocked = true;
+                if let Some((_, response)) = resume_reply {
                     let _ = response.send(Err(error));
                 }
                 eprintln!(
                     "Managed container {name} needs cleanup. Blocking this session until restart."
                 );
-                return false;
+                return;
             }
-            let Some(next) = next else {
-                if *shutdown.borrow() {
-                    self.fail(id, revision);
-                }
-                return true;
-            };
-            if let Some(response) = response {
-                let _ = response.send(Ok(next.clone()));
+            if let Some((next, response)) = resume_reply {
+                let _ = response.send(Ok(next));
             }
-            attempt = next;
+            if *shutdown.borrow() {
+                self.fail_target(&desired);
+            } else if desired["id"] != id {
+                continue;
+            }
+            sessions.remove(sid);
+            self.changed.notify_one();
+            return;
         }
+    }
+
+    async fn run_agent(
+        &self,
+        sid: &str,
+        attempt: &Value,
+        name: &str,
+        latest: &mut watch::Receiver<Value>,
+        requests: &mut mpsc::Receiver<ResumeRequest>,
+        shutdown: &mut watch::Receiver<bool>,
+    ) -> Exit {
+        let id = attempt["id"].as_str().unwrap();
+        let socket = match AgentSocket::bind(
+            self.store.clone(),
+            self.cad_worker(),
+            &self.socket_dir,
+            attempt,
+        ) {
+            Ok(socket) => socket,
+            Err(error) => {
+                eprintln!("Could not bind Agent socket: {}", error.message);
+                return Exit::LaunchFailed(None);
+            }
+        };
+        // Do not cancel Docker run when the target changes. The daemon may
+        // still be creating this name. Wait for the outcome before removal.
+        if let Err(error) = self.docker.launch(name, attempt, &socket.path).await {
+            eprintln!("Could not launch managed Agent: {}", error.message);
+            return Exit::LaunchFailed(Some(error));
+        }
+
+        let wait_args = ["wait", name];
+        let wait = self.docker.output(&wait_args);
+        tokio::pin!(wait);
+        let mut poll = interval(Duration::from_millis(500));
+        loop {
+            tokio::select! {
+                biased;
+                _ = shutdown.changed() => break Exit::Stopped,
+                _ = latest.changed() => break Exit::Revised,
+                Some(request) = requests.recv() => {
+                    if request.attempt_id != id {
+                        let _ = request.response.send(Err(Error::new(409, "stale_attempt", "Attempt no longer owns the Agent")));
+                        continue;
+                    }
+                    let resumed = {
+                        let sessions = self.sessions.lock().await;
+                        self.ready_session(&sessions, sid, &request.attempt_id).and_then(|slot| {
+                            let next = self.store.resume_attempt(&request.attempt_id, request.input)?;
+                            slot.target.send_replace(next.clone());
+                            Ok(next)
+                        })
+                    };
+                    match resumed {
+                        Ok(next) => break Exit::Resumed(next, request.response),
+                        Err(error) => { let _ = request.response.send(Err(error)); }
+                    }
+                }
+                status = &mut wait => {
+                    break match status {
+                        Ok(code) => Exit::Unplanned((code != "0").then_some(code)),
+                        Err(error) => {
+                            eprintln!("Cannot wait for Agent: {}", error.message);
+                            Exit::Unplanned(None)
+                        }
+                    };
+                }
+                _ = poll.tick() => {
+                    if self.store.attempt(id).is_ok_and(|entry| matches!(entry["state"].as_str(), Some("superseded" | "failed"))) {
+                        break Exit::Stopped;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn clean_agent(&self, name: &str, exit: &Exit) -> Result<()> {
+        if matches!(exit, Exit::LaunchFailed(None)) {
+            return Ok(());
+        }
+        if let Exit::Unplanned(Some(code)) = exit
+            && let Ok(Ok(logs)) = timeout(
+                Duration::from_secs(5),
+                self.docker
+                    .command(&["logs", "--tail", "10", name])
+                    .output(),
+            )
+            .await
+        {
+            eprintln!(
+                "{name} exited {code}: {} {}",
+                String::from_utf8_lossy(&logs.stdout).trim(),
+                String::from_utf8_lossy(&logs.stderr).trim()
+            );
+        }
+        let cleanup = self.docker.remove(name).await;
+        if let Exit::LaunchFailed(Some(error)) = exit
+            && error.code == "docker_timeout"
+        {
+            return Err(Error::new(error.status, error.code, &error.message));
+        }
+        cleanup
+    }
+
+    fn fail_target(&self, attempt: &Value) {
+        self.fail(
+            attempt["id"].as_str().unwrap(),
+            attempt["input_revision"].as_i64().unwrap(),
+        );
     }
 
     fn is_running(&self, id: &str) -> bool {
