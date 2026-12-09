@@ -165,4 +165,6 @@ UE-10 复用 [#81 的本地回放准备步骤](scripted-agent-validation.md)。W
 
 复用 UE-10 的 rootless Docker acceptance 镜像准备步骤，以当前候选编译其中的 CAD Agent。设置 `MARKER_WEB_DIR` 指向当前 Web 构建，执行 `PYTHONPATH="$PWD:$PWD/web/scripts" python tests/workbench_clarification_browser.py --scratch-parent /tmp --output /tmp/workbench-clarification`。测试用公开样件、真实 API、真实 CAD 和 Chromium，启动临时 loopback 工作台。
 
+加 `--hold-question-cleanup` 可复跑立即补答。测试只在临时工作台暂缓首次 Agent 容器清理，实际 API 返回 `409 agent_busy`。核对已保存的消息、冻结孔壁、修订与归档均保留，等待期间浏览器没有重发。恢复清理后手动点原「提交补答」，同一请求收到 `201` 并生成唯一候选。
+
 变更审查在原工具窗按工件列出可信归档区域。点击只在对应版本的变更标签显示所选区域，切回普通模型不继承高亮。操作入口、停靠和 Viewer 布局沿用既有工作台。
