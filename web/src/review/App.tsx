@@ -893,6 +893,7 @@ export function App() {
         select={plate => slice.selectPlate(focusedId, plate)}
         compare={() => { if (activeSlice) openSlice(activeSlice, true) }} queued={showPrintQueue}
         openSource={sliceSource ? () => openView(sliceSource, 'model') : undefined}
+        sourceCommitId={sliceSource?.source_commit_id}
         published={() => setReleaseRevision(value => value + 1)}/> },
     { id: 'print-queue', title: '本机待打印队列', icon: ListOrdered, initialSide: 'right', render: () =>
       <PrintQueue {...slice.queue} namePreview={nameArchivedPreview}/> },

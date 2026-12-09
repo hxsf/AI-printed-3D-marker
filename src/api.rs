@@ -155,6 +155,10 @@ fn router_with_worker(
             get(supplement_asset),
         )
         .route("/v1/previews/{id}", get(read_preview))
+        .route(
+            "/v1/previews/{id}/source-version",
+            get(read_preview_source).layer(middleware::from_fn(no_store)),
+        )
         .route("/v1/previews/{id}/model.stl", get(download_model))
         .route("/v1/previews/{id}/model.glb", get(download_glb))
         .route("/v1/previews/{id}/geometry-index.json", get(download_index))
@@ -418,6 +422,12 @@ async fn add_preview(
 }
 async fn read_preview(State(s): State<Arc<Store>>, Path(id): Path<String>) -> Result<Json<Value>> {
     Ok(Json(run(s, move |s| s.preview(&id)).await?))
+}
+async fn read_preview_source(
+    State(s): State<Arc<Store>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    Ok(Json(run(s, move |s| s.preview_source(&id)).await?))
 }
 async fn list_previews(
     State(s): State<Arc<Store>>,

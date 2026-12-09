@@ -177,4 +177,12 @@ CREATE TRIGGER IF NOT EXISTS immutable_preview_supplement_update BEFORE UPDATE O
 BEGIN SELECT RAISE(ABORT,'Preview supplements are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS immutable_preview_supplement_delete BEFORE DELETE ON preview_supplements
 BEGIN SELECT RAISE(ABORT,'Preview supplements are immutable'); END;
-PRAGMA user_version=7;
+CREATE TABLE IF NOT EXISTS preview_source_commits (
+    preview_id TEXT PRIMARY KEY REFERENCES preview_snapshots(preview_id),
+    commit_id TEXT NOT NULL CHECK(length(commit_id)=40 AND commit_id NOT GLOB '*[^0-9a-f]*')
+);
+CREATE TRIGGER IF NOT EXISTS immutable_preview_source_commit_update BEFORE UPDATE ON preview_source_commits
+BEGIN SELECT RAISE(ABORT,'Preview source commits are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_preview_source_commit_delete BEFORE DELETE ON preview_source_commits
+BEGIN SELECT RAISE(ABORT,'Preview source commits are immutable'); END;
+PRAGMA user_version=8;

@@ -6,7 +6,7 @@
 
 ## 第一次启动
 
-准备 Rust 1.96、C 编译器、Node.js 20.19+ 或 22.12+、Python 3.12 和可访问的本机 rootless Docker。用普通用户在仓库根目录运行。把示例里的 Bambu 路径换成实际安装路径。验收使用 02.09.02.62 发行版及其 BBL 预设。[Docker rootless 安装说明](https://docs.docker.com/engine/security/rootless/)
+准备 Rust 1.96、C 编译器、Node.js 20.19+ 或 22.12+、Python 3.12、PATH 上的 Git CLI 和可访问的本机 rootless Docker。用普通用户在仓库根目录运行。把示例里的 Bambu 路径换成实际安装路径。验收使用 02.09.02.62 发行版及其 BBL 预设。[Docker rootless 安装说明](https://docs.docker.com/engine/security/rootless/)
 
 ```sh
 python3 -m venv .venv
@@ -50,9 +50,9 @@ API 面向可信单机使用，缺少内建身份验证和权限控制，请勿�
 
 在前台按 Ctrl+C，或向该 API 进程发送 SIGTERM，再等待进程退出。API 停止接收请求并清理自己启动的 Agent 和私有 socket。正在执行的 CAD 尝试标为失败，可从最后成功快照重新构建。若仍有切片子进程，正常关停会等待实际切片完成或超时。已确认的切片、正式发布及队列项持久化在 SQLite 中。
 
-停机后备份整个 `MARKER_DATA_DIR`，尤其是 `state.sqlite3` 和会话清单。完整目录副本能同时携带可能存在的 SQLite WAL 文件。恢复时复制到一个新的目录，令 `MARKER_DATA_DIR` 指向副本后再启动。请勿混用另一个进程的活动数据目录或把镜像、安装包和浏览器存储当作队列备份。标签和草稿视图的浏览器偏好由同源浏览器存储保管。
+停机后备份整个 `MARKER_DATA_DIR`，包括 `state.sqlite3`、可能存在的 SQLite WAL、`model-sources/` 裸库和会话清单。恢复时复制到一个新的目录，令 `MARKER_DATA_DIR` 指向副本后再启动。SQLite 和 Git 要来自同一份停机备份。标签和草稿视图的浏览器偏好由同源浏览器存储保管。
 
-升级到统一 schema 7 时，先在停机备份的独立副本上用 `deploy/workbench run` 试启动，再在原数据目录启动新版本。从 #47 或 #48 升级都沿用各自的数据目录。旧版程序会拒绝直接打开 schema 7 数据库；如需回退，使用升级前保留的完整停机备份。 [四种起点的迁移验收](combined-production-validation.md)
+升级到 schema 8 时，先用 `deploy/workbench run` 在停机备份的独立副本上试启动，再在原数据目录启动新版本。老版本 API 会拒绝 schema 8。如需回退，使用升级前同一数据目录的完整停机备份。旧候选与发布会保留既有身份。 [源 Git 升级与恢复](cad-source-git-validation.md) · [schema 7 合流迁移历史](combined-production-validation.md)
 
 ## 云端冷启动验收
 

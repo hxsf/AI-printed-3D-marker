@@ -460,6 +460,12 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 
 其他错误包括已知切片未经明确确认（`409 queue_slice_unconfirmed`），确认 ID 或凭证摘要和指定切片不符（`409 queue_confirmation_mismatch`），未知切片、队列项或清单外文件（`404 not_found`）。无效分页范围、未知请求字段返回 `bad_input`。此处 `printable` 仅为本机待打印归档就绪状态。用真实 H2C 双盘从 HTTP 复现见 [M4 队列验收](m4-queue-validation.md)。
 
+## 预览源码 Git 版本
+
+完整快照通过验证、当前尝试仍具备写权限后，API 为新候选归档源码 Git commit。预览成功响应与之后的预览查询返回 `source_commit_id`。它是本地 Git 的完整对象 ID，客户端或 Agent 无需传入。顶层 `model_uid` 来自会话，仍与 producer 的 CAD 身份分开。Git 使用明确基准已有的登记 commit 作为父节点。较早的预览缺少登记时省略 `source_commit_id`。
+
+`GET /v1/previews/{id}/source-version` 返回 `preview_id` 和 `source`。已登记的 `source` 包含 `model_uid`、`source_commit_id`、可空的 `parent_commit_id` 及文件清单，每项给出 Git 相对路径、`sha256` 和 `byte_length`。API 核对 Git 引用、父提交及冻结字节。较早预览的 `source` 为 `null`。未知预览返回 `404 not_found`，已登记的 Git 源缺失或损坏返回 `503 source_git_unavailable`，读取不缓存。写入 Git 失败同样返回 `503 source_git_unavailable`，候选、事件、当前指针及本次提交附带的完成状态均未生效。
+
 ## 本地正式发布
 
 在切片明确确认后，向 `POST /v1/sessions/{id}/releases` 提交选定的冻结 CAD 与切片身份。请求中的摘要为十六进制 SHA-256，与该预览 manifest、切片确认及凭证一致。
@@ -483,7 +489,9 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 | `GET /v1/releases/{id}` | 读取指定正式发布记录。 |
 | `GET /v1/releases/{id}/3mf` | 在同一读取事务内核对来源及完整切片归档，再按 `marker-<SemVer>.3mf` 提供原始 3MF。返回 SHA-256 ETag。 |
 
-正式记录含 `id`、`sequence`、`semver`、`preview_id`、`confirmation_id`、UTC `created_at`、`binding` 和 `download_url`。`binding` 冻结 `session_id`、请求的 `selection`、`approval`、`cad_identity`、`source_bundle_sha256`、`source_commit_id` 和 `model_3mf` 清单项。现有 CAD 归档没有可核实的源 Commit ID，该字段返回 `null`，客户端不可传入此字段。SemVer 使用完整有效字符串作为本机唯一键，包含用户填写的预发布与构建标识。所有发布响应标记 `Cache-Control: no-store`。
+正式记录含 `id`、`sequence`、`semver`、`preview_id`、`confirmation_id`、UTC `created_at`、`binding` 和 `download_url`。`binding` 冻结 `session_id`、请求的 `selection`、`approval`、`cad_identity`、`source_bundle_sha256`、`source_commit_id` 和 `model_3mf` 清单项。源 commit 由 API 从选定冻结预览查出并核对，客户端不可传入。SemVer 使用完整有效字符串作为本机唯一键，包含用户填写的预发布与构建标识。所有发布响应标记 `Cache-Control: no-store`。
+
+升级前已存在的正式记录保留可空的 `source_commit_id`，仍可读回、幂等重试或下载。对未记录源 commit 的历史候选创建新发布返回 `409 release_source_unrecorded`。新发布与下载校验所登记的 Git 内容，缺失或损坏使用 `409 release_archive_unavailable`。 [源码 Git 验收](cad-source-git-validation.md)
 
 已占用的 SemVer 对不同绑定返回 `409 release_version_conflict`。已知切片未经确认返回 `409 release_slice_unconfirmed`，选定会话、预览、manifest、确认或 3MF 摘要错配返回 `409 release_selection_mismatch`。来源或切片归档不可用时，发布与下载返回 `409 release_archive_unavailable`，已存在的发布元数据仍可读取。API 验证 manifest、STL、BREP、源码清单及各源文件、实际切片凭证及全部归档文件。未知资源返回 `404 not_found`，SemVer 无效返回 `422 release_invalid_semver`。正常发布不会新建切片或队列项。 [浏览器复现](local-release-validation.md)
 

@@ -31,7 +31,8 @@ export interface LocalRelease {
 
 type Confirmation = NonNullable<ReadySlice['confirmation']>
 
-export async function publishRelease(reference: SliceReference, slice: ReadySlice, confirmation: Confirmation, semver: string) {
+export async function publishRelease(reference: SliceReference, slice: ReadySlice, confirmation: Confirmation,
+  semver: string, sourceCommitId: string) {
   const { job } = slice.receipt
   if (reference.sliceId !== job.slice_id || reference.previewId !== job.approval.preview_id ||
       confirmation.slice_id !== job.slice_id || confirmation.receipt_sha256 !== slice.selection.receipt_sha256) {
@@ -47,7 +48,7 @@ export async function publishRelease(reference: SliceReference, slice: ReadySlic
     sliced_3mf_sha256: slice.selection.sliced_3mf_sha256,
   }
   const release = await json<LocalRelease>(`/v1/sessions/${encodeURIComponent(reference.sessionId)}/releases`, undefined, selection)
-  if (release.binding.session_id !== reference.sessionId || release.semver !== semver ||
+  if (release.binding.session_id !== reference.sessionId || release.semver !== semver || release.binding.source_commit_id !== sourceCommitId ||
       !Object.entries(selection).every(([key, value]) => release.binding.selection[key as keyof ReleaseSelection] === value) ||
       release.binding.model_3mf.sha256 !== selection.sliced_3mf_sha256) {
     throw new Error('发布回执与所选归档不一致')
@@ -82,6 +83,7 @@ const errors: Record<string, string> = {
   release_selection_mismatch: '所选 CAD、切片确认或 3MF 与归档不符',
   release_slice_unconfirmed: '请先确认此切片结果',
   release_archive_unavailable: '发布归档缺失或已损坏',
+  release_source_unrecorded: '源 Commit ID 未记录。请重建候选并确认新切片后发布。',
 }
 
 export const releaseError = (error: unknown) =>

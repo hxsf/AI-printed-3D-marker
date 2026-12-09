@@ -44,11 +44,14 @@ export interface Preview {
   binding_status: 'bound' | 'legacy_unverified'
   cad_identity: CadIdentity | null
   base_preview_id: string | null
+  source_commit_id?: string
   parameters?: { edited_recess_depth_mm?: number }
   sample_recess_wall?: string
   geometry_refs: Omit<Reference, 'preview_id'>[]
   snapshot: { artifacts: { name: string; download_url: string; sha256: string; byte_length: number }[] } | null
 }
+
+export const previewSourcePath = (id: string) => `/v1/previews/${encodeURIComponent(id)}/source-version`
 
 export interface Section {
   schema: 'cad-section/v1'

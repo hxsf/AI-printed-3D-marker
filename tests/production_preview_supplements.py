@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
 
-from local_release_workbench import download, publish, publish_ui, request_for, source_digests
+from local_release_workbench import confirm, download, publish, publish_ui, rejection, request_for, slice_job, source_digests
 from managed_supplement_probe import IMAGE, SECTION, TEXT
 from single_host_deployment import Deployment, agent_mounts, archives, record_web_crypto, secure_model, wait_for
 
@@ -95,8 +95,8 @@ def scenario(browser, args, old, upgraded):
     url = upgraded.start("production")
     assert url == old_url
     version, migrated = fingerprint(upgraded.data)
-    assert version == 7
-    assert migrated.pop("preview_supplements") == migrated.pop("local_releases") == []
+    assert version == 8
+    assert migrated.pop("preview_supplements") == migrated.pop("local_releases") == migrated.pop("preview_source_commits") == []
     assert migrated == old_rows
     page.reload()
     assert_old_archive(api, public_b, models, sliced, item, original)
@@ -176,16 +176,19 @@ def scenario(browser, args, old, upgraded):
 
     assert fixture.reply(api.get(root))["current_preview_id"] == candidate_id
     assert fixture.reply(api.get("/v1/releases"))["items"] == []
-    page.get_by_role("button", name="打开切片结果 1", exact=True).click()
+    rejection(api, f"{root}/releases", request_for(sliced, "1.0.0"), "release_source_unrecorded")
+    confirmed_candidate = confirm(page, api, slice_job(page, api, candidate_id, 2))
     release = publish(page, "1.0.0", 201)
-    source = source_digests(api, public_b["id"])
-    assert release["binding"]["selection"] == request_for(sliced, "1.0.0")
+    source = source_digests(api, candidate_id)
+    assert release["binding"]["selection"] == request_for(confirmed_candidate, "1.0.0")
+    assert release["binding"]["source_commit_id"] == candidate["source_commit_id"]
     assert release["binding"]["cad_identity"] == source["cad_identity"]
     assert release["binding"]["source_bundle_sha256"] == source["source_bundle_sha256"]
     assert release["binding"]["approval"]["manifest_sha256"] == source["manifest_sha256"]
     assert release["binding"]["approval"]["model_stl_sha256"] == source["model_stl_sha256"]
     data = download(page, publish_ui(page), args.output, release)
-    assert data == original["sliced.3mf"]
+    candidate_3mf = api.get(f"/v1/slices/{confirmed_candidate['job']['slice_id']}/artifacts/sliced.3mf")
+    assert candidate_3mf.ok and data == candidate_3mf.body()
     assert sha256(data).hexdigest() == release["binding"]["model_3mf"]["sha256"]
     assert_old_archive(api, public_b, models, sliced, item, original)
     page.screenshot(path=args.output / "production-confirmed-release.png", animations="disabled")
@@ -230,7 +233,7 @@ def scenario(browser, args, old, upgraded):
         "candidate_cad_identity": candidate["cad_identity"], "candidate_model_digests": candidate_assets,
         "section": {**section["result"]["plane"], "brep_sha256": section["result"]["brep"]["sha256"],
                     "recess_wall_mm": wall["length_mm"]},
-        "published_older_preview": release,
+        "published_candidate": release,
         "published_source_identity": source,
         "published_3mf_download_sha256": sha256(data).hexdigest(),
         "unchanged_queue_id": item["id"],

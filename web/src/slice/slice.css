@@ -128,6 +128,6 @@
 
 .release-history, .release-published { display: grid; gap: 8px; }
 .release-history { padding: 8px 12px; font-size: 12px; overflow-wrap: anywhere; }
-.release-published { margin-top: 8px; }
+.release-published { margin-top: 8px; overflow-wrap: anywhere; }
 .release-history dl { margin: 6px 0; }
 .release-history dd { margin: 0 0 5px; }

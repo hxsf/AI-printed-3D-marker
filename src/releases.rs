@@ -3,13 +3,13 @@ use crate::{
         Approval, ArtifactRecord, confirmed_archive, read_slice_artifact, sha,
         verified_approved_preview,
     },
-    snapshot::verify_source_inventory,
+    source_git::{archived_sources, verified_source},
     store::{Error, Result, Store},
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::path::Path;
 use uuid::Uuid;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -81,31 +81,8 @@ fn unavailable(message: impl Into<String>) -> Error {
     Error::new(409, "release_archive_unavailable", message)
 }
 
-fn source_bundle(conn: &Connection, preview: &str, declared: &Value) -> Result<String> {
-    let mut query = conn.prepare(
-        "SELECT name,content,sha256 FROM snapshot_artifacts WHERE preview_id=?1 AND name GLOB 'source/*'"
-    )?;
-    let mut files = BTreeMap::new();
-    let mut rows = query.query([preview])?;
-    while let Some(row) = rows.next()? {
-        let path: String = row.get(0)?;
-        let content: Vec<u8> = row.get(1)?;
-        let digest: String = row.get(2)?;
-        if sha(&content) != digest {
-            return Err(unavailable(format!(
-                "Archived {path} differs from its SHA-256"
-            )));
-        }
-        files.insert(path["source/".len()..].to_owned(), content);
-    }
-    verify_source_inventory(&files, declared).map_err(|error| unavailable(error.message))?;
-    Ok(declared
-        .as_str()
-        .ok_or_else(|| unavailable("Missing frozen source digest"))?
-        .to_owned())
-}
-
 fn checked_binding(
+    root: &Path,
     conn: &Connection,
     session_id: String,
     selection: ReleaseSelection,
@@ -165,19 +142,29 @@ fn checked_binding(
             "Archived BREP differs from the CAD geometry digest",
         ));
     }
-    let source_bundle_sha256 = source_bundle(
-        conn,
-        &selection.preview_id,
-        &source.manifest["source"]["sha256"],
-    )?;
+    let declared = &source.manifest["source"]["sha256"];
+    let source_version = verified_source(root, conn, &selection.preview_id).map_err(|error| {
+        if error.code == "source_git_unavailable" {
+            unavailable(error.message)
+        } else {
+            error
+        }
+    })?;
+    if source_version.is_none() {
+        archived_sources(conn, &selection.preview_id, declared)
+            .map_err(|error| unavailable(error.message))?;
+    }
+    let source_bundle_sha256 = declared
+        .as_str()
+        .ok_or_else(|| unavailable("Missing frozen source digest"))?
+        .to_owned();
     Ok(ReleaseBinding {
         session_id,
         selection,
         approval,
         cad_identity: source.cad_identity,
         source_bundle_sha256,
-        // The current immutable producer contract has no verified Git source identity.
-        source_commit_id: None,
+        source_commit_id: source_version.map(|source| source.source_commit_id),
         model_3mf,
     })
 }
@@ -246,7 +233,7 @@ impl Store {
             if release.binding.session_id != session_id || release.binding.selection != selection {
                 return Err(conflict());
             }
-            let actual = checked_binding(&tx, session_id, selection)?;
+            let actual = checked_binding(self.root(), &tx, session_id, selection)?;
             if actual != release.binding {
                 return Err(unavailable(
                     "Current archive differs from the frozen release",
@@ -255,7 +242,14 @@ impl Store {
             return Ok((false, release.view()));
         }
 
-        let binding = checked_binding(&tx, session_id, selection)?;
+        let binding = checked_binding(self.root(), &tx, session_id, selection)?;
+        if binding.source_commit_id.is_none() {
+            return Err(Error::new(
+                409,
+                "release_source_unrecorded",
+                "Publish a new confirmed CAD preview with a recorded source commit",
+            ));
+        }
         let version = &binding.selection;
         let id = Uuid::new_v4().to_string();
         tx.execute(
@@ -312,14 +306,19 @@ impl Store {
         // Keep the recheck and the byte read in the same snapshot transaction.
         let slice = frozen.selection.slice_id.clone();
         let expected = &frozen.model_3mf;
-        let check = checked_binding(&tx, frozen.session_id.clone(), frozen.selection.clone())
-            .map_err(|error| {
-                if error.status < 500 {
-                    unavailable(error.message)
-                } else {
-                    error
-                }
-            })?;
+        let check = checked_binding(
+            self.root(),
+            &tx,
+            frozen.session_id.clone(),
+            frozen.selection.clone(),
+        )
+        .map_err(|error| {
+            if error.status < 500 {
+                unavailable(error.message)
+            } else {
+                error
+            }
+        })?;
         if check != frozen {
             return Err(unavailable(
                 "Current archive differs from the frozen release",

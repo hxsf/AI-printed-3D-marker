@@ -17,7 +17,7 @@
 
 ## 单机启动工作台
 
-在 Linux 上准备项目 CAD 依赖、rootless Docker 和本机安装的 Bambu Studio 后运行：
+在 Linux 上准备项目 CAD 依赖、Git CLI、rootless Docker 和本机安装的 Bambu Studio，再运行以下命令。
 
 ```sh
 ./deploy/workbench build
@@ -28,9 +28,9 @@
 
 ## 开发与 API
 
-Rust API 归档 CAD 快照、标注、消息及其附件。工作台可查询原版几何、通过受管 Agent 提交和纠偏孔深编辑。启用 Bambu Studio 后，可从同一 API 确认模型、运行真实切片并将确认结果加入本机待打印队列。仓库的公开 A/B 样件可独立复跑。 [MVP 运行与验收](docs/mvp-integration-validation.md)
+Rust API 归档 CAD 快照、标注、消息及其附件。新预览的 Python 和参数由 API 写入独立本地 Git 库，确认切片可按对应源 commit 和 SemVer 发布本地 3MF，也可单独加入待打印队列。工作台可查询原版几何、通过受管 Agent 提交和纠偏孔深编辑。 [源码与 3MF 联合验收](docs/cad-source-git-validation.md)
 
-需要 Rust stable、C 编译器；`cargo test` 内的 HTTP 验收另需 Python 3。SQLite 随 Rust 依赖编译，不需要单独启动数据库服务。
+需要 Rust stable、C 编译器及 PATH 上的 Git CLI。`cargo test` 内的 HTTP 验收另需 Python 3。SQLite 随 Rust 依赖编译，不需要单独启动数据库服务。
 
 ```sh
 cargo build --locked --bins

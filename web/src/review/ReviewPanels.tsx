@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
 import { Check, FileText, GitCommitHorizontal, MessageSquare, Send, X } from 'lucide-react'
 import type { Annotation, Preview, SessionReview } from './api'
+import { previewSourcePath } from './api'
 import { elementName, previewName } from './names'
 import { IconButton } from '../workbench/controls'
 import { attachmentLabel, draftAttachment } from './conversation'
@@ -161,7 +162,9 @@ export function History({ sessions, current, open, materials, openMaterial }: {
           <dl>
             <dt>预览 ID</dt><dd>{preview.id}</dd>
             {preview.base_preview_id && <><dt>基准</dt><dd>{base ? previewName(base) : '基准预览不可用'}</dd></>}
+            <dt>源 Commit ID</dt><dd>{preview.source_commit_id ?? '未记录'}</dd>
           </dl>
+          {preview.source_commit_id && <a href={previewSourcePath(preview.id)} target="_blank" rel="noreferrer">查看源码清单</a>}
         </details>
       </div>
     }))}

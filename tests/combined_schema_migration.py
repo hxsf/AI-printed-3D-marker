@@ -41,7 +41,7 @@ def persistent_files(data):
 def check_schema(before, after):
     _, old_schema, old_rows = before
     version, schema, rows = after
-    assert version == 7 and FEATURES <= rows.keys()
+    assert version == 8 and FEATURES | {"preview_source_commits"} <= rows.keys()
     assert all(schema.get(name) == sql for name, sql in old_schema.items())
     assert all(rows.get(name) == contents for name, contents in old_rows.items())
     assert all(not contents for name, contents in rows.items() if name not in old_rows)
@@ -156,10 +156,10 @@ def main():
     }
     if args.trial_backup:
         cases["from-trial-backup"] = (args.trial_backup, 6, {"print_queue"}, {"preview_supplements"})
-    with tempfile.TemporaryDirectory(prefix="schema7-", dir=args.scratch_parent) as scratch, sync_playwright() as pw:
+    with tempfile.TemporaryDirectory(prefix="schema8-", dir=args.scratch_parent) as scratch, sync_playwright() as pw:
         results = {label: check_source(pw, Path(scratch).resolve(), args.output, label, *case)
                    for label, case in cases.items()}
-    (args.output / "schema7-migration.json").write_text(json.dumps(results, indent=2) + "\n")
+    (args.output / "schema8-migration.json").write_text(json.dumps(results, indent=2) + "\n")
 
 
 if __name__ == "__main__":

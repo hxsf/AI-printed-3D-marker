@@ -1,5 +1,7 @@
 # 本地 3MF 发布复现
 
+本页记录 #48 的行为与当时的验收。当前候选需要真实 Git 源提交。复跑当前浏览器与迁移检查见[源码 Git 验收](cad-source-git-validation.md)。
+
 从 [单机生产入口](single-host-deployment.md) 安装依赖并设置 Bambu Studio CLI、同版 `BBL` 预设及 rootless Docker socket。在仓库根目录完成发行构建，将 Chromium 验收输出写到数据目录之外。测试机需要 Python Playwright 和 Chromium。`--scratch-parent` 指向 Docker 可挂载的绝对目录，脚本为每次运行创建临时数据目录与独立 HTTP loopback 端口。
 
 ```sh

@@ -1,0 +1,242 @@
+{
+  "status": "passed",
+  "chromium": "156.0.8078.79",
+  "schema": 8,
+  "upgraded_from_schema": 7,
+  "legacy_release_ids": [
+    "f462c470-e4f8-44bc-b6d4-8cb26c4dd5dd",
+    "f7c1e535-ac05-4edd-953b-15f241e4124d"
+  ],
+  "c1_git": {
+    "files": [
+      {
+        "byte_length": 273,
+        "name": "parameters.json",
+        "sha256": "14ad70e35d3a39289dbab61945fa62bc7b05be307211cf9c2c02be2079fd9580"
+      },
+      {
+        "byte_length": 420,
+        "name": "reproduction.json",
+        "sha256": "83483a2e7d208ac81aa51dde3373c5eca2425581f9fe84b253edf30de1f6ccb1"
+      },
+      {
+        "byte_length": 79,
+        "name": "source/__init__.py",
+        "sha256": "915971462b885ad6c31498e9ed92ae8a49b91729c7f41fc90eef82acf83f21db"
+      },
+      {
+        "byte_length": 2218,
+        "name": "source/__main__.py",
+        "sha256": "c9cf2af36438967b0255012f7c6764b04f4f10d73fcd5c85ed0f8775f342fbca"
+      },
+      {
+        "byte_length": 13302,
+        "name": "source/generate.py",
+        "sha256": "8487f0a96f8df030ef05bf456e47082caf8eec101d580bed5e0f8e6ea4e09cca"
+      },
+      {
+        "byte_length": 866,
+        "name": "source/inventory.json",
+        "sha256": "9e06ff59525783c22d83eaf85547cf9e92101a528699ebee8603b95abb013635"
+      },
+      {
+        "byte_length": 9972,
+        "name": "source/mesh.py",
+        "sha256": "8f622c6b4ec7aa9faba8cfe913721957a85ebbe02db842b1dba4fbe087dcd6d3"
+      },
+      {
+        "byte_length": 3464,
+        "name": "source/model.py",
+        "sha256": "442a8731ea6ccfb55ca485045219e72d2204a4e19bd7cc8091bbafc4d9367ed1"
+      },
+      {
+        "byte_length": 44,
+        "name": "source/requirements.txt",
+        "sha256": "08298e8b4b415c9be6637e79189a485124e1d8b0e169df4b1ef931425c7e98cc"
+      },
+      {
+        "byte_length": 2992,
+        "name": "source/snapshot.py",
+        "sha256": "fe1fa3cabcf687452c91a56eb56b2c3a3e3c2185adaa7ed28b6eb7659b75bd42"
+      }
+    ],
+    "model_uid": "1e645303-fa41-49fb-97b7-5dc1a4bde3cf",
+    "parent_commit_id": null,
+    "source_commit_id": "558ffbafd2baac9e1453c28dbe75474ead06bdce"
+  },
+  "c2_git": {
+    "files": [
+      {
+        "byte_length": 273,
+        "name": "parameters.json",
+        "sha256": "75f3958764ce4f63314c663cc9ff5648ac215db419a7355b368af7cef7066691"
+      },
+      {
+        "byte_length": 420,
+        "name": "reproduction.json",
+        "sha256": "9cdda5e3702111548120cd9c003f83c802659d7f90debf0f893bd952972bfa28"
+      },
+      {
+        "byte_length": 79,
+        "name": "source/__init__.py",
+        "sha256": "915971462b885ad6c31498e9ed92ae8a49b91729c7f41fc90eef82acf83f21db"
+      },
+      {
+        "byte_length": 2218,
+        "name": "source/__main__.py",
+        "sha256": "c9cf2af36438967b0255012f7c6764b04f4f10d73fcd5c85ed0f8775f342fbca"
+      },
+      {
+        "byte_length": 13302,
+        "name": "source/generate.py",
+        "sha256": "8487f0a96f8df030ef05bf456e47082caf8eec101d580bed5e0f8e6ea4e09cca"
+      },
+      {
+        "byte_length": 866,
+        "name": "source/inventory.json",
+        "sha256": "8510e5041d9057fe6f19edfcf780826adffc10daab02955efbd3904411ca7efe"
+      },
+      {
+        "byte_length": 9972,
+        "name": "source/mesh.py",
+        "sha256": "8f622c6b4ec7aa9faba8cfe913721957a85ebbe02db842b1dba4fbe087dcd6d3"
+      },
+      {
+        "byte_length": 3464,
+        "name": "source/model.py",
+        "sha256": "4eb61ec68d0a6edd9b04257ee92fa8de4ccebc0f0038e009a52114bd34863953"
+      },
+      {
+        "byte_length": 44,
+        "name": "source/requirements.txt",
+        "sha256": "08298e8b4b415c9be6637e79189a485124e1d8b0e169df4b1ef931425c7e98cc"
+      },
+      {
+        "byte_length": 2992,
+        "name": "source/snapshot.py",
+        "sha256": "fe1fa3cabcf687452c91a56eb56b2c3a3e3c2185adaa7ed28b6eb7659b75bd42"
+      }
+    ],
+    "model_uid": "1e645303-fa41-49fb-97b7-5dc1a4bde3cf",
+    "parent_commit_id": "558ffbafd2baac9e1453c28dbe75474ead06bdce",
+    "source_commit_id": "5ab744c771619df803c6e732495a5c31cca0f58a"
+  },
+  "offline_restore_verified": true,
+  "publications": [
+    {
+      "binding": {
+        "approval": {
+          "id": "69d32ee8-e600-479b-b797-bafa94d597ca",
+          "manifest_sha256": "f3e4fd891c4e231f6e4f79903fd5deb34e82a0962c76ecfd60060db74771e6f7",
+          "model_stl_sha256": "a2503d19e48fa80ca5725ca17cdb13945a6b4417f9c2850e6d5fe7f73216be09",
+          "preview_id": "825a3de0-a7c6-46ce-9a67-f9661dd4b5d5"
+        },
+        "cad_identity": {
+          "geometry_sha256": "17883ee7cd86a61e29cfc09cb6b8285b46f27fb08930334af2bbb6a1d4c4bdfc",
+          "model_uid": "fan-seat-sample",
+          "part_id": "fan-seat",
+          "preview_id": "preview-3cf5ca915133db7077fb2e80a869fb027b3a4341c022cee05f7bc6184aa6a9db",
+          "version": "b-counterbore"
+        },
+        "model_3mf": {
+          "byte_length": 555336,
+          "sha256": "a0398ed33359b637b0d46fcb13e14fea97b54622323fdb4cc3102207cccc3d22"
+        },
+        "selection": {
+          "confirmation_id": "2d57d0fc-de82-4394-b8e2-cf43d0b97c16",
+          "manifest_sha256": "f3e4fd891c4e231f6e4f79903fd5deb34e82a0962c76ecfd60060db74771e6f7",
+          "preview_id": "825a3de0-a7c6-46ce-9a67-f9661dd4b5d5",
+          "receipt_sha256": "093756d90cbbe726b4790bdec551e4ed0c9bfbc1209ddbd4a73430a494cba9fa",
+          "semver": "2.0.0",
+          "slice_id": "36d6a10a-b563-48bf-be53-a3d4f0b86f5a",
+          "sliced_3mf_sha256": "a0398ed33359b637b0d46fcb13e14fea97b54622323fdb4cc3102207cccc3d22"
+        },
+        "session_id": "a9a19d64-e0c7-46bb-acdc-f49edb252fdb",
+        "source_bundle_sha256": "42afed25f42427a151c7148a182f7b12cd959b2de1c445cbdfbdba2c68fb902c",
+        "source_commit_id": "558ffbafd2baac9e1453c28dbe75474ead06bdce"
+      },
+      "confirmation_id": "2d57d0fc-de82-4394-b8e2-cf43d0b97c16",
+      "created_at": "2026-12-09T08:07:22.706Z",
+      "download_url": "/v1/releases/951fe7f5-68e2-4f18-9ff5-90464c967d92/3mf",
+      "id": "951fe7f5-68e2-4f18-9ff5-90464c967d92",
+      "preview_id": "825a3de0-a7c6-46ce-9a67-f9661dd4b5d5",
+      "semver": "2.0.0",
+      "sequence": 3
+    },
+    {
+      "binding": {
+        "approval": {
+          "id": "6753c261-70f0-4104-973d-62a5922cdad5",
+          "manifest_sha256": "43ddc0baddad88097ca90f795033feec1a1ea38e48a4358fb25020960c2f9c01",
+          "model_stl_sha256": "a80e6413e95c945fd31c526902e14d1b8691fc958b65fee895beac3463d752aa",
+          "preview_id": "c4706963-2cce-491a-a16a-96c85f15aea7"
+        },
+        "cad_identity": {
+          "geometry_sha256": "f73fd83479646b71cb8c2e00b4dce5065a0d1b02df9ea35ae647214a146d5d25",
+          "model_uid": "fan-seat-sample",
+          "part_id": "fan-seat",
+          "preview_id": "preview-47b3ae512c35d9772b12944c8a8c855f6bfd2b60b2297af79b5e84f19adb25f9",
+          "version": "b-counterbore"
+        },
+        "model_3mf": {
+          "byte_length": 563192,
+          "sha256": "678cffbe0fc77045e6407a901b7ad858a9dfadca43005ae27ee7ed56fd973011"
+        },
+        "selection": {
+          "confirmation_id": "b4c81d0a-fd69-431f-947c-ba551fababb9",
+          "manifest_sha256": "43ddc0baddad88097ca90f795033feec1a1ea38e48a4358fb25020960c2f9c01",
+          "preview_id": "c4706963-2cce-491a-a16a-96c85f15aea7",
+          "receipt_sha256": "e31a1b1346749e8dd2c349912c7aa6539bbcc2403b518121dbb271959b366472",
+          "semver": "2.1.0",
+          "slice_id": "4486b9bf-d8f5-4670-b4d9-a95385d1dd81",
+          "sliced_3mf_sha256": "678cffbe0fc77045e6407a901b7ad858a9dfadca43005ae27ee7ed56fd973011"
+        },
+        "session_id": "a9a19d64-e0c7-46bb-acdc-f49edb252fdb",
+        "source_bundle_sha256": "eebb02932465e36df3a47a6ffca565c898036ff5a54ab8075542e9187fd50271",
+        "source_commit_id": "5ab744c771619df803c6e732495a5c31cca0f58a"
+      },
+      "confirmation_id": "b4c81d0a-fd69-431f-947c-ba551fababb9",
+      "created_at": "2026-12-09T08:07:24.674Z",
+      "download_url": "/v1/releases/b8983b8c-176f-4ef8-ac95-53b8624040b9/3mf",
+      "id": "b8983b8c-176f-4ef8-ac95-53b8624040b9",
+      "preview_id": "c4706963-2cce-491a-a16a-96c85f15aea7",
+      "semver": "2.1.0",
+      "sequence": 4
+    }
+  ],
+  "a_source": {
+    "manifest_sha256": "f3e4fd891c4e231f6e4f79903fd5deb34e82a0962c76ecfd60060db74771e6f7",
+    "source_bundle_sha256": "42afed25f42427a151c7148a182f7b12cd959b2de1c445cbdfbdba2c68fb902c",
+    "model_stl_sha256": "a2503d19e48fa80ca5725ca17cdb13945a6b4417f9c2850e6d5fe7f73216be09",
+    "cad_identity": {
+      "geometry_sha256": "17883ee7cd86a61e29cfc09cb6b8285b46f27fb08930334af2bbb6a1d4c4bdfc",
+      "model_uid": "fan-seat-sample",
+      "part_id": "fan-seat",
+      "preview_id": "preview-3cf5ca915133db7077fb2e80a869fb027b3a4341c022cee05f7bc6184aa6a9db",
+      "version": "b-counterbore"
+    }
+  },
+  "b_source": {
+    "manifest_sha256": "43ddc0baddad88097ca90f795033feec1a1ea38e48a4358fb25020960c2f9c01",
+    "source_bundle_sha256": "eebb02932465e36df3a47a6ffca565c898036ff5a54ab8075542e9187fd50271",
+    "model_stl_sha256": "a80e6413e95c945fd31c526902e14d1b8691fc958b65fee895beac3463d752aa",
+    "cad_identity": {
+      "geometry_sha256": "f73fd83479646b71cb8c2e00b4dce5065a0d1b02df9ea35ae647214a146d5d25",
+      "model_uid": "fan-seat-sample",
+      "part_id": "fan-seat",
+      "preview_id": "preview-47b3ae512c35d9772b12944c8a8c855f6bfd2b60b2297af79b5e84f19adb25f9",
+      "version": "b-counterbore"
+    }
+  },
+  "a_3mf_download_sha256": "a0398ed33359b637b0d46fcb13e14fea97b54622323fdb4cc3102207cccc3d22",
+  "b_3mf_download_sha256": "678cffbe0fc77045e6407a901b7ad858a9dfadca43005ae27ee7ed56fd973011",
+  "newer_preview_was_b_when_a_was_published": true,
+  "cross_session_history_after_restart": true,
+  "idempotent_retry": true,
+  "semver_conflict_blocked": true,
+  "wrong_session_confirmation_and_artifact_rejected": true,
+  "unconfirmed_slice_rejected": true,
+  "damaged_3mf_and_source_blocked": true,
+  "missing_git_pin_blocked": true,
+  "unchanged_queue_count": 1
+}

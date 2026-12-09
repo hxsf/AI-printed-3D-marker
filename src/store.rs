@@ -105,7 +105,7 @@ impl Store {
         )?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version > 7 {
+        if version > 8 {
             return Err(Error::internal("Database schema is newer than this API"));
         }
         // Both v6 branches used the same version for different tables. Run all additive DDL.
@@ -479,6 +479,13 @@ impl Store {
         if input.complete {
             finish_attempt(&tx, aid, sid, "completed")?;
         }
+        // The attempt is fenced for the entire operation. Git objects are pinned
+        // before SQLite makes the preview, its event and any completion visible.
+        let commit = crate::source_git::archive(self.root(), &tx, &pid)?;
+        tx.execute(
+            "INSERT INTO preview_source_commits(preview_id,commit_id) VALUES (?1,?2)",
+            params![pid, commit],
+        )?;
         let result = preview(&tx, &pid)?;
         tx.commit()?;
         Ok(result)
@@ -814,6 +821,9 @@ fn preview(conn: &Connection, pid: &str) -> Result<Value> {
             ));
         }
         result["cad_identity"] = identity;
+        if let Some(commit) = crate::source_git::source_commit(conn, pid)? {
+            result["source_commit_id"] = json!(commit);
+        }
         result["snapshot"] = json!({"manifest_sha256":digest,"artifacts":artifacts,
             "manifest_url":format!("/v1/previews/{pid}/artifacts/manifest.json")});
     } else {

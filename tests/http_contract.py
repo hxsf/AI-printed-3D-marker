@@ -11,6 +11,7 @@ import hashlib
 import json
 import pathlib
 import selectors
+import sqlite3
 import struct
 import subprocess
 import tempfile
@@ -278,8 +279,11 @@ class HttpContract(unittest.TestCase):
             "input_revision": winner["input_revision"], "checkpoint": checkpoint,
         })
         events_before = self.request("GET", f"/v1/sessions/{session['id']}/events?after=0")
+        repo = self.data_dir / "model-sources" / f"{session['model_uid']}.git"
+        pins_before = subprocess.check_output(["git", "--git-dir", repo, "for-each-ref"])
         late = self.fake_result(waiting, expected=409, release=True)
         self.assertEqual(late["body"]["error"]["code"], "stale_attempt")
+        self.assertEqual(subprocess.check_output(["git", "--git-dir", repo, "for-each-ref"]), pins_before)
         for suffix, extra in [
             ("checkpoint", {"checkpoint": {"step": "obsolete"}}),
             ("finish", {"outcome": "completed"}),
@@ -375,6 +379,57 @@ class HttpContract(unittest.TestCase):
                              stored_annotations[preview["id"]])
             for kind in ("face", "edge"):
                 self.assert_native_resolve(restored, variant, kind)
+
+    def test_source_git_and_sqlite_failures_cannot_publish_or_complete(self):
+        session = self.session()
+        root = f"/v1/sessions/{session['id']}"
+        first = self.start(session, 0)
+        first_path = f"/v1/attempts/{first['id']}/previews"
+        first_payload = {**self.preview_body(first), "complete": True}
+        git_store = self.data_dir / "model-sources"
+        git_store.write_bytes(b"git destination cannot be a file")
+        state, events = self.request("GET", root), self.request("GET", root + "/events")
+        self.reject("POST", first_path, first_payload, "source_git_unavailable", 503)
+        self.assertEqual(self.request("GET", root + "/previews"), [])
+        self.assertEqual(self.request("GET", root), state)
+        self.assertEqual(self.request("GET", root + "/events"), events)
+        self.assertEqual(self.request("GET", f"/v1/attempts/{first['id']}")["state"], "running")
+        git_store.unlink()
+        a = self.request("POST", first_path, first_payload, expected=201)
+        self.assertEqual(a["model_uid"], session["model_uid"])
+        source_path = f"/v1/previews/{a['id']}/source-version"
+        source = self.request("GET", source_path)["source"]
+        self.assertEqual(source["source_commit_id"], a["source_commit_id"])
+        self.assertIsNone(source["parent_commit_id"])
+        repo = git_store / f"{a['model_uid']}.git"
+        self.assertEqual(subprocess.check_output(["git", "--git-dir", repo, "show",
+                                                  f"{a['source_commit_id']}:source/model.py"]),
+                         a["source_python"].encode())
+
+        second = self.start(session, 1, a["id"])
+        path = f"/v1/attempts/{second['id']}/previews"
+        payload = {**self.preview_body(second, variant="v2"), "complete": True}
+        with sqlite3.connect(self.data_dir / "state.sqlite3") as db:
+            db.execute("CREATE TRIGGER reject_source_commit BEFORE INSERT ON preview_source_commits "
+                       "BEGIN SELECT RAISE(ABORT,'isolate a post-Git rollback'); END")
+        state, events = self.request("GET", root), self.request("GET", root + "/events")
+        self.reject("POST", path, payload, "internal_error", 500)
+        pins = subprocess.check_output(["git", "--git-dir", repo, "for-each-ref",
+                                        "--format=%(refname)", "refs/marker/previews"]).decode().splitlines()
+        hidden, = [pin.rsplit("/", 1)[1] for pin in pins if not pin.endswith(a["id"])]
+        self.stop(self.api)
+        self.start_api()
+        self.assertEqual(self.request("GET", root), state)
+        self.assertEqual(self.request("GET", root + "/events"), events)
+        self.assertEqual(self.request("GET", root + "/previews"), [a])
+        self.reject("GET", f"/v1/previews/{hidden}/source-version", None, "not_found", 404)
+        self.assertEqual(self.request("GET", source_path)["source"], source)
+        with sqlite3.connect(self.data_dir / "state.sqlite3") as db:
+            db.execute("DROP TRIGGER reject_source_commit")
+        b = self.request("POST", path, payload, expected=201)
+        lineage = self.request("GET", f"/v1/previews/{b['id']}/source-version")["source"]
+        self.assertEqual(lineage["parent_commit_id"], a["source_commit_id"])
+        self.assertEqual(lineage["source_commit_id"], b["source_commit_id"])
 
     def test_mixed_assets_and_source_hashes_are_rejected_without_publishing(self):
         session = self.session()

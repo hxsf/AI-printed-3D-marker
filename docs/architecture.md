@@ -10,6 +10,8 @@ flowchart LR
     Agent -->|"HTTP · 完整快照、执行 ID、输入修订号"| API["marker-api · Rust 进程"]
     API --> Validate["profile、摘要、索引、GLB 绑定校验"]
     Validate -->|"同一事务检查当前执行与 CAD 基准"| Store["API 独占 SQLite"]
+    Store -->|"写入前核对围栏 · 只送冻结源码与参数"| Sources["API 独占 · 按会话模型 UID 分库"]
+    Sources -->|"固定 Git commit 后登记 API 预览"| Store
     Store --> State["会话、执行、检查点、标注、事件、对话消息"]
     Store --> Snapshots["不可变资产字节 + 原始 CAD 身份 + API 预览关联"]
     Client["HTTP 客户端 · Web 与验收脚本"] <-->|"下载、标注、resolve、CAD 查询与对话提交"| API
@@ -98,6 +100,7 @@ flowchart LR
     Browser["浏览器 · 本机 HTTP 或可信 HTTPS"] --> API["Rust API · 同一个站点根"]
     API --> Web["构建后的 index.html 与 assets"]
     API --> DB["数据目录 · SQLite 与会话清单"]
+    API --> Git["宿主机 Git CLI · 数据目录中的裸库"]
     API --> Docker["本机 rootless Docker daemon"]
     Docker --> Agent["CAD Agent · 独立工作区和受限 socket"]
     Agent -->|"原执行与预览 UUID · 候选补充请求"| API
@@ -114,6 +117,7 @@ flowchart LR
 data/
   workbench-sessions.json      可选的同源 Web 会话清单
   state.sqlite3                API 独占：状态、完整资产和身份关联
+  model-sources/<model_uid>.git API 独占：新候选的 Python、参数和复现清单
   agent-supervisor.lock        同一数据目录的监督进程单例锁
   slice-writer.lock             同一数据目录最多一个切片写入者
   slice-work-<slice_id>/       一次切片的私有暂存，由正常结束的 API 清理
@@ -130,6 +134,8 @@ data/
 schema 2 加性新增快照关联与资产表，保留 schema 1 的原预览行、STL 和标注。旧预览继续显示 `legacy_unverified`。#24 增加 schema 3 的消息表，#25 增加审批、切片归档及 schema 4 的队列表。合流 schema 5 在同一事务中补齐这两路结构。 [MVP 迁移实测](mvp-integration-validation.md)
 
 #47 的 schema 6 增加 `preview_supplements`，#48 的 schema 6 增加 `local_releases`。统一的 schema 7 在单个 SQLite 写事务内执行所有加性 DDL，补齐缺失的表、索引和不可变触发器，最后写入 `user_version`。两种 schema 6、schema 5 和空目录均使用这一路径。已有行、外键、消息附件和冻结 BLOB 保持原值。备份和升级按单个数据目录独立执行。 [合流迁移与回放](combined-production-validation.md)
+
+schema 8 加性新增不可变的 `preview_source_commits`。会话的 API 模型 UID 选择 Git 裸库，producer 的模型 ID 和冻结归档继续沿用。API 在 SQLite 写事务和尝试围栏内，通过本机 Git 写对象并创建只用于保全对象的 `refs/marker/previews/<preview_id>`。随后同一 SQLite 事务登记 commit、预览、事件、当前指针和可选完成状态。Git 只接收通过验证的文本源与少量复现清单，Agent 无仓库挂载。 [源码 Git 验收](cad-source-git-validation.md)
 
 ## 候选预览与正式交付
 
@@ -166,6 +172,6 @@ API 可配置一个本地活动作业。成功归档以及失败诊断分别以�
 
 ## 本地正式发布
 
-工作台在已确认切片的结果面板提交 SemVer 和选定身份。API 使用同一 SQLite 写事务校验明确的会话、CAD 预览、确认和 3MF；读取原始 CAD manifest、STL、BREP、源码清单和文件，以及确认所指向的切片凭证和完整资产。事务提交一条正式记录，包含这些原始引用和摘要。SemVer 唯一约束使并发重试不会覆盖正式记录。现有生产者归档未记录可核实的源 Git Commit ID，发布记录用空值表达。
+工作台在已确认切片的结果面板提交 SemVer 和选定身份。API 使用同一 SQLite 写事务核对会话、CAD 预览、确认、3MF 及原始源码，并从选定预览的 Git 对象验证同一批源文件。事务提交正式记录及其源 commit。SemVer 唯一约束使并发重试保留原正式记录。升级前已经存在的发布保留原空值及下载能力。
 
 发布历史由本机 API 跨会话读取，下载重校验绑定后读取原切片的 3MF BLOB。发布表不复制文件，使用同一原始归档。发布路由不挂到受管 Agent 的 socket，与入队路由各自接收明确的用户请求。 [发布契约](api-contract.md#本地正式发布)

@@ -88,9 +88,9 @@ function duration(seconds: number) {
   return `${hours ? `${hours} 小时 ` : ''}${Math.floor(rounded % 3600 / 60)} 分 ${rounded % 60} 秒`
 }
 
-function SliceActions({ reference, slice, verified, queued, published }: {
+function SliceActions({ reference, slice, verified, queued, published, sourceCommitId }: {
   reference: SliceReference; slice: ReadySlice; verified: boolean
-  queued: (item?: QueueItem) => void; published: () => void
+  queued: (item?: QueueItem) => void; published: () => void; sourceCommitId?: string
 }) {
   const [confirmed, setConfirmed] = useState(slice.confirmation)
   const confirmation = confirmed ?? slice.confirmation
@@ -128,15 +128,15 @@ function SliceActions({ reference, slice, verified, queued, published }: {
         })}>加入本机待打印队列</button>}
     {item && <small role="status">队列 #{item.sequence} · {queueState[item.state]}</small>}
     {confirmation && <ReleasePublisher reference={reference} slice={slice} confirmation={confirmation}
-      verified={verified} published={published}/>}
+      verified={verified} published={published} sourceCommitId={sourceCommitId}/>}
     {error && <p className="error-text" role="alert">{error}</p>}
   </div>
 }
 
-export function SliceResult({ reference, info, state, select, compare, queued, openSource, published }: {
+export function SliceResult({ reference, info, state, select, compare, queued, openSource, published, sourceCommitId }: {
   reference?: SliceReference; info?: SliceViewInfo; state?: SliceViewState
   select: (plate: number) => void; compare: () => void; queued: (item?: QueueItem) => void; openSource?: () => void
-  published: () => void
+  published: () => void; sourceCommitId?: string
 }) {
   if (!reference) return <div className="panel-empty">从对话打开切片标签</div>
   const archive = info?.archive
@@ -178,7 +178,7 @@ export function SliceResult({ reference, info, state, select, compare, queued, o
         </section>
       })}
       <button type="button" className="slice-secondary" onClick={compare}>并排查看切片</button>
-      <SliceActions key={archive.selection.receipt_sha256} reference={reference} slice={archive} queued={queued} published={published}
+      <SliceActions key={archive.selection.receipt_sha256} reference={reference} slice={archive} queued={queued} published={published} sourceCommitId={sourceCommitId}
         verified={archive.receipt.slicer_observations.plates.some(plate =>
           plate.plate === (state?.plate ?? 1) && pathKey(archive, plate) === info?.verifiedKey)}/>
     </>}
