@@ -9,6 +9,7 @@
 - [状态机](state-machines.md)：会话、执行、候选、切片确认和待打印队列。
 - [API 契约与验证](api-contract.md)：SQLite 持久化、预览读取、标注引用和 HTTP 验收。
 - [MVP 归档 Diff 试用](mvp-trial-diff.md)记录候选卡、双盘切片和 #22 旧库停机升级。
+- [手调参数与测量合流验收](parameter-measurement-integration.md)记录同一 B 样件的新旧尺寸和原队列读回。
 - [MVP 同版全链路验收](mvp-integration-validation.md)记录浏览器标注、真实 CAD、双盘切片、入队与两线旧库升级。
 - [M4 本机待打印队列验收](m4-queue-validation.md)记录并发入队、重启下载、取消历史和归档错误。
 - [M3 H2C 切片与确认验收](m3-slice-validation.md)记录真实多盘作业、配置与产物追溯。

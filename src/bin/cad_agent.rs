@@ -1,6 +1,8 @@
 //! Run a single deterministic CAD attempt, in the workspace allocated by marker-api.
 use base64::{Engine, engine::general_purpose::STANDARD};
-use marker_m1::contract::{ProgressStage, RECESS_COMMAND, RecessGoal};
+use marker_m1::contract::{
+    ManualRecessGoal, ProgressStage, RECESS_COMMAND, RecessGoal, manual_recess_value,
+};
 use reqwest::blocking::{Client, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -18,6 +20,7 @@ use std::{
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const PLAN_SCHEMA: &str = "fan-seat-recess-depth/v1";
+const MANUAL_PLAN_SCHEMA: &str = "manual-fan-seat-recess-depth/v1";
 
 #[derive(Deserialize)]
 struct Attempt {
@@ -34,9 +37,11 @@ struct Attempt {
 struct Plan {
     schema: String,
     base_preview_id: String,
-    annotation_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    annotation_id: Option<String>,
     depth_mm: f64,
-    cad_reference: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cad_reference: Option<Value>,
 }
 
 struct Api {
@@ -143,22 +148,37 @@ fn run() -> Result<bool> {
         .base_preview_id
         .ok_or("A versioned CAD base is required")?;
     let base_path = format!("/v1/previews/{base_id}");
-    let goal: RecessGoal = serde_json::from_str(&attempt.goal)?;
-    if goal.command != RECESS_COMMAND
-        || goal.annotation_id.is_empty()
-        || !(goal.depth_mm > 0.0 && goal.depth_mm < 6.0)
-    {
-        return Err(
-            "Expected set_recess_depth with an annotation ID and a depth between 0 and 6 mm".into(),
-        );
-    }
+    let manual = ManualRecessGoal::read(&attempt.goal);
+    let (schema, depth, annotation_id, report_progress) = if let Some(goal) = manual {
+        let depth =
+            manual_recess_value(goal.depth_mm).ok_or("Invalid manual fan-seat parameter value")?;
+        (MANUAL_PLAN_SCHEMA, depth, None, true)
+    } else {
+        let goal: RecessGoal = serde_json::from_str(&attempt.goal)?;
+        if goal.command != RECESS_COMMAND
+            || goal.annotation_id.is_empty()
+            || !(goal.depth_mm > 0.0 && goal.depth_mm < 6.0)
+        {
+            return Err(
+                "Expected set_recess_depth with an annotation ID and a depth between 0 and 6 mm"
+                    .into(),
+            );
+        }
+        (
+            PLAN_SCHEMA,
+            goal.depth_mm,
+            Some(goal.annotation_id),
+            goal.demo.is_some(),
+        )
+    };
     let revision = attempt.input_revision;
     let (plan, plan_source) = match attempt.checkpoint {
         Some(plan) => {
-            if plan.schema != PLAN_SCHEMA
+            if plan.schema != schema
                 || plan.base_preview_id != base_id
-                || plan.annotation_id != goal.annotation_id
-                || plan.depth_mm != goal.depth_mm
+                || plan.annotation_id != annotation_id
+                || plan.cad_reference.is_some() != annotation_id.is_some()
+                || plan.depth_mm != depth
             {
                 return Err(
                     "Saved checkpoint does not match the attempt's deterministic command".into(),
@@ -167,25 +187,31 @@ fn run() -> Result<bool> {
             (plan, "api_checkpoint")
         }
         None => {
-            let annotations: Vec<Value> = api.get(&format!("{base_path}/annotations"))?.json()?;
-            let annotation = annotations
-                .iter()
-                .find(|a| a["id"] == goal.annotation_id)
-                .ok_or("Annotation does not belong to the base preview")?;
-            let reference = &annotation["reference"];
-            if reference["preview_id"] != base_id || reference["kind"] != "face" {
-                return Err("Expected a face annotation in the selected base preview".into());
-            }
-            let resolved: Value = api
-                .post(&format!("{base_path}/resolve"), reference.clone())?
-                .error_for_status()?
-                .json()?;
+            let (cad_reference, source) = if let Some(id) = &annotation_id {
+                let annotations: Vec<Value> =
+                    api.get(&format!("{base_path}/annotations"))?.json()?;
+                let annotation = annotations
+                    .iter()
+                    .find(|a| a["id"] == *id)
+                    .ok_or("Annotation does not belong to the base preview")?;
+                let reference = &annotation["reference"];
+                if reference["preview_id"] != base_id || reference["kind"] != "face" {
+                    return Err("Expected a face annotation in the selected base preview".into());
+                }
+                let resolved: Value = api
+                    .post(&format!("{base_path}/resolve"), reference.clone())?
+                    .error_for_status()?
+                    .json()?;
+                (Some(resolved["cad_reference"].clone()), "annotation")
+            } else {
+                (None, "manual_parameter")
+            };
             let plan = Plan {
-                schema: PLAN_SCHEMA.into(),
+                schema: schema.into(),
                 base_preview_id: base_id,
-                annotation_id: goal.annotation_id,
-                depth_mm: goal.depth_mm,
-                cad_reference: resolved["cad_reference"].clone(),
+                annotation_id,
+                depth_mm: depth,
+                cad_reference,
             };
             api.post(
                 &format!("{attempt_path}/checkpoint"),
@@ -194,7 +220,7 @@ fn run() -> Result<bool> {
                 }),
             )?
             .error_for_status()?;
-            (plan, "annotation")
+            (plan, source)
         }
     };
 
@@ -215,7 +241,7 @@ fn run() -> Result<bool> {
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()?;
-    if goal.demo.is_some() {
+    if report_progress {
         let progress = api
             .post(
                 &format!("{attempt_path}/events"),

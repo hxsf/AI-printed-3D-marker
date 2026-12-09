@@ -1,0 +1,91 @@
+{
+  "status": "passed",
+  "manually_rebuilt": {
+    "attempt_id": "5a17c325-3f49-4aff-a1bf-4b4e69e28413",
+    "input_revision": 3,
+    "parameter_edit": {
+      "parameter_id": "recess_depth_mm",
+      "result_preview_id": "b14dbb2c-a83e-48ec-8b78-c8e2b0fdb3d9",
+      "value": 2.4
+    }
+  },
+  "old_preview": {
+    "id": "ab3a73bb-418e-4dd7-9a1c-ebec96d8f75c",
+    "cad_identity": {
+      "geometry_sha256": "1581efb0c00b9bce310d56635aec5f9539c12f384d3c2c6336d06e0eece51b47",
+      "model_uid": "fan-seat-sample",
+      "part_id": "fan-seat",
+      "preview_id": "preview-70dd110a64b4921f66777bb94611796f786f7d2c5451386444f4381b0f035bff",
+      "version": "b-counterbore"
+    },
+    "wall": {
+      "length_mm": 1.8,
+      "start_mm": [
+        21.5,
+        18.0,
+        4.2
+      ],
+      "end_mm": [
+        21.5,
+        18.0,
+        6.0
+      ],
+      "section_brep_sha256": "99ddf677c2b943dca7b8bf09d2fc3a2153d2e738f3e5f2ac63f80b0a495dafa7",
+      "section_revision": 1
+    },
+    "rim_diameter_mm": 7.0,
+    "reference": {
+      "preview_id": "ab3a73bb-418e-4dd7-9a1c-ebec96d8f75c",
+      "kind": "edge",
+      "entity_id": "fan-seat/edge-0014"
+    }
+  },
+  "result_preview": {
+    "id": "b14dbb2c-a83e-48ec-8b78-c8e2b0fdb3d9",
+    "cad_identity": {
+      "geometry_sha256": "c7085579d839eebb2183f23d1c32536692c8ee50fe902235139de3a14ef92c01",
+      "model_uid": "fan-seat-sample",
+      "part_id": "fan-seat",
+      "preview_id": "preview-85fa4f71a072e6c4c3a5f1369bb4ce5d04ae4e8a9f6fcac54dd74b89aee6102c",
+      "version": "b-counterbore"
+    },
+    "wall": {
+      "length_mm": 2.4,
+      "start_mm": [
+        21.5,
+        18.0,
+        3.6
+      ],
+      "end_mm": [
+        21.5,
+        18.0,
+        6.0
+      ],
+      "section_brep_sha256": "441d0c0fa7c57e7816b575466f9ae4bb8cb98b30238a766dd22edf7d8f3e7798",
+      "section_revision": 1
+    },
+    "rim_diameter_mm": 7.0,
+    "reference": {
+      "preview_id": "b14dbb2c-a83e-48ec-8b78-c8e2b0fdb3d9",
+      "kind": "edge",
+      "entity_id": "fan-seat/edge-0014"
+    }
+  },
+  "old_reference_on_result": {
+    "status": 422,
+    "code": "invalid_reference"
+  },
+  "unchanged_print_archive": {
+    "slice_id": "d5b9af84-a89a-477d-9b02-0f944c784392",
+    "confirmation_id": "f28a4130-4f00-4783-b505-877fd419e1e3",
+    "receipt_sha256": "9835c5300b8be979af3946f0f5ca00d39921cca478c06c37e02dff8ae27a4fe4",
+    "queue_id": "de6c0863-c6d1-4a75-8b88-cc77f8bd2703",
+    "frozen_preview_id": "ab3a73bb-418e-4dd7-9a1c-ebec96d8f75c",
+    "slicer": {
+      "name": "Bambu Studio",
+      "version": "02.09.02.62"
+    },
+    "sliced_3mf_sha256": "52480a25585b122a4c18542e8777612c57b04724792da7a8cccb23b1d47908b7",
+    "archive_files_byte_equal": 19
+  }
+}

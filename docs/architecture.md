@@ -72,6 +72,23 @@ flowchart LR
 
 变更工具窗根据当前标签解析预览对。模型高亮只作用于指定的变更标签，普通模型沿用原来的选中状态与标注。查看器共享归档坐标系。差异读取失败仍可通过普通标签检查原模型。详见 [Diff 验收](m2-diff-validation.md)。
 
+## 手调参数与候选归档
+
+```mermaid
+flowchart LR
+    Preview["冻结预览 · API ID + manifest 摘要"] --> Declaration["按版本注册的 CAD 参数声明"]
+    Client["参数编辑客户端"] -->|"参数 ID、数值、输入修订"| Validation["API · 校验声明与参数"]
+    Declaration --> Validation
+    Validation --> Supervisor["既有每会话 Agent 监督器与写入围栏"]
+    Supervisor --> Plan["手调检查点 · 基准预览与目标孔深"]
+    Plan --> CAD["安装镜像内的风扇座 CAD producer"]
+    CAD --> Commit["同一修订归档 GLB、BREP 与完成状态"]
+    Commit --> Client
+    Preview --> Approved["旧审批、切片确认和队列继续绑定原快照"]
+```
+
+版本声明是服务端注册的有限配方。固定 B 样件以 manifest 摘要识别，新版通过成功手调的来源和冻结参数继承配方。没有通用参数发现。手调计划只含基准与数值，使用已安装的生成模块并复用内核比对。用户输入不提供脚本、表达式或文件路径。候选写入仍由 API 在事务内检查。该增量提供前端接线所需的版本、修订和成功结果 ID，数据库 schema 维持 5。
+
 ## 数据目录与升级
 
 `marker-api --data-dir ./data` 使用：

@@ -235,6 +235,78 @@ impl Store {
         Ok(result)
     }
 
+    pub(crate) fn editable_parameters(&self, preview: &str) -> Result<Value> {
+        crate::parameters::declaration(&*self.connection()?, preview)
+    }
+
+    pub(crate) fn parameter_edit_goal(
+        &self,
+        sid: &str,
+        input: StartParameterEdit,
+    ) -> Result<StartAttempt> {
+        let conn = self.connection()?;
+        let session = session(&conn, sid)?;
+        if session["input_revision"].as_i64() != Some(input.expected_input_revision) {
+            return Err(Error::new(
+                409,
+                "revision_conflict",
+                "Read the session again before editing parameters",
+            ));
+        }
+        if session["state"] != "idle" {
+            return Err(Error::new(
+                409,
+                "agent_busy",
+                "Wait for the active attempt or use its correction command",
+            ));
+        }
+        let owns_base = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM previews WHERE id=?1 AND session_id=?2)",
+            params![input.base_preview_id, sid],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if !owns_base {
+            return Err(Error::reference(
+                "The base preview must belong to the session",
+            ));
+        }
+        let value =
+            crate::parameters::value_for_edit(&conn, &input.base_preview_id, input.parameter)?;
+        parameter_attempt(input.expected_input_revision, &input.base_preview_id, value)
+    }
+
+    pub(crate) fn correct_parameter_edit(
+        &self,
+        aid: &str,
+        input: CorrectParameterEdit,
+    ) -> Result<Value> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let previous = fence(&tx, aid, input.input_revision, true)?;
+        let goal = ManualRecessGoal::read(previous["goal"].as_str().unwrap())
+            .ok_or_else(|| Error::invalid("Only a manual parameter attempt can be revised here"))?;
+        let base = previous["base_preview_id"]
+            .as_str()
+            .ok_or_else(|| Error::reference("A declared base preview is required"))?;
+        let value = crate::parameters::value_for_edit(&tx, base, input.parameter)?;
+        if goal.depth_mm == value {
+            return Err(Error::new(
+                422,
+                "parameter_unchanged",
+                "The value is already being built",
+            ));
+        }
+        let sid = previous["session_id"].as_str().unwrap();
+        let result = self.replace_attempt(
+            &tx,
+            sid,
+            parameter_attempt(input.input_revision, base, value)?,
+            Some(AttemptOrigin::Correction { previous: aid }),
+        )?;
+        tx.commit()?;
+        Ok(result)
+    }
+
     pub fn resume_attempt(&self, aid: &str, input: ResumeAttempt) -> Result<Value> {
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -332,6 +404,15 @@ impl Store {
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let a = fence(&tx, aid, input.input_revision, true)?;
+        if matches!(input.outcome, Outcome::Completed)
+            && ManualRecessGoal::read(a["goal"].as_str().unwrap()).is_some()
+        {
+            return Err(Error::new(
+                422,
+                "parameter_snapshot_mismatch",
+                "A manual parameter attempt completes by publishing its CAD snapshot",
+            ));
+        }
         let state = match input.outcome {
             Outcome::Completed => "completed",
             Outcome::Failed => "failed",
@@ -368,6 +449,7 @@ impl Store {
             &snapshot,
             &manifest.sha256,
         )?;
+        crate::parameters::validate_result(&tx, &a, &snapshot, input.complete)?;
         let pid = id();
         tx.execute("INSERT INTO previews(id,session_id,attempt_id,input_revision,base_preview_id,source_python,parameters,geometry_refs,stl,sha256) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
             params![pid,sid,aid,input.input_revision,a["base_preview_id"].as_str(),snapshot.source_python,snapshot.parameters.to_string(),serde_json::to_string(&snapshot.geometry_refs)?,model.bytes,model.sha256])?;
@@ -609,6 +691,17 @@ impl Store {
     }
 }
 
+fn parameter_attempt(revision: i64, base: &str, value: f64) -> Result<StartAttempt> {
+    Ok(StartAttempt {
+        expected_input_revision: revision,
+        base_preview_id: Some(base.to_owned()),
+        goal: serde_json::to_string(&ManualRecessGoal {
+            command: MANUAL_RECESS_COMMAND.into(),
+            depth_mm: value,
+        })?,
+    })
+}
+
 fn recess_goal(
     conn: &Connection,
     sid: &str,
@@ -662,10 +755,27 @@ fn session(conn: &Connection, sid: &str) -> Result<Value> {
 }
 
 fn attempt(conn: &Connection, aid: &str) -> Result<Value> {
-    conn.query_row("SELECT a.session_id,s.model_uid,a.input_revision,a.base_preview_id,a.goal,a.workspace_path,a.state,a.checkpoint FROM attempts a JOIN sessions s ON s.id=a.session_id WHERE a.id=?1", [aid], |r| {
+    let mut result = conn.query_row("SELECT a.session_id,s.model_uid,a.input_revision,a.base_preview_id,a.goal,a.workspace_path,a.state,a.checkpoint FROM attempts a JOIN sessions s ON s.id=a.session_id WHERE a.id=?1", [aid], |r| {
         let checkpoint = r.get::<_,Option<String>>(7)?.map(parse).transpose()?;
         Ok(json!({"id":aid,"session_id":r.get::<_,String>(0)?,"model_uid":r.get::<_,String>(1)?,"input_revision":r.get::<_,i64>(2)?,"base_preview_id":r.get::<_,Option<String>>(3)?,"goal":r.get::<_,String>(4)?,"workspace_path":r.get::<_,String>(5)?,"state":r.get::<_,String>(6)?,"checkpoint":checkpoint}))
-    }).optional()?.ok_or_else(Error::missing)
+    }).optional()?.ok_or_else(Error::missing)?;
+    if let Some(goal) = ManualRecessGoal::read(result["goal"].as_str().unwrap()) {
+        let preview_id: Option<String> = if result["state"] == "completed" {
+            conn.query_row(
+                "SELECT id FROM previews WHERE attempt_id=?1 AND input_revision=?2",
+                params![aid, result["input_revision"].as_i64()],
+                |row| row.get(0),
+            )
+            .optional()?
+        } else {
+            None
+        };
+        result["parameter_edit"] = json!({
+            "parameter_id": RECESS_PARAMETER_ID, "value": goal.depth_mm,
+            "result_preview_id": preview_id,
+        });
+    }
+    Ok(result)
 }
 
 fn preview(conn: &Connection, pid: &str) -> Result<Value> {

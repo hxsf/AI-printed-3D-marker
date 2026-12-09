@@ -290,6 +290,34 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 
 区域 GLB 由候选的归档资产 URL 下载。浏览器核对字节数与 SHA-256，并检查区域 GLB 内的增删方向、基准和候选 CAD 身份及坐标系。剖面对两个版本使用相同的 `cad-review` 参数。容器、SQLite 和 HTTP 路由由已有契约提供。
 
+## 版本化手调参数
+
+`GET /v1/previews/{id}/editable-parameters` 返回：
+
+```json
+{
+  "preview_id": "选中的 API 预览 ID",
+  "profile": "fan-seat-b-counterbore/v1",
+  "manual_rebuild_available": true,
+  "parameters": [
+    {"id": "recess_depth_mm", "type": "number", "unit": "mm", "minimum": 0.1, "maximum": 5.9, "step": 0.01, "value": 1.8}
+  ]
+}
+```
+
+声明绑定冻结的预览版本。内置 profile 注册仓库中 B 版的确切 manifest SHA-256。通过此 profile 手调成功并归档的候选继承声明，值读取该快照的参数记录。旧 STL、A 样件和未注册的历史 CAD 快照返回 `profile: null` 和空参数数组。受管 Agent 未配置时仍可读取已注册声明，`manual_rebuild_available` 为 false。未知预览返回 404。
+
+| 请求 | 请求体 |
+| --- | --- |
+| `POST /v1/sessions/{id}/parameter-edits` | `{expected_input_revision,base_preview_id,parameter:{parameter_id,value}}`。基准必须属于空闲的目标会话且已声明该参数。 |
+| `POST /v1/attempts/{id}/correct-parameters` | `{input_revision,parameter:{parameter_id,value}}`。路径引用当前运行的手调尝试，继续使用它的原基准。 |
+
+两条写入口都返回 `201` 和新尝试。只接受有限数值，区间 **0.10–5.90 mm** 含端点，步进 **0.01 mm**。无效 ID、范围或步进为 `422 invalid_parameter`，表达式、额外字段或非数字为 `422 bad_input`。等于基准值或正在构建的值返回 `422 parameter_unchanged`，保留已接收的尝试。其他错误包括 `422 parameters_unsupported`、`422 invalid_reference`、`409 revision_conflict`、`409 stale_attempt`、`409 agent_busy` 与 `503 agents_disabled`。
+
+手调尝试的响应及查询包含 `parameter_edit: {parameter_id,value,result_preview_id}`。运行、失败和被接替时结果 ID 为空。成功时结果和同一 `input_revision` 的 GLB/BREP 在一个事务归档。校验候选的生成参数与当前目标，拒绝不匹配结果或缺少候选的完成请求，返回 `422 parameter_snapshot_mismatch`。纠偏使用已有 `attempt_corrected` 事件、写入围栏和旧容器清理流程。Agent 的构建进度仍是会话运行事件，手调流程无须创建对话消息或标注。
+
+视图按尝试 ID 和修订等待结果，成功后可用同一 `result_preview_id` 请求模型和精确剖面。普通视图保留各自的相机、切面与历史预览身份。查阅同一快照的 CAD 响应仍须核对查询自身的切面 ID 和修订。请求超时或 CAS 冲突时读取会话和尝试状态，避免用旧修订重提。构建失败时保留上次成功结果。模型审批、切片确认和队列仍按原快照 ID 查阅，新候选需单独审批、切片与确认。 [手调结果与测量串联验收](parameter-measurement-integration.md)
+
 ## 事务、限制与错误
 
 开始新尝试先比较 `expected_input_revision`。每次 Agent 写入在 SQLite 事务内核对当前执行 ID 和输入修订号；预览、检查点、结束还要求 `running`，文字允许在仍为当前的 `completed` 执行上追加。新快照校验后，CAD 基准关联、所有字节、预览、当前指针和事件在同一事务提交。旧执行晚到不能覆盖新版或已归档资产。
