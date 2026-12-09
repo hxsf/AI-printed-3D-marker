@@ -41,15 +41,21 @@ export function SampleRecessEdit({ session, message, attachment, density, previe
     .filter(attempt => attempt.sample_recess_edit?.message_id === message.id &&
       attempt.sample_recess_edit.attachment_id === attachment.id)
     .sort((a, b) => a.input_revision - b.input_revision)
-  const active = attempts.find(attempt => attempt.id === currentId && attempt.state === 'running')
+  const related = attempts.find(attempt => attempt.id === currentId && attempt.state === 'running')
+  const current = session.attempts[currentId ?? '']
+  const active = related ?? (status.scripted_replay && current?.state === 'running' &&
+    current.sample_recess_edit?.scripted_replay && current.base_preview_id === attachment.preview_id &&
+    current.sample_recess_edit.message_id < message.id ? current : undefined)
   const activeDepth = active?.sample_recess_edit?.depth_mm
   const defaultDepth = activeDepth ?? attempts.at(-1)?.sample_recess_edit?.depth_mm ?? 2.1
   const [depth, setDepth] = useState<string>()
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string>()
   const inFlight = useRef(false)
-  const number = Number(depth ?? defaultDepth)
-  const invalid = !(number > 0 && number < 6) || number === 1.8 || number === activeDepth
+  const textMode = Boolean(status.scripted_replay && !depth)
+  const number = textMode ? null : Number(depth ?? defaultDepth)
+  const invalid = number === null ? !message.text.trim() || Boolean(active && active.sample_recess_edit?.message_id === message.id)
+    : !(number > 0 && number < 6) || number === 1.8 || number === activeDepth
 
   async function submit() {
     if (inFlight.current || invalid || (status.state === 'running' && !active)) return
@@ -59,7 +65,8 @@ export function SampleRecessEdit({ session, message, attachment, density, previe
     try {
       const receipt = active
         ? await json<SessionAttempt>(`/v1/attempts/${active.id}/correct-sample-recess`, undefined,
-          { input_revision: active.input_revision, depth_mm: number })
+          { input_revision: active.input_revision, depth_mm: number,
+            ...(active.sample_recess_edit?.message_id !== message.id ? { source: { message_id: message.id, attachment_id: attachment.id } } : {}) })
         : await json<SessionAttempt>(`/v1/sessions/${session.id}/sample-recess-edits`, undefined,
           { expected_input_revision: revision, message_id: message.id, attachment_id: attachment.id, depth_mm: number })
       if (receipt.session_id !== session.id || receipt.base_preview_id !== attachment.preview_id ||
@@ -92,7 +99,7 @@ export function SampleRecessEdit({ session, message, attachment, density, previe
         return <div className="sample-edit-attempt" key={attempt.id}>
           {attempt.sample_recess_edit?.scripted_replay && <small>本地脚本回放 · 未接入真实 LLM</small>}
           <div className="sample-edit-state" role={attempt.id === currentId ? 'status' : undefined} data-acceptance-event-id={acceptance?.id}>
-            <strong>{attempt.sample_recess_edit?.depth_mm} mm</strong><span>{label}</span>
+            <strong>{attempt.sample_recess_edit?.depth_mm == null ? "按消息执行" : `${attempt.sample_recess_edit.depth_mm} mm`}</strong><span>{label}</span>
           </div>
           <OperationLog events={density === 'detail' ? events : events.filter(event => event.id !== acceptance?.id)} density={attempt.sample_recess_edit?.scripted_replay && density === "brief" ? "summary" : density} summary="操作记录"/>
           {candidate && <>
@@ -112,8 +119,8 @@ export function SampleRecessEdit({ session, message, attachment, density, previe
       })}
       <form className="sample-edit-controls" onSubmit={event => { event.preventDefault(); void submit() }}>
         <label>孔深（mm）
-          <input type="number" step="any" min="0" max="6" required
-            value={depth ?? defaultDepth}
+          <input type="number" step="any" min="0" max="6" required={!status.scripted_replay}
+            value={depth ?? (status.scripted_replay ? "" : defaultDepth)}
             onFocus={event => event.target.select()}
             onChange={event => setDepth(event.target.value)}/>
         </label>
@@ -121,7 +128,7 @@ export function SampleRecessEdit({ session, message, attachment, density, previe
           {active ? '提交纠偏' : '构建候选'}
         </button>
       </form>
-      <small>范围 0–6 mm，不含端点与原孔深 1.8 mm</small>
+      <small>{status.scripted_replay ? "留空按消息执行，例如「孔深改为 2.10 mm」" : "范围 0–6 mm，不含端点与原孔深 1.8 mm"}</small>
       {pending && <small role="status">等待 API 确认…</small>}
       {error && <small className="error-text" role="alert">{error}</small>}
     </div>

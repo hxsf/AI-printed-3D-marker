@@ -14,9 +14,18 @@ pub struct StartAttempt {
 pub struct RecessGoal {
     pub command: String,
     pub annotation_id: String,
-    pub depth_mm: f64,
+    pub depth_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialogue: Option<RecessDialogue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub demo: Option<RecessSource>,
+}
+
+#[derive(Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RecessDialogue {
+    pub text: String,
+    pub reference: Value,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -32,14 +41,15 @@ pub struct StartRecessEdit {
     pub expected_input_revision: i64,
     pub message_id: i64,
     pub attachment_id: String,
-    pub depth_mm: f64,
+    pub depth_mm: Option<f64>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CorrectRecessEdit {
     pub input_revision: i64,
-    pub depth_mm: f64,
+    pub depth_mm: Option<f64>,
+    pub source: Option<RecessSource>,
 }
 
 pub const RECESS_COMMAND: &str = "set_recess_depth";

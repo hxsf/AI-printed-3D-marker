@@ -168,13 +168,13 @@ impl Store {
             }
         }
         if let Some(goal) = RecessGoal::scripted(&input.goal) {
-            validate_demo_depth(goal.depth_mm)?;
             let demo = goal
                 .demo
                 .ok_or_else(|| Error::reference("A saved sample annotation is required"))?;
             let (base, expected) = recess_goal(&tx, sid, demo, goal.depth_mm)?;
             if input.base_preview_id.as_deref() != Some(&base)
                 || expected.annotation_id != goal.annotation_id
+                || expected.dialogue != goal.dialogue
             {
                 return Err(Error::reference(
                     "Scripted replay must use its saved public sample annotation",
@@ -192,7 +192,11 @@ impl Store {
         input: StartRecessEdit,
         scripted: bool,
     ) -> Result<StartAttempt> {
-        validate_demo_depth(input.depth_mm)?;
+        if input.depth_mm.is_none() && !scripted {
+            return Err(Error::invalid(
+                "Text decisions require local scripted replay",
+            ));
+        }
         let conn = self.connection()?;
         if session(&conn, sid)?["state"] != "idle" {
             return Err(Error::new(
@@ -217,7 +221,6 @@ impl Store {
     }
 
     pub(crate) fn correct_recess_edit(&self, aid: &str, input: CorrectRecessEdit) -> Result<Value> {
-        validate_demo_depth(input.depth_mm)?;
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let previous = fence(&tx, aid, input.input_revision, true)?;
@@ -232,15 +235,31 @@ impl Store {
             .ok_or_else(|| {
                 Error::invalid("Only the sample recess edit supports depth correction")
             })?;
-        if goal.depth_mm == input.depth_mm {
+        if input.depth_mm.is_none()
+            && (goal.command != SCRIPTED_RECESS_COMMAND || input.source.is_none())
+        {
+            return Err(Error::invalid(
+                "Text correction requires a new saved message and attachment",
+            ));
+        }
+        if input.depth_mm.is_some() && goal.depth_mm == input.depth_mm {
             return Err(Error::invalid(
                 "The correction must change the requested depth",
             ));
         }
         let sid = previous["session_id"].as_str().unwrap();
-        let (base, mut corrected) = recess_goal(&tx, sid, goal.demo.unwrap(), input.depth_mm)?;
+        let old_source = goal.demo.unwrap();
+        if input
+            .source
+            .as_ref()
+            .is_some_and(|source| source.message_id <= old_source.message_id)
+        {
+            return Err(Error::invalid("Correction must use a newer saved message"));
+        }
+        let (base, mut corrected) =
+            recess_goal(&tx, sid, input.source.unwrap_or(old_source), input.depth_mm)?;
         corrected.command = goal.command;
-        if previous["base_preview_id"] != base || goal.annotation_id != corrected.annotation_id {
+        if previous["base_preview_id"] != base {
             return Err(Error::reference(
                 "The attempt does not match its saved sample annotation",
             ));
@@ -524,9 +543,11 @@ impl Store {
                 saved.schema == SCRIPTED_CHECKPOINT_SCHEMA
                     && a["base_preview_id"] == saved.base_preview_id
                     && saved.annotation_id == goal.annotation_id
-                    && saved.depth_mm == goal.depth_mm
+                    && goal.depth_mm.is_none_or(|depth| depth == saved.depth_mm)
+                    && validate_demo_depth(saved.depth_mm).is_ok()
                     && matches!(saved.completed, ScriptedStep::Resolved { .. })
-                    && snapshot.parameters["edited_recess_depth_mm"].as_f64() == Some(goal.depth_mm)
+                    && snapshot.parameters["edited_recess_depth_mm"].as_f64()
+                        == Some(saved.depth_mm)
                     && !input.complete
             }) else {
                 return Err(Error::invalid(
@@ -812,7 +833,7 @@ fn recess_goal(
     conn: &Connection,
     sid: &str,
     demo: RecessSource,
-    depth_mm: f64,
+    depth_mm: Option<f64>,
 ) -> Result<(String, RecessGoal)> {
     let attachment =
         crate::conversation::saved_attachment(conn, sid, demo.message_id, &demo.attachment_id)?;
@@ -835,7 +856,23 @@ fn recess_goal(
     let annotation_id = source["annotation"]["id"]
         .as_str()
         .ok_or_else(Error::missing)?;
+    let dialogue = if let Some(depth) = depth_mm {
+        validate_demo_depth(depth)?;
+        None
+    } else {
+        let utterance: String = conn.query_row(
+            "SELECT text FROM conversation_messages WHERE session_id=?1 AND id=?2",
+            params![sid, demo.message_id],
+            |row| row.get(0),
+        )?;
+        text(&utterance, "Decision request", 32_768)?;
+        Some(RecessDialogue {
+            text: utterance,
+            reference: reference.clone(),
+        })
+    };
     let goal = RecessGoal {
+        dialogue,
         command: RECESS_COMMAND.into(),
         annotation_id: annotation_id.into(),
         depth_mm,

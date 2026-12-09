@@ -294,10 +294,13 @@ fn with_sample_edit(mut attempt: Value) -> Value {
         )
         && let Some(source) = goal.demo
     {
+        let depth = goal
+            .depth_mm
+            .or_else(|| attempt["checkpoint"]["depth_mm"].as_f64());
         attempt["sample_recess_edit"] = json!({
             "message_id": source.message_id,
             "attachment_id": source.attachment_id,
-            "depth_mm": goal.depth_mm,
+            "depth_mm": depth,
         });
         if goal.command == SCRIPTED_RECESS_COMMAND {
             attempt["sample_recess_edit"]["scripted_replay"] = json!(true);

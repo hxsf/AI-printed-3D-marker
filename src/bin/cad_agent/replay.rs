@@ -3,7 +3,7 @@ use super::{
     PLAN_SCHEMA, Plan, Result, RunContext, build_candidate, report_preview, resolve_annotation,
 };
 use marker_m1::contract::{
-    ProgressStage, RecessGoal, SCRIPTED_CHECKPOINT_SCHEMA, SCRIPTED_SECTION_NORMAL,
+    ProgressStage, RecessDialogue, RecessGoal, SCRIPTED_CHECKPOINT_SCHEMA, SCRIPTED_SECTION_NORMAL,
     SCRIPTED_SECTION_ORIGIN, SCRIPTED_SECTION_TITLE, ScriptedCheckpoint, ScriptedStep,
 };
 use serde_json::{Value, json};
@@ -41,15 +41,54 @@ fn script(state: &Observation) -> Turn {
     }
 }
 
-pub(super) fn run(ctx: &RunContext<'_>, goal: RecessGoal, saved: Option<Value>) -> Result<bool> {
-    if goal.demo.is_none()
-        || goal.annotation_id.is_empty()
-        || !(0.0 < goal.depth_mm && goal.depth_mm < 6.0)
+struct BoundEdit {
+    annotation_id: String,
+    depth_mm: f64,
+}
+
+// The local decision substitute can choose only the depth for the bound target.
+fn decide(input: &RecessDialogue, base_id: &str) -> Result<f64> {
+    if input.reference["preview_id"] != base_id
+        || input.reference["kind"] != "face"
+        || !input.reference["entity_id"].is_string()
     {
+        return Err("Decision requires the saved face on the frozen base".into());
+    }
+    let request = input.text.trim().trim_end_matches(['。', '.']).trim();
+    let value = request
+        .strip_prefix("孔深改为")
+        .and_then(|text| text.trim().strip_suffix("mm"))
+        .ok_or("本地回放只接受明确的孔深改为 N mm")?;
+    Ok(value.trim().parse()?)
+}
+
+pub(super) fn run(ctx: &RunContext<'_>, goal: RecessGoal, saved: Option<Value>) -> Result<bool> {
+    let saved = saved
+        .map(serde_json::from_value::<ScriptedCheckpoint>)
+        .transpose()?;
+    let depth_mm = match (goal.depth_mm, goal.dialogue.as_ref(), saved.as_ref()) {
+        (Some(depth), None, _) => depth,
+        (None, Some(_), Some(checkpoint)) => checkpoint.depth_mm,
+        (None, Some(input), None) => match decide(input, ctx.base_id) {
+            Ok(depth) if depth > 0.0 && depth < 6.0 && depth != 1.8 => depth,
+            _ => {
+                ctx.api.post(&format!("{}/events", ctx.attempt_path), json!({
+                    "input_revision": ctx.revision, "stage": ProgressStage::ScriptedReply,
+                    "message": "本地回放需要明确指令：孔深改为 N mm（0–6 mm，且不同于原孔深）。",
+                }))?.error_for_status()?;
+                return Ok(false);
+            }
+        },
+        _ => return Err("Expected exactly one depth input".into()),
+    };
+    let goal = BoundEdit {
+        annotation_id: goal.annotation_id,
+        depth_mm,
+    };
+    if goal.annotation_id.is_empty() || !(0.0 < depth_mm && depth_mm < 6.0) || depth_mm == 1.8 {
         return Err("Expected a saved public sample and a supported recess depth".into());
     }
     let (state, plan_source) = if let Some(saved) = saved {
-        let saved: ScriptedCheckpoint = serde_json::from_value(saved)?;
         if saved.schema != SCRIPTED_CHECKPOINT_SCHEMA
             || saved.base_preview_id != ctx.base_id
             || saved.annotation_id != goal.annotation_id
@@ -75,7 +114,7 @@ pub(super) fn run(ctx: &RunContext<'_>, goal: RecessGoal, saved: Option<Value>) 
 
 fn drive(
     ctx: &RunContext<'_>,
-    goal: &RecessGoal,
+    goal: &BoundEdit,
     mut state: Observation,
     plan_source: &str,
     mut model: impl FnMut(&Observation) -> Turn,
@@ -180,7 +219,7 @@ fn drive(
 
 fn commit(
     ctx: &RunContext<'_>,
-    goal: &RecessGoal,
+    goal: &BoundEdit,
     completed: ScriptedStep,
     stage: ProgressStage,
     message: &str,
@@ -196,4 +235,27 @@ fn commit(
         "input_revision":ctx.revision, "checkpoint":saved, "progress":{"stage":stage,"message":message},
     }))?.error_for_status()?;
     Ok(Observation::Committed(saved.completed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_decision_reads_the_wording_and_requires_the_bound_face() {
+        let request = |text: &str, preview: &str| RecessDialogue {
+            text: text.into(),
+            reference: json!({"preview_id":preview,"kind":"face","entity_id":"public-wall"}),
+        };
+        assert_eq!(
+            decide(&request("孔深改为 2.30 mm", "base"), "base").unwrap(),
+            2.3
+        );
+        assert_eq!(
+            decide(&request("孔深改为 2.60 mm。", "base"), "base").unwrap(),
+            2.6
+        );
+        assert!(decide(&request("请把孔加深", "base"), "base").is_err());
+        assert!(decide(&request("孔深改为 2.60 mm", "other"), "base").is_err());
+    }
 }

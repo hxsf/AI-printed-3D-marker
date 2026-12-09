@@ -525,3 +525,12 @@ cargo test --locked --all-targets
 仅在 loopback 实例显式设置 `MARKER_SCRIPTED_REPLAY=1`（API `--scripted-replay`）并配置托管 Agent 与 CAD Python 后，工作台的原样件孔深命令才选择回放。请求使用同一个 `POST /v1/sessions/{id}/sample-recess-edits`，仍要求引用公开 B 样件的已发送孔壁标注。会话和样件尝试返回 `scripted_replay: true`，真实 `201` 附带原有 `acceptance_event`。自由文字依然是评审记录。
 
 首句与工具进展以 `scripted_reply` / `scripted_tool` 阶段持久化。候选入库时，API 在同一事务更新尝试的既有检查点，供 `sample_recess_edit.archived_preview_id` 读侧显示。接替者只可补齐该 UUID 对应的固定精确剖面。补充与完成状态原子提交，同一提交重试返回原事件。不同修订的晚到写入仍返回 `409 stale_attempt`。
+
+本地回放启用时，原样件入口的 `depth_mm` 可省略或为 null。此时输入取自该请求引用的已保存消息及孔壁附件。回执中的深度为 null，Agent 提交检查点后轮询可读取已决定值。原纠偏入口用可选 `source`（`message_id`、`attachment_id`）引用同一冻结孔壁的新消息。文字纠偏要求新消息且保持原基准。传数值的请求沿用原行为。
+
+在有已构建的 Web/API、现有公开夹具与 rootless acceptance 镜像的工作树，用下列命令复跑双消息纠偏。该镜像的 STEP 暂停点用来确认旧执行确实在生成中。
+
+```sh
+PYTHONPATH="$PWD:$PWD/web/scripts" "$MARKER_CAD_PYTHON" \
+  tests/dialogue_decision_workbench.py --scratch-parent "$SCRATCH_PARENT" --output "$OUTPUT"
+```

@@ -193,9 +193,10 @@ fn run_fixed(context: &RunContext<'_>, goal: &str, checkpoint: Option<Value>) ->
         (MANUAL_PLAN_SCHEMA, depth, None, true)
     } else {
         let goal: RecessGoal = serde_json::from_str(goal)?;
+        let depth = goal.depth_mm.ok_or("Missing fixed depth")?;
         if goal.command != RECESS_COMMAND
             || goal.annotation_id.is_empty()
-            || !(goal.depth_mm > 0.0 && goal.depth_mm < 6.0)
+            || !(depth > 0.0 && depth < 6.0)
         {
             return Err(
                 "Expected set_recess_depth with an annotation ID and a depth between 0 and 6 mm"
@@ -204,7 +205,7 @@ fn run_fixed(context: &RunContext<'_>, goal: &str, checkpoint: Option<Value>) ->
         }
         (
             PLAN_SCHEMA,
-            goal.depth_mm,
+            depth,
             Some(goal.annotation_id),
             goal.demo.is_some(),
         )
