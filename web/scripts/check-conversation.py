@@ -47,7 +47,7 @@ def open_b(page):
 
 def pick_hole(page):
     choose(page, "标注", "环选")
-    result = cad.response_to(page, "edge_loops", lambda: cad.click_cad(page, 21.5, 18))
+    result = cad.response_to(page, "edge_loops", lambda: cad.click_cad(page, 18, 14.5))
     assert result["status"] == "resolved" and len(result["candidates"]) == 1
     return result["candidates"][0]["loop_id"]
 

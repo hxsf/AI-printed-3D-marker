@@ -7,13 +7,33 @@ export function IconButton({ label, children, ...props }: ButtonHTMLAttributes<H
   return <button type="button" className="icon-button" aria-label={label} title={label} {...props}>{children}</button>
 }
 
-export function Menu({ label, trigger, children, className = '', align = 'start', pressed }: {
+export function Menu({ label, trigger, children, className = '', align = 'start', pressed, floating }: {
   label: string; trigger: ReactNode; children: (close: () => void) => ReactNode
-  className?: string; align?: 'start' | 'end'; pressed?: boolean
+  className?: string; align?: 'start' | 'end'; pressed?: boolean; floating?: boolean
 }) {
   const ref = useRef<HTMLDivElement>(null)
   const button = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
+  const [anchor, setAnchor] = useState<{ left: number; top?: number; bottom?: number }>()
+  useEffect(() => {
+    if (!floating || !open) return
+    function place() {
+      const node = button.current
+      if (!node) return
+      const box = node.getBoundingClientRect()
+      const parent = node.closest('.tool-group')?.getBoundingClientRect() ?? box
+      const above = node.closest('.dock-bottom') || window.innerHeight - box.bottom < 265
+      const left = Math.max(4, Math.min(parent.left, window.innerWidth - 220))
+      setAnchor(above ? { left, bottom: window.innerHeight - box.top + 4 } : { left, top: box.bottom + 4 })
+    }
+    place()
+    window.addEventListener('resize', place)
+    window.addEventListener('scroll', place, true)
+    return () => {
+      window.removeEventListener('resize', place)
+      window.removeEventListener('scroll', place, true)
+    }
+  }, [floating, open])
   useEffect(() => {
     if (!open) return
     function outside(event: PointerEvent) {
@@ -36,7 +56,7 @@ export function Menu({ label, trigger, children, className = '', align = 'start'
   return <div className={`menu ${className}`} ref={ref}>
     <button type="button" ref={button} title={label} aria-label={label} aria-expanded={open}
       data-current={pressed || undefined} onClick={() => setOpen(!open)}>{trigger}</button>
-    {open && <div className={`menu-popover menu-${align}`}>
+    {open && <div className={`menu-popover menu-${align}${floating ? ' menu-floating' : ''}`} style={floating ? anchor : undefined}>
       {children(() => { setOpen(false); button.current?.focus() })}
     </div>}
   </div>

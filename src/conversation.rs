@@ -53,7 +53,16 @@ enum Source {
         view: SectionCamera,
         brep_sha256: String,
         edge_ordinal: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        endpoint: Option<SectionEndpoint>,
     },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SectionEndpoint {
+    Start,
+    End,
 }
 
 type Point = [f64; 3];
@@ -328,6 +337,7 @@ async fn freeze(
             view,
             brep_sha256,
             edge_ordinal,
+            endpoint,
         } => {
             let reply = worker(cad)?
                 .query(
@@ -344,9 +354,10 @@ async fn freeze(
             let mut result = reply["result"].clone();
             if result["brep"]["sha256"] != *brep_sha256
                 || !result["edges"].as_array().is_some_and(|edges| {
-                    edges
-                        .iter()
-                        .any(|edge| edge["brep_edge_ordinal"] == *edge_ordinal)
+                    edges.iter().any(|edge| {
+                        edge["brep_edge_ordinal"] == *edge_ordinal
+                            && (endpoint.is_none() || edge["closed"] == false)
+                    })
                 })
             {
                 return Err(Error::reference(
@@ -358,9 +369,13 @@ async fn freeze(
                 .as_object_mut()
                 .expect("verified BREP digest")
                 .remove("data_base64");
-            json!({"kind":"section_contour", "name":name, "plane":plane, "view":view,
+            let mut capture = json!({"kind":"section_contour", "name":name, "plane":plane, "view":view,
                 "section_id":section_id, "revision":revision, "brep_sha256":brep_sha256,
-                "edge_ordinal":edge_ordinal, "section":result})
+                "edge_ordinal":edge_ordinal, "section":result});
+            if let Some(endpoint) = endpoint {
+                capture["endpoint"] = json!(endpoint);
+            }
+            capture
         }
     };
     Ok(json!({"id":attachment.id, "preview_id":pid, "source":source}))

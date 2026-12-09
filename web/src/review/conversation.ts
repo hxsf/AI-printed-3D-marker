@@ -18,6 +18,7 @@ export interface SectionCapture {
   view: Pick<SectionViewState, 'x' | 'y' | 'zoom' | 'flipped'>
   brep_sha256: string
   edge_ordinal: number
+  endpoint?: 'start' | 'end'
 }
 
 type SourceInput =
@@ -85,7 +86,7 @@ export function attachmentLabel(source: AttachmentSource) {
   switch (source.kind) {
     case 'annotation': return source.annotation.text
     case 'edge_loop': return `CAD 边环 · ${source.ring.edge_references.length} 条边`
-    case 'section_contour': return `剖面轮廓 · ${source.name} · 修订 ${source.revision}`
+    case 'section_contour': return `剖面${source.endpoint ? '端点' : '轮廓'} · ${source.name} · 修订 ${source.revision}`
   }
 }
 

@@ -155,7 +155,7 @@
 .conversation-user { white-space: pre-wrap; }
 .section-edge[data-selected] { stroke: var(--selection-edge); stroke-width: 3px; }
 .section-edge-hit { fill: none; stroke: transparent; stroke-width: 12px; vector-effect: non-scaling-stroke; pointer-events: stroke; cursor: crosshair; }
-.section-edge-hit:focus-visible, .section-edge-hit:hover { stroke: var(--selection-edge); stroke-width: 3px; }
+.section-edge-hit:focus-visible { stroke: var(--selection-edge); stroke-width: 3px; }
 .section-mark-help { padding: 4px 8px; color: var(--muted); font-size: 11px; background: var(--surface); }
 .attachment-chip button:not(.icon-button) { display: flex; align-items: baseline; gap: 5px; }
 .attachment-chip button > span { overflow: hidden; text-overflow: ellipsis; }
@@ -195,3 +195,15 @@
 .paired-sections header span { color: var(--muted); }
 .paired-sections .section-caption { display: none; }
 .workbench[data-paired-section] .floating-stack { top: calc(var(--editor-tab-height) + 105px); }
+
+.model-pick-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.measurement-readout { position: absolute; left: 10px; bottom: 10px; z-index: 1; max-width: calc(100% - 20px);
+  padding: 5px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); box-shadow: var(--shadow);
+  color: var(--text); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; pointer-events: none; }
+.measurement-line, .measurement-point, .snap-point { vector-effect: non-scaling-stroke; pointer-events: none; }
+.measurement-line { stroke: var(--selection-edge); stroke-width: 2px; }
+.measurement-point, .snap-point { stroke: var(--selection-edge); stroke-width: 2px; fill: var(--raised); }
+.snap-point.snap-hover { fill: none; stroke-dasharray: 3 2; }
+.section-edge[data-hover] { stroke: var(--selection-edge); stroke-width: 2.5px; }
+.section-canvas[data-picking="true"] { cursor: crosshair; }
+.section-picture { position: relative; }

@@ -2,7 +2,7 @@ import { Euler, Quaternion, Vector3 } from 'three'
 import type { Point, Reference } from './api'
 
 export type PlanePreset = 'XY' | 'XZ' | 'YZ'
-export type CutMode = 'surface' | 'normal-face' | 'normal-edge' | 'drag' | 'coordinates' | 'align'
+export type CutMode = 'auto' | 'surface' | 'normal-face' | 'normal-edge' | 'drag' | 'coordinates' | 'align'
 export interface PlaneBasis {
   origin: Point
   normal: Point

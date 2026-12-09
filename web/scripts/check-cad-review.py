@@ -126,7 +126,7 @@ def main():
         button(focused(page), "顶视图").click()
         choose(page, "剖面", "法向 · 选面")
         top = response_to(page, "pick_direction", lambda: click_cad(page, 10, 10))
-        expect(page.get_by_text("点选可见表面以吸附锚点")).to_be_visible()
+        expect(page.get_by_text("点选可见几何以吸附锚点")).to_be_visible()
         wall = response_to(page, "pick_direction", lambda: click_cad(page, 20.6, -18))
         assert abs(top["direction"][2] - 1) < 1e-6 and abs(wall["direction"][2]) < 0.99
         from_two_clicks = response_to(page, "section", lambda: choose(page, "剖面", "打开剖面"))
@@ -218,7 +218,7 @@ def main():
         focus_model(page)
         button(focused(page), "顶视图").click()
         choose(page, "标注", "环选")
-        hole = response_to(page, "edge_loops", lambda: click_cad(page, 21.5, 18))
+        hole = response_to(page, "edge_loops", lambda: click_cad(page, 18, 14.5))
         assert hole["status"] == "resolved" and len(hole["candidates"]) == 1
         draft = page.get_by_label("标注附件", exact=True)
         expect(draft.get_by_role("checkbox")).to_have_count(1)

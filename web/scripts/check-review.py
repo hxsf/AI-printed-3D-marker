@@ -18,7 +18,8 @@ def button(page, name):
 
 
 def choose(page, menu, item):
-    button(page, menu).click()
+    trigger = f"{menu}工具菜单" if menu in {"移动", "选择", "测量", "标注", "剖面"} else menu
+    button(page, trigger).click()
     button(page, item).click()
 
 
@@ -93,7 +94,7 @@ def main():
         assert face["reference"]["entity_id"] == f"fan-seat/{FACE}"
 
         choose(page, "标注", "线")
-        click_cad(page, 21.5, 18)
+        click_cad(page, 18, 14.5)
         selected(page, EDGE)
         edge = annotate(page, edge_text)
         assert edge["reference"]["entity_id"] == f"fan-seat/{EDGE}"
@@ -175,7 +176,7 @@ def main():
         expect(pane(page, "已保存标注")).to_contain_text("此预览暂无已保存标注")
         button(page, "顶视图").click()
         choose(page, "选择", "边")
-        click_cad(page, 21.5, 18)
+        click_cad(page, 18, 14.5)
         selected(page, EDGE)
         expect(pane(page, "已保存标注")).not_to_contain_text(edge_text)
         choose(page, "选择", "零件")

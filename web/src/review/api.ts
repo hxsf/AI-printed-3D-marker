@@ -23,6 +23,7 @@ export interface CadReference extends CadIdentity {
 interface Locator {
   element_id: string
   glb_node: number
+  description?: { geometry_type: string }
   reference: CadReference
 }
 

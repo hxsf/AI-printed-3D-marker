@@ -3,7 +3,10 @@ import { Box, Crosshair, Move, Scan, ZoomIn } from 'lucide-react'
 import type { Point, Preview } from './api'
 import { errorMessage } from './api'
 import { createModelScene } from './modelScene'
-import type { HandlePosition, ModelTool, SceneState } from './modelScene'
+import type { HandlePosition, SceneMarks, SceneState } from './modelScene'
+import { snapLabel } from './picking'
+import type { ModelTool } from './picking'
+import { MeasurementReadout } from './measurement'
 import { loadModel } from './modelData'
 import type { CameraPose, Selection } from './modelData'
 import { elementName, previewName } from './names'
@@ -35,14 +38,16 @@ function Axes({ vectors }: { vectors: [number, number][] }) {
 }
 
 const toolHelp = (tool: ModelTool) => tool.mode === 'move'
-  ? { orbit: '拖动旋转 · 滚轮缩放', pan: '拖动平移 · 滚轮缩放', zoom: '拖动或滚轮缩放' }[tool.motion]
+  ? { auto: '左拖平移 · 右拖旋转 · 滚轮缩放', orbit: '拖动旋转 · 滚轮缩放', pan: '拖动平移 · 滚轮缩放', zoom: '拖动或滚轮缩放' }[tool.motion]
   : tool.mode === 'loop' ? '点选 CAD 边以查找闭环'
-  : `${tool.mode === 'mark' ? '标注' : '选择'}${{ face: '表面', edge: '边', part: '零件' }[tool.kind]}`
+  : tool.mode === 'measure' ? (tool.method === 'diameter' ? '点选 CAD 圆边' : '依次点选两个位置')
+  : `${tool.mode === 'mark' ? '标注' : '选择'} · ${{ auto: '点／边／面', point: '几何点', face: '表面', edge: '边', part: '零件' }[tool.kind]}`
 
 export function ModelViewport({
-  preview, pose, theme, tool, selection: requestedSelection, planes, dragPlane, loopEdges, navigator, cutTools, highlight, onPick, onHover, onPose, onViewport, mini = false,
+  preview, pose, theme, tool, selection: requestedSelection, measurement, measurementPick, cancelToken, planes, dragPlane, loopEdges, navigator, cutTools, highlight, onPick, onHover, onPose, onViewport, mini = false,
 }: {
   preview: Preview; pose?: CameraPose; theme: string; tool: ModelTool; selection: Selection | null
+  measurement?: SceneState['measurement']; measurementPick?: Selection; cancelToken?: number
   planes?: SceneState['planes']; dragPlane?: SceneState['dragPlane']; loopEdges?: string[]
   navigator?: SceneState['navigator']; mini?: boolean; cutTools?: ModelCutTools
   highlight?: DiffHighlight
@@ -55,20 +60,23 @@ export function ModelViewport({
       reference.entity_id === requestedSelection.reference.entity_id) ? requestedSelection : null
   const mount = useRef<HTMLDivElement>(null)
   const scene = useRef<SceneHandle | null>(null)
-  const latest = useRef({ pose, tool, selection, planes, dragPlane, loopEdges, navigator, cutTools, onPick, onHover, onPose, onViewport })
-  latest.current = { pose, tool, selection, planes, dragPlane, loopEdges, navigator, cutTools, onPick, onHover, onPose, onViewport }
+  const latest = useRef({ pose, tool, selection, measurement, planes, dragPlane, loopEdges, navigator, cutTools, onPick, onHover, onPose, onViewport })
+  latest.current = { pose, tool, selection, measurement, planes, dragPlane, loopEdges, navigator, cutTools, onPick, onHover, onPose, onViewport }
   const [result, setResult] = useState<{ state: 'loading' | 'ready' | 'error'; detail?: string }>({ state: 'loading' })
   const [retry, setRetry] = useState(0)
   const [extent, setExtent] = useState<Point>()
   const [cursor, setCursor] = useState<Point>()
   const [axes, setAxes] = useState(initialAxes)
   const [handles, setHandles] = useState<HandlePosition>()
+  const [hover, setHover] = useState<Selection | null>(null)
+  const [marks, setMarks] = useState<SceneMarks>({ measurement: [] })
 
   useEffect(() => {
     const controller = new AbortController()
     let disposeModel: (() => void) | undefined
     setResult({ state: 'loading' })
     setCursor(undefined)
+    setHover(null)
     loadModel(preview, controller.signal).then(data => {
       disposeModel = data.dispose
       if (controller.signal.aborted || !mount.current) {
@@ -78,13 +86,16 @@ export function ModelViewport({
       const host = mount.current
       scene.current = createModelScene({
         host, data, readOnly: mini, initialPose: latest.current.pose,
-        onPick: pick => latest.current.onPick?.(pick && {
-          ...pick, reference: { ...pick.reference, preview_id: preview.id },
-        }),
+        onPick: pick => latest.current.onPick?.(pick),
+        onSnap: snap => {
+          setHover(snap)
+          latest.current.onHover?.(snap?.point)
+        },
+        onMarks: setMarks,
         onPlanePick: id => latest.current.cutTools?.select(id),
         onPose: value => latest.current.onPose?.(value),
         onViewport: aspect => latest.current.onViewport?.(aspect),
-        onCursor: point => { setCursor(point); latest.current.onHover?.(point) },
+        onCursor: setCursor,
         onHandles: setHandles,
         onLost: () => setResult({ state: 'error', detail: 'WebGL 2 图形上下文已丢失' }),
         onRendered: vectors => { if (!mini) setAxes(vectors) },
@@ -105,7 +116,9 @@ export function ModelViewport({
 
   useEffect(() => { scene.current?.theme() }, [theme])
   useEffect(() => { if (pose) scene.current?.setPose(pose) }, [pose])
-  useEffect(() => { scene.current?.setState({ tool, selection, planes, dragPlane, loopEdges, navigator }) }, [tool, selection, planes, dragPlane, loopEdges, navigator])
+  useEffect(() => { scene.current?.setState({ tool, selection, measurement, planes, dragPlane, loopEdges, navigator }) },
+    [tool, selection, measurement, planes, dragPlane, loopEdges, navigator])
+  useEffect(() => { scene.current?.cancel() }, [cancelToken])
 
   const [diffStatus, setDiffStatus] = useState<{ ready?: boolean; error?: string }>({})
   const [diffRetry, setDiffRetry] = useState(0)
@@ -133,12 +146,26 @@ export function ModelViewport({
     }
   }, [highlight, result.state, diffRetry, retry])
 
-  const readout = selection?.point ?? cursor
+  const confirmed = tool.mode === 'measure' ? measurementPick : selection
+  const visiblePick = hover ?? confirmed
+  const readout = visiblePick?.point ?? cursor
+  const [first, second] = marks.measurement
   const content = <div className={`model-stage ${mini ? 'model-mini' : ''}`} data-state={result.state}>
-    <div className="model-canvas" data-preview-id={preview.id} ref={mount}/>
+    <div className="model-canvas" data-preview-id={preview.id} ref={mount}
+      data-hover-reference={hover?.reference.entity_id} data-hover-anchor={hover?.point?.join(',')} data-hover-kind={hover?.snap}
+      data-pick-reference={confirmed?.reference.entity_id} data-pick-anchor={confirmed?.point?.join(',')} data-pick-kind={confirmed?.snap}/>
     {result.state === 'loading' && <ViewportMessage title="正在加载模型…"/>}
     {result.state === 'error' && <ViewportMessage title="无法加载模型" detail={result.detail} action={() => setRetry(retry + 1)}/>}
     {!mini && result.state === 'ready' && <Axes vectors={axes}/>}
+    {!mini && result.state === 'ready' && <>
+      <svg className="model-pick-overlay" aria-hidden="true">
+        {first && second && <line className="measurement-line" x1={first[0]} y1={first[1]} x2={second[0]} y2={second[1]}/>}
+        {marks.measurement.map(([cx, cy], index) => <circle key={index} className="measurement-point" {...{ cx, cy }} r={5}/>)}
+        {marks.selection && <circle className="snap-point" cx={marks.selection[0]} cy={marks.selection[1]} r={4}/>}
+        {marks.hover && <circle className="snap-point snap-hover" cx={marks.hover[0]} cy={marks.hover[1]} r={5}/>}
+      </svg>
+      <MeasurementReadout value={measurement}/>
+    </>}
     {cutTools?.selected && cutTools.mode === 'coordinates' && <CutCoordinates key={cutTools.selected.id}
       cut={cutTools.selected} change={cutTools.adjust} dismiss={cutTools.dismiss}/>}
     {cutTools?.mode === 'drag' && handles && <CutHandles tools={cutTools} position={handles}/>}
@@ -161,8 +188,8 @@ export function ModelViewport({
       {highlight && result.state === 'ready' ? <span className="diff-asset-status" role={diffStatus.error ? 'alert' : 'status'}>
         {diffStatus.error ? <>差异区域加载失败 · {diffStatus.error} <button onClick={() => setDiffRetry(value => value + 1)}>重试</button></>
           : diffStatus.ready ? '已显示归档 CAD 变更' : '正在读取归档差异…'}
-      </span> : <span data-selection={selection ? selection.reference.kind : undefined}>
-        {selection ? elementName(selection.reference) : '未选中几何'}
+      </span> : <span data-selection={confirmed?.reference.kind}>
+        {visiblePick ? `${visiblePick.snap ? `${snapLabel[visiblePick.snap]} · ` : ''}${elementName(visiblePick.reference)}` : '未选中几何'}
       </span>}
       {result.state === 'ready' && <span className="coordinates">{readout ? readout.map((v, i) =>
         `${'XYZ'[i]} ${v.toFixed(2)}`).join('  ·  ') + ' mm' : extent?.map(v => Number(v.toFixed(2))).join(' × ') + ' mm'}</span>}
