@@ -78,7 +78,7 @@ export interface SessionEvent {
   attempt_id: string
   preview_id: string | null
   kind: string
-  payload: { message?: string; outcome?: string; stage?: "cad_build"; previous_attempt_id?: string; material?: PreviewMaterial }
+  payload: { message?: string; outcome?: string; stage?: "cad_build" | "scripted_reply" | "scripted_tool"; previous_attempt_id?: string; material?: PreviewMaterial }
 }
 
 export interface SessionAttempt {
@@ -89,7 +89,7 @@ export interface SessionAttempt {
   goal: string
   state: 'running' | 'superseded' | 'completed' | 'failed'
   parameter_edit?: { parameter_id: string; value: number; result_preview_id: string | null }
-  sample_recess_edit?: { message_id: number; attachment_id: string; depth_mm: number }
+  sample_recess_edit?: { message_id: number; attachment_id: string; depth_mm: number; scripted_replay?: boolean }
 }
 
 export interface SessionState {
@@ -98,6 +98,7 @@ export interface SessionState {
   current_preview_id: string | null
   state: 'idle' | 'running'
   sample_recess_edit_available?: boolean
+  scripted_replay?: boolean
 }
 
 export interface SessionReview extends SessionSource {
@@ -167,6 +168,7 @@ async function loadSession(source: SessionSource, signal: AbortSignal, previous?
       status.input_revision === previous.status.input_revision && status.state === previous.status.state &&
       status.current_preview_id === previous.status.current_preview_id &&
       status.sample_recess_edit_available === previous.status.sample_recess_edit_available &&
+      status.scripted_replay === previous.status.scripted_replay &&
       !Object.values(previous.attempts).some(attempt => attempt.state === 'running' && attempt.id !== status.current_attempt_id)) {
     return previous
   }

@@ -167,7 +167,7 @@ API 从 manifest 派生参数，从已校验的 `source/model.py` 派生 `source
 | `POST /v1/sessions/{id}/managed-attempts` | 请求同普通尝试。返回 `201`，由 API 在后台启动容器。 |
 | `POST /v1/sessions/{id}/attempts` | `expected_input_revision`、`base_preview_id`、`goal`；`201` 执行及 `workspace_path`。 |
 | `GET /v1/attempts/{id}` | 执行输入、状态与检查点。 |
-| `POST /v1/attempts/{id}/checkpoint` | `input_revision`、`checkpoint`；返回更新后的执行。 |
+| `POST /v1/attempts/{id}/checkpoint` | `input_revision`、`checkpoint`；本地脚本回放可选 `progress`。返回更新后的执行。 |
 | `POST /v1/attempts/{id}/replace-agent` | `input_revision`。为当前受管 Agent 创建接替尝试并终止旧容器，返回新尝试。 |
 | `POST /v1/attempts/{id}/resume` | `input_revision`。返回 `201` 和复制了检查点的新执行。 |
 | `POST /v1/attempts/{id}/previews` | `input_revision`、完整 `snapshot`、可选 `complete`（默认 false）。返回 `201` 和冻结的预览。 |
@@ -192,6 +192,12 @@ API 从 manifest 派生参数，从已校验的 `source/model.py` 派生 `source
 标注支持 `part`、`face`、`edge`，必须在该版派生清单中存在。`resolve` 支持 `face`、`edge`，返回的 `cad_reference` 是原始完整引用，`locator` 是原始索引条目；不把同名面/边自动跨版重绑。请求的 API `preview_id` 必须与路径一致。
 
 文字进度可在预览前发送，补充说明可在预览后绑定该执行的某份预览。事件类型为 `progress`、`supplement`，以及 API 产生的 `attempt_started`、`attempt_resumed`、`attempt_corrected`、`checkpoint`、`preview`、`attempt_finished`。保存最后收到的 ID 后，以 `after` 继续读取直至空数组。同一会话的事件 ID 不保证连续。随完整快照导入的剖面可以下载，实时 CAD 查询直接返回辅助结果。
+
+## 本地脚本化 Agent 回放
+
+隔离部署可设置 `MARKER_SCRIPTED_REPLAY=1`，启动需要 loopback 地址、受管 Agent 镜像和 CAD Python。此时 `GET /v1/sessions/{id}` 返回 `scripted_replay: true`。同一个 `POST /v1/sessions/{id}/sample-recess-edits` 从保存的公共样件孔壁附件和孔深派生本地回放目标。`GET /v1/attempts/{id}` 的 `sample_recess_edit.scripted_replay` 标记该尝试的执行方式，历史读取也保留这个字段。默认样件与普通参数构建沿用原执行路径。
+
+回放尝试可随检查点提交 `progress: {stage, message}`，其中 `stage` 为 `scripted_reply` 或 `scripted_tool`。API 在同一个事务保存检查点和 `checkpoint` 事件，事件 `payload` 携带该文字及阶段。接替提示可通过现有 `/events` 单独追加。浏览器沿原有游标读取并呈现。Agent 保存并校验 `scripted-cad-dialogue/v1` 的基准、源标注、孔深和已完成步骤，接替沿用这些值。通过同一个 `correct-sample-recess` 入口提交新孔深时，API 使用空检查点和新修订。所有写入继续受现有尝试围栏约束，无数据库迁移。[复跑与边界](scripted-agent-validation.md)
 
 ## 候选补充材料
 

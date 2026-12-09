@@ -3,7 +3,7 @@ use crate::{
     api::agent_socket_router,
     cad_review::CadWorker,
     contract::{
-        CorrectParameterEdit, CorrectRecessEdit, FinishAttempt, Outcome, ResumeAttempt,
+        CorrectParameterEdit, CorrectRecessEdit, FinishAttempt, Outcome, RecessGoal, ResumeAttempt,
         StartAttempt,
     },
     store::{Error, Result, Store},
@@ -338,6 +338,7 @@ enum Exit {
 pub struct AgentSupervisor {
     store: Arc<Store>,
     cad: Option<Arc<CadWorker>>,
+    scripted_replay: bool,
     docker: Docker,
     socket_dir: PathBuf,
     _lock: File,
@@ -347,6 +348,10 @@ pub struct AgentSupervisor {
 }
 
 impl AgentSupervisor {
+    pub(crate) fn scripted_replay(&self) -> bool {
+        self.scripted_replay
+    }
+
     pub(crate) fn cad_worker(&self) -> Option<Arc<CadWorker>> {
         self.cad.clone()
     }
@@ -357,6 +362,7 @@ impl AgentSupervisor {
         image: String,
         check_mounts: bool,
         cad_python: Option<PathBuf>,
+        scripted_replay: bool,
     ) -> Result<Arc<Self>> {
         let lock = OpenOptions::new()
             .read(true)
@@ -429,6 +435,7 @@ impl AgentSupervisor {
         Ok(Arc::new(Self {
             store,
             cad: cad_python.map(CadWorker::new).map(Arc::new),
+            scripted_replay,
             docker,
             socket_dir,
             _lock: lock,
@@ -439,6 +446,9 @@ impl AgentSupervisor {
     }
 
     pub async fn start(self: Arc<Self>, sid: String, input: StartAttempt) -> Result<Value> {
+        if RecessGoal::scripted(&input.goal).is_some() && !self.scripted_replay {
+            return Err(Error::invalid("Scripted replay is disabled"));
+        }
         if input.base_preview_id.is_none() {
             return Err(Error::new(
                 422,

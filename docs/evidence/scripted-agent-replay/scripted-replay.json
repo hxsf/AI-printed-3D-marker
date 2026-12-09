@@ -1,0 +1,219 @@
+{
+  "status": "passed",
+  "execution": "local scripted replay",
+  "real_llm": false,
+  "secure_context": {
+    "isSecureContext": true,
+    "crypto_subtle": true
+  },
+  "mounted_agent": {
+    "user": "1000:1000",
+    "mounts": {
+      "/work": true,
+      "/run/marker-agent.sock": false
+    },
+    "network_mode": "none",
+    "read_only_rootfs": true
+  },
+  "first_reply_seconds_after_submit": 28.33,
+  "before_first_candidate": {
+    "reply": "收到。我会先核对原模型和标注，再按指定孔深构建候选。",
+    "base_read": "已读取原模型的冻结清单，后续构建会核对同一份归档。",
+    "cad_checkpoint": {
+      "annotation_id": "18eb96ff-486a-4592-9eda-17725ca3db01",
+      "base_preview_id": "00e2850c-4199-43c1-85a7-30cab638b167",
+      "completed": {
+        "cad_reference": {
+          "element_id": "face-0011",
+          "geometry_sha256": "1581efb0c00b9bce310d56635aec5f9539c12f384d3c2c6336d06e0eece51b47",
+          "kind": "face",
+          "model_uid": "fan-seat-sample",
+          "part_id": "fan-seat",
+          "preview_id": "preview-70dd110a64b4921f66777bb94611796f786f7d2c5451386444f4381b0f035bff",
+          "version": "b-counterbore"
+        },
+        "manifest_sha256": "bd2ef810de1b5242bd7cbea29db082dd5e3e903e2be1b0ed50b54d22c168cc69",
+        "step": "resolved"
+      },
+      "depth_mm": 2.1,
+      "schema": "scripted-cad-dialogue/v1"
+    },
+    "native_face": "face-0011",
+    "attempt_id": "2e5e2be8-601c-4d45-abca-82ca49ce26a0"
+  },
+  "additional_message_during_build": {
+    "id": 2,
+    "content": "我先补充一条评审记录，保留其他孔位。",
+    "interpreted_by_script": false
+  },
+  "stopped_agent": {
+    "attempt_id": "2e5e2be8-601c-4d45-abca-82ca49ce26a0",
+    "replacement_attempt_id": "3728d521-c875-421f-ba60-62d0b4feac6d",
+    "signal": "SIGKILL",
+    "saved_step_reused": true,
+    "inspect_or_resolve_repeated": false,
+    "result": {
+      "preview_id": "4794a58d-5c46-41c7-9f17-b0c29eb8ff8c",
+      "source_commit_id": "28efea92631534e305f92e7cca3dcf44348feadc",
+      "model_glb_sha256": "b7cc04b12f1be780309e9183a7335212cde95fef03d4f68d74b3225010d595d1",
+      "section_json_sha256": "f440adcf278ace0382939a46dedb7c421723fa0b7bf22067e099f3802de50aee",
+      "section_brep_sha256": "2c1ce2a71d3b8fc8dc4a5e8b6d64591f7aef78d127123e5369e1aa905ddd1d2c",
+      "exact_depth_mm": 2.1
+    }
+  },
+  "correction": {
+    "from_mm": 2.3,
+    "to_mm": 2.6,
+    "superseded_attempt_id": "71b8e001-9bfe-47ec-86c2-665944377d28",
+    "new_attempt_id": "53a7ddc8-1ac6-4c1c-a437-92a4bf0366c2",
+    "late_reply": {
+      "status": 409,
+      "code": "stale_attempt"
+    },
+    "late_snapshot": {
+      "status": 409,
+      "code": "stale_attempt"
+    },
+    "result": {
+      "preview_id": "84c7ec72-ca90-4219-a537-56fe880c576e",
+      "source_commit_id": "63b4c00e14c853ae72c148450374c4de7651e150",
+      "model_glb_sha256": "1b35cbd4ce95810c6a52840dfd70ef84f922042d33a6b20666f881a85ecdc030",
+      "section_json_sha256": "6c6ac4c851af43766209c921fb8ed47b2f419f35d033246af946f14e386248fb",
+      "section_brep_sha256": "e688ab5e9f76d13382ead3c5d7867f985202303f0ba4329905bfcca72e6abf99",
+      "exact_depth_mm": 2.6
+    }
+  },
+  "historical_preview_unchanged": true,
+  "release_and_print_queue_empty": true,
+  "attempt_events": {
+    "2e5e2be8-601c-4d45-abca-82ca49ce26a0": [
+      {
+        "id": 7,
+        "kind": "attempt_started",
+        "stage": null
+      },
+      {
+        "id": 8,
+        "kind": "checkpoint",
+        "stage": "scripted_reply"
+      },
+      {
+        "id": 9,
+        "kind": "checkpoint",
+        "stage": "scripted_tool"
+      },
+      {
+        "id": 10,
+        "kind": "checkpoint",
+        "stage": "scripted_tool"
+      },
+      {
+        "id": 11,
+        "kind": "progress",
+        "stage": "cad_build"
+      }
+    ],
+    "3728d521-c875-421f-ba60-62d0b4feac6d": [
+      {
+        "id": 12,
+        "kind": "attempt_resumed",
+        "stage": null
+      },
+      {
+        "id": 13,
+        "kind": "progress",
+        "stage": "scripted_reply"
+      },
+      {
+        "id": 14,
+        "kind": "progress",
+        "stage": "cad_build"
+      },
+      {
+        "id": 15,
+        "kind": "preview",
+        "stage": null
+      },
+      {
+        "id": 16,
+        "kind": "attempt_finished",
+        "stage": null
+      },
+      {
+        "id": 17,
+        "kind": "supplement",
+        "stage": null
+      }
+    ],
+    "71b8e001-9bfe-47ec-86c2-665944377d28": [
+      {
+        "id": 18,
+        "kind": "attempt_started",
+        "stage": null
+      },
+      {
+        "id": 19,
+        "kind": "checkpoint",
+        "stage": "scripted_reply"
+      },
+      {
+        "id": 20,
+        "kind": "checkpoint",
+        "stage": "scripted_tool"
+      },
+      {
+        "id": 21,
+        "kind": "checkpoint",
+        "stage": "scripted_tool"
+      },
+      {
+        "id": 22,
+        "kind": "progress",
+        "stage": "cad_build"
+      }
+    ],
+    "53a7ddc8-1ac6-4c1c-a437-92a4bf0366c2": [
+      {
+        "id": 23,
+        "kind": "attempt_corrected",
+        "stage": null
+      },
+      {
+        "id": 24,
+        "kind": "checkpoint",
+        "stage": "scripted_reply"
+      },
+      {
+        "id": 25,
+        "kind": "checkpoint",
+        "stage": "scripted_tool"
+      },
+      {
+        "id": 26,
+        "kind": "checkpoint",
+        "stage": "scripted_tool"
+      },
+      {
+        "id": 27,
+        "kind": "progress",
+        "stage": "cad_build"
+      },
+      {
+        "id": 28,
+        "kind": "preview",
+        "stage": null
+      },
+      {
+        "id": 29,
+        "kind": "attempt_finished",
+        "stage": null
+      },
+      {
+        "id": 30,
+        "kind": "supplement",
+        "stage": null
+      }
+    ]
+  },
+  "browser": "156.0.8078.79"
+}

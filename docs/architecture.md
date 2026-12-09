@@ -61,6 +61,29 @@ flowchart LR
 - API 从 SQLite 查找固定消息和已冻结的标注，核对公开 B 的原始 CAD 身份和孔壁引用后派生 Agent 输入。初次接收与途中纠偏都使用每会话监督器。纠偏在同一事务内建立新输入及旧写入围栏，保留来源与基准，按新参数生成计划。只在确认旧容器移除后启动接替者。
 - 归档候选按自身 API 预览 ID 请求 `Y = 18 mm` 剖面。尺寸来自实际 BREP 截出的对应直线边，改动预设切面后收起这项指定孔位的读数。剖面查询独立于 Agent 写入。
 
+## 本地脚本化对话与工具循环
+
+```mermaid
+sequenceDiagram
+    participant Web as 工作台 · 对话与纠偏
+    participant API as API · SQLite 与尝试围栏
+    participant Agent as cad-agent · 有界回放循环
+    participant CAD as 可信公开样件与 CAD 内核
+    Web->>API: 已保存的 B 版孔壁附件 + 孔深
+    API->>Agent: 受限 socket · 尝试、修订、基准、检查点
+    Agent->>API: 首句回复随检查点提交
+    Agent->>API: 读取冻结清单，解析原标注的原生引用
+    Agent->>API: 每个工具结果随检查点提交
+    API-->>Web: 游标轮询返回回复与实际工具进展
+    Agent->>CAD: 核对基准摘要并构建真实预览
+    Agent->>API: 归档并完成当前尝试
+    Agent->>API: 按该候选 UUID 追加精确剖面
+    API->>CAD: 截取候选的冻结 BREP
+    API-->>Web: 同候选的补充材料
+```
+
+本机验收显式选择脚本化驱动。驱动只根据上一个观察选择类型化的回复、工具动作或结束。Agent 执行有限的可信工具，并通过原有 socket 提交结果。持久检查点、尝试所有权和可见事件都由 API 保存。浏览器仍用现有对话、纠偏和候选材料组件。自由文字仍作为评审历史保存，驱动只消费孔壁附件和明确提交的数值。共享部署继续使用默认的固定 CAD 命令。[隔离工作台验收](scripted-agent-validation.md)
+
 ## 变更审查读取路径
 
 ```mermaid

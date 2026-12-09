@@ -74,6 +74,25 @@ stateDiagram-v2
 
 生产 API 正常关停时先停止接收新请求，再终止本进程管理的 Agent。已接受且仍在运行的 CAD 尝试结算为失败，保留上次成功预览。完成的切片及队列按原 ID 恢复。 [单机关停验收](single-host-deployment.md)
 
+## 本地脚本化 Agent 回放
+
+```mermaid
+stateDiagram-v2
+    [*] --> Received: API 接收公开 B 版孔壁的样件命令
+    Received --> Replied: 首句回复与检查点一起落库
+    Replied --> Inspected: 冻结 manifest 摘要与读取进展落库
+    Inspected --> Resolved: 原生孔壁引用与解析进展落库
+    Resolved --> Building: 核对冻结基准并构建真实候选
+    Building --> Archived: 以当前修订提交最终预览和完成状态
+    Archived --> Supplemented: 以同尝试和同预览归属追加精确剖面
+    Building --> Replaced: 受管容器异常退出或被替换
+    Replaced --> Resolved: API 复制已保存的步骤到新尝试
+    Building --> Corrected: 用户提交新孔深，旧尝试失效
+    Corrected --> Received: 新修订从空检查点开始
+```
+
+接替可读取 `acknowledged`、`inspected` 或 `resolved` 三种已提交步骤，接着执行下一步。图中以构建期间容器退出为例。自动接替继续沿用监督器的一次重试限制。纠偏使用同一个事务切换当前尝试与输入修订，旧的对话回复和候选字节写入都返回 `409 stale_attempt`。候选已经归档后，精确剖面作为独立的追加请求保存。若容器在两次提交之间退出，已归档预览仍有效，本轮不会自动补齐剖面。用户的新评审文字仅追加到对话。[浏览器与执行记录](scripted-agent-validation.md)
+
 ## 手调 CAD 参数
 
 ```mermaid

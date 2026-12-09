@@ -41,6 +41,7 @@ export BAMBU_PROFILES=/path/to/BambuStudio/resources/profiles/BBL
 | `BAMBU_STUDIO`、`BAMBU_PROFILES` | 必填。宿主机可执行 CLI 与同发行版的 `resources/profiles/BBL`。允许用本机包装脚本提供该 CLI 自带的动态库路径。 |
 | `MARKER_BUILD_CA` | 可选。需要代理 CA 时，把信任链作为 BuildKit secret 提供给镜像构建。 |
 | `MARKER_URL` | 可选。公开样件导入目标，默认用监听地址构造 URL。 |
+| `MARKER_SCRIPTED_REPLAY` | 默认为关闭。`1` 在隔离的 loopback 实例中启用公开样件的本地脚本回放。[验收说明](scripted-agent-validation.md) |
 
 相对文件路径以仓库根目录为准。切片器启动检查运行无交互的 CLI 帮助并解析 H2C 0.4 mm、PETG Basic 和 0.20 mm Standard 的预设继承。API 在就绪前检查 Web 构建、CAD Python、rootless daemon、Agent 镜像和实际挂载权限。若遇到 Unix socket 路径过长，将数据目录放在较短的路径下。若挂载检查失败，确认 API 和 rootless daemon 属于预期用户，并能访问数据目录。启动探针采用容器实际看到的 UID/GID，兼容宿主用户映射为容器 UID 0 的方式。Agent 自己没有 Docker socket，只有本次工作目录及 API 分配的受限通信 socket。[Docker UID/GID 映射](https://docs.docker.com/engine/security/rootless/uid-gid-mapping)
 
