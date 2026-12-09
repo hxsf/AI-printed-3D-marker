@@ -519,6 +519,73 @@ class HttpContract(unittest.TestCase):
         self.assertEqual(git("rev-parse", fork["git_ref"]), parent_next["source_commit_id"])
         self.assertEqual(self.request("GET", child_path + "/previews"), [a, child_next])
 
+    def test_concurrent_fork_retries_create_one_session_even_when_git_is_pending(self):
+        parent = self.session()
+        sid = parent["id"]
+        attempt = self.start(parent, 0)
+        preview = self.request("POST", f"/v1/attempts/{attempt['id']}/previews",
+                               {**self.preview_body(attempt), "complete": True}, expected=201)
+        path = f"/v1/sessions/{sid}/forks"
+        payload = {"request_id": str(uuid4()), "preview_id": preview["id"]}
+
+        def race():
+            barrier = threading.Barrier(4)
+
+            def submit():
+                request = urllib.request.Request(self.url + path, data=json.dumps(payload).encode(),
+                                                 headers={"Content-Type": "application/json"})
+                barrier.wait(timeout=10)
+                try:
+                    response = urllib.request.urlopen(request, timeout=10)
+                except urllib.error.HTTPError as error:
+                    response = error
+                with response:
+                    return response.status, json.load(response)
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                futures = [pool.submit(submit) for _ in range(4)]
+                return [future.result(timeout=15) for future in futures]
+
+        repo = self.data_dir / "model-sources" / f"{parent['model_uid']}.git"
+        lock = repo / "refs" / "heads" / "marker" / f"{sid}.lock"
+        lock.parent.mkdir(parents=True)
+        lock.touch(exist_ok=False)
+        try:
+            for status, response in race():
+                self.assertEqual(status, 503)
+                self.assertEqual(response["error"]["code"], "source_branch_pending")
+            with sqlite3.connect(self.data_dir / "state.sqlite3") as db:
+                child, = db.execute("SELECT session_id FROM source_branches WHERE request_id=?",
+                                    (payload["request_id"],)).fetchone()
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM sessions").fetchone(), (2,))
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM source_branches WHERE synced_commit_id IS NULL")
+                                 .fetchone(), (2,))
+            self.assertEqual(self.request("GET", f"/v1/sessions/{child}")["current_preview_id"], preview["id"])
+            self.stop(self.api)
+        finally:
+            lock.unlink()
+
+        self.start_api()
+        recovered = race()
+        for status, response in recovered:
+            self.assertEqual(status, 200)
+            self.assertEqual(response["session"]["id"], child)
+            self.assertEqual(response["branch"]["head_commit_id"], preview["source_commit_id"])
+        self.assertEqual(subprocess.check_output(
+            ["git", "--git-dir", repo, "rev-parse", f"refs/heads/marker/{child}"], text=True).strip(),
+            preview["source_commit_id"])
+
+        payload["request_id"] = str(uuid4())
+        results = race()
+        self.assertEqual(sorted(status for status, _ in results), [200, 200, 200, 201])
+        children = {body["session"]["id"] for _, body in results}
+        self.assertEqual(len(children), 1)
+        self.assertNotIn(child, children)
+        with sqlite3.connect(self.data_dir / "state.sqlite3") as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM sessions").fetchone(), (3,))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM source_branches WHERE synced_commit_id=?",
+                                        (preview["source_commit_id"],)).fetchone(), (3,))
+
     def test_mixed_assets_and_source_hashes_are_rejected_without_publishing(self):
         session = self.session()
         attempt = self.start(session, 0)

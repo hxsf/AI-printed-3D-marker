@@ -31,9 +31,11 @@ API 在 SQLite 写事务内检验尝试预期头，固定新 Git 对象后登记
 
 ## 用公开样件复跑
 
-`cargo test --locked --all-targets` 运行真实 HTTP 契约，覆盖历史分叉、幂等、旧基准和跨分支写入拒绝。测试阻断一次 Git 引用更新，重启后检查 API 与 Git 头一致。
+`cargo test --locked --all-targets` 运行 HTTP 契约测试，覆盖历史分叉、幂等、旧基准和跨分支写入拒绝。并发测试在 Git 引用被锁住时用同一个 `request_id` 重试，检查只创建一个会话。解除阻塞并重启后，同键重试返回这个会话，API 与 Git 的分支头一致。
 
-端到端复跑使用 schema 8 的 #74 API 生成公开风扇座与已发布 3MF。候选 API 升级它的独立数据目录，再从旧发布分叉。通过正常受管 Agent 推进两条分支，重启后核对每条 Git 头、原标注、队列和已发布 3MF 字节。使用 [单机生产环境](single-host-deployment.md)的 Bambu CLI、CAD Python 与发布 Agent 镜像。
+端到端复跑用 schema 8 的 #74 API 生成公开风扇座与已发布 3MF，停机备份后在独立目录升级。候选 API 从原发布分叉，再从子分支自己的一次历史发布继续分叉。通过正常受管 Agent 推进各分支，重启后核对 Git 头、历史源码归属、原标注、队列和两份发布的 3MF 字节。复跑使用 [单机生产环境](single-host-deployment.md)的 Bambu CLI、CAD Python 与发布 Agent 镜像。
+
+回退使用升级前同一份停机备份里的 SQLite、归档和 Git 源库。复跑验证旧 API 拒绝打开 schema 9 副本，然后从停机备份恢复 schema 8，读取原发布、队列归档和源 commit。
 
 ```bash
 cargo build --locked --release --bins
