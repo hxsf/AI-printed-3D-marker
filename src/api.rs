@@ -554,7 +554,7 @@ async fn supplement_asset(
     Path((preview, id)): Path<(String, String)>,
 ) -> Result<Response> {
     Ok(artifact_response(
-        run(store, move |s| supplements::asset(&s, &preview, &id)).await?,
+        run(store, move |s| supplements::asset(s, &preview, &id)).await?,
     ))
 }
 
