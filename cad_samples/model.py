@@ -1,4 +1,6 @@
-"""A small fan seat: change only the north-east mounting-hole recess."""
+"""A small fan seat with a separately editable north-east recess."""
+
+import math
 
 import cadquery as cq
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Section
@@ -28,18 +30,31 @@ SECTION = {
     "equation": "Y = 18 mm",
 }
 VARIANTS = {"a-countersink": "conical", "b-counterbore": "flat"}
+EDITED_RECESS_DEPTH_MM = 1.8
 
 
-def make_model(variant: str) -> cq.Shape:
+def is_edited_recess(description: dict, depth: float, kind: str) -> bool:
+    x, y = PARAMETERS["edited_hole"]
+    radius = PARAMETERS["recess_radius"]
+    top = PARAMETERS["thickness"]
+    bottom = top if kind == "edge" else top - depth
+    bounds = description["bbox_mm"]
+    return (math.dist(bounds["min"], (x - radius, y - radius, bottom)) < 1e-6
+            and math.dist(bounds["max"], (x + radius, y + radius, top)) < 1e-6)
+
+
+def make_model(variant: str, edited_depth_mm: float = EDITED_RECESS_DEPTH_MM) -> cq.Shape:
     recess = VARIANTS[variant]
     p = PARAMETERS
     solid = cq.Solid.makeBox(p["width"], p["width"], p["thickness"], (-24, -24, 0))
     solid = solid.cut(cq.Solid.makeCylinder(p["fan_opening_radius"], 6))
     for x, y in p["hole_centres"]:
         bore = cq.Solid.makeCylinder(p["hole_radius"], 6, (x, y, 0))
-        origin = (x, y, p["thickness"] - p["recess_depth"])
-        if [x, y] == p["edited_hole"] and recess == "flat":
-            pocket = cq.Solid.makeCylinder(p["recess_radius"], p["recess_depth"], origin)
+        edited = [x, y] == p["edited_hole"] and recess == "flat"
+        depth = edited_depth_mm if edited else p["recess_depth"]
+        origin = (x, y, p["thickness"] - depth)
+        if edited:
+            pocket = cq.Solid.makeCylinder(p["recess_radius"], depth, origin)
         else:
             pocket = cq.Solid.makeCone(p["hole_radius"], p["recess_radius"], p["recess_depth"], origin)
         solid = solid.cut(bore.fuse(pocket))

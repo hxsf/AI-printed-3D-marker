@@ -1,0 +1,300 @@
+//! Run a single deterministic CAD attempt, in the workspace allocated by marker-api.
+use base64::{Engine, engine::general_purpose::STANDARD};
+use reqwest::blocking::{Client, Response};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    env,
+    error::Error,
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+const PLAN_SCHEMA: &str = "fan-seat-recess-depth/v1";
+
+#[derive(Deserialize)]
+struct Attempt {
+    input_revision: i64,
+    base_preview_id: Option<String>,
+    goal: String,
+    workspace_path: PathBuf,
+    state: String,
+    checkpoint: Option<Plan>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Goal {
+    command: String,
+    annotation_id: String,
+    depth_mm: f64,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Plan {
+    schema: String,
+    base_preview_id: String,
+    annotation_id: String,
+    depth_mm: f64,
+    cad_reference: Value,
+}
+
+struct Api {
+    url: String,
+    client: Client,
+}
+
+impl Api {
+    fn get(&self, path: &str) -> Result<Response> {
+        Ok(self
+            .client
+            .get(format!("{}{path}", self.url))
+            .send()?
+            .error_for_status()?)
+    }
+
+    fn post(&self, path: &str, body: Value) -> Result<Response> {
+        Ok(self
+            .client
+            .post(format!("{}{path}", self.url))
+            .json(&body)
+            .send()?)
+    }
+}
+
+fn main() {
+    match run() {
+        Ok(true) => {}
+        Ok(false) => std::process::exit(2),
+        Err(error) => {
+            eprintln!("cad-agent: {error}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn run() -> Result<bool> {
+    let mut api_url = None;
+    let mut attempt_id = None;
+    let mut python = "python3".to_owned();
+    let mut pause_after = None;
+    let mut args = env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--api" => api_url = Some(args.next().ok_or("--api requires a URL")?),
+            "--attempt" => attempt_id = Some(args.next().ok_or("--attempt requires an ID")?),
+            "--python" => python = args.next().ok_or("--python requires an interpreter")?,
+            "--pause-after" => {
+                let stage = args
+                    .next()
+                    .ok_or("--pause-after requires planned or built")?;
+                if !matches!(stage.as_str(), "planned" | "built") {
+                    return Err("--pause-after requires planned or built".into());
+                }
+                pause_after = Some(stage);
+            }
+            "--help" | "-h" => {
+                println!(
+                    "cad-agent --api URL --attempt ID [--python PYTHON] [--pause-after planned|built]"
+                );
+                return Ok(true);
+            }
+            _ => return Err(format!("unknown argument: {arg}").into()),
+        }
+    }
+
+    let api = Api {
+        url: api_url
+            .ok_or("--api is required")?
+            .trim_end_matches('/')
+            .to_owned(),
+        client: Client::builder().timeout(Duration::from_secs(30)).build()?,
+    };
+    let attempt_path = format!(
+        "/v1/attempts/{}",
+        attempt_id.ok_or("--attempt is required")?
+    );
+    let attempt: Attempt = api.get(&attempt_path)?.json()?;
+    if attempt.state != "running" {
+        return Err("Attempt must be running".into());
+    }
+    let base_id = attempt
+        .base_preview_id
+        .ok_or("A versioned CAD base is required")?;
+    let base_path = format!("/v1/previews/{base_id}");
+    let goal: Goal = serde_json::from_str(&attempt.goal)?;
+    if goal.command != "set_recess_depth"
+        || goal.annotation_id.is_empty()
+        || !(goal.depth_mm > 0.0 && goal.depth_mm < 6.0)
+    {
+        return Err(
+            "Expected set_recess_depth with an annotation ID and a depth between 0 and 6 mm".into(),
+        );
+    }
+    let revision = attempt.input_revision;
+    let (plan, plan_source) = match attempt.checkpoint {
+        Some(plan) => {
+            if plan.schema != PLAN_SCHEMA
+                || plan.base_preview_id != base_id
+                || plan.annotation_id != goal.annotation_id
+                || plan.depth_mm != goal.depth_mm
+            {
+                return Err(
+                    "Saved checkpoint does not match the attempt's deterministic command".into(),
+                );
+            }
+            (plan, "api_checkpoint")
+        }
+        None => {
+            let annotations: Vec<Value> = api.get(&format!("{base_path}/annotations"))?.json()?;
+            let annotation = annotations
+                .iter()
+                .find(|a| a["id"] == goal.annotation_id)
+                .ok_or("Annotation does not belong to the base preview")?;
+            let reference = &annotation["reference"];
+            if reference["preview_id"] != base_id || reference["kind"] != "face" {
+                return Err("Expected a face annotation in the selected base preview".into());
+            }
+            let resolved: Value = api
+                .post(&format!("{base_path}/resolve"), reference.clone())?
+                .error_for_status()?
+                .json()?;
+            let plan = Plan {
+                schema: PLAN_SCHEMA.into(),
+                base_preview_id: base_id,
+                annotation_id: goal.annotation_id,
+                depth_mm: goal.depth_mm,
+                cad_reference: resolved["cad_reference"].clone(),
+            };
+            api.post(
+                &format!("{attempt_path}/checkpoint"),
+                json!({
+                    "input_revision": revision, "checkpoint": plan,
+                }),
+            )?
+            .error_for_status()?;
+            (plan, "annotation")
+        }
+    };
+
+    gate(pause_after.as_deref(), "planned")?;
+    let workspace = attempt.workspace_path;
+    fs::write(workspace.join("plan.json"), serde_json::to_vec(&plan)?)?;
+    download_base(&api, &base_path, &workspace.join("base"))?;
+    let worker = Command::new(python)
+        .args([
+            "-E",
+            "-s",
+            "-B",
+            "-m",
+            "cad_samples.edit_agent",
+            "--workspace",
+        ])
+        .arg(&workspace)
+        .output()?;
+    if !worker.status.success() {
+        return Err(String::from_utf8_lossy(&worker.stderr).into_owned().into());
+    }
+    gate(pause_after.as_deref(), "built")?;
+
+    let output = workspace.join("candidate");
+    let candidate = output.join("b-counterbore");
+    let source = output.join("source");
+    let manifest = fs::read(candidate.join("manifest.json"))?;
+    let parsed: Value = serde_json::from_slice(&manifest)?;
+    let inventory = fs::read(source.join("inventory.json"))?;
+    let parsed_inventory: Value = serde_json::from_slice(&inventory)?;
+    let artifacts = encode_files(&candidate, &parsed["artifacts"])?;
+    let mut source_files = encode_files(&source, &parsed_inventory)?;
+    source_files.insert("inventory.json".to_owned(), STANDARD.encode(inventory));
+    let response = api.post(
+        &format!("{attempt_path}/previews"),
+        json!({
+            "input_revision": revision,
+            "complete": true,
+            "snapshot": {
+                "manifest_base64": STANDARD.encode(manifest),
+                "artifacts": artifacts,
+                "source_files": source_files,
+            },
+        }),
+    )?;
+    let status = response.status();
+    let body: Value = response.json()?;
+    println!(
+        "{}",
+        json!({"status":status.as_u16(),"body":body,"plan_source":plan_source})
+    );
+    Ok(status.is_success())
+}
+
+fn gate(pause: Option<&str>, stage: &str) -> Result<()> {
+    if pause == Some(stage) {
+        println!("READY {stage}");
+        io::stdout().flush()?;
+        if io::stdin().read_line(&mut String::new())? == 0 {
+            return Err("stdin closed before the Agent was released".into());
+        }
+    }
+    Ok(())
+}
+
+fn download_base(api: &Api, preview_path: &str, directory: &Path) -> Result<()> {
+    let preview: Value = api.get(preview_path)?.json()?;
+    let artifacts = preview["snapshot"]["artifacts"]
+        .as_array()
+        .ok_or("Base preview has no bound CAD archive")?;
+    fs::create_dir(directory)?;
+    for artifact in artifacts {
+        let name = artifact["name"].as_str().ok_or("Missing artifact name")?;
+        if name.starts_with("source/") {
+            continue;
+        }
+        let path = archive_path(directory, name)?;
+        let bytes = api
+            .get(&format!("{preview_path}/artifacts/{name}"))?
+            .bytes()?;
+        if artifact["byte_length"].as_u64() != Some(bytes.len() as u64)
+            || artifact["sha256"] != format!("{:x}", Sha256::digest(&bytes))
+        {
+            return Err(format!("Archived artifact digest or length mismatch: {name}").into());
+        }
+        fs::create_dir_all(path.parent().ok_or("Missing artifact parent")?)?;
+        fs::write(path, bytes)?;
+    }
+    Ok(())
+}
+
+fn encode_files(root: &Path, inventory: &Value) -> Result<BTreeMap<String, String>> {
+    inventory
+        .as_object()
+        .ok_or("Missing file inventory")?
+        .keys()
+        .map(|name| {
+            Ok((
+                name.clone(),
+                STANDARD.encode(fs::read(archive_path(root, name)?)?),
+            ))
+        })
+        .collect()
+}
+
+fn archive_path(root: &Path, name: &str) -> Result<PathBuf> {
+    if name
+        .split('/')
+        .any(|part| part.is_empty() || matches!(part, "." | ".."))
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-/".contains(&b))
+    {
+        return Err("Expected a safe relative artifact name".into());
+    }
+    Ok(root.join(name))
+}

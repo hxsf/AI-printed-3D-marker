@@ -12,6 +12,10 @@ path = "src/bin/api.rs"
 name = "fake-agent"
 path = "src/bin/fake_agent.rs"
 
+[[bin]]
+name = "cad-agent"
+path = "src/bin/cad_agent.rs"
+
 [dependencies]
 axum = "0.8"
 base64 = "0.22"

@@ -147,6 +147,40 @@ impl Store {
                 ));
             }
         }
+        let result = self.replace_attempt(&tx, sid, input, None)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    pub fn resume_attempt(&self, aid: &str, input: ResumeAttempt) -> Result<Value> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let previous = fence(&tx, aid, input.input_revision, true)?;
+        if previous["checkpoint"].is_null() {
+            return Err(Error::new(
+                409,
+                "no_checkpoint",
+                "Attempt has no saved checkpoint",
+            ));
+        }
+        let sid = previous["session_id"].as_str().unwrap();
+        let next = StartAttempt {
+            expected_input_revision: input.input_revision,
+            base_preview_id: previous["base_preview_id"].as_str().map(str::to_owned),
+            goal: previous["goal"].as_str().unwrap().to_owned(),
+        };
+        let result = self.replace_attempt(&tx, sid, next, Some((aid, &previous["checkpoint"])))?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    fn replace_attempt(
+        &self,
+        tx: &Connection,
+        sid: &str,
+        input: StartAttempt,
+        resume: Option<(&str, &Value)>,
+    ) -> Result<Value> {
         let revision = input
             .expected_input_revision
             .checked_add(1)
@@ -158,20 +192,21 @@ impl Store {
             "UPDATE attempts SET state='superseded' WHERE session_id=?1 AND state='running'",
             [sid],
         )?;
-        tx.execute("INSERT INTO attempts(id,session_id,input_revision,base_preview_id,goal,workspace_path) VALUES (?1,?2,?3,?4,?5,?6)",
-            params![aid,sid,revision,input.base_preview_id,input.goal,workspace.to_string_lossy()])?;
+        let checkpoint = resume.map(|(_, checkpoint)| checkpoint.to_string());
+        tx.execute("INSERT INTO attempts(id,session_id,input_revision,base_preview_id,goal,workspace_path,checkpoint) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            params![aid,sid,revision,input.base_preview_id,input.goal,workspace.to_string_lossy(),checkpoint])?;
         tx.execute("UPDATE sessions SET current_attempt_id=?1,input_revision=?2,state='running' WHERE id=?3", params![aid,revision,sid])?;
-        event(
-            &tx,
-            sid,
-            &aid,
-            None,
-            "attempt_started",
-            json!({"input_revision":revision}),
-        )?;
-        let result = attempt(&tx, &aid)?;
-        tx.commit()?;
-        Ok(result)
+        let (kind, payload) = match resume {
+            Some((previous, _)) => (
+                "attempt_resumed",
+                json!({
+                    "input_revision": revision, "previous_attempt_id": previous,
+                }),
+            ),
+            None => ("attempt_started", json!({"input_revision":revision})),
+        };
+        event(tx, sid, &aid, None, kind, payload)?;
+        attempt(tx, &aid)
     }
 
     pub fn checkpoint(&self, aid: &str, input: Checkpoint) -> Result<Value> {
@@ -203,20 +238,7 @@ impl Store {
             Outcome::Completed => "completed",
             Outcome::Failed => "failed",
         };
-        tx.execute(
-            "UPDATE attempts SET state=?1 WHERE id=?2",
-            params![state, aid],
-        )?;
-        let sid = a["session_id"].as_str().unwrap();
-        tx.execute("UPDATE sessions SET state='idle' WHERE id=?1", [sid])?;
-        event(
-            &tx,
-            sid,
-            aid,
-            None,
-            "attempt_finished",
-            json!({"outcome":state}),
-        )?;
+        finish_attempt(&tx, aid, a["session_id"].as_str().unwrap(), state)?;
         let result = attempt(&tx, aid)?;
         tx.commit()?;
         Ok(result)
@@ -273,6 +295,9 @@ impl Store {
             "preview",
             json!({"preview_id":pid}),
         )?;
+        if input.complete {
+            finish_attempt(&tx, aid, sid, "completed")?;
+        }
         let result = preview(&tx, &pid)?;
         tx.commit()?;
         Ok(result)
@@ -571,6 +596,23 @@ fn fence(conn: &Connection, aid: &str, revision: i64, running_only: bool) -> Res
         ));
     }
     Ok(a)
+}
+
+fn finish_attempt(conn: &Connection, aid: &str, sid: &str, state: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE attempts SET state=?1 WHERE id=?2",
+        params![state, aid],
+    )?;
+    conn.execute("UPDATE sessions SET state='idle' WHERE id=?1", [sid])?;
+    event(
+        conn,
+        sid,
+        aid,
+        None,
+        "attempt_finished",
+        json!({"outcome":state}),
+    )?;
+    Ok(())
 }
 
 fn event(

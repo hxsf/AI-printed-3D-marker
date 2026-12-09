@@ -7,6 +7,7 @@
 - [路线图](ROADMAP.md)：阶段目标、验收方式和进展。
 - [MVP 范围与架构](docs/mvp.md)：已确定的产品与技术边界。
 - [M1 API 契约与验证](docs/api-contract.md)：模型预览、版本标注、执行隔离和 HTTP 示例。
+- [M2 Agent 验收](docs/m2-agent-validation.md)记录确定性 CAD 编辑、迟到拒绝和进程接替。
 - [M1 集成验证](docs/m1-integration-validation.md)：真实 CAD 样件、HTTP 和浏览器复跑记录。
 - [协作规则](AGENTS.md)：贡献者和 Agent 如何推进任务。
 - [CAD 样件与预览](docs/cad-samples.md)：成对样件、真实 GLB/STL、内核剖面、版本化面边索引与复跑命令。

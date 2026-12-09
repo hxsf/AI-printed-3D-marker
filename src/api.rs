@@ -56,6 +56,7 @@ pub fn router(store: Arc<Store>) -> Router {
         .route("/v1/sessions/{id}/events", get(list_events))
         .route("/v1/attempts/{id}", get(read_attempt))
         .route("/v1/attempts/{id}/checkpoint", post(checkpoint))
+        .route("/v1/attempts/{id}/resume", post(resume_attempt))
         .route("/v1/attempts/{id}/finish", post(finish))
         .route("/v1/attempts/{id}/previews", post(add_preview))
         .route("/v1/attempts/{id}/events", post(append_event))
@@ -127,6 +128,16 @@ async fn checkpoint(
     Body(input): Body<Checkpoint>,
 ) -> Result<Json<Value>> {
     Ok(Json(run(s, move |s| s.checkpoint(&id, input)).await?))
+}
+async fn resume_attempt(
+    State(s): State<Arc<Store>>,
+    Path(id): Path<String>,
+    Body(input): Body<ResumeAttempt>,
+) -> Result<impl IntoResponse> {
+    Ok((
+        StatusCode::CREATED,
+        Json(run(s, move |s| s.resume_attempt(&id, input)).await?),
+    ))
 }
 async fn finish(
     State(s): State<Arc<Store>>,

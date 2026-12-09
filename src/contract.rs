@@ -18,6 +18,12 @@ pub struct Checkpoint {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ResumeAttempt {
+    pub input_revision: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FinishAttempt {
     pub input_revision: i64,
     pub outcome: Outcome,
@@ -50,6 +56,8 @@ pub struct Entity {
 pub struct PreviewInput {
     pub input_revision: i64,
     pub snapshot: SnapshotInput,
+    #[serde(default)]
+    pub complete: bool,
 }
 
 #[derive(Deserialize)]
