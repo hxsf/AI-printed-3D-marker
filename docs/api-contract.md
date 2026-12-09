@@ -184,13 +184,13 @@ API 从 manifest 派生参数，从已校验的 `source/model.py` 派生 `source
 
 标注支持 `part`、`face`、`edge`，必须在该版派生清单中存在。`resolve` 支持 `face`、`edge`，返回的 `cad_reference` 是原始完整引用，`locator` 是原始索引条目；不把同名面/边自动跨版重绑。请求的 API `preview_id` 必须与路径一致。
 
-文字进度可在预览前发送，补充说明可在预览后绑定该执行的某份预览。事件类型为 `progress`、`supplement`，以及 API 产生的 `attempt_started`、`checkpoint`、`preview`、`attempt_finished`。保存最后收到的 ID 后，以 `after` 继续读取直至空数组；同一会话的事件 ID 不保证连续。随完整快照导入的剖面可以下载，实时 CAD 查询直接返回辅助结果。把图片或新剖面保存为预览附件属于后续任务。
+文字进度可在预览前发送，补充说明可在预览后绑定该执行的某份预览。事件类型为 `progress`、`supplement`，以及 API 产生的 `attempt_started`、`checkpoint`、`preview`、`attempt_finished`。保存最后收到的 ID 后，以 `after` 继续读取直至空数组。同一会话的事件 ID 不保证连续。随完整快照导入的剖面可以下载，实时 CAD 查询直接返回辅助结果。把图片或新剖面保存为预览附件属于后续任务。
 
 ## 实时 CAD 查询
 
-在仓库根目录使用装有 `cad_samples/requirements.txt` 的 Python 启动 `marker-api --cad-python .venv/bin/python`。当前预览和历史预览都可查询，只要其 `binding_status` 为 `bound`。路径绑定 API 预览 UUID，API 从自己的归档读取同版清单、几何索引与 BREP。请求坐标为右手 XYZ、Z 向上的 CAD 毫米坐标；法向和切线是无量纲的单位向量。
+在仓库根目录使用装有 `cad_samples/requirements.txt` 的 Python 启动 `marker-api --cad-python .venv/bin/python`。当前预览和历史预览都可查询，只要其 `binding_status` 为 `bound`。路径绑定 API 预览 UUID，API 从自己的归档读取同版清单、几何索引与 BREP。请求坐标为右手 XYZ、Z 向上的 CAD 毫米坐标。法向和切线是无量纲的单位向量。
 
-沿用上文的 `API` 和 `PREVIEW_B`，提交 B 的水平剖面：
+下面的命令沿用上文的 `API` 和 `PREVIEW_B` 来提交 B 的水平剖面。
 
 ```sh
 curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
@@ -206,7 +206,9 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 
 三个操作共用成功响应 `{preview_id,cad_identity,result}`。`preview_id` 是 API UUID，`cad_identity.preview_id` 是 producer 身份，`cad_identity.geometry_sha256` 是输入 BREP 摘要。结果中的原生引用可用 `part_id/element_id` 生成 API `entity_id`，配上响应外层的 `preview_id`。
 
-剖面 HTTP 200 的 `status` 为 `intersected`（有截线）、`coincident`（有重合平面面）、`empty`（无交集）或 `contact`（只有点接触）。失败返回非 2xx，响应带 `status: "error"`、`preview_id` 和 `{error:{code,message}}`，已成功解析的剖面请求还会回显 `section_id` 与 `revision`。JSON 解码失败走通用 `bad_input` 响应。用 `preview_id`、输入 BREP 摘要、`section_id` 与 `revision` 核对成功响应，只把仍匹配的结果应用到对应切面；换版或修改切面后，忽略先前请求的响应。切面修订是调用方的身份，服务端不保存或递增它。
+`plane.origin`、`horizontal_axis` 和 `vertical_axis` 原样来自 CAD worker。把 `display_polyline_uv_mm` 的 `(u,v)` 还原为模型空间点时，使用 `origin + u × horizontal_axis + v × vertical_axis`。U/V 是本次结果的传输坐标系，UI 相机的平移、缩放和朝向由调用方维护。当归一化法向跨过 `abs(normal.z) = 0.99` 时，参考轴会切换。例如 `normal = (sin θ, 0, cos θ)`，θ 从 8.10° 增至 8.12° 时，返回 U 轴会转 90°，模型截线仍随平面连续变化。需要跨次比较时，先还原到模型空间。
+
+剖面 HTTP 200 的 `status` 为 `intersected`（有截线）、`coincident`（有重合平面面）、`empty`（无交集）或 `contact`（只有点接触）。失败返回非 2xx，响应带 `status: "error"`、`preview_id` 和 `{error:{code,message}}`，已成功解析的剖面请求还会回显 `section_id` 与 `revision`。JSON 解码失败走通用 `bad_input` 响应。用 `preview_id`、输入 BREP 摘要、`section_id` 与 `revision` 核对成功响应，只把仍匹配的结果应用到对应切面。换版或修改切面后，忽略先前请求的响应。切面修订是调用方的身份，服务端不保存或递增它。
 
 | HTTP / 错误码 | 含义 |
 | --- | --- |
@@ -217,7 +219,7 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 | `503 cad_unavailable`、`503 cad_busy` | CAD 进程未配置或启动失败，或两条并发查询已在运行。 |
 | `502 cad_query_failed`、`504 cad_timeout` | CAD 进程或结果校验失败，或执行超过 30 秒。 |
 
-每次查询按请求重新计算。附属结果直接随 HTTP 返回；重启后可基于同一归档重新查询。详细的 A/B、错误及重启复现见 [CAD 查询验收](cad-review-geometry.md#通过-rust-api-验收)。
+每次查询按请求重新计算。附属结果直接随 HTTP 返回。重启后可基于同一归档重新查询。详细的 A/B、错误及重启复现见 [CAD 查询验收](cad-review-geometry.md#通过-rust-api-验收)。
 
 ## 事务、限制与错误
 

@@ -6,6 +6,48 @@
         3.5
     ],
     "oblique_ellipses": 5,
+    "transport_frame_threshold": {
+        "frames": [
+            {
+                "angle_deg": 8.1,
+                "origin_mm": [
+                    2.0,
+                    -3.0,
+                    3.0
+                ],
+                "horizontal_axis": [
+                    -0.9900236577165575,
+                    0.0,
+                    0.14090123193758267
+                ],
+                "vertical_axis": [
+                    0.0,
+                    0.9999999999999998,
+                    -0.0
+                ]
+            },
+            {
+                "angle_deg": 8.12,
+                "origin_mm": [
+                    2.0,
+                    -3.0,
+                    3.0
+                ],
+                "horizontal_axis": [
+                    0.0,
+                    -1.0,
+                    0.0
+                ],
+                "vertical_axis": [
+                    -0.9899744135935181,
+                    0.0,
+                    0.14124680679636656
+                ]
+            }
+        ],
+        "horizontal_axis_dot": 0.0,
+        "max_nearest_line_endpoint_shift_mm": 0.05517344771909619
+    },
     "section_statuses": [
         "intersected",
         "coincident",

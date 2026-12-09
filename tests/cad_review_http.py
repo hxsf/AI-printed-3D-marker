@@ -110,6 +110,40 @@ def verify(client):
 
     oblique = review(b, section_body("oblique", 1, [0, 0, 3], [0.025, -0.03, 1]))
     check_brep(oblique, {"LINE": 4, "ELLIPSE": 5})
+
+    angles = (8.10, 8.12)
+    origin = [2, -3, 3]
+    frames, endpoints = [], []
+    for revision, angle in enumerate(angles):
+        theta = math.radians(angle)
+        normal = [math.sin(theta), 0, math.cos(theta)]
+        cut = review(b, section_body("transport-frame", revision, origin, normal))
+        assert cut["status"] == "intersected"
+        frame = cut["plane"]
+        assert frame["origin"] == origin and math.dist(frame["normal"], normal) < 1e-12
+        horizontal_axis, vertical_axis = frame["horizontal_axis"], frame["vertical_axis"]
+        expected_axes = (([-normal[2], 0, normal[0]], [0, 1, 0]) if revision == 0
+                         else ([0, -1, 0], [-normal[2], 0, normal[0]]))
+        assert math.dist(horizontal_axis, expected_axes[0]) < 1e-12
+        assert math.dist(vertical_axis, expected_axes[1]) < 1e-12
+        frames.append({"angle_deg": angle, "origin_mm": frame["origin"],
+                       "horizontal_axis": horizontal_axis, "vertical_axis": vertical_axis})
+        line_endpoints = []
+        for edge in cut["edges"]:
+            if edge["geometry_type"] != "LINE":
+                continue
+            for uv, point in zip(edge["display_polyline_uv_mm"], (edge["start_mm"], edge["end_mm"]), strict=True):
+                model = [p + uv[0] * h + uv[1] * v for p, h, v in zip(origin, horizontal_axis, vertical_axis)]
+                assert math.dist(model, point) < 1e-8
+                line_endpoints.append(point)
+        assert line_endpoints
+        endpoints.append(line_endpoints)
+    axis_dot = math.fsum(u * v for u, v in zip(frames[0]["horizontal_axis"], frames[1]["horizontal_axis"]))
+    assert abs(axis_dot) < 1e-12
+    endpoint_shift = max(min(math.dist(point, candidate) for candidate in target)
+                         for source, target in (endpoints, endpoints[::-1]) for point in source)
+    assert endpoint_shift < 0.1, endpoint_shift
+
     # Ask for the newer revision first. An old request remains a valid read
     # and must carry its own identity and plane rather than the newest result.
     empty = review(b, section_body("top", 2, [0, 0, 6.5], [0, 0, 1]))
@@ -179,6 +213,8 @@ def verify(client):
     print(json.dumps({
         "status": "passed", "cadquery": cq.__version__,
         "z_5_1_radii_mm": radii, "oblique_ellipses": 5,
+        "transport_frame_threshold": {"frames": frames, "horizontal_axis_dot": axis_dot,
+                                      "max_nearest_line_endpoint_shift_mm": endpoint_shift},
         "section_statuses": ["intersected", on["status"], empty["status"], contact["status"]],
         "a_b_face_normals": normals, "b_rim_tangent": tangent["direction"],
         "a_b_top_loops": [6, 6], "a_b_shared_edge_candidates": [2, 2],
