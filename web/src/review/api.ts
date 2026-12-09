@@ -37,6 +37,7 @@ export interface Preview {
   id: string
   session_id: string
   attempt_id: string
+  input_revision: number
   binding_status: 'bound' | 'legacy_unverified'
   cad_identity: CadIdentity | null
   base_preview_id: string | null
@@ -71,18 +72,21 @@ export interface SessionEvent {
   attempt_id: string
   preview_id: string | null
   kind: string
-  payload: { message?: string; outcome?: string; stage?: "cad_build" }
+  payload: { message?: string; outcome?: string; stage?: "cad_build"; previous_attempt_id?: string }
 }
 
 export interface SessionAttempt {
   id: string
+  session_id: string
+  base_preview_id: string | null
   input_revision: number
   goal: string
   state: 'running' | 'superseded' | 'completed' | 'failed'
+  parameter_edit?: { parameter_id: string; value: number; result_preview_id: string | null }
   sample_recess_edit?: { message_id: number; attachment_id: string; depth_mm: number }
 }
 
-interface SessionState {
+export interface SessionState {
   input_revision: number
   current_attempt_id: string | null
   current_preview_id: string | null

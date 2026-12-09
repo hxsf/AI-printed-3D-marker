@@ -1,0 +1,42 @@
+.parameter-panel { display: grid; gap: 12px; padding: 12px 14px 16px; font-size: 13px; }
+.parameter-source { display: grid; gap: 4px; }
+.parameter-source strong { font-size: 14px; }
+.parameter-panel small, .parameter-progress { color: var(--muted); }
+.parameter-panel p { margin: 0; }
+.parameter-field {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.parameter-field label { font-weight: 600; }
+.parameter-number { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+.parameter-number input {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--raised);
+}
+.parameter-number input[aria-invalid=true] { border-color: var(--warning); }
+.parameter-applied { font-variant-numeric: tabular-nums; }
+.parameter-field-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.parameter-field-actions:empty { display: none; }
+.parameter-field-actions button, .parameter-open {
+  min-height: 29px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.parameter-open { color: var(--accent-ink); background: var(--accent); }
+.parameter-summary { margin: 0; }
+.parameter-summary > div { display: flex; justify-content: space-between; gap: 10px; }
+.parameter-summary dd { margin: 0; }
+.workbench:has(.dock-right [data-tool=parameters]) .floating-stack [data-tool=navigator] { width: min(178px, 100%); justify-self: end; }

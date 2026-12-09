@@ -8,13 +8,14 @@ import { canSlice, cancelQueued, confirmSlice, enqueueSlice, pathKey, readQueue,
 import type { Metric, QueueItem, ReadySlice, SlicePlan, SliceReference } from './api'
 import type { SliceViewInfo, SliceViewState } from './SliceViewer'
 
-export function SliceConversation({ session, jobs, created, open }: {
+export function SliceConversation({ session, jobs, created, open, preferredPreviewId }: {
   session: SessionReview; jobs: SliceReference[]; created: (job: SliceReference) => void
   open: (job: SliceReference) => void
+  preferredPreviewId?: string
 }) {
   const candidates = session.previews.filter(canSlice)
   const [model, setModel] = useState('')
-  const preview = candidates.find(item => item.id === (model || session.status.current_preview_id)) ?? candidates.at(-1)
+  const preview = candidates.find(item => item.id === (model || preferredPreviewId || session.status.current_preview_id)) ?? candidates.at(-1)
   const [twoPlates, setTwoPlates] = useState(true)
   const [support, setSupport] = useState(true)
   const [busy, setBusy] = useState(false)

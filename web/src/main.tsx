@@ -4,5 +4,6 @@ import './theme/tokens.css'
 import './workbench/workbench.css'
 import './review/review.css'
 import './slice/slice.css'
+import './parameters/parameters.css'
 
 createRoot(document.getElementById('root')!).render(<App/>)
