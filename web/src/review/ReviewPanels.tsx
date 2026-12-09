@@ -145,8 +145,6 @@ export function History({ sessions, current, open }: {
           <dl>
             <dt>预览 ID</dt><dd>{preview.id}</dd>
             {preview.base_preview_id && <><dt>基准</dt><dd>{base ? previewName(base) : '基准预览不可用'}</dd></>}
-            <dt>Commit ID</dt><dd>未发布</dd>
-            <dt>SemVer</dt><dd>未发布</dd>
           </dl>
         </details>
       </div>

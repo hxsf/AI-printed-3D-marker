@@ -147,4 +147,17 @@ CREATE TABLE IF NOT EXISTS conversation_messages (
     UNIQUE(session_id,submission_id)
 );
 CREATE INDEX IF NOT EXISTS conversation_messages_session ON conversation_messages(session_id,id);
-PRAGMA user_version=5;
+CREATE TABLE IF NOT EXISTS local_releases (
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    semver TEXT NOT NULL UNIQUE,
+    preview_id TEXT NOT NULL REFERENCES preview_snapshots(preview_id),
+    confirmation_id TEXT NOT NULL REFERENCES slice_confirmations(id),
+    binding TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE TRIGGER IF NOT EXISTS immutable_local_release_update BEFORE UPDATE ON local_releases
+BEGIN SELECT RAISE(ABORT,'Published releases are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_local_release_delete BEFORE DELETE ON local_releases
+BEGIN SELECT RAISE(ABORT,'Published releases are immutable'); END;
+PRAGMA user_version=6;

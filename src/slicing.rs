@@ -82,7 +82,7 @@ pub(crate) struct ConfirmationInput {
     plate_gcode_sha256: Vec<String>,
 }
 
-#[derive(Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) struct ArtifactRecord {
     pub(crate) byte_length: usize,
     pub(crate) sha256: String,
@@ -270,6 +270,77 @@ fn verify_artifacts(conn: &Connection, receipt: &Receipt) -> Result<()> {
         return Err(slice_mismatch());
     }
     Ok(())
+}
+
+pub(crate) struct ApprovedPreview {
+    pub(crate) session_id: String,
+    pub(crate) model_uid: String,
+    pub(crate) cad_identity: Value,
+    pub(crate) manifest: Value,
+}
+
+fn approved_preview_unavailable(message: impl Into<String>) -> Error {
+    Error::new(409, "approved_preview_unavailable", message)
+}
+
+pub(crate) fn verified_approved_preview(
+    conn: &Connection,
+    approval: &Approval,
+) -> Result<ApprovedPreview> {
+    let id = &approval.preview_id;
+    let source = conn.query_row(
+        "SELECT p.session_id,s.model_uid,b.cad_identity,b.manifest_sha256,p.sha256,p.stl,m.content,m.sha256
+         FROM previews p JOIN sessions s ON s.id=p.session_id
+         JOIN preview_snapshots b ON b.preview_id=p.id
+         JOIN snapshot_artifacts m ON m.preview_id=p.id AND m.name='manifest.json'
+         WHERE p.id=?1",
+        [id],
+        |r| Ok((
+            r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, Vec<u8>>(5)?,
+            r.get::<_, Vec<u8>>(6)?, r.get::<_, String>(7)?,
+        )),
+    )
+    .optional()?
+    .ok_or_else(|| approved_preview_unavailable("Approved CAD preview or its manifest is missing"))?;
+    let (
+        session_id,
+        model_uid,
+        identity,
+        manifest_digest,
+        stl_digest,
+        stl,
+        manifest,
+        artifact_digest,
+    ) = source;
+    if approval.manifest_sha256 != manifest_digest
+        || manifest_digest != artifact_digest
+        || sha(&manifest) != manifest_digest
+    {
+        return Err(approved_preview_unavailable(
+            "Approved CAD manifest differs from its original digest",
+        ));
+    }
+    if approval.model_stl_sha256 != stl_digest || sha(&stl) != stl_digest {
+        return Err(approved_preview_unavailable(
+            "Approved CAD STL differs from its original digest",
+        ));
+    }
+    let cad_identity = serde_json::from_str(&identity)
+        .map_err(|_| approved_preview_unavailable("Approved CAD identity cannot be read"))?;
+    let manifest: Value = serde_json::from_slice(&manifest)
+        .map_err(|_| approved_preview_unavailable("Approved CAD manifest cannot be read"))?;
+    if manifest["identity"] != cad_identity {
+        return Err(approved_preview_unavailable(
+            "Approved CAD identity differs from its manifest",
+        ));
+    }
+    Ok(ApprovedPreview {
+        session_id,
+        model_uid,
+        cad_identity,
+        manifest,
+    })
 }
 
 pub(crate) struct ConfirmedArchive {

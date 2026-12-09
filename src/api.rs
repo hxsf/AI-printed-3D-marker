@@ -4,6 +4,7 @@ use crate::{
     contract::*,
     conversation::{self, MessageInput},
     print_queue::{QueuePage, QueueSelection},
+    releases::{ReleasePage, ReleaseSelection},
     slicing::{ConfirmationInput, SlicePlan, Slicer},
     store::{Error, Result, Store},
 };
@@ -84,6 +85,7 @@ pub fn router_with_services(
 ) -> Router {
     Router::new()
         .merge(print_queue_routes())
+        .merge(release_routes())
         .route("/v1/previews/{id}/approve", post(approve_model))
         .route("/v1/model-approvals/{id}/slices", post(start_slice))
         .route("/v1/slices/{id}", get(read_slice))
@@ -594,16 +596,71 @@ fn print_queue_routes() -> Router<Arc<Store>> {
             "/v1/print-queue/{id}/artifacts/{name}",
             get(download_queued_artifact),
         )
-        .route_layer(middleware::from_fn(queue_no_store))
+        .route_layer(middleware::from_fn(no_store))
 }
 
-async fn queue_no_store(request: Request, next: Next) -> Response {
+async fn no_store(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         header::HeaderValue::from_static("no-store"),
     );
     response
+}
+
+fn release_routes() -> Router<Arc<Store>> {
+    Router::new()
+        .route("/v1/sessions/{id}/releases", post(publish_release))
+        .route("/v1/releases", get(list_releases))
+        .route("/v1/releases/{id}", get(read_release))
+        .route("/v1/releases/{id}/3mf", get(download_release))
+        .route_layer(middleware::from_fn(no_store))
+}
+
+async fn publish_release(
+    State(store): State<Arc<Store>>,
+    Path(id): Path<String>,
+    Body(selection): Body<ReleaseSelection>,
+) -> Result<impl IntoResponse> {
+    let (created, release) = run(store, move |s| s.publish_release(id, selection)).await?;
+    Ok((
+        if created {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
+        Json(release),
+    ))
+}
+
+async fn list_releases(
+    State(store): State<Arc<Store>>,
+    query: std::result::Result<Query<ReleasePage>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<Value>> {
+    let Query(page) = query.map_err(|e| Error::new(400, "bad_input", e.body_text()))?;
+    Ok(Json(run(store, move |s| s.list_releases(page)).await?))
+}
+
+async fn read_release(
+    State(store): State<Arc<Store>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    Ok(Json(run(store, move |s| s.get_release(&id)).await?))
+}
+
+async fn download_release(
+    State(store): State<Arc<Store>>,
+    Path(id): Path<String>,
+) -> Result<Response> {
+    let (version, bytes, digest, media_type) = run(store, move |s| s.release_3mf(&id)).await?;
+    let mut response = artifact_response((bytes, digest, media_type));
+    let filename =
+        header::HeaderValue::from_str(&format!("attachment; filename=\"marker-{version}.3mf\""))
+            .map_err(|_| Error::internal("Invalid release filename"))?;
+    response
+        .headers_mut()
+        .insert(header::CONTENT_DISPOSITION, filename);
+    Ok(response)
 }
 
 async fn enqueue_print(

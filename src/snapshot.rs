@@ -41,6 +41,54 @@ fn mismatch(message: impl Into<String>) -> Error {
         message: message.into(),
     }
 }
+pub(crate) fn verify_source_inventory(
+    sources: &BTreeMap<String, Vec<u8>>,
+    source_sha256: &Value,
+) -> Result<()> {
+    let source_inventory_bytes = sources
+        .get("inventory.json")
+        .ok_or_else(|| invalid("Missing source inventory.json"))?;
+    let source_inventory = json(source_inventory_bytes, "source inventory")?;
+    let source_entries = object(&source_inventory, "source inventory")?;
+    let expected_source_names: BTreeSet<&str> = source_entries
+        .keys()
+        .map(String::as_str)
+        .chain(["inventory.json"])
+        .collect();
+    if source_entries.contains_key("inventory.json")
+        || expected_source_names != sources.keys().map(String::as_str).collect()
+    {
+        return Err(mismatch("Source file set differs from inventory"));
+    }
+    // PR6 hashes Python json.dumps(inventory, sort_keys=True), not pretty inventory.json bytes.
+    // This inventory shape has ASCII names, integer sizes and hex strings, so this is the exact encoding.
+    let mut canonical_entries = Vec::new();
+    for (name, entry) in source_entries.iter().collect::<BTreeMap<_, _>>() {
+        safe_name(name)?;
+        let fields = object(entry, "source inventory entry")?;
+        if fields.keys().map(String::as_str).collect::<BTreeSet<_>>()
+            != BTreeSet::from(["bytes", "sha256"])
+        {
+            return Err(invalid("Unsupported source inventory fields"));
+        }
+        verify_file(&sources[name], entry, name)?;
+        canonical_entries.push(format!(
+            "{}: {{\"bytes\": {}, \"sha256\": {}}}",
+            serde_json::to_string(name).map_err(|_| invalid("Invalid source name"))?,
+            number(&entry["bytes"], "source byte count")?,
+            serde_json::to_string(&entry["sha256"])
+                .map_err(|_| invalid("Invalid source digest"))?
+        ));
+    }
+    let canonical_inventory = format!("{{{}}}", canonical_entries.join(", "));
+    if hash(canonical_inventory.as_bytes()) != *source_sha256 {
+        return Err(mismatch(
+            "Source inventory does not match manifest source identity",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -248,47 +296,7 @@ pub fn validate(input: SnapshotInput) -> Result<ValidatedSnapshot> {
         let bytes = decode(&encoded, SOURCE_LIMIT, &mut total)?;
         sources.insert(name, bytes);
     }
-    let source_inventory_bytes = sources
-        .get("inventory.json")
-        .ok_or_else(|| invalid("Missing source inventory.json"))?;
-    let source_inventory = json(source_inventory_bytes, "source inventory")?;
-    let source_entries = object(&source_inventory, "source inventory")?;
-    let expected_source_names: BTreeSet<&str> = source_entries
-        .keys()
-        .map(String::as_str)
-        .chain(["inventory.json"])
-        .collect();
-    if source_entries.contains_key("inventory.json")
-        || expected_source_names != sources.keys().map(String::as_str).collect()
-    {
-        return Err(mismatch("Source file set differs from inventory"));
-    }
-    // PR6 hashes Python json.dumps(inventory, sort_keys=True), not pretty inventory.json bytes.
-    // This inventory shape has ASCII names, integer sizes and hex strings, so this is the exact encoding.
-    let mut canonical_entries = Vec::new();
-    for (name, entry) in source_entries.iter().collect::<BTreeMap<_, _>>() {
-        safe_name(name)?;
-        let fields = object(entry, "source inventory entry")?;
-        if fields.keys().map(String::as_str).collect::<BTreeSet<_>>()
-            != BTreeSet::from(["bytes", "sha256"])
-        {
-            return Err(invalid("Unsupported source inventory fields"));
-        }
-        verify_file(&sources[name], entry, name)?;
-        canonical_entries.push(format!(
-            "{}: {{\"bytes\": {}, \"sha256\": {}}}",
-            serde_json::to_string(name).map_err(|_| invalid("Invalid source name"))?,
-            number(&entry["bytes"], "source byte count")?,
-            serde_json::to_string(&entry["sha256"])
-                .map_err(|_| invalid("Invalid source digest"))?
-        ));
-    }
-    let canonical_inventory = format!("{{{}}}", canonical_entries.join(", "));
-    if hash(canonical_inventory.as_bytes()) != manifest["source"]["sha256"] {
-        return Err(mismatch(
-            "Source inventory does not match manifest source identity",
-        ));
-    }
+    verify_source_inventory(&sources, &manifest["source"]["sha256"])?;
     let source_python = String::from_utf8(
         sources
             .get("model.py")

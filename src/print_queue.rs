@@ -1,5 +1,7 @@
 use crate::{
-    slicing::{Approval, ArtifactRecord, confirmed_archive, read_slice_artifact, sha},
+    slicing::{
+        Approval, ArtifactRecord, confirmed_archive, read_slice_artifact, verified_approved_preview,
+    },
     store::{Error, Result, Store},
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -75,54 +77,13 @@ fn checked_binding(conn: &Connection, selection: QueueSelection) -> Result<Froze
         }
     })?;
     let approval = archive.approval;
-    let id = &approval.preview_id;
-    let source = conn.query_row(
-        "SELECT p.session_id,s.model_uid,b.cad_identity,b.manifest_sha256,p.sha256,p.stl,m.content,m.sha256
-         FROM previews p JOIN sessions s ON s.id=p.session_id
-         JOIN preview_snapshots b ON b.preview_id=p.id
-         JOIN snapshot_artifacts m ON m.preview_id=p.id AND m.name='manifest.json'
-         WHERE p.id=?1",
-        [id],
-        |r| Ok((
-            r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?,
-            r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, Vec<u8>>(5)?,
-            r.get::<_, Vec<u8>>(6)?, r.get::<_, String>(7)?,
-        )),
-    )
-    .optional()?
-    .ok_or_else(|| unavailable("Approved CAD preview or its manifest is missing"))?;
-    let (
-        session_id,
-        model_uid,
-        identity,
-        manifest_digest,
-        stl_digest,
-        stl,
-        manifest,
-        artifact_digest,
-    ) = source;
-    if approval.manifest_sha256 != manifest_digest
-        || manifest_digest != artifact_digest
-        || sha(&manifest) != manifest_digest
-    {
-        return Err(unavailable(
-            "Approved CAD manifest differs from its original digest",
-        ));
-    }
-    if approval.model_stl_sha256 != stl_digest || sha(&stl) != stl_digest {
-        return Err(unavailable(
-            "Approved CAD STL differs from its original digest",
-        ));
-    }
-    let cad_identity = serde_json::from_str(&identity)
-        .map_err(|_| unavailable("Approved CAD identity cannot be read"))?;
-    let manifest: Value = serde_json::from_slice(&manifest)
-        .map_err(|_| unavailable("Approved CAD manifest cannot be read"))?;
-    if manifest["identity"] != cad_identity {
-        return Err(unavailable(
-            "Approved CAD identity differs from its manifest",
-        ));
-    }
+    let source = verified_approved_preview(conn, &approval).map_err(|error| {
+        if error.code == "approved_preview_unavailable" {
+            unavailable(error.message)
+        } else {
+            error
+        }
+    })?;
     let config = archive
         .artifacts
         .get("effective-config.json")
@@ -130,9 +91,9 @@ fn checked_binding(conn: &Connection, selection: QueueSelection) -> Result<Froze
     Ok(FrozenBinding {
         selection,
         approval,
-        session_id,
-        model_uid,
-        cad_identity,
+        session_id: source.session_id,
+        model_uid: source.model_uid,
+        cad_identity: source.cad_identity,
         effective_config_sha256: config.sha256.clone(),
         artifacts: archive.artifacts,
     })

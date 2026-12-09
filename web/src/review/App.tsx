@@ -48,6 +48,7 @@ import { PairedSections } from './PairedSections'
 import { useSliceWorkspace } from '../slice/useSliceWorkspace'
 import { SliceViewer } from '../slice/SliceViewer'
 import { PrintQueue, SliceConversation, SliceResult } from '../slice/SlicePanels'
+import { ReleaseHistory } from '../releases/ReleasePanels'
 import { canSlice } from '../slice/api'
 import type { QueueItem, SliceReference } from '../slice/api'
 import { ParameterPanel } from '../parameters/ParameterPanel'
@@ -232,6 +233,7 @@ export function App() {
   const conversation = useConversation(session?.id)
   const { updateDraft } = conversation
   const slice = useSliceWorkspace()
+  const [releaseRevision, setReleaseRevision] = useState(0)
   const [sliceHandoff, setSliceHandoff] = useState<{ sessionId: string; previewId: string }>()
   const parameters = useParameterWorkspace(sessions, data.retry)
   const panes = groups(editors.tree)
@@ -850,7 +852,8 @@ export function App() {
           preferredPreviewId={active?.draftId && active.preview.session_id === session.id ? active.preview.id : undefined}
           open={openSlice} jobs={slice.jobs.filter(job => job.sessionId === session.id)}/>}/> },
     { id: 'history', title: '项目版本历史', icon: HistoryIcon, initialSide: 'left', render: () =>
-      <History sessions={sessions} current={active?.preview.id} open={preview => openView(preview, 'model')}/> },
+      <><ReleaseHistory revision={releaseRevision} namePreview={nameArchivedPreview}/>
+        <History sessions={sessions} current={active?.preview.id} open={preview => openView(preview, 'model')}/></> },
     { id: 'diff', title: '变更审查', icon: GitCompare, initialSide: 'right', render: () =>
       <DiffPanel candidate={active?.comparison?.highlight.pair.candidate ?? active?.preview} previews={available}
         selected={active?.comparison?.highlight} openRegion={openDiffRegion} openSections={openPairedSections}/> },
@@ -873,7 +876,8 @@ export function App() {
       <SliceResult reference={activeSlice} info={slice.infos[focusedId]} state={slice.states[focusedId]}
         select={plate => slice.selectPlate(focusedId, plate)}
         compare={() => { if (activeSlice) openSlice(activeSlice, true) }} queued={showPrintQueue}
-        openSource={sliceSource ? () => openView(sliceSource, 'model') : undefined}/> },
+        openSource={sliceSource ? () => openView(sliceSource, 'model') : undefined}
+        published={() => setReleaseRevision(value => value + 1)}/> },
     { id: 'print-queue', title: '本机待打印队列', icon: ListOrdered, initialSide: 'right', render: () =>
       <PrintQueue {...slice.queue} namePreview={nameArchivedPreview}/> },
     { id: 'toolbar', title: '公共工具栏', icon: Wrench, initialSide: 'bottom', render: () => toolbar() },

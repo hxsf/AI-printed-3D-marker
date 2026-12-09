@@ -5,6 +5,7 @@ pub mod contract;
 mod conversation;
 mod parameters;
 mod print_queue;
+mod releases;
 pub mod slicing;
 pub mod snapshot;
 pub mod store;

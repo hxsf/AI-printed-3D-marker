@@ -434,6 +434,33 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 
 其他错误包括已知切片未经明确确认（`409 queue_slice_unconfirmed`），确认 ID 或凭证摘要和指定切片不符（`409 queue_confirmation_mismatch`），未知切片、队列项或清单外文件（`404 not_found`）。无效分页范围、未知请求字段返回 `bad_input`。此处 `printable` 仅为本机待打印归档就绪状态。用真实 H2C 双盘从 HTTP 复现见 [M4 队列验收](m4-queue-validation.md)。
 
+## 本地正式发布
+
+在切片明确确认后，向 `POST /v1/sessions/{id}/releases` 提交选定的冻结 CAD 与切片身份。请求中的摘要为十六进制 SHA-256，与该预览 manifest、切片确认及凭证一致。
+
+```json
+{
+  "semver": "1.0.0",
+  "preview_id": "<冻结 CAD 预览 UUID>",
+  "manifest_sha256": "<选中预览的 manifest 摘要>",
+  "slice_id": "<同一预览的切片 UUID>",
+  "confirmation_id": "<该切片的明确确认 UUID>",
+  "receipt_sha256": "<已确认的凭证摘要>",
+  "sliced_3mf_sha256": "<凭证中 3MF 摘要>"
+}
+```
+
+| 方法和路径 | 成功结果 |
+| --- | --- |
+| `POST /v1/sessions/{id}/releases` | 首次成功返回 `201` 与正式发布记录，相同版本和绑定通过重校验后返回 `200` 与原记录。 |
+| `GET /v1/releases?before=&limit=20` | 跨会话按 `sequence` 降序读取 `{"items":[…],"next_before":null}`。第一页省略 `before`。下一页使用上一页返回的正整数 `next_before`。`limit` 默认 20，可设 1–50。 |
+| `GET /v1/releases/{id}` | 读取指定正式发布记录。 |
+| `GET /v1/releases/{id}/3mf` | 在同一读取事务内核对来源及完整切片归档，再按 `marker-<SemVer>.3mf` 提供原始 3MF。返回 SHA-256 ETag。 |
+
+正式记录含 `id`、`sequence`、`semver`、`preview_id`、`confirmation_id`、UTC `created_at`、`binding` 和 `download_url`。`binding` 冻结 `session_id`、请求的 `selection`、`approval`、`cad_identity`、`source_bundle_sha256`、`source_commit_id` 和 `model_3mf` 清单项。现有 CAD 归档没有可核实的源 Commit ID，该字段返回 `null`，客户端不可传入此字段。SemVer 使用完整有效字符串作为本机唯一键，包含用户填写的预发布与构建标识。所有发布响应标记 `Cache-Control: no-store`。
+
+已占用的 SemVer 对不同绑定返回 `409 release_version_conflict`。已知切片未经确认返回 `409 release_slice_unconfirmed`，选定会话、预览、manifest、确认或 3MF 摘要错配返回 `409 release_selection_mismatch`。来源或切片归档不可用时，发布与下载返回 `409 release_archive_unavailable`，已存在的发布元数据仍可读取。API 验证 manifest、STL、BREP、源码清单及各源文件、实际切片凭证及全部归档文件。未知资源返回 `404 not_found`，SemVer 无效返回 `422 release_invalid_semver`。正常发布不会新建切片或队列项。 [浏览器复现](local-release-validation.md)
+
 ## 可复现验收
 
 ```sh

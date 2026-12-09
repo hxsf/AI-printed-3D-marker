@@ -1,0 +1,122 @@
+{
+  "status": "passed",
+  "chromium": "156.0.8078.79",
+  "schema": 6,
+  "upgraded_from_schema5": true,
+  "publications": [
+    {
+      "binding": {
+        "approval": {
+          "id": "f8c14423-8002-4f59-b1b1-215645682c80",
+          "manifest_sha256": "bd2ef810de1b5242bd7cbea29db082dd5e3e903e2be1b0ed50b54d22c168cc69",
+          "model_stl_sha256": "e1f5dd7840fe9aa92e14aaf2d872258771be902ad5a836f3438c4e55d969102c",
+          "preview_id": "df95a372-91cc-47e9-8f69-19d9434857af"
+        },
+        "cad_identity": {
+          "geometry_sha256": "1581efb0c00b9bce310d56635aec5f9539c12f384d3c2c6336d06e0eece51b47",
+          "model_uid": "fan-seat-sample",
+          "part_id": "fan-seat",
+          "preview_id": "preview-70dd110a64b4921f66777bb94611796f786f7d2c5451386444f4381b0f035bff",
+          "version": "b-counterbore"
+        },
+        "model_3mf": {
+          "byte_length": 539558,
+          "sha256": "5f8516491cc620caf6dbb04039389eefbbd867ca2caa451ffa16cfb9e47d9334"
+        },
+        "selection": {
+          "confirmation_id": "08ac8da0-df49-43b0-979c-ed39bd32aeef",
+          "manifest_sha256": "bd2ef810de1b5242bd7cbea29db082dd5e3e903e2be1b0ed50b54d22c168cc69",
+          "preview_id": "df95a372-91cc-47e9-8f69-19d9434857af",
+          "receipt_sha256": "f993998c1a5b2f51b6b76a478d7c0761b4dfdca4f6cf074fd46f60b358fa79ef",
+          "semver": "1.0.0",
+          "slice_id": "49912441-bd3c-4717-b7e0-9ca571b4ea56",
+          "sliced_3mf_sha256": "5f8516491cc620caf6dbb04039389eefbbd867ca2caa451ffa16cfb9e47d9334"
+        },
+        "session_id": "1621cf74-57c8-4655-bb46-bd296c2f5a22",
+        "source_bundle_sha256": "b7d38f70cf055d436dd95472f06336ed5588d390ad4630c4eefd6cba54b920c6",
+        "source_commit_id": null
+      },
+      "confirmation_id": "08ac8da0-df49-43b0-979c-ed39bd32aeef",
+      "created_at": "2026-12-09T07:34:43.820Z",
+      "download_url": "/v1/releases/5c2b3745-ff5f-4156-b3ec-cf906a87f0d0/3mf",
+      "id": "5c2b3745-ff5f-4156-b3ec-cf906a87f0d0",
+      "preview_id": "df95a372-91cc-47e9-8f69-19d9434857af",
+      "semver": "1.0.0",
+      "sequence": 1
+    },
+    {
+      "binding": {
+        "approval": {
+          "id": "cc0f1ce9-5369-4bf0-995a-c9594e656977",
+          "manifest_sha256": "5ed5a07bd3c63bda958be36a29419ebe295c30bdddf5e2fa9506bfc0d6fdf4db",
+          "model_stl_sha256": "815626995de4106fc00276706392f5a3f255c2bc87ea6e23b03196b3b17b4fd9",
+          "preview_id": "632743f9-565e-4f5f-afa0-f9b584e0eb87"
+        },
+        "cad_identity": {
+          "geometry_sha256": "c7085579d839eebb2183f23d1c32536692c8ee50fe902235139de3a14ef92c01",
+          "model_uid": "fan-seat-sample",
+          "part_id": "fan-seat",
+          "preview_id": "preview-85fa4f71a072e6c4c3a5f1369bb4ce5d04ae4e8a9f6fcac54dd74b89aee6102c",
+          "version": "b-counterbore"
+        },
+        "model_3mf": {
+          "byte_length": 563180,
+          "sha256": "1935caf7a61693322e33b8eb09604432ed26bb58c33b9e9d08687b0604715941"
+        },
+        "selection": {
+          "confirmation_id": "6354e8e4-81af-4e8e-baa4-f4f8d4fb11fa",
+          "manifest_sha256": "5ed5a07bd3c63bda958be36a29419ebe295c30bdddf5e2fa9506bfc0d6fdf4db",
+          "preview_id": "632743f9-565e-4f5f-afa0-f9b584e0eb87",
+          "receipt_sha256": "4ca6a4eacc068d5051ba0eed5ba2afc3e894cd471125f80e67cbf3fb1f0df67e",
+          "semver": "1.1.0",
+          "slice_id": "2251c12a-2389-4583-bcae-7cac5a8d266b",
+          "sliced_3mf_sha256": "1935caf7a61693322e33b8eb09604432ed26bb58c33b9e9d08687b0604715941"
+        },
+        "session_id": "1621cf74-57c8-4655-bb46-bd296c2f5a22",
+        "source_bundle_sha256": "5d291d7e87ad879cfd44a5edd9bd7a39fb8505dd900a52e6136b3de41330c928",
+        "source_commit_id": null
+      },
+      "confirmation_id": "6354e8e4-81af-4e8e-baa4-f4f8d4fb11fa",
+      "created_at": "2026-12-09T07:34:45.514Z",
+      "download_url": "/v1/releases/bb1942a4-6a3b-494d-b819-f9612b4487a0/3mf",
+      "id": "bb1942a4-6a3b-494d-b819-f9612b4487a0",
+      "preview_id": "632743f9-565e-4f5f-afa0-f9b584e0eb87",
+      "semver": "1.1.0",
+      "sequence": 2
+    }
+  ],
+  "a_source": {
+    "manifest_sha256": "bd2ef810de1b5242bd7cbea29db082dd5e3e903e2be1b0ed50b54d22c168cc69",
+    "source_bundle_sha256": "b7d38f70cf055d436dd95472f06336ed5588d390ad4630c4eefd6cba54b920c6",
+    "model_stl_sha256": "e1f5dd7840fe9aa92e14aaf2d872258771be902ad5a836f3438c4e55d969102c",
+    "cad_identity": {
+      "geometry_sha256": "1581efb0c00b9bce310d56635aec5f9539c12f384d3c2c6336d06e0eece51b47",
+      "model_uid": "fan-seat-sample",
+      "part_id": "fan-seat",
+      "preview_id": "preview-70dd110a64b4921f66777bb94611796f786f7d2c5451386444f4381b0f035bff",
+      "version": "b-counterbore"
+    }
+  },
+  "b_source": {
+    "manifest_sha256": "5ed5a07bd3c63bda958be36a29419ebe295c30bdddf5e2fa9506bfc0d6fdf4db",
+    "source_bundle_sha256": "5d291d7e87ad879cfd44a5edd9bd7a39fb8505dd900a52e6136b3de41330c928",
+    "model_stl_sha256": "815626995de4106fc00276706392f5a3f255c2bc87ea6e23b03196b3b17b4fd9",
+    "cad_identity": {
+      "geometry_sha256": "c7085579d839eebb2183f23d1c32536692c8ee50fe902235139de3a14ef92c01",
+      "model_uid": "fan-seat-sample",
+      "part_id": "fan-seat",
+      "preview_id": "preview-85fa4f71a072e6c4c3a5f1369bb4ce5d04ae4e8a9f6fcac54dd74b89aee6102c",
+      "version": "b-counterbore"
+    }
+  },
+  "a_3mf_download_sha256": "5f8516491cc620caf6dbb04039389eefbbd867ca2caa451ffa16cfb9e47d9334",
+  "b_3mf_download_sha256": "1935caf7a61693322e33b8eb09604432ed26bb58c33b9e9d08687b0604715941",
+  "newer_preview_was_b_when_a_was_published": true,
+  "cross_session_history_after_restart": true,
+  "idempotent_retry": true,
+  "semver_conflict_blocked": true,
+  "wrong_session_confirmation_and_artifact_rejected": true,
+  "unconfirmed_slice_rejected": true,
+  "damaged_3mf_and_source_blocked": true,
+  "unchanged_queue_count": 0
+}

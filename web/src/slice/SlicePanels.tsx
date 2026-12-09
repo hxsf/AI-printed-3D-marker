@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { ReleasePublisher } from '../releases/ReleasePanels'
 import { Layers2 } from 'lucide-react'
 import { errorMessage } from '../review/api'
 import type { Preview, SessionReview } from '../review/api'
@@ -87,8 +88,9 @@ function duration(seconds: number) {
   return `${hours ? `${hours} 小时 ` : ''}${Math.floor(rounded % 3600 / 60)} 分 ${rounded % 60} 秒`
 }
 
-function SliceActions({ slice, verified, queued }: {
-  slice: ReadySlice; verified: boolean; queued: (item?: QueueItem) => void
+function SliceActions({ reference, slice, verified, queued, published }: {
+  reference: SliceReference; slice: ReadySlice; verified: boolean
+  queued: (item?: QueueItem) => void; published: () => void
 }) {
   const [confirmed, setConfirmed] = useState(slice.confirmation)
   const confirmation = confirmed ?? slice.confirmation
@@ -125,13 +127,16 @@ function SliceActions({ slice, verified, queued }: {
           queued(entry)
         })}>加入本机待打印队列</button>}
     {item && <small role="status">队列 #{item.sequence} · {queueState[item.state]}</small>}
+    {confirmation && <ReleasePublisher reference={reference} slice={slice} confirmation={confirmation}
+      verified={verified} published={published}/>}
     {error && <p className="error-text" role="alert">{error}</p>}
   </div>
 }
 
-export function SliceResult({ reference, info, state, select, compare, queued, openSource }: {
+export function SliceResult({ reference, info, state, select, compare, queued, openSource, published }: {
   reference?: SliceReference; info?: SliceViewInfo; state?: SliceViewState
   select: (plate: number) => void; compare: () => void; queued: (item?: QueueItem) => void; openSource?: () => void
+  published: () => void
 }) {
   if (!reference) return <div className="panel-empty">从对话打开切片标签</div>
   const archive = info?.archive
@@ -173,7 +178,7 @@ export function SliceResult({ reference, info, state, select, compare, queued, o
         </section>
       })}
       <button type="button" className="slice-secondary" onClick={compare}>并排查看切片</button>
-      <SliceActions key={archive.selection.receipt_sha256} slice={archive} queued={queued}
+      <SliceActions key={archive.selection.receipt_sha256} reference={reference} slice={archive} queued={queued} published={published}
         verified={archive.receipt.slicer_observations.plates.some(plate =>
           plate.plate === (state?.plate ?? 1) && pathKey(archive, plate) === info?.verifiedKey)}/>
     </>}
