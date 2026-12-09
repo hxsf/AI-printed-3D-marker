@@ -44,6 +44,51 @@ pub struct CorrectRecessEdit {
 
 pub const RECESS_COMMAND: &str = "set_recess_depth";
 pub const SCRIPTED_RECESS_COMMAND: &str = "scripted_recess_depth";
+pub const SCRIPTED_CHECKPOINT_SCHEMA: &str = "scripted-cad-dialogue/v1";
+pub const SCRIPTED_SECTION_TITLE: &str = "Y = 18 mm · 本地回放精确剖面";
+pub const SCRIPTED_SECTION_ORIGIN: [f64; 3] = [0.0, 18.0, 0.0];
+pub const SCRIPTED_SECTION_NORMAL: [f64; 3] = [0.0, -1.0, 0.0];
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "step", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ScriptedStep {
+    Acknowledged,
+    Inspected {
+        manifest_sha256: String,
+    },
+    Resolved {
+        manifest_sha256: String,
+        cad_reference: Value,
+    },
+    Archived {
+        preview_id: String,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScriptedCheckpoint {
+    pub schema: String,
+    pub base_preview_id: String,
+    pub annotation_id: String,
+    pub depth_mm: f64,
+    pub completed: ScriptedStep,
+}
+
+impl ScriptedCheckpoint {
+    pub(crate) fn archived_preview(attempt: &Value) -> Option<String> {
+        RecessGoal::scripted(attempt["goal"].as_str()?)?;
+        let checkpoint: Self = serde_json::from_value(attempt["checkpoint"].clone()).ok()?;
+        match checkpoint.completed {
+            ScriptedStep::Archived { preview_id }
+                if checkpoint.schema == SCRIPTED_CHECKPOINT_SCHEMA =>
+            {
+                Some(preview_id)
+            }
+            _ => None,
+        }
+    }
+}
 
 impl RecessGoal {
     pub fn scripted(goal: &str) -> Option<Self> {

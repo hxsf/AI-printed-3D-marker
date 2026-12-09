@@ -2,41 +2,18 @@
 use super::{
     PLAN_SCHEMA, Plan, Result, RunContext, build_candidate, report_preview, resolve_annotation,
 };
-use marker_m1::contract::{ProgressStage, RecessGoal};
-use serde::{Deserialize, Serialize};
+use marker_m1::contract::{
+    ProgressStage, RecessGoal, SCRIPTED_CHECKPOINT_SCHEMA, SCRIPTED_SECTION_NORMAL,
+    SCRIPTED_SECTION_ORIGIN, SCRIPTED_SECTION_TITLE, ScriptedCheckpoint, ScriptedStep,
+};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-const CHECKPOINT_SCHEMA: &str = "scripted-cad-dialogue/v1";
 const MAX_TURNS: usize = 8;
-
-#[derive(Deserialize, Serialize)]
-#[serde(tag = "step", rename_all = "snake_case", deny_unknown_fields)]
-enum SavedStep {
-    Acknowledged,
-    Inspected {
-        manifest_sha256: String,
-    },
-    Resolved {
-        manifest_sha256: String,
-        cad_reference: Value,
-    },
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Checkpoint {
-    schema: String,
-    base_preview_id: String,
-    annotation_id: String,
-    depth_mm: f64,
-    completed: SavedStep,
-}
 
 enum Observation {
     Start,
-    Committed(SavedStep),
-    Archived(String),
+    Committed(ScriptedStep),
     Done,
 }
 
@@ -56,10 +33,10 @@ enum Turn {
 fn script(state: &Observation) -> Turn {
     match state {
         Observation::Start => Turn::Reply("收到。我会先核对原模型和标注，再按指定孔深构建候选。"),
-        Observation::Committed(SavedStep::Acknowledged) => Turn::Use(Tool::InspectBase),
-        Observation::Committed(SavedStep::Inspected { .. }) => Turn::Use(Tool::ResolveFace),
-        Observation::Committed(SavedStep::Resolved { .. }) => Turn::Use(Tool::BuildPreview),
-        Observation::Archived(_) => Turn::Use(Tool::AttachSection),
+        Observation::Committed(ScriptedStep::Acknowledged) => Turn::Use(Tool::InspectBase),
+        Observation::Committed(ScriptedStep::Inspected { .. }) => Turn::Use(Tool::ResolveFace),
+        Observation::Committed(ScriptedStep::Resolved { .. }) => Turn::Use(Tool::BuildPreview),
+        Observation::Committed(ScriptedStep::Archived { .. }) => Turn::Use(Tool::AttachSection),
         Observation::Done => Turn::Stop,
     }
 }
@@ -72,8 +49,8 @@ pub(super) fn run(ctx: &RunContext<'_>, goal: RecessGoal, saved: Option<Value>) 
         return Err("Expected a saved public sample and a supported recess depth".into());
     }
     let (state, plan_source) = if let Some(saved) = saved {
-        let saved: Checkpoint = serde_json::from_value(saved)?;
-        if saved.schema != CHECKPOINT_SCHEMA
+        let saved: ScriptedCheckpoint = serde_json::from_value(saved)?;
+        if saved.schema != SCRIPTED_CHECKPOINT_SCHEMA
             || saved.base_preview_id != ctx.base_id
             || saved.annotation_id != goal.annotation_id
             || saved.depth_mm != goal.depth_mm
@@ -108,11 +85,11 @@ fn drive(
             (Turn::Reply(text), Observation::Start) => commit(
                 ctx,
                 goal,
-                SavedStep::Acknowledged,
+                ScriptedStep::Acknowledged,
                 ProgressStage::ScriptedReply,
                 text,
             )?,
-            (Turn::Use(Tool::InspectBase), Observation::Committed(SavedStep::Acknowledged)) => {
+            (Turn::Use(Tool::InspectBase), Observation::Committed(ScriptedStep::Acknowledged)) => {
                 let base: Value = ctx.api.get(ctx.base_path)?.json()?;
                 let digest = base["snapshot"]["manifest_sha256"]
                     .as_str()
@@ -129,7 +106,7 @@ fn drive(
                 commit(
                     ctx,
                     goal,
-                    SavedStep::Inspected {
+                    ScriptedStep::Inspected {
                         manifest_sha256: digest.into(),
                     },
                     ProgressStage::ScriptedTool,
@@ -138,7 +115,7 @@ fn drive(
             }
             (
                 Turn::Use(Tool::ResolveFace),
-                Observation::Committed(SavedStep::Inspected { manifest_sha256 }),
+                Observation::Committed(ScriptedStep::Inspected { manifest_sha256 }),
             ) => {
                 let cad_reference = resolve_annotation(ctx, &goal.annotation_id)?;
                 let wall = cad_reference["element_id"]
@@ -151,7 +128,7 @@ fn drive(
                 commit(
                     ctx,
                     goal,
-                    SavedStep::Resolved {
+                    ScriptedStep::Resolved {
                         manifest_sha256,
                         cad_reference,
                     },
@@ -161,7 +138,7 @@ fn drive(
             }
             (
                 Turn::Use(Tool::BuildPreview),
-                Observation::Committed(SavedStep::Resolved {
+                Observation::Committed(ScriptedStep::Resolved {
                     manifest_sha256,
                     cad_reference,
                 }),
@@ -179,12 +156,18 @@ fn drive(
                 };
                 let id = preview["id"].as_str().ok_or("Missing API preview ID")?;
                 Uuid::parse_str(id)?;
-                Observation::Archived(id.into())
+                Observation::Committed(ScriptedStep::Archived {
+                    preview_id: id.into(),
+                })
             }
-            (Turn::Use(Tool::AttachSection), Observation::Archived(preview)) => {
-                ctx.api.post(&format!("{}/previews/{preview}/supplements", ctx.attempt_path), json!({
-                    "input_revision":ctx.revision, "submission_id":Uuid::new_v4().to_string(),
-                    "material": {"kind":"section", "title":"Y = 18 mm · 本地回放精确剖面", "origin_mm":[0,18,0], "normal":[0,-1,0]},
+            (
+                Turn::Use(Tool::AttachSection),
+                Observation::Committed(ScriptedStep::Archived { preview_id }),
+            ) => {
+                ctx.api.post(&format!("{}/previews/{preview_id}/supplements", ctx.attempt_path), json!({
+                    "input_revision":ctx.revision, "submission_id":preview_id,
+                    "material": {"kind":"section", "title":SCRIPTED_SECTION_TITLE,
+                                "origin_mm":SCRIPTED_SECTION_ORIGIN, "normal":SCRIPTED_SECTION_NORMAL},
                 }))?.error_for_status()?;
                 Observation::Done
             }
@@ -198,12 +181,12 @@ fn drive(
 fn commit(
     ctx: &RunContext<'_>,
     goal: &RecessGoal,
-    completed: SavedStep,
+    completed: ScriptedStep,
     stage: ProgressStage,
     message: &str,
 ) -> Result<Observation> {
-    let saved = Checkpoint {
-        schema: CHECKPOINT_SCHEMA.into(),
+    let saved = ScriptedCheckpoint {
+        schema: SCRIPTED_CHECKPOINT_SCHEMA.into(),
         base_preview_id: ctx.base_id.into(),
         annotation_id: goal.annotation_id.clone(),
         depth_mm: goal.depth_mm,

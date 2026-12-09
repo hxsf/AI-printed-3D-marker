@@ -279,7 +279,12 @@ async fn read_session(
     Ok(Json(session))
 }
 async fn read_attempt(State(s): State<Arc<Store>>, Path(id): Path<String>) -> Result<Json<Value>> {
-    let mut attempt = run(s, move |s| s.attempt(&id)).await?;
+    Ok(Json(with_sample_edit(
+        run(s, move |s| s.attempt(&id)).await?,
+    )))
+}
+
+fn with_sample_edit(mut attempt: Value) -> Value {
     if let Some(goal) = attempt["goal"]
         .as_str()
         .and_then(|goal| serde_json::from_str::<RecessGoal>(goal).ok())
@@ -296,9 +301,12 @@ async fn read_attempt(State(s): State<Arc<Store>>, Path(id): Path<String>) -> Re
         });
         if goal.command == SCRIPTED_RECESS_COMMAND {
             attempt["sample_recess_edit"]["scripted_replay"] = json!(true);
+            if let Some(preview) = ScriptedCheckpoint::archived_preview(&attempt) {
+                attempt["sample_recess_edit"]["archived_preview_id"] = json!(preview);
+            }
         }
     }
-    Ok(Json(attempt))
+    attempt
 }
 async fn start_attempt(
     State(s): State<Arc<Store>>,
@@ -371,7 +379,10 @@ async fn start_recess_edit(
     let sid = id.clone();
     let scripted = supervisor.scripted_replay();
     let goal = run(s, move |s| s.recess_edit_goal(&sid, input, scripted)).await?;
-    Ok((StatusCode::CREATED, Json(supervisor.start(id, goal).await?)))
+    Ok((
+        StatusCode::CREATED,
+        Json(with_sample_edit(supervisor.start(id, goal).await?)),
+    ))
 }
 
 async fn correct_recess_edit(
@@ -383,7 +394,7 @@ async fn correct_recess_edit(
         .ok_or_else(|| Error::new(503, "agents_disabled", "Managed Agents are not configured"))?;
     Ok((
         StatusCode::CREATED,
-        Json(supervisor.correct(id, input).await?),
+        Json(with_sample_edit(supervisor.correct(id, input).await?)),
     ))
 }
 

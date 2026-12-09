@@ -1,0 +1,200 @@
+{
+  "status": "passed",
+  "real_llm": false,
+  "rejected_request": 422,
+  "receipt_seconds_after_submit": 0.216,
+  "receipt_seconds_after_post": 0.022,
+  "agent_first_reply_seconds_after_submit": 20.887,
+  "receipt_event": {
+    "attempt_id": "0675298f-1826-4fc7-a064-c02b5e4eba64",
+    "id": 7,
+    "kind": "attempt_started",
+    "payload": {
+      "input_revision": 3
+    },
+    "preview_id": null,
+    "session_id": "6f90e29f-c911-4101-a8d4-b3722cbff280"
+  },
+  "refresh_reused_event": true,
+  "review_msg_while_running": 2,
+  "saved_checkpoint": {
+    "annotation_id": "f729c11f-b9ab-4f3c-a39f-d165340d99cf",
+    "base_preview_id": "13529234-17e2-434e-8882-ba1313d6465b",
+    "completed": {
+      "preview_id": "752d429a-70ce-4f14-8a4b-bca5bc22e645",
+      "step": "archived"
+    },
+    "depth_mm": 2.1,
+    "schema": "scripted-cad-dialogue/v1"
+  },
+  "original_attempt_id": "0675298f-1826-4fc7-a064-c02b5e4eba64",
+  "resumed_attempt_id": "479c0dec-de7a-4167-8022-a882f9d962a6",
+  "recovered": {
+    "event": {
+      "attempt_id": "479c0dec-de7a-4167-8022-a882f9d962a6",
+      "id": 15,
+      "kind": "supplement",
+      "payload": {
+        "material": {
+          "asset": {
+            "byte_length": 5264,
+            "media_type": "application/json",
+            "sha256": "19e1b570da2edfc6897c8c4b36c1b8c21d8e8e45c429840119ee62a5df9ec616",
+            "url": "/v1/previews/752d429a-70ce-4f14-8a4b-bca5bc22e645/supplements/752d429a-70ce-4f14-8a4b-bca5bc22e645/asset"
+          },
+          "id": "752d429a-70ce-4f14-8a4b-bca5bc22e645",
+          "kind": "section",
+          "plane": {
+            "coordinate_system": "right-handed CAD XYZ; plate bottom Z=0; top Z=6",
+            "horizontal_axis": [
+              -1.0,
+              0.0,
+              0.0
+            ],
+            "normal": [
+              0.0,
+              -1.0,
+              0.0
+            ],
+            "origin": [
+              0.0,
+              18.0,
+              0.0
+            ],
+            "units": "mm",
+            "vertical_axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "view_direction": [
+              0.0,
+              -1.0,
+              0.0
+            ]
+          },
+          "title": "Y = 18 mm · 本地回放精确剖面"
+        }
+      },
+      "preview_id": "752d429a-70ce-4f14-8a4b-bca5bc22e645",
+      "session_id": "6f90e29f-c911-4101-a8d4-b3722cbff280"
+    },
+    "depth_mm": 2.1,
+    "brep_sha256": "2c1ce2a71d3b8fc8dc4a5e8b6d64591f7aef78d127123e5369e1aa905ddd1d2c"
+  },
+  "frozen_assets": {
+    "manifest.json": "f3e4fd891c4e231f6e4f79903fd5deb34e82a0962c76ecfd60060db74771e6f7",
+    "model.brep": "17883ee7cd86a61e29cfc09cb6b8285b46f27fb08930334af2bbb6a1d4c4bdfc",
+    "model.glb": "b7cc04b12f1be780309e9183a7335212cde95fef03d4f68d74b3225010d595d1",
+    "model.stl": "a2503d19e48fa80ca5725ca17cdb13945a6b4417f9c2850e6d5fe7f73216be09"
+  },
+  "idempotent_retry": 200,
+  "wrong_preview": 422,
+  "stopped_agent_late_material": {
+    "status": 409,
+    "code": "stale_attempt"
+  },
+  "correction": {
+    "superseded_preview": "c1f1be7f-d997-44c5-acb2-8e0e0387529f",
+    "revisions": [
+      {
+        "attempt_id": "596c6c4c-d97e-4c7b-8143-ced86d26ddf1",
+        "id": 17,
+        "kind": "attempt_started",
+        "payload": {
+          "input_revision": 5
+        },
+        "preview_id": null,
+        "session_id": "6f90e29f-c911-4101-a8d4-b3722cbff280"
+      },
+      {
+        "attempt_id": "6b8fe462-231b-4dd3-89d2-8c729d05868d",
+        "id": 23,
+        "kind": "attempt_corrected",
+        "payload": {
+          "input_revision": 6,
+          "previous_attempt_id": "596c6c4c-d97e-4c7b-8143-ced86d26ddf1"
+        },
+        "preview_id": null,
+        "session_id": "6f90e29f-c911-4101-a8d4-b3722cbff280"
+      },
+      {
+        "attempt_id": "a8bdbc7e-3a95-4278-9a03-9c2b38e19b5c",
+        "id": 24,
+        "kind": "attempt_corrected",
+        "payload": {
+          "input_revision": 7,
+          "previous_attempt_id": "6b8fe462-231b-4dd3-89d2-8c729d05868d"
+        },
+        "preview_id": null,
+        "session_id": "6f90e29f-c911-4101-a8d4-b3722cbff280"
+      }
+    ],
+    "late_material": {
+      "status": 409,
+      "code": "stale_attempt"
+    },
+    "late_reply": {
+      "status": 409,
+      "code": "stale_attempt"
+    },
+    "late_snapshot": {
+      "status": 409,
+      "code": "stale_attempt"
+    },
+    "final": {
+      "event": {
+        "attempt_id": "a8bdbc7e-3a95-4278-9a03-9c2b38e19b5c",
+        "id": 30,
+        "kind": "supplement",
+        "payload": {
+          "material": {
+            "asset": {
+              "byte_length": 5264,
+              "media_type": "application/json",
+              "sha256": "1956cec980d3d6079daf22106d7d30c17823294ce247aefba844b55f0b7a31f7",
+              "url": "/v1/previews/52a24f1c-44bd-47c7-b1c2-4f90eb75bdc8/supplements/52a24f1c-44bd-47c7-b1c2-4f90eb75bdc8/asset"
+            },
+            "id": "52a24f1c-44bd-47c7-b1c2-4f90eb75bdc8",
+            "kind": "section",
+            "plane": {
+              "coordinate_system": "right-handed CAD XYZ; plate bottom Z=0; top Z=6",
+              "horizontal_axis": [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              "normal": [
+                0.0,
+                -1.0,
+                0.0
+              ],
+              "origin": [
+                0.0,
+                18.0,
+                0.0
+              ],
+              "units": "mm",
+              "vertical_axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "view_direction": [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            },
+            "title": "Y = 18 mm · 本地回放精确剖面"
+          }
+        },
+        "preview_id": "52a24f1c-44bd-47c7-b1c2-4f90eb75bdc8",
+        "session_id": "6f90e29f-c911-4101-a8d4-b3722cbff280"
+      },
+      "depth_mm": 2.6,
+      "brep_sha256": "e688ab5e9f76d13382ead3c5d7867f985202303f0ba4329905bfcca72e6abf99"
+    }
+  },
+  "browser": "156.0.8078.79"
+}

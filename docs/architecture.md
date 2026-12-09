@@ -70,19 +70,24 @@ sequenceDiagram
     participant Agent as cad-agent · 有界回放循环
     participant CAD as 可信公开样件与 CAD 内核
     Web->>API: 已保存的 B 版孔壁附件 + 孔深
+    API-->>Web: 已接受的尝试与同一个接收事件
     API->>Agent: 受限 socket · 尝试、修订、基准、检查点
     Agent->>API: 首句回复随检查点提交
     Agent->>API: 读取冻结清单，解析原标注的原生引用
     Agent->>API: 每个工具结果随检查点提交
     API-->>Web: 游标轮询返回回复与实际工具进展
     Agent->>CAD: 核对基准摘要并构建真实预览
-    Agent->>API: 归档并完成当前尝试
+    Agent->>API: 归档候选与保存预览 UUID 检查点
+    API-->>Web: 候选可打开 · 剖面待补
+    opt Agent 在剖面提交前退出
+        API->>Agent: 新尝试 · 从同一归档 UUID 继续
+    end
     Agent->>API: 按该候选 UUID 追加精确剖面
     API->>CAD: 截取候选的冻结 BREP
-    API-->>Web: 同候选的补充材料
+    API-->>Web: 同一事务保存补充材料并完成当前尝试
 ```
 
-本机验收显式选择脚本化驱动。驱动只根据上一个观察选择类型化的回复、工具动作或结束。Agent 执行有限的可信工具，并通过原有 socket 提交结果。持久检查点、尝试所有权和可见事件都由 API 保存。浏览器仍用现有对话、纠偏和候选材料组件。自由文字仍作为评审历史保存，驱动只消费孔壁附件和明确提交的数值。共享部署继续使用默认的固定 CAD 命令。[隔离工作台验收](scripted-agent-validation.md)
+本机验收显式选择脚本化驱动。Agent 执行有限的可信工具，并通过原有 socket 提交结果。持久检查点、尝试所有权和可见事件都由 API 保存。归档检查点由 API 在冻结候选事务中写入，接替可用它提交同一个候选的指定剖面。候选创建者和冻结资产身份保留，补充事件记录实际写入者。自由文字作为评审历史保存，驱动只消费孔壁附件和明确提交的数值。共享部署继续使用默认的固定 CAD 命令。[快速回执与中断恢复验收](agent-receipt-recovery-validation.md)
 
 ## 变更审查读取路径
 

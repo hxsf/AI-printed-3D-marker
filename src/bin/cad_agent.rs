@@ -356,7 +356,7 @@ fn build_candidate(
         &format!("{attempt_path}/previews"),
         json!({
             "input_revision": revision,
-            "complete": true,
+            "complete": expected_manifest.is_none(),
             "snapshot": {
                 "manifest_base64": STANDARD.encode(manifest),
                 "artifacts": artifacts,

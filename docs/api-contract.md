@@ -195,9 +195,13 @@ API 从 manifest 派生参数，从已校验的 `source/model.py` 派生 `source
 
 ## 本地脚本化 Agent 回放
 
+样件命令与样件纠偏的 `201` 响应带 `sample_recess_edit` 和 `acceptance_event`。后者是事务中已有的 `attempt_started` 或 `attempt_corrected` 完整事件（同一 ID、尝试和修订）。浏览器可在拉取后续事件前按它显示接收状态。纠偏返回 `201` 表示旧修订已被围栏拦截且新修订已提交，容器清理或启动失败会随后反映在尝试状态。请求失败时返回错误。
+
 隔离部署可设置 `MARKER_SCRIPTED_REPLAY=1`，启动需要 loopback 地址、受管 Agent 镜像和 CAD Python。此时 `GET /v1/sessions/{id}` 返回 `scripted_replay: true`。同一个 `POST /v1/sessions/{id}/sample-recess-edits` 从保存的公共样件孔壁附件和孔深派生本地回放目标。`GET /v1/attempts/{id}` 的 `sample_recess_edit.scripted_replay` 标记该尝试的执行方式，历史读取也保留这个字段。默认样件与普通参数构建沿用原执行路径。
 
 回放尝试可随检查点提交 `progress: {stage, message}`，其中 `stage` 为 `scripted_reply` 或 `scripted_tool`。API 在同一个事务保存检查点和 `checkpoint` 事件，事件 `payload` 携带该文字及阶段。接替提示可通过现有 `/events` 单独追加。浏览器沿原有游标读取并呈现。Agent 保存并校验 `scripted-cad-dialogue/v1` 的基准、源标注、孔深和已完成步骤，接替沿用这些值。通过同一个 `correct-sample-recess` 入口提交新孔深时，API 使用空检查点和新修订。所有写入继续受现有尝试围栏约束，无数据库迁移。[复跑与边界](scripted-agent-validation.md)
+
+回放工作循环以 `complete: false` 提交真实快照。API 在同一事务写入归档和 `archived` 检查点，尝试保持 `running`。读取尝试可用 `sample_recess_edit.archived_preview_id` 找到该 UUID。Agent 以该 UUID 同时作为目标和 `submission_id` 提交工作循环固定的 `Y = 18 mm` 剖面。带这一检查点的接替尝试使用自己的当前修订继续提交，API 校验目标及材料，再原子写入剖面与完成事件。同一当前尝试同载荷重试返回原事件。预览仍记录首次归档的尝试，补充事件记录实际提交者。常规补充材料继续核对原候选归属。[中断验收](agent-receipt-recovery-validation.md)
 
 ## 候选补充材料
 
