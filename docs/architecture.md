@@ -91,12 +91,27 @@ flowchart LR
 
 版本声明是服务端注册的有限配方。固定 B 样件以 manifest 摘要识别，新版通过成功手调的来源和冻结参数继承配方。没有通用参数发现。手调计划只含基准与数值，使用已安装的生成模块并复用内核比对。用户输入不提供脚本、表达式或文件路径。候选写入仍由 API 在事务内检查。浏览器为草稿和历史标签保留独立身份。草稿从所选快照复制相机、切面位置和观察状态，成功回执经尝试 ID、输入修订和预览身份核对后，所有草稿视图读取同一个新归档。几何拾取引用仍属于产生它的归档，切版后需重新拾取。数据库 schema 维持 5。 [浏览器验收](parameter-workbench-validation.md)
 
+## 单机生产入口
+
+```mermaid
+flowchart LR
+    Browser["浏览器 · 本机 HTTP 或可信 HTTPS"] --> API["Rust API · 同一个站点根"]
+    API --> Web["构建后的 index.html 与 assets"]
+    API --> DB["数据目录 · SQLite 与会话清单"]
+    API --> Docker["本机 rootless Docker daemon"]
+    Docker --> Agent["CAD Agent · 独立工作区和受限 socket"]
+    API --> Bambu["宿主机 Bambu Studio CLI 与发行版预设"]
+```
+
+数据目录中的会话清单只暴露项目名称及已列出的会话入口。SQLite、Agent 工作目录和临时切片目录不由静态路由提供。启动前检查 Agent 容器内的实际挂载身份及其读写权限。只读 CAD 查询仍由 API 调用宿主机 Python。 [启动与恢复](single-host-deployment.md)
+
 ## 数据目录与升级
 
 `marker-api --data-dir ./data` 使用：
 
 ```text
 data/
+  workbench-sessions.json      可选的同源 Web 会话清单
   state.sqlite3                API 独占：状态、完整资产和身份关联
   agent-supervisor.lock        同一数据目录的监督进程单例锁
   slice-writer.lock             同一数据目录最多一个切片写入者

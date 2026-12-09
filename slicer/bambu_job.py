@@ -7,6 +7,7 @@ from pathlib import Path
 import struct
 import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -263,6 +264,24 @@ def capture(job, expected, marker):
         return {"slicer": {"name": "Bambu Studio", "version": version}, "plates": plates}
 
 
+def check_runtime(studio, profiles):
+    """Exercise the same CLI and check inheritance before enabling the server."""
+    for kind, name in PRESETS.items():
+        try:
+            flatten(Path(profiles), kind, name, {})
+        except (OSError, ValueError, TypeError, RecursionError) as error:
+            raise ValueError(f"Cannot resolve {kind} preset {name} in {profiles}: {error}") from error
+    env = {key: value for key, value in os.environ.items() if key not in ("DISPLAY", "WAYLAND_DISPLAY")}
+    with tempfile.TemporaryDirectory(prefix="marker-bambu-check-") as tmp:
+        env.update({"LC_ALL": "C", "XDG_CONFIG_HOME": tmp, "XDG_CACHE_HOME": tmp, "XDG_RUNTIME_DIR": tmp})
+        command = subprocess.run([studio, "--help"], cwd=tmp, env=env, timeout=20,
+                                 stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        version = next((line for line in command.stdout.splitlines() if line.startswith("BambuStudio-")), "")
+        verify(command.returncode == 0 and version and "--slice" in command.stdout and "--export-3mf" in command.stdout,
+               f"Bambu Studio CLI at {studio} did not report slicing support: {command.stderr.strip()}")
+        print(version.rstrip(":"))
+
+
 def main(studio, profiles):
     job = json.loads(Path("job.json").read_bytes())
     stl = Path("model.stl").read_bytes()
@@ -304,7 +323,10 @@ def main(studio, profiles):
 
 if __name__ == "__main__":
     try:
-        main(*sys.argv[1:])
+        if sys.argv[1:2] == ["--check"]:
+            check_runtime(*sys.argv[2:])
+        else:
+            main(*sys.argv[1:])
     except (ValueError, TypeError, OSError, KeyError, zipfile.BadZipFile, ET.ParseError, subprocess.SubprocessError) as error:
         print(f"Slice unpublished: {error}", file=sys.stderr)
         sys.exit(1)

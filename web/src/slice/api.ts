@@ -1,4 +1,4 @@
-import { json, request } from '../review/api'
+import { archiveSha256, json, request } from '../review/api'
 import type { Preview } from '../review/api'
 import { previewName } from '../review/names'
 import type { Toolpath } from './gcode'
@@ -99,8 +99,7 @@ function assertArchive(valid: unknown, message = '切片记录与归档身份不
 async function bytes(path: string, digest: string, signal: AbortSignal, length?: number) {
   assertArchive(sha256.test(digest), '缺少有效的归档摘要')
   const body = await (await request(path, signal)).arrayBuffer()
-  const actual = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', body)),
-    byte => byte.toString(16).padStart(2, '0')).join('')
+  const actual = await archiveSha256(body)
   signal.throwIfAborted()
   assertArchive(digest === actual && (length === undefined || length === body.byteLength), '下载内容与归档摘要不符')
   return body

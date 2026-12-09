@@ -16,7 +16,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--api", default="http://127.0.0.1:3000")
     parser.add_argument("--bin-dir", type=Path, default=ROOT / "target" / "debug")
+    parser.add_argument("--registry", type=Path, help="Write the demo session catalog to this data directory file")
     args = parser.parse_args()
+    registry = args.registry or REGISTRY
     api = args.api.rstrip("/")
 
     def request(path, body=None):
@@ -25,10 +27,14 @@ def main():
         with urlopen(Request(f"{api}{path}", data=data, headers=headers), timeout=20) as response:
             return json.load(response)
 
-    if REGISTRY.exists():
-        saved = json.loads(REGISTRY.read_bytes())
+    if registry.exists():
+        saved = json.loads(registry.read_bytes())
+        sessions = saved.get("sessions", [])
+        demo = len(sessions) == 1 and sessions[0].get("fixtureReplay") and saved.get("project") == "风扇座样件"
+        if args.registry and not demo:
+            parser.exit(1, f"Sample import would replace an existing catalog: {registry}\n")
         try:
-            catalog = request(f"/v1/sessions/{saved['sessions'][0]['id']}/previews")
+            catalog = request(f"/v1/sessions/{sessions[0]['id']}/previews")
             if {item["cad_identity"]["version"] for item in catalog if item["cad_identity"]} >= {
                 "a-countersink", "b-counterbore",
             }:
@@ -60,13 +66,13 @@ def main():
             "input_revision": attempt["input_revision"], "outcome": "completed",
         })
 
-    REGISTRY.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(mode="w", dir=REGISTRY.parent, delete=False) as output:
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", dir=registry.parent, delete=False) as output:
         json.dump({
             "project": "风扇座样件",
             "sessions": [{"id": session["id"], "name": "风扇座评审", "fixtureReplay": True}],
         }, output, ensure_ascii=False)
-    Path(output.name).replace(REGISTRY)
+    Path(output.name).replace(registry)
     print("Configured the public A/B review.")
 
 

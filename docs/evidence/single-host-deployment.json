@@ -1,0 +1,201 @@
+{
+  "status": "passed",
+  "chromium": "156.0.8078.79",
+  "loopback_browser": {
+    "isSecureContext": true,
+    "crypto_subtle": true
+  },
+  "lan_http": {
+    "origin_type": "ordinary private-IP HTTP",
+    "isSecureContext": false,
+    "crypto_subtle": false,
+    "archive_access_guidance_visible": true
+  },
+  "startup_failure": {
+    "exit_code": 1,
+    "diagnostic": "Bambu Studio executable",
+    "before_database_creation": true
+  },
+  "single_origin": true,
+  "production_assets": true,
+  "seed_idempotent": true,
+  "cad": {
+    "preview_id": "013930fa-a5a0-4630-b856-ebffe257aa46",
+    "attempt_id": "422a24c7-c95a-43d2-88a0-4d6a7fbf89e6",
+    "browser_glb_sha256": "1217d9dfd43c23b34ab261ea05cd84b0544d0ea8e645cd29a0519aaf65d61979",
+    "exact_depth_mm": 2.4,
+    "agent": {
+      "user": "1000:1000",
+      "mounts": {
+        "/work": true,
+        "/run/marker-agent.sock": false
+      },
+      "network_mode": "none",
+      "read_only_rootfs": true
+    }
+  },
+  "slice": {
+    "id": "fb363443-46e4-446d-bc6a-67756c87b69e",
+    "archive_digest_count": 19,
+    "slicer": {
+      "name": "Bambu Studio",
+      "version": "02.09.02.62"
+    },
+    "observations": [
+      {
+        "bbox_mm": [
+          76.0,
+          86.0,
+          124.0,
+          134.0
+        ],
+        "center_mm": [
+          100.0,
+          110.0
+        ],
+        "estimated_seconds": {
+          "source": "result.json:sliced_plates[].total_predication",
+          "status": "reported",
+          "value": 824.3272705078125
+        },
+        "gcode_artifact": "plate_1.gcode",
+        "height_mm": 6.0,
+        "input_artifact": "plate_1-input.json",
+        "object_name": "marker-fb363443-46e4-446d-bc6a-67756c87b69e-plate-1",
+        "observed_bbox_mm": [
+          76.0,
+          86.0,
+          124.00000000000001,
+          134.0
+        ],
+        "observed_build_transform": [
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          100.0,
+          110.0,
+          3.0
+        ],
+        "orientation": "upright",
+        "placement_artifact": "plate_1.json",
+        "plate": 1,
+        "support_filament_g": {
+          "source": "slice-info.xml/result.json: no verified support-only mass",
+          "status": "unavailable",
+          "value": null
+        },
+        "support_used": true,
+        "support_used_source": "slice-info.xml:plate/metadata[@key='support_used']",
+        "total_filament_g": {
+          "source": "result.json:sum(sliced_plates[].filaments[].total_used_g)",
+          "status": "reported",
+          "value": 6.355546951293945
+        },
+        "transform": [
+          1,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          1,
+          100.0,
+          110.0,
+          -0.0
+        ],
+        "triangle_count": 4136,
+        "warning": ""
+      },
+      {
+        "bbox_mm": [
+          80.0,
+          106.0,
+          128.0,
+          154.0
+        ],
+        "center_mm": [
+          104.0,
+          130.0
+        ],
+        "estimated_seconds": {
+          "source": "result.json:sliced_plates[].total_predication",
+          "status": "reported",
+          "value": 820.9864501953125
+        },
+        "gcode_artifact": "plate_2.gcode",
+        "height_mm": 6.0,
+        "input_artifact": "plate_2-input.json",
+        "object_name": "marker-fb363443-46e4-446d-bc6a-67756c87b69e-plate-2",
+        "observed_bbox_mm": [
+          79.99999000000001,
+          105.99999000000001,
+          127.99999000000001,
+          153.99999000000003
+        ],
+        "observed_build_transform": [
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          -1.0,
+          0.0,
+          0.0,
+          0.0,
+          -1.0,
+          500.0,
+          130.0,
+          3.0
+        ],
+        "orientation": "flipped_x",
+        "placement_artifact": "plate_2.json",
+        "plate": 2,
+        "support_filament_g": {
+          "source": "slice-info.xml/result.json: no verified support-only mass",
+          "status": "unavailable",
+          "value": null
+        },
+        "support_used": true,
+        "support_used_source": "slice-info.xml:plate/metadata[@key='support_used']",
+        "total_filament_g": {
+          "source": "result.json:sum(sliced_plates[].filaments[].total_used_g)",
+          "status": "reported",
+          "value": 6.332937240600586
+        },
+        "transform": [
+          1,
+          0,
+          0,
+          0,
+          -1,
+          0,
+          0,
+          0,
+          -1,
+          500.0,
+          130.0,
+          6.0
+        ],
+        "triangle_count": 4136,
+        "warning": ""
+      }
+    ],
+    "browser_plate_2_sha256": "658605ec5909a40ee16e6d655c22133061dbb4f79933823b769c71c74abfb37c",
+    "queue_item": "0a74edfd-5391-4c8a-867d-8d9743de9861"
+  },
+  "restart": {
+    "interrupted_attempt": "b5678a49-5f5b-49ea-8b5c-eff7b31f2768",
+    "state": "failed",
+    "owned_container_removed": true,
+    "attempt_sockets_removed": true,
+    "queue_and_19_archives_equal": true,
+    "reopened_plate_2_in_chromium": true
+  }
+}

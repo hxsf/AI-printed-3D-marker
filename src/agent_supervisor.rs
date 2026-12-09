@@ -34,6 +34,7 @@ struct Docker {
     host: String,
     image: String,
     owner: String,
+    user: Option<String>,
 }
 
 impl Docker {
@@ -107,10 +108,9 @@ impl Docker {
 
     async fn launch(&self, name: &str, attempt: &Value, socket: &Path) -> Result<()> {
         let workspace = attempt["workspace_path"].as_str().unwrap();
-        // On the managed Cloud daemon the bind mount preserves the owner's
-        // numeric UID/GID. Use that identity without widening socket or file modes.
         let owner = fs::metadata(socket)?;
-        let user = format!("{}:{}", owner.uid(), owner.gid());
+        let host_user = format!("{}:{}", owner.uid(), owner.gid());
+        let user = self.user.as_deref().unwrap_or(&host_user);
         let socket = socket
             .to_str()
             .ok_or_else(|| Error::internal("Agent socket path is not UTF-8"))?;
@@ -158,7 +158,7 @@ impl Docker {
                 "--mount",
                 &socket_mount,
                 "--user",
-                &user,
+                user,
                 "--init",
                 &self.image,
                 "--attempt",
@@ -173,6 +173,107 @@ impl Docker {
         )
         .await?;
         Ok(())
+    }
+
+    async fn check_mounts(&self, store: &Store, socket_dir: &Path) -> Result<String> {
+        let workspace = tempfile::tempdir_in(store.root())?;
+        let socket = socket_dir.join(format!("{}.sock", uuid::Uuid::new_v4()));
+        let listener = std::os::unix::net::UnixListener::bind(&socket).map_err(|error| {
+            Error::internal(format!(
+                "Cannot bind an Agent socket in {}: {error}",
+                socket_dir.display()
+            ))
+        })?;
+        let result = self.probe_identity(workspace.path(), &socket).await;
+        drop(listener);
+        fs::remove_file(socket)?;
+        result
+    }
+
+    async fn probe_identity(&self, workspace: &Path, socket: &Path) -> Result<String> {
+        fs::set_permissions(socket, fs::Permissions::from_mode(0o600))?;
+        let mount_path = |path: &Path, target: &str| -> Result<String> {
+            let source = path
+                .to_str()
+                .filter(|name| !name.contains(','))
+                .ok_or_else(|| {
+                    Error::internal("Agent mount paths must be UTF-8 and cannot contain commas")
+                })?;
+            Ok(format!("type=bind,source={source},target={target}"))
+        };
+        let workspace_mount = mount_path(workspace, "/work")?;
+        let socket_mount = format!("{},readonly", mount_path(socket, CONTAINER_SOCKET)?);
+        // This throwaway probe starts as namespace root for stat, then switches
+        // to the owner observed on both real mounts. The CAD Agent has no caps.
+        let code = r#"
+import os, socket
+from pathlib import Path
+work = os.stat('/work')
+sock = os.stat('/run/marker-agent.sock')
+assert (work.st_uid, work.st_gid) == (sock.st_uid, sock.st_gid), 'Agent mounts have different owners'
+if os.getegid() != work.st_gid:
+    os.setgid(work.st_gid)
+if os.geteuid() != work.st_uid:
+    os.setuid(work.st_uid)
+Path('/work/.probe').write_bytes(b'ok')
+with socket.socket(socket.AF_UNIX) as client:
+    client.connect('/run/marker-agent.sock')
+print(f'{work.st_uid}:{work.st_gid}')
+"#;
+        let identity = self
+            .bounded(
+                DOCKER_LAUNCH_TIMEOUT,
+                &[
+                    "run",
+                    "--rm",
+                    "--pull",
+                    "never",
+                    "--network",
+                    "none",
+                    "--read-only",
+                    "--cap-drop",
+                    "ALL",
+                    "--cap-add",
+                    "SETUID",
+                    "--cap-add",
+                    "SETGID",
+                    "--security-opt",
+                    "no-new-privileges",
+                    "--user",
+                    "0:0",
+                    "--mount",
+                    &workspace_mount,
+                    "--mount",
+                    &socket_mount,
+                    "--entrypoint",
+                    "python",
+                    &self.image,
+                    "-B",
+                    "-c",
+                    code,
+                ],
+            )
+            .await
+            .map_err(|error| {
+                Error::new(
+                    error.status,
+                    error.code,
+                    format!(
+                        "Rootless Agent mount check failed for {}: {}",
+                        workspace.display(),
+                        error.message
+                    ),
+                )
+            })?;
+        let numeric = identity
+            .split_once(':')
+            .is_some_and(|(uid, gid)| uid.parse::<u32>().is_ok() && gid.parse::<u32>().is_ok());
+        if !numeric {
+            return Err(Error::internal(
+                "Agent mount check did not return a numeric UID:GID",
+            ));
+        }
+        Ok(identity)
     }
 }
 
@@ -239,7 +340,12 @@ pub struct AgentSupervisor {
 }
 
 impl AgentSupervisor {
-    pub async fn open(store: Arc<Store>, socket: PathBuf, image: String) -> Result<Arc<Self>> {
+    pub async fn open(
+        store: Arc<Store>,
+        socket: PathBuf,
+        image: String,
+        check_mounts: bool,
+    ) -> Result<Arc<Self>> {
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
@@ -256,6 +362,7 @@ impl AgentSupervisor {
         let mut docker = Docker {
             host: format!("unix://{}", socket.display()),
             image,
+            user: None,
             owner: format!(
                 "{OWNER_LABEL}={:x}",
                 Sha256::digest(store.root().as_os_str().as_encoded_bytes())
@@ -298,6 +405,13 @@ impl AgentSupervisor {
             if entry.file_type()?.is_socket() {
                 fs::remove_file(entry.path())?;
             }
+        }
+        if check_mounts {
+            docker.user = Some(docker.check_mounts(&store, &socket_dir).await?);
+            eprintln!(
+                "Agent mount check passed as {}",
+                docker.user.as_deref().unwrap()
+            );
         }
         let (shutdown, _) = watch::channel(false);
         Ok(Arc::new(Self {
@@ -435,7 +549,11 @@ impl AgentSupervisor {
         loop {
             let id = attempt["id"].as_str().unwrap();
             let revision = attempt["input_revision"].as_i64().unwrap();
-            if *shutdown.borrow() || !self.is_running(id) {
+            if *shutdown.borrow() {
+                self.fail(id, revision);
+                return true;
+            }
+            if !self.is_running(id) {
                 return true;
             }
             let name = format!("marker-agent-{id}");
@@ -559,6 +677,9 @@ impl AgentSupervisor {
                 return false;
             }
             let Some(next) = next else {
+                if *shutdown.borrow() {
+                    self.fail(id, revision);
+                }
                 return true;
             };
             if let Some(response) = response {

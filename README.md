@@ -15,7 +15,18 @@
 - [协作规则](AGENTS.md)：贡献者和 Agent 如何推进任务。
 - [CAD 样件与预览](docs/cad-samples.md)：成对样件、真实 GLB/STL、内核剖面、版本化面边索引与复跑命令。
 
-## 运行 API
+## 单机启动工作台
+
+在 Linux 上准备项目 CAD 依赖、rootless Docker 和本机安装的 Bambu Studio 后运行：
+
+```sh
+./deploy/workbench build
+./deploy/workbench run
+```
+
+使用浏览器打开 `http://127.0.0.1:3000/`。完整的配置、样件导入、停止和备份恢复步骤见[单机部署](docs/single-host-deployment.md)。
+
+## 开发与 API
 
 Rust API 归档 CAD 快照、标注、消息及其附件。工作台可查询原版几何、通过受管 Agent 提交和纠偏孔深编辑。启用 Bambu Studio 后，可从同一 API 确认模型、运行真实切片并将确认结果加入本机待打印队列。仓库的公开 A/B 样件可独立复跑。 [MVP 运行与验收](docs/mvp-integration-validation.md)
 

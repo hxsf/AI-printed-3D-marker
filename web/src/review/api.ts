@@ -225,12 +225,20 @@ function requireAsset(preview: Preview, name: string) {
   return path
 }
 
+export const archiveContextMessage = '无法校验归档。请在本机打开 http://127.0.0.1，或使用浏览器信任的 HTTPS 地址。'
+export const archiveContextAvailable = () => globalThis.isSecureContext && Boolean(globalThis.crypto?.subtle)
+
+export async function archiveSha256(bytes: ArrayBuffer) {
+  if (!archiveContextAvailable()) throw new RequestError('secure_context_required', archiveContextMessage)
+  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
+    byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
 export async function loadVerifiedArtifact(preview: Preview, name: string, signal: AbortSignal) {
   const path = requireAsset(preview, name)
   const artifact = preview.snapshot!.artifacts.find(item => item.name === name)!
   const bytes = await (await request(path, signal)).arrayBuffer()
-  const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
-    byte => byte.toString(16).padStart(2, '0')).join('')
+  const digest = await archiveSha256(bytes)
   signal.throwIfAborted()
   if (bytes.byteLength !== artifact.byte_length || digest !== artifact.sha256) {
     throw new RequestError('invalid_asset', '下载资产与归档摘要不符')
@@ -238,12 +246,13 @@ export async function loadVerifiedArtifact(preview: Preview, name: string, signa
   return bytes
 }
 
-export function loadIndex(preview: Preview, signal: AbortSignal) {
-  return json<GeometryIndex>(requireAsset(preview, 'geometry-index.json'), signal)
+export async function loadIndex(preview: Preview, signal: AbortSignal): Promise<GeometryIndex> {
+  const bytes = await loadVerifiedArtifact(preview, 'geometry-index.json', signal)
+  return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
 }
 
-export async function loadGlb(preview: Preview, signal: AbortSignal) {
-  return (await request(requireAsset(preview, 'model.glb'), signal)).arrayBuffer()
+export function loadGlb(preview: Preview, signal: AbortSignal) {
+  return loadVerifiedArtifact(preview, 'model.glb', signal)
 }
 
 export function sameIdentity(a: CadIdentity, b: CadIdentity) {

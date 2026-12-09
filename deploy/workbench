@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+
+data=${MARKER_DATA_DIR:-./data/workbench}
+bind=${MARKER_BIND:-127.0.0.1:3000}
+web=${MARKER_WEB_DIR:-./web/dist}
+python=${MARKER_CAD_PYTHON:-./.venv/bin/python}
+image=${MARKER_AGENT_IMAGE:-marker-agent:local}
+socket=${MARKER_DOCKER_SOCKET:-${XDG_RUNTIME_DIR:+${XDG_RUNTIME_DIR}/docker.sock}}
+socket=${socket:-/var/run/docker.sock}
+bins=./target/release
+
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+require() { command -v "$1" >/dev/null 2>&1 || fail "Missing command: $1"; }
+docker_local() {
+  env -u DOCKER_HOST -u DOCKER_CONTEXT -u DOCKER_TLS -u DOCKER_TLS_VERIFY -u DOCKER_CERT_PATH \
+    docker --host "unix://$socket" "$@"
+}
+
+case ${1:-help} in
+  build)
+    require cargo
+    require npm
+    require docker
+    security=$(docker_local info --format '{{range .SecurityOptions}}{{println .}}{{end}}') \
+      || fail "Cannot reach rootless Docker at $socket. Set MARKER_DOCKER_SOCKET."
+    [[ $'\n'$security$'\n' == *$'\nname=rootless\n'* ]] || fail "Docker at $socket is not rootless."
+    cargo build --locked --release --bins --target-dir target
+    npm ci --prefix web
+    npm run --prefix web build
+    extra=()
+    if [[ -n ${MARKER_BUILD_CA:-} ]]; then
+      [[ -r $MARKER_BUILD_CA ]] || fail "Cannot read MARKER_BUILD_CA: $MARKER_BUILD_CA"
+      extra+=(--secret "id=build_ca,src=$MARKER_BUILD_CA")
+    fi
+    docker_local build -f Dockerfile.agent --target release "${extra[@]}" -t "$image" .
+    ;;
+  run)
+    [[ -x $bins/marker-api ]] || fail "Production API missing. Run deploy/workbench build."
+    require python3
+    require docker
+    [[ -S $socket ]] || fail "Rootless Docker socket missing at $socket. Set MARKER_DOCKER_SOCKET."
+    [[ -n ${BAMBU_STUDIO:-} ]] || fail "Set BAMBU_STUDIO to the installed Bambu Studio CLI executable."
+    [[ -n ${BAMBU_PROFILES:-} ]] || fail "Set BAMBU_PROFILES to the same release's resources/profiles/BBL directory."
+    umask 077
+    exec "$bins/marker-api" --data-dir "$data" --bind "$bind" --web-dir "$web" \
+      --cad-python "$python" --docker-socket "$socket" --agent-image "$image" \
+      --bambu-studio "$BAMBU_STUDIO" --bambu-profiles "$BAMBU_PROFILES"
+    ;;
+  seed)
+    require python3
+    [[ -x $bins/fake-agent ]] || fail "Sample importer missing. Run deploy/workbench build."
+    umask 077
+    exec python3 web/scripts/seed-review.py --api "${MARKER_URL:-http://$bind}" \
+      --bin-dir "$bins" --registry "$data/workbench-sessions.json"
+    ;;
+  help|-h|--help)
+    printf '%s\n' 'Usage: deploy/workbench {build|run|seed}' \
+      'Configuration and a cold start example: docs/single-host-deployment.md'
+    ;;
+  *) fail "Unknown action: $1. See deploy/workbench --help." ;;
+esac
