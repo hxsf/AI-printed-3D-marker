@@ -1,0 +1,23 @@
+{
+  "browser": "156.0.8078.79",
+  "public_fixture": "fan-seat-sample",
+  "session": "e45909e7-79e3-4dab-9038-129eccd6c4d3",
+  "original_preview": "3e3cf5fe-a9bc-49f5-936c-27f14d962331",
+  "switched_preview": "c43c056e-ab58-4601-8559-4b8439c53197",
+  "messages": [
+    1
+  ],
+  "ink": [
+    "b92c66e2-f7ce-4bc5-a569-948a8157072f",
+    "d5880e58-ce6c-42c9-bd9b-ab814429da83"
+  ],
+  "section_revision": 2,
+  "section_digest": "99ddf677c2b943dca7b8bf09d2fc3a2153d2e738f3e5f2ac63f80b0a495dafa7",
+  "model_aspect": 0.8411602209944752,
+  "section_aspect": 0.9340490797546013,
+  "slice": "10683f37-94e2-445f-ad9f-c9d6dd4f2ed9",
+  "same_paths_after_resize_and_restart": true,
+  "splitter_dragged": true,
+  "cad_queries_after_restart": 0,
+  "stale_or_mismatched_receipt_cleared_new_draft": false
+}

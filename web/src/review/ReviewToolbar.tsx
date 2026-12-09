@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import type { ComponentType, SVGProps } from 'react'
 import {
-  Anchor, Box, Brush, ChevronDown, CircleDashed, Crosshair, Lasso, Layers2, LocateFixed, MousePointer2,
+  Anchor, ArrowUpRight, Box, Brush, ChevronDown, CircleDashed, Crosshair, Lasso, Layers2, LocateFixed, MousePointer2,
   Move, Rotate3D, ScanLine, Spline, Target, Type, ZoomIn,
 } from 'lucide-react'
 import { Menu } from '../workbench/controls'
@@ -36,12 +36,11 @@ const SectionIcon: Icon = props => <CadIcon {...props} symbol="section"/>
 const DistanceIcon: Icon = props => <CadIcon {...props} symbol="distance"/>
 const DiameterIcon: Icon = props => <CadIcon {...props} symbol="diameter"/>
 
-export function ReviewToolbar({ active, density, setTool, write, sectionReady, openSection, archiveReady, openArchive,
+export function ReviewToolbar({ active, density, setTool, sectionReady, openSection, archiveReady, openArchive,
   cut, setCutMode, newCut, shortcutEnabled, onLift, onEnd }: {
   active?: { kind: 'model' | 'section' | 'slice'; tool: ModelTool; cad: boolean; writable: boolean; sectionMark: boolean; ink: boolean }
   density: ToolbarLayout
   setTool: (tool: ModelTool) => void
-  write: () => void
   sectionReady: boolean; openSection: () => void
   archiveReady: boolean; openArchive: () => void
   cut?: CutCommand
@@ -101,7 +100,10 @@ export function ReviewToolbar({ active, density, setTool, write, sectionReady, o
         current: tool?.mode === 'ink' && tool.drawing === 'lasso', run: () => setTool({ mode: 'ink', drawing: 'lasso' }) },
       { id: 'mark-brush', label: '画笔', icon: Brush, available: Boolean(active?.ink),
         current: tool?.mode === 'ink' && tool.drawing === 'brush', run: () => setTool({ mode: 'ink', drawing: 'brush' }) },
-      { id: 'mark-text', label: '文字', icon: Type, available: editableModel, run: write },
+      { id: 'mark-text', label: '文字', icon: Type, available: Boolean(active?.ink),
+        current: tool?.mode === 'ink' && tool.drawing === 'text', run: () => setTool({ mode: 'ink', drawing: 'text' }) },
+      { id: 'mark-arrow', label: '箭头', icon: ArrowUpRight, available: Boolean(active?.ink),
+        current: tool?.mode === 'ink' && tool.drawing === 'arrow', run: () => setTool({ mode: 'ink', drawing: 'arrow' }) },
     ].filter(command => command.id !== (isModel ? 'mark-contour' : 'mark-edge')) },
     { label: '剖面', auto: section('auto', '剖面 Auto', SectionIcon, undefined, undefined, 's'), extras: [
       { id: 'cut-new', label: '新建切面', icon: SectionIcon, available: Boolean(isModel && cad), run: newCut },

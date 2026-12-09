@@ -381,10 +381,20 @@ export function createModelScene({
 
   const picker = createModelPicker(data, camera)
   const ndc = new Vector2()
-  function pickAt(x: number, y: number) {
+  function pickAt(x: number, y: number, kind = pickKind(state.tool)) {
     const rect = renderer.domElement.getBoundingClientRect()
     ndc.set((x - rect.left) / rect.width * 2 - 1, -(y - rect.top) / rect.height * 2 + 1)
-    return picker.pick(ndc, width, height, pickKind(state.tool))
+    return picker.pick(ndc, width, height, kind)
+  }
+
+  function snapAt([x, y]: XY) {
+    if (!width || !height) return
+    const { selection } = pickAt(x, y, 'auto')
+    if (!selection?.point || selection.reference.kind === 'part') return
+    const rect = renderer.domElement.getBoundingClientRect()
+    const ndc = cadToWorld(selection.point).project(camera)
+    const point: XY = [rect.left + (ndc.x + 1) * rect.width / 2, rect.top + (1 - ndc.y) * rect.height / 2]
+    return { point, anchor: { kind: 'model' as const, reference: selection.reference } }
   }
 
   let down: { x: number; y: number; id: number } | undefined
@@ -469,7 +479,7 @@ export function createModelScene({
   theme()
 
   return {
-    theme, setState, setPose, setDifference, cancel, pose,
+    theme, setState, setPose, setDifference, cancel, pose, snapAt,
     fit: () => { setPose(undefined); savePose() },
     top: () => {
       setPose({ position: data.center.clone().add(new Vector3(0, longest * 3, longest * 0.0001)).toArray(),

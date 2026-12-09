@@ -39,7 +39,7 @@ import type { CutPatch } from './CutControls'
 import type { ModelCutTools } from './ModelCutTools'
 import { edgeLoops, pickDirection } from './cadReview'
 import type { EdgeLoop } from './cadReview'
-import type { InkCapture, InkInput, InkSource } from './ReviewInk'
+import type { InkCapture, InkInput, InkSource, ShowInk } from './ReviewInk'
 import { inkLabel, useConversation } from './conversation'
 import type { Attachment, AttachmentSource, ModelAttachmentView, SectionCapture } from './conversation'
 import { comparisonCut, diffFocus, diffSideName } from './geometricDiff'
@@ -85,6 +85,8 @@ interface ViewState {
 }
 interface EditorLayout { tree: EditorTree; focused: string | null; initialized: boolean }
 interface AnnotationEditor { view: View; selection: Selection; text: string }
+interface InkTextEditor { view: View; ink: InkCapture; show: ShowInk; text: string }
+const inkTextLimit = 2048
 interface CutOperation {
   previewId?: string
   mode: CutMode
@@ -239,6 +241,7 @@ export function App() {
   const [inkReplays, setInkReplays] = useState<Record<string, { previewId: string; source: InkSource }>>({})
   const [annotationViews, setAnnotationViews] = usePreference<Record<string, ModelAttachmentView>>('annotation-views', {})
   const [annotationRevision, setAnnotationRevision] = useState(0)
+  const [inkTextEditor, setInkTextEditor] = useState<InkTextEditor | null>(null)
   const [annotationEditor, setAnnotationEditor] = useState<AnnotationEditor | null>(null)
   const [message, setMessage] = useState('')
   const [modalError, setModalError] = useState('')
@@ -348,7 +351,7 @@ export function App() {
 
   useEffect(() => {
     function escape(event: KeyboardEvent) {
-      if (event.key !== 'Escape' || event.defaultPrevented || !active || annotationEditor || loopChoice ||
+      if (event.key !== 'Escape' || event.defaultPrevented || !active || annotationEditor || inkTextEditor || loopChoice ||
           (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])'))) return
       const id = active.id
       measurements.clear(measurementKey(active))
@@ -621,6 +624,32 @@ export function App() {
     return id
   }
 
+  function completeInk(view: View, ink: InkCapture, show: ShowInk) {
+    if (ink.drawing === 'text') {
+      setModalError('')
+      setInkTextEditor({ view, ink, show, text: '' })
+    } else {
+      const id = attachInk(view, ink)
+      if (id) show(ink, id)
+    }
+  }
+
+  function submitInkText(event: React.FormEvent) {
+    event.preventDefault()
+    if (!inkTextEditor) return
+    const { view, ink, show } = inkTextEditor
+    const text = inkTextEditor.text.trim()
+    if (!text || new TextEncoder().encode(text).length > inkTextLimit) return
+    const saved = { ...ink, text }
+    const id = attachInk(view, saved)
+    if (!id) {
+      setModalError('原视图已切换，请重新定位文字')
+      return
+    }
+    show(saved, id)
+    setInkTextEditor(null)
+  }
+
   function revealAttachment(item: Attachment) {
     const preview = available.find(preview => preview.id === item.preview_id)
     if (!preview) { setMessage('原标注的预览不可用'); return }
@@ -807,7 +836,7 @@ export function App() {
       sectionMark: active.kind === 'section' && !active.replay && !active.supplement && active.preview.binding_status === 'bound',
     } : activeSlice ? { kind: 'slice', tool: { mode: 'move', motion: slice.states[focusedId]?.motion ?? 'auto' },
       cad: false, writable: false, sectionMark: false, ink: false,
-    } : undefined} density={toolbarDensity} shortcutEnabled={!annotationEditor && !loopChoice}
+    } : undefined} density={toolbarDensity} shortcutEnabled={!annotationEditor && !inkTextEditor && !loopChoice}
       setTool={tool => {
         if (activeSlice && tool.mode === 'move') {
           slice.setMotion(focusedId, tool.motion)
@@ -826,7 +855,6 @@ export function App() {
         updateView(id, { tool })
         setMessage('')
       }}
-      write={() => { if (active?.kind === 'model') editAnnotation(active, activeState.selection) }}
       cut={active && operations[active.id]?.previewId === active.preview.id ? operations[active.id] : undefined}
       setCutMode={(mode, relation, kind) => { if (active) setCutMode(active, mode, relation, kind) }}
       newCut={() => {
@@ -885,7 +913,7 @@ export function App() {
     }
     const tool = state.tool
     const ink = focusedId === id && canInk(view) && tool?.mode === 'ink'
-      ? { drawing: tool.drawing, cancelToken: cancelTokens[id], complete: (capture: InkCapture) => attachInk(view, capture),
+      ? { drawing: tool.drawing, cancelToken: cancelTokens[id], complete: (capture: InkCapture, show: ShowInk) => completeInk(view, capture, show),
           hasDraft: (attachmentId: string) => conversation.hasDraftAttachment(view.preview.session_id, attachmentId) }
       : undefined
     return <ReviewCanvas key={id} ink={ink} view={view} state={state} theme={theme} showArchive={!view.draftId && hasArchive(view.preview)}
@@ -1043,6 +1071,26 @@ export function App() {
           </div>
         </Modal>}
         {message && <div className="workbench-notice" role="status">{message}</div>}
+        {inkTextEditor && <Modal title="文字标注" trapFocus dismiss={() => setInkTextEditor(null)}>
+          <form onSubmit={submitInkText}>
+            <div className="annotation-reference">
+              <span>{inkTextEditor.ink.anchors?.[0] ? '吸附位置' : '原视图位置'}</span>
+              <small>{previewName(inkTextEditor.view.preview)}</small>
+            </div>
+            <textarea autoFocus aria-label="标注文字" placeholder="写下对这个位置的说明…" rows={3}
+              value={inkTextEditor.text} onChange={event => {
+                const text = event.target.value
+                setInkTextEditor(editor => editor && { ...editor, text })
+                setModalError(new TextEncoder().encode(text.trim()).length > inkTextLimit ? '文字最多 2048 字节' : '')
+              }}/>
+            {modalError && <div role="alert" className="error-text">{modalError}</div>}
+            <div className="modal-actions">
+              <button type="button" onClick={() => setInkTextEditor(null)}>取消</button>
+              <button type="submit" className="primary" disabled={!inkTextEditor.text.trim() ||
+                new TextEncoder().encode(inkTextEditor.text.trim()).length > inkTextLimit}>保存标注</button>
+            </div>
+          </form>
+        </Modal>}
         {annotationEditor && <Modal title="文字标注" dismiss={dismissEditor}>
           <form onSubmit={submitAnnotation}>
             <div className="annotation-reference">

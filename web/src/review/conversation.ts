@@ -90,11 +90,11 @@ export function draftAttachment(item: DraftAttachment): Attachment {
   return { id: item.id, preview_id: item.previewId, source: { kind: 'section_contour', ...item.contour } }
 }
 
-export const inkLabel = (drawing: InkCapture['drawing']) => drawing === 'lasso' ? '圈选' : '画笔'
+export const inkLabel = (drawing: InkCapture['drawing']) => ({ lasso: '圈选', brush: '画笔', text: '文字', arrow: '箭头' })[drawing]
 
 export function attachmentLabel(source: AttachmentSource) {
   switch (source.kind) {
-    case 'view_ink': return `${inkLabel(source.drawing)} · ${source.frame.kind === 'model' ? '模型原视图' : source.frame.name}`
+    case 'view_ink': return `${inkLabel(source.drawing)} · ${source.text ?? (source.frame.kind === 'model' ? '模型原视图' : source.frame.name)}`
     case 'annotation': return source.annotation.text
     case 'edge_loop': return `CAD 边环 · ${source.ring.edge_references.length} 条边`
     case 'section_contour': return `剖面${source.endpoint ? '端点' : '轮廓'} · ${source.name} · 修订 ${source.revision}`

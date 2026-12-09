@@ -50,6 +50,10 @@ enum Source {
         points: Vec<[f64; 2]>,
         aspect: f64,
         frame: InkFrame,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anchors: Option<Vec<Option<InkAnchor>>>,
     },
     SectionContour {
         section_id: String,
@@ -69,6 +73,21 @@ enum Source {
 enum InkTool {
     Lasso,
     Brush,
+    Text,
+    Arrow,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum InkAnchor {
+    Model {
+        reference: GeometryReference,
+    },
+    Section {
+        edge_ordinal: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        endpoint: Option<SectionEndpoint>,
+    },
 }
 
 #[derive(Deserialize, Serialize)]
@@ -88,7 +107,7 @@ enum InkFrame {
     },
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum SectionEndpoint {
     Start,
@@ -281,6 +300,50 @@ pub(crate) fn saved_attachment(
         .ok_or_else(|| Error::reference("Attachment is absent from the saved message"))
 }
 
+fn validate_ink(
+    drawing: &InkTool,
+    points: &[[f64; 2]],
+    aspect: f64,
+    text: Option<&str>,
+    anchors: Option<&[Option<InkAnchor>]>,
+) -> Result<()> {
+    let count = match drawing {
+        InkTool::Text => 1..=1,
+        InkTool::Arrow => 2..=2,
+        InkTool::Lasso => 3..=1024,
+        InkTool::Brush => 2..=1024,
+    };
+    if !count.contains(&points.len())
+        || !(0.05..=20.0).contains(&aspect)
+        || points
+            .iter()
+            .flatten()
+            .any(|value| !(0.0..=1.0).contains(value))
+        || (points.len() > 1 && points.iter().all(|point| *point == points[0]))
+    {
+        return Err(Error::invalid("Invalid normalized ink stroke"));
+    }
+    let valid_text = match drawing {
+        InkTool::Text => text.is_some_and(|value| !value.trim().is_empty() && value.len() <= 2048),
+        _ => text.is_none(),
+    };
+    if !valid_text {
+        return Err(Error::invalid(
+            "Text marks require 1–2048 bytes of nonblank plain text",
+        ));
+    }
+    if let Some(anchors) = anchors
+        && (!matches!(drawing, InkTool::Text | InkTool::Arrow)
+            || points.len() != anchors.len()
+            || !anchors.iter().any(Option::is_some))
+    {
+        return Err(Error::invalid(
+            "Ink anchor slots must match the marked positions",
+        ));
+    }
+    Ok(())
+}
+
 fn validate_input(input: &MessageInput) -> Result<()> {
     if Uuid::parse_str(&input.submission_id).is_err()
         || input.text.len() > 32_768
@@ -308,22 +371,16 @@ fn validate_input(input: &MessageInput) -> Result<()> {
                 points,
                 aspect,
                 frame,
+                text,
+                anchors,
             } => {
-                let minimum = if matches!(drawing, InkTool::Lasso) {
-                    3
-                } else {
-                    2
-                };
-                if !(minimum..=1024).contains(&points.len())
-                    || !(0.05..=20.0).contains(aspect)
-                    || points
-                        .iter()
-                        .flatten()
-                        .any(|value| !(0.0..=1.0).contains(value))
-                    || points.iter().all(|point| *point == points[0])
-                {
-                    return Err(Error::invalid("Invalid normalized ink stroke"));
-                }
+                validate_ink(
+                    drawing,
+                    points,
+                    *aspect,
+                    text.as_deref(),
+                    anchors.as_deref(),
+                )?;
                 frame.validate()?;
             }
             Source::SectionContour {
@@ -414,6 +471,46 @@ async fn exact_section(
     Ok(result)
 }
 
+fn has_section_edge(section: &Value, ordinal: u64, endpoint: Option<&SectionEndpoint>) -> bool {
+    section["edges"].as_array().is_some_and(|edges| {
+        edges.iter().any(|edge| {
+            edge["brep_edge_ordinal"] == ordinal && (endpoint.is_none() || edge["closed"] == false)
+        })
+    })
+}
+
+fn model_ink_anchors(
+    store: &Store,
+    pid: &str,
+    anchors: Vec<Option<InkAnchor>>,
+) -> Result<Vec<Value>> {
+    anchors.into_iter().map(|anchor| match anchor {
+        None => Ok(Value::Null),
+        Some(InkAnchor::Model { reference }) => {
+            let resolved = store.resolve_reference(pid, reference)?;
+            Ok(json!({"kind":"model", "reference":resolved["api_reference"], "cad_reference":resolved["cad_reference"]}))
+        }
+        _ => Err(Error::reference("Model ink requires a model anchor")),
+    }).collect()
+}
+
+fn section_ink_anchors(section: &Value, anchors: &[Option<InkAnchor>]) -> Result<Value> {
+    for anchor in anchors.iter().flatten() {
+        match anchor {
+            InkAnchor::Section {
+                edge_ordinal,
+                endpoint,
+            } if has_section_edge(section, *edge_ordinal, endpoint.as_ref()) => {}
+            _ => {
+                return Err(Error::reference(
+                    "Ink anchor is not present in the captured section",
+                ));
+            }
+        }
+    }
+    Ok(json!(anchors))
+}
+
 async fn freeze(
     store: Arc<Store>,
     cad: &Option<Arc<CadWorker>>,
@@ -463,12 +560,17 @@ async fn freeze(
             points,
             aspect,
             frame,
+            text,
+            anchors,
         } => {
             let mut ink = json!({"kind":"view_ink", "drawing":drawing, "points":points, "aspect":aspect, "frame":frame});
+            if let Some(text) = text {
+                ink["text"] = json!(text);
+            }
             match frame {
                 InkFrame::Model { glb_sha256, .. } => {
-                    let (pid, digest) = (pid.clone(), glb_sha256.clone());
-                    run(store, move |store| {
+                    let (pid, digest, anchors) = (pid.clone(), glb_sha256.clone(), anchors.clone());
+                    let resolved = run(store, move |store| {
                         let exists = store.connection()?.query_row(
                             "SELECT EXISTS(SELECT 1 FROM snapshot_artifacts WHERE preview_id=?1 AND name='model.glb' AND sha256=?2)",
                             params![pid,digest], |row| row.get::<_, bool>(0),
@@ -476,8 +578,11 @@ async fn freeze(
                         if !exists {
                             return Err(Error::reference("Ink model digest does not belong to the attachment preview"));
                         }
-                        Ok(())
+                        anchors.map(|anchors| model_ink_anchors(store, &pid, anchors)).transpose()
                     }).await?;
+                    if let Some(resolved) = resolved {
+                        ink["anchors"] = json!(resolved);
+                    }
                 }
                 InkFrame::Section {
                     section_id,
@@ -486,9 +591,13 @@ async fn freeze(
                     brep_sha256,
                     ..
                 } => {
-                    ink["section"] =
+                    let section =
                         exact_section(store, cad, pid, section_id, *revision, plane, brep_sha256)
                             .await?;
+                    if let Some(anchors) = anchors {
+                        ink["anchors"] = section_ink_anchors(&section, anchors)?;
+                    }
+                    ink["section"] = section;
                 }
             }
             ink
@@ -505,12 +614,7 @@ async fn freeze(
         } => {
             let result =
                 exact_section(store, cad, pid, section_id, *revision, plane, brep_sha256).await?;
-            if !result["edges"].as_array().is_some_and(|edges| {
-                edges.iter().any(|edge| {
-                    edge["brep_edge_ordinal"] == *edge_ordinal
-                        && (endpoint.is_none() || edge["closed"] == false)
-                })
-            }) {
+            if !has_section_edge(&result, *edge_ordinal, endpoint.as_ref()) {
                 return Err(Error::reference(
                     "Selected contour does not match the captured result",
                 ));

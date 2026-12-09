@@ -244,3 +244,9 @@
 .review-stroke { fill: none; stroke: var(--accent); stroke-width: 2.5px; stroke-linecap: round;
   stroke-linejoin: round; vector-effect: non-scaling-stroke; pointer-events: none; }
 .review-stroke[data-kind="lasso"] { fill: color-mix(in srgb, var(--accent) 12%, transparent); stroke-dasharray: 6 3; }
+.review-ink-text { position: absolute; max-width: min(45%, 28em); max-height: 55%; overflow: hidden;
+  pointer-events: none; white-space: pre-wrap; overflow-wrap: anywhere; padding: 4px 6px; font-size: 12px;
+  border: 1px solid var(--accent); border-radius: 4px; background: var(--raised); color: var(--text); }
+.review-ink-snap path { fill: none; stroke: var(--accent); stroke-width: 2px; vector-effect: non-scaling-stroke;
+  pointer-events: none; }
+.ink-layer[data-ink-mode="text"]:not([data-ink-replay]) { cursor: text; }

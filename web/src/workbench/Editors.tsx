@@ -136,8 +136,8 @@ export function Viewer({ controls, status, children }: {
   </div>
 }
 
-export function Modal({ title, children, dismiss, closeLabel = '关闭标注编辑' }: {
-  title: string; children: ReactNode; dismiss: () => void; closeLabel?: string
+export function Modal({ title, children, dismiss, closeLabel = '关闭标注编辑', trapFocus }: {
+  title: string; children: ReactNode; dismiss: () => void; closeLabel?: string; trapFocus?: boolean
 }) {
   const titleId = useId()
   useEffect(() => {
@@ -146,7 +146,16 @@ export function Modal({ title, children, dismiss, closeLabel = '关闭标注编�
     return () => document.removeEventListener('keydown', key)
   }, [dismiss])
   return <div className="editor-popover">
-    <section className="editor-popover-card" role="dialog" aria-labelledby={titleId}>
+    <section className="editor-popover-card" role="dialog" aria-labelledby={titleId} aria-modal={trapFocus || undefined}
+      onKeyDown={event => {
+        if (!trapFocus || event.key !== 'Tab') return
+        const items = event.currentTarget.querySelectorAll<HTMLElement>('button:not([disabled]), textarea:not([disabled])')
+        const edge = event.shiftKey ? items[0] : items[items.length - 1]
+        if (event.target !== edge) return
+        event.preventDefault()
+        const target = event.shiftKey ? items[items.length - 1] : items[0]
+        target?.focus()
+      }}>
       <header><strong id={titleId}>{title}</strong><IconButton label={closeLabel} onClick={dismiss}><X size={16}/></IconButton></header>
       {children}
     </section>
