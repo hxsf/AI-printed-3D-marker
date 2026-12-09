@@ -142,6 +142,7 @@ textarea { resize: none; }
 .tool-window[data-tool="toolbar"] .tool-window-content { overflow: visible; }
 .floating-stack { position: absolute; z-index: 5; top: calc(var(--editor-tab-height) + 51px); right: 9px; display: grid; gap: 8px; width: min(232px, 43%); pointer-events: none; }
 .dock-center:has(> .shared-toolbar) > .floating-stack { top: calc(var(--toolbar-height) + var(--editor-tab-height) + 51px); }
+.floating-stack[data-scrollable] { grid-auto-rows: max-content; overflow-y: auto; overscroll-behavior: contain; pointer-events: auto; }
 .floating-stack:empty { display: none; }
 .tool-floating { border: 1px solid var(--line-strong); background: var(--raised); box-shadow: var(--shadow); border-radius: 9px; pointer-events: auto; }
 .tool-floating .tool-window-header { min-height: 37px; padding: 3px 9px 3px 12px; border-bottom: 1px solid var(--line); }

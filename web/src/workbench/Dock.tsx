@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import type { DragEvent, ReactNode } from 'react'
 import { ChevronDown, ChevronRight, Grip, Pin, Plus, X } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
@@ -31,6 +31,49 @@ export function Dock({ windows, layout, change, children }: {
 }) {
   const [drag, setDrag] = useState<string | null>(null)
   const [over, setOver] = useState<string | null>(null)
+  const center = useRef<HTMLElement>(null)
+  const floatingStack = useRef<HTMLDivElement>(null)
+
+  useLayoutEffect(() => {
+    const stack = floatingStack.current
+    const frame = center.current
+    if (!frame || !stack?.childElementCount) return
+    const controls = Array.from(frame.querySelectorAll('[data-avoid-floating-tools]'))
+    let shift = 0
+    const placeFloatingTools = () => {
+      const panel = stack.getBoundingClientRect()
+      const contentHeight = stack.scrollHeight
+      const originalTop = panel.top - shift
+      let top = originalTop
+      // Keep the floating position unless it covers controls, including wrapped rows.
+      const bounds = controls.map(control => control.getBoundingClientRect()).sort((a, b) => a.top - b.top)
+      for (const control of bounds) {
+        if (control.height && panel.left < control.right && control.left < panel.right &&
+            top < control.bottom && control.top < top + contentHeight) top = control.bottom + 8
+      }
+      shift = top - originalTop
+      stack.style.translate = shift ? `0 ${shift}px` : ''
+      const visibleBottom = Math.min(frame.getBoundingClientRect().bottom, window.innerHeight)
+      const availableHeight = Math.max(0, Math.floor(visibleBottom - top - 8))
+      const constrained = contentHeight > availableHeight
+      stack.style.maxHeight = constrained ? `${availableHeight}px` : ''
+      stack.toggleAttribute('data-scrollable', constrained)
+    }
+    placeFloatingTools()
+    const resize = new ResizeObserver(placeFloatingTools)
+    resize.observe(frame)
+    resize.observe(stack)
+    controls.forEach(control => resize.observe(control))
+    window.addEventListener('resize', placeFloatingTools)
+    return () => {
+      resize.disconnect()
+      window.removeEventListener('resize', placeFloatingTools)
+      stack.style.translate = ''
+      stack.style.maxHeight = ''
+      stack.removeAttribute('data-scrollable')
+    }
+  }, [children, layout])
+
   const tools = new Map(windows.map(window => [window.id, window]))
   const slots = (side: Side) => layout.slots[side].filter(id => tools.has(id))
   const visible = (side: Side) => slots(side).filter(id => layout.open.includes(id) && !layout.floating.includes(id))
@@ -158,9 +201,9 @@ export function Dock({ windows, layout, change, children }: {
     <div className="dock-row">
       {rail('left')}
       {dock('left')}
-      <main className="dock-center">
+      <main className="dock-center" ref={center}>
         {children(start, end)}
-        <div className="floating-stack">
+        <div className="floating-stack" ref={floatingStack}>
           {sides.flatMap(side => slots(side).filter(id => layout.open.includes(id) && layout.floating.includes(id))
             .map(id => panel(id, side, true)))}
         </div>
