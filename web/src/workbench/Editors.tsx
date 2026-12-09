@@ -20,6 +20,17 @@ export function Editors({ tree, tabs, focused, labels, activate, close, move, re
   const [drag, setDrag] = useState<string | null>(null)
   const [hover, setHover] = useState<string | null>(null)
 
+  useEffect(() => {
+    if (!focused) return
+    const tab = document.getElementById(`tab-${focused}`)?.parentElement
+    const strip = tab?.parentElement
+    if (!tab || !strip) return
+    const label = tab.getBoundingClientRect()
+    const visible = strip.getBoundingClientRect()
+    if (label.left < visible.left) strip.scrollLeft += label.left - visible.left
+    else if (label.right > visible.right) strip.scrollLeft += label.right - visible.right
+  }, [focused, tree])
+
   function target(group: string, placement: Placement, before?: string) {
     const id = `${group}/${placement}/${before ?? ''}`
     return {
@@ -86,7 +97,8 @@ export function Editors({ tree, tabs, focused, labels, activate, close, move, re
               <button type="button" role="tab" id={`tab-${id}`} aria-controls={`viewer-${id}`}
                 title={title} aria-label={title} aria-selected={active === id}
                 tabIndex={active === id ? 0 : -1} onClick={() => activate(id)}>
-                {labels !== 'prefix' && <tab.icon size={15} style={{ color: tab.color }}/>}
+                {labels !== 'prefix' ? <tab.icon size={15} style={{ color: tab.color }}/> :
+                  tab.color && <span className="tab-color" style={{ background: tab.color }} aria-hidden="true"/>}
                 <span>{labels !== 'icon' && `${tab.typeName}：`}{tab.name}</span>
               </button>
               <IconButton label={`关闭标签 ${tab.name}`} onClick={() => close(id)}><X size={13}/></IconButton>
@@ -124,7 +136,9 @@ export function Viewer({ controls, status, children }: {
   </div>
 }
 
-export function Modal({ title, children, dismiss }: { title: string; children: ReactNode; dismiss: () => void }) {
+export function Modal({ title, children, dismiss, closeLabel = '关闭标注编辑' }: {
+  title: string; children: ReactNode; dismiss: () => void; closeLabel?: string
+}) {
   const titleId = useId()
   useEffect(() => {
     function key(event: KeyboardEvent) { if (event.key === 'Escape') dismiss() }
@@ -133,7 +147,7 @@ export function Modal({ title, children, dismiss }: { title: string; children: R
   }, [dismiss])
   return <div className="editor-popover">
     <section className="editor-popover-card" role="dialog" aria-labelledby={titleId}>
-      <header><strong id={titleId}>{title}</strong><IconButton label="关闭标注编辑" onClick={dismiss}><X size={16}/></IconButton></header>
+      <header><strong id={titleId}>{title}</strong><IconButton label={closeLabel} onClick={dismiss}><X size={16}/></IconButton></header>
       {children}
     </section>
   </div>

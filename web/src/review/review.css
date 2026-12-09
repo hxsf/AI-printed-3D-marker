@@ -111,3 +111,40 @@
   .viewer-help { display: none; }
 }
 .section-canvas[data-motion="zoom"] { cursor: zoom-in; }
+
+.section-stage { height: 100%; min-height: 0; display: flex; flex-direction: column; }
+.section-picture { position: relative; flex: 1; min-height: 0; }
+.section-contact { fill: var(--section-ink); }
+.cut-selector { display: flex; gap: 6px; align-items: center; margin-left: auto; min-width: 0; }
+.cut-selector select, .cut-fine select, .cut-rotation-axis { font-size: 11px; padding: 3px; }
+.cut-coordinates {
+  position: absolute; left: 8px; top: 8px; z-index: 1; max-width: calc(100% - 16px); width: 258px;
+  display: grid; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 7px;
+  background: var(--raised); box-shadow: var(--shadow); font-size: 12px;
+}
+.cut-editor-heading, .cut-presets { display: flex; align-items: center; gap: 5px; }
+.cut-editor-heading { justify-content: space-between; }
+.cut-editor-heading button, .cut-presets button, .cut-fine button { padding: 2px 7px; }
+.cut-axis-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+.cut-axis-fields label { display: grid; gap: 2px; }
+.cut-coordinates input, .cut-fine input[type="number"] {
+  width: 100%; padding: 3px; color: var(--text); background: var(--surface);
+  border: 1px solid var(--line); border-radius: 4px; font: inherit;
+}
+.cut-coordinates > label > input { width: 68px; }
+.cut-fine { display: flex; flex-wrap: wrap; gap: 4px 7px; align-items: center; padding: 5px 8px;
+  border-bottom: 1px solid var(--line); background: var(--surface); font-size: 11px; }
+.cut-fine label { display: flex; gap: 4px; align-items: center; }
+.cut-fine label input[type="number"] { width: 61px; }
+.cut-fine input[type="range"] { width: 54px; max-width: 12vw; accent-color: var(--accent); }
+.cut-pick-prompt { position: absolute; left: 8px; bottom: 9px; z-index: 1; max-width: 80%;
+  padding: 5px 9px; border-radius: 5px; background: var(--raised); box-shadow: var(--shadow); font-size: 12px; pointer-events: none; }
+.cut-handles, .cut-handle-leaders { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.cut-handle-leaders line, .cut-handle-leaders circle { stroke: currentColor; stroke-width: 2; fill: var(--surface); }
+.cut-handle { position: absolute; translate: -50% -50%; pointer-events: auto; cursor: grab; touch-action: none;
+  border-radius: 50%; width: 28px; height: 28px; display: grid; place-items: center; color: inherit; background: var(--raised); }
+.cut-handle:active { cursor: grabbing; }
+.cut-rotation-axis { position: absolute; pointer-events: auto; }
+.loop-options { display: grid; gap: 6px; padding: 10px; }
+.loop-options button { padding: 6px 8px; text-align: left; }
+.loop-options button[aria-pressed="true"] { background: var(--accent-surface); border-color: var(--accent-outline); }

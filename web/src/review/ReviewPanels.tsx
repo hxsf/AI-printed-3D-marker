@@ -2,11 +2,17 @@ import { Box, Check, ChevronDown, FileText, GitCommitHorizontal, MessageSquare, 
 import type { Annotation, Preview, SessionReview } from './api'
 import { elementName, previewName } from './names'
 import { IconButton } from '../workbench/controls'
+import type { EdgeLoop } from './cadReview'
 
 export type Density = 'brief' | 'summary' | 'detail'
 export interface Draft {
   message: string
-  attachments: { annotation: Annotation; checked: boolean }[]
+  attachments: DraftAttachment[]
+}
+export type DraftAttachment = { annotation: Annotation; checked: boolean } |
+  { ring: EdgeLoop; previewId: string; checked: boolean }
+export function attachmentId(item: DraftAttachment) {
+  return 'annotation' in item ? item.annotation.id : `${item.previewId}/${item.ring.loop_id}`
 }
 export const emptyDraft: Draft = { message: '', attachments: [] }
 
@@ -22,11 +28,12 @@ function PreviewCard({ preview, onOpen, active }: { preview: Preview; onOpen: ()
 }
 
 export function Conversation({
-  session, sessions, switchSession, previewId, density, setDensity, open, reveal, draft, changeDraft,
+  session, sessions, switchSession, previewId, density, setDensity, open, reveal, revealLoop, draft, changeDraft,
 }: {
   session?: SessionReview; sessions: SessionReview[]; switchSession: (id: string) => void
   previewId?: string; density: Density; setDensity: (density: Density) => void
   open: (preview: Preview) => void; reveal: (annotation: Annotation) => void
+  revealLoop: (previewId: string, ring: EdgeLoop) => void
   draft: Draft; changeDraft: (update: (draft: Draft) => Draft) => void
 }) {
   const turnIds = session ? Object.keys(session.goals) : []
@@ -78,18 +85,23 @@ export function Conversation({
     </div>
     <div className="conversation-draft">
       {draft.attachments.length > 0 && <div className="attachment-list" aria-label="标注附件">
-        {draft.attachments.map(({ annotation, checked }) => <div className="attachment-chip" key={annotation.id}>
-          <input type="checkbox" checked={checked} aria-label={`附带标注 ${annotation.text}`}
-            onChange={event => {
-              const checked = event.target.checked
-              changeDraft(draft => ({ ...draft, attachments: draft.attachments.map(item =>
-                item.annotation.id === annotation.id ? { ...item, checked } : item) }))
-            }}/>
-          <button type="button" title={annotation.text} onClick={() => reveal(annotation)}>{annotation.text}</button>
-          <IconButton label={`移除草稿附件 ${annotation.text}`} onClick={() => changeDraft(draft => ({
-            ...draft, attachments: draft.attachments.filter(item => item.annotation.id !== annotation.id),
-          }))}><X size={13}/></IconButton>
-        </div>)}
+        {draft.attachments.map(item => {
+          const id = attachmentId(item)
+          const text = 'annotation' in item ? item.annotation.text : `CAD 边环 · ${item.ring.edge_references.length} 条边`
+          const show = () => 'annotation' in item ? reveal(item.annotation) : revealLoop(item.previewId, item.ring)
+          return <div className="attachment-chip" key={id}>
+            <input type="checkbox" checked={item.checked} aria-label={`附带标注 ${text}`}
+              onChange={event => {
+                const checked = event.target.checked
+                changeDraft(draft => ({ ...draft, attachments: draft.attachments.map(entry =>
+                  attachmentId(entry) === id ? { ...entry, checked } : entry) }))
+              }}/>
+            <button type="button" title={'ring' in item ? `${text}（本地草稿）` : text} onClick={show}>{text}</button>
+            <IconButton label={`移除草稿附件 ${text}`} onClick={() => changeDraft(draft => ({
+              ...draft, attachments: draft.attachments.filter(entry => attachmentId(entry) !== id),
+            }))}><X size={13}/></IconButton>
+          </div>
+        })}
       </div>}
       <div className="compose">
         <textarea rows={2} value={draft.message} placeholder="描述你想改什么…" aria-label="对话草稿" disabled={!session}

@@ -1,48 +1,97 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeftRight, Scan } from 'lucide-react'
-import type { Section } from './api'
+import type { Point, Preview, Section } from './api'
+import { useExactSection } from './cadReview'
+import type { ExactSection } from './cadReview'
+import { planeBasis } from './cutPlanes'
+import type { CutPlane, PlaneBasis } from './cutPlanes'
+import { CutFineControls } from './CutControls'
+import type { CutPatch } from './CutControls'
 import { IconButton, ViewportMessage } from '../workbench/controls'
 import type { Motion } from './modelScene'
 import { Viewer } from '../workbench/Editors'
 
-import { sectionDrawing, sectionHome, sectionWindow } from './sectionDrawing'
+import { sectionDrawing, sectionFrame, sectionHome, sectionWindow } from './sectionDrawing'
 import type { SectionViewState } from './sectionDrawing'
 
-export function SectionViewport({ id, section, error, retry, view, change, motion, source, onViewport }: {
-  id: string; section?: Section; error?: string; retry: () => void; view: SectionViewState
-  change: (view: SectionViewState) => void; motion: Motion; source: string
+interface ViewProps {
+  id: string
+  error?: string
+  retry: () => void
+  view: SectionViewState
+  change: (view: SectionViewState) => void
+  motion: Motion
+  source: string
   onViewport: (aspect: number) => void
+  onFrame: (points: Point[] | null, revision?: number) => void
+}
+export function ExactSectionViewport({ cut, preview, adjust, ...props }: Omit<ViewProps, 'retry' | 'error'> & {
+  cut: CutPlane; preview: Preview; adjust: (patch: CutPatch) => void
 }) {
-  const drawing = useMemo(() => section ? sectionDrawing(section) : null, [section])
+  const { state, retry } = useExactSection(preview, cut)
+  return <SectionViewport {...props} cut={cut} adjust={adjust} retry={retry}
+    error={state.phase === 'error' || state.phase === 'timeout' ? state.detail : undefined}
+    timedOut={state.phase === 'timeout'} section={state.phase === 'ready' ? state.result : undefined}/>
+}
+
+export function SectionViewport({ id, section, cut, adjust, error, timedOut, retry, view, change, motion, source, onViewport, onFrame }: ViewProps & {
+  cut?: CutPlane; adjust?: (patch: CutPatch) => void; section?: Section | ExactSection; timedOut?: boolean
+}) {
+  const { axis = 1, step = 0.01 } = view
+  const [aspect, setAspect] = useState(1)
+  const display = useMemo<PlaneBasis | undefined>(() => cut ? planeBasis(cut) : section?.plane, [cut, section?.plane])
+  const drawing = useMemo(() => section ? sectionDrawing(section, display) : null, [section, display])
+  const latest = useRef({ onFrame, onViewport })
+  latest.current = { onFrame, onViewport }
+  useEffect(() => {
+    latest.current.onFrame(drawing && display ? sectionFrame(drawing, display, view, aspect) : null, cut?.revision)
+  }, [drawing, display, view, aspect, cut?.revision])
+  const status = section?.schema === 'cad-plane-section/v1' ? section.status : undefined
   const svg = useRef<SVGSVGElement>(null)
   const drag = useRef<{ x: number; y: number; view: SectionViewState } | null>(null)
   useEffect(() => {
     const node = svg.current
     if (!node) return
     const resize = new ResizeObserver(() => {
-      if (node.clientHeight) onViewport(node.clientWidth / node.clientHeight)
+      if (!node.clientHeight || !node.clientWidth) return
+      const next = node.clientWidth / node.clientHeight
+      setAspect(next)
+      latest.current.onViewport(next)
     })
     resize.observe(node)
     return () => resize.disconnect()
   }, [drawing])
   const controls = <>
-    <span className="section-color"/>
-    <span className="section-equation">{section?.plane.equation ?? '孔位'}</span>
-    <IconButton label="适合剖面窗口" onClick={() => change({ ...sectionHome, flipped: view.flipped })}><Scan size={16}/></IconButton>
+    <span className="section-color" style={cut && { background: `var(${cut.color})` }}/>
+    <span className="section-equation">{cut?.name ?? (section?.schema === 'cad-section/v1' ? section.plane.equation : '孔位')}</span>
+    <IconButton label="适合剖面窗口" onClick={() => change({ ...view, ...sectionHome, flipped: view.flipped })}><Scan size={16}/></IconButton>
     <IconButton label="翻转剖面观察方向" aria-pressed={view.flipped}
       onClick={() => change({ ...view, flipped: !view.flipped })}><ArrowLeftRight size={16}/></IconButton>
   </>
   let content
-  if (error) content = <ViewportMessage title="无法加载归档剖面" detail={error} action={retry}/>
-  else if (!section) content = <ViewportMessage title="正在加载归档剖面…"/>
-  else if (!drawing) content = <ViewportMessage title="此剖面包含暂不支持的曲线"/>
-  else if (!drawing.lines.length) content = <ViewportMessage title="剖面没有交线"/>
+  if (error) content = <ViewportMessage title={timedOut ? 'CAD 剖切超时' : cut ? 'CAD 剖切失败' : '无法加载归档剖面'} detail={error} action={retry}/>
+  else if (!section) content = <ViewportMessage title={cut ? '正在计算 CAD 剖面…' : '正在加载归档剖面…'}/>
+  else if (!drawing) content = <ViewportMessage title={status === 'coincident' ? '切面与 CAD 表面重合' : '剖面没有交线'}/>
   else {
-    const { lines, loops, minX, maxX, minY, maxY } = drawing
+    const { paths, contacts, loops, minX, maxX, minY, maxY } = drawing
     const { x, y, w, h, width, middle } = sectionWindow(drawing)
     const patternId = `hatch-${id}`
     content = <svg className="section-canvas" ref={svg} viewBox={`${x} ${y} ${w} ${h}`} data-motion={motion}
-      aria-label="已归档 CAD 剖面图" tabIndex={0}
+      aria-label={cut ? '精确 CAD 剖面图' : '已归档 CAD 剖面图'} tabIndex={0}
+      data-section-revision={cut?.revision}
+      onKeyDown={event => {
+        if (!cut || !adjust || event.altKey || event.ctrlKey || event.metaKey) return
+        const delta = ['ArrowUp', 'ArrowRight'].includes(event.key) ? step :
+          ['ArrowDown', 'ArrowLeft'].includes(event.key) ? -step : 0
+        if (!delta) return
+        if (event.shiftKey) {
+          if (cut.aligned) return
+          const angles: Point = [...cut.angles]
+          angles[axis] = Number((angles[axis] + delta).toFixed(8))
+          adjust({ angles })
+        } else adjust({ offset: Number((cut.offset + delta).toFixed(8)) })
+        event.preventDefault()
+      }}
       onPointerDown={event => {
         if (event.button !== 0) return
         drag.current = { x: event.clientX, y: event.clientY, view }
@@ -69,15 +118,22 @@ export function SectionViewport({ id, section, error, retry, view, change, motio
       </defs>
       <g transform={`translate(${view.x + middle} ${view.y}) scale(${(view.flipped ? -1 : 1) * view.zoom} ${view.zoom}) translate(${-middle} 0)`}>
         <path fill={`url(#${patternId})`} fillRule="evenodd" d={loops.join(' ')}/>
-        {lines.map(([[x1, y1], [x2, y2]], index) => <line className="section-edge" key={index} {...{ x1, x2, y1, y2 }}/>)}
+        {paths.map((points, index) => <polyline className="section-edge" key={index} points={points.map(point => point.join(',')).join(' ')}/>)}
+        {contacts.map(([cx, cy], index) => <circle className="section-contact" key={index} {...{ cx, cy }} r={0.45}/>)}
       </g>
-      <text className="section-caption" x={middle} y={maxY + width * 0.13} textAnchor="middle">
+      <text className="section-caption" x={middle} y={maxY + width * 0.08} textAnchor="middle">
         {Number((maxX - minX).toFixed(2))} × {Number((maxY - minY).toFixed(2))} mm
       </text>
     </svg>
   }
 
-  return <Viewer controls={controls} status={<><span>归档 CAD 剖面</span><span className="status-source">{source}</span></>}>
-    {content}
+  const statusText = status === 'coincident' ? '切面与 CAD 表面重合' : status === 'contact' ? '仅有点接触'
+    : status === 'empty' ? '空剖面' : cut ? '精确 CAD 剖面' : '归档 CAD 剖面'
+  return <Viewer controls={controls} status={<><span>{statusText}</span><span className="status-source">{source}</span></>}>
+    <div className="section-stage">
+      {cut && adjust && <CutFineControls cut={cut} change={adjust} axis={axis}
+        setAxis={axis => change({ ...view, axis })} step={step} setStep={step => change({ ...view, step })}/>}
+      <div className="section-picture">{content}</div>
+    </div>
   </Viewer>
 }

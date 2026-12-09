@@ -73,3 +73,14 @@
 .segments button[aria-pressed="true"] { background: var(--accent-surface); color: var(--text); }
 .theme-switch .icon-button { width: 39px; height: 30px; }
 .theme-switch .icon-button[aria-pressed="true"] { color: var(--section-accent); }
+
+.workbench {
+  --section-secondary: #0d806e;
+  --section-tertiary: #8254bf;
+  --section-quaternary: #aa4c30;
+}
+.workbench[data-theme="dark"] {
+  --section-secondary: #51cfb7;
+  --section-tertiary: #c1a0fa;
+  --section-quaternary: #fa9b76;
+}

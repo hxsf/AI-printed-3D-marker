@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
 import { Box, Crosshair, Move, Scan, ZoomIn } from 'lucide-react'
-import type { Point, Preview, Section } from './api'
+import type { Point, Preview } from './api'
 import { errorMessage } from './api'
 import { createModelScene } from './modelScene'
-import type { ModelTool, SceneState } from './modelScene'
+import type { HandlePosition, ModelTool, SceneState } from './modelScene'
 import { loadModel } from './modelData'
 import type { CameraPose, Selection } from './modelData'
 import { elementName, previewName } from './names'
 import { IconButton, ViewportMessage } from '../workbench/controls'
 import { Viewer } from '../workbench/Editors'
+import { CutCoordinates } from './CutControls'
+import { CutHandles, CutSelector } from './ModelCutTools'
+import type { ModelCutTools } from './ModelCutTools'
 
 type SceneHandle = ReturnType<typeof createModelScene>
 const initialAxes: [number, number][] = [[1, 0], [0.35, -0.45], [0, -1]]
@@ -31,13 +34,16 @@ function Axes({ vectors }: { vectors: [number, number][] }) {
 
 const toolHelp = (tool: ModelTool) => tool.mode === 'move'
   ? { orbit: '拖动旋转 · 滚轮缩放', pan: '拖动平移 · 滚轮缩放', zoom: '拖动或滚轮缩放' }[tool.motion]
+  : tool.mode === 'loop' ? '点选 CAD 边以查找闭环'
   : `${tool.mode === 'mark' ? '标注' : '选择'}${{ face: '表面', edge: '边', part: '零件' }[tool.kind]}`
 
 export function ModelViewport({
-  preview, pose, theme, tool, selection: requestedSelection, section, navigator, onPick, onPose, onViewport, mini = false,
+  preview, pose, theme, tool, selection: requestedSelection, planes, dragPlane, loopEdges, navigator, cutTools, onPick, onHover, onPose, onViewport, mini = false,
 }: {
   preview: Preview; pose?: CameraPose; theme: string; tool: ModelTool; selection: Selection | null
-  section?: Section; navigator?: SceneState['navigator']; mini?: boolean
+  planes?: SceneState['planes']; dragPlane?: SceneState['dragPlane']; loopEdges?: string[]
+  navigator?: SceneState['navigator']; mini?: boolean; cutTools?: ModelCutTools
+  onHover?: (point?: Point) => void
   onPick?: (selection: Selection | null) => void; onPose?: (pose: CameraPose) => void
   onViewport?: (aspect: number) => void
 }) {
@@ -46,13 +52,14 @@ export function ModelViewport({
       reference.entity_id === requestedSelection.reference.entity_id) ? requestedSelection : null
   const mount = useRef<HTMLDivElement>(null)
   const scene = useRef<SceneHandle | null>(null)
-  const latest = useRef({ pose, tool, selection, section, navigator, onPick, onPose, onViewport })
-  latest.current = { pose, tool, selection, section, navigator, onPick, onPose, onViewport }
+  const latest = useRef({ pose, tool, selection, planes, dragPlane, loopEdges, navigator, cutTools, onPick, onHover, onPose, onViewport })
+  latest.current = { pose, tool, selection, planes, dragPlane, loopEdges, navigator, cutTools, onPick, onHover, onPose, onViewport }
   const [result, setResult] = useState<{ state: 'loading' | 'ready' | 'error'; detail?: string }>({ state: 'loading' })
   const [retry, setRetry] = useState(0)
   const [extent, setExtent] = useState<Point>()
   const [cursor, setCursor] = useState<Point>()
   const [axes, setAxes] = useState(initialAxes)
+  const [handles, setHandles] = useState<HandlePosition>()
 
   useEffect(() => {
     const controller = new AbortController()
@@ -71,9 +78,11 @@ export function ModelViewport({
         onPick: pick => latest.current.onPick?.(pick && {
           ...pick, reference: { ...pick.reference, preview_id: preview.id },
         }),
+        onPlanePick: id => latest.current.cutTools?.select(id),
         onPose: value => latest.current.onPose?.(value),
         onViewport: aspect => latest.current.onViewport?.(aspect),
-        onCursor: point => setCursor(point),
+        onCursor: point => { setCursor(point); latest.current.onHover?.(point) },
+        onHandles: setHandles,
         onLost: () => setResult({ state: 'error', detail: 'WebGL 2 图形上下文已丢失' }),
         onRendered: vectors => { if (!mini) setAxes(vectors) },
       })
@@ -93,7 +102,7 @@ export function ModelViewport({
 
   useEffect(() => { scene.current?.theme() }, [theme])
   useEffect(() => { if (pose) scene.current?.setPose(pose) }, [pose])
-  useEffect(() => { scene.current?.setState({ tool, selection, section, navigator }) }, [tool, selection, section, navigator])
+  useEffect(() => { scene.current?.setState({ tool, selection, planes, dragPlane, loopEdges, navigator }) }, [tool, selection, planes, dragPlane, loopEdges, navigator])
 
   const readout = selection?.point ?? cursor
   const content = <div className={`model-stage ${mini ? 'model-mini' : ''}`} data-state={result.state}>
@@ -101,6 +110,10 @@ export function ModelViewport({
     {result.state === 'loading' && <ViewportMessage title="正在加载模型…"/>}
     {result.state === 'error' && <ViewportMessage title="无法加载模型" detail={result.detail} action={() => setRetry(retry + 1)}/>}
     {!mini && result.state === 'ready' && <Axes vectors={axes}/>}
+    {cutTools?.selected && cutTools.mode === 'coordinates' && <CutCoordinates key={cutTools.selected.id}
+      cut={cutTools.selected} change={cutTools.adjust} dismiss={cutTools.dismiss}/>}
+    {cutTools?.mode === 'drag' && handles && <CutHandles tools={cutTools} position={handles}/>}
+    {cutTools?.prompt && <div className="cut-pick-prompt" role="status">{cutTools.prompt}</div>}
   </div>
 
   if (mini) return content
@@ -112,6 +125,7 @@ export function ModelViewport({
       <IconButton label="适合窗口" disabled={result.state !== 'ready'} onClick={() => scene.current?.fit()}><Scan size={16}/></IconButton>
       <IconButton label="顶视图" disabled={result.state !== 'ready'} onClick={() => scene.current?.top()}><Box size={16}/></IconButton>
       <span className="viewer-help"><MotionIcon size={13}/>{toolHelp(tool)}</span>
+      {cutTools && <CutSelector {...cutTools}/>}
     </>}
     status={<>
       <span data-selection={selection ? selection.reference.kind : undefined}>

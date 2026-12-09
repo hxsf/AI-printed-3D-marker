@@ -142,6 +142,40 @@ function previewPath(id: string) {
   return `/v1/previews/${encodeURIComponent(id)}`
 }
 
+export async function cadQuery<T extends { schema: string }>(
+  preview: Preview, schema: T['schema'], body: unknown, signal: AbortSignal,
+): Promise<T> {
+  // The local CAD worker serves two jobs at once. An open split can briefly use both slots.
+  for (let attempt = 0; ; attempt += 1) {
+    signal.throwIfAborted()
+    try {
+      const reply = await json<{ preview_id: string; cad_identity: CadIdentity; result: T & { identity?: CadIdentity } }>(
+        `${previewPath(preview.id)}/cad-review`, signal, body,
+      )
+      const identity = preview.cad_identity
+      if (!identity || reply.preview_id !== preview.id || !sameIdentity(reply.cad_identity, identity) ||
+          reply.result.schema !== schema || (reply.result.identity && !sameIdentity(reply.result.identity, identity))) {
+        throw new RequestError('invalid_reference', 'CAD 结果与当前归档快照不匹配')
+      }
+      return reply.result
+    } catch (error) {
+      if (!(error instanceof RequestError) || error.code !== 'cad_busy' || attempt === 8) throw error
+      await new Promise<void>((resolve, reject) => {
+        const timer = window.setTimeout(() => {
+          signal.removeEventListener('abort', stop)
+          resolve()
+        }, Math.min(350 * (attempt + 1), 1000))
+        function stop() {
+          clearTimeout(timer)
+          reject(signal.reason)
+        }
+        if (signal.aborted) stop()
+        else signal.addEventListener('abort', stop, { once: true })
+      })
+    }
+  }
+}
+
 export function assetUrl(preview: Preview, name: string) {
   const artifact = preview.snapshot?.artifacts.find(item => item.name === name)
   const path = `${previewPath(preview.id)}/artifacts/${name}`

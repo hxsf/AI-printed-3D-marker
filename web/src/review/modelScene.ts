@@ -1,5 +1,5 @@
 import {
-  AmbientLight, BufferGeometry, Color, DirectionalLight, DoubleSide, GridHelper, Group, HemisphereLight,
+  AmbientLight, ArrowHelper, BufferGeometry, Color, DirectionalLight, DoubleSide, GridHelper, Group, HemisphereLight,
   LineBasicMaterial, LineLoop, Mesh, MeshBasicMaterial, MeshStandardMaterial,
   OrthographicCamera, Plane, PlaneGeometry, Raycaster, Scene, Vector2, Vector3, WebGLRenderer,
 } from 'three'
@@ -7,20 +7,25 @@ import { LineSegments2 } from 'three/addons/lines/LineSegments2.js'
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js'
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import type { EntityKind, Section } from './api'
+import type { EntityKind, Point } from './api'
 import { cadToWorld, worldToCad } from './modelData'
 import type { CameraPose, ModelData, Selection } from './modelData'
-import { sectionFrame } from './sectionDrawing'
-import type { SectionViewState } from './sectionDrawing'
+import type { PlaneBasis } from './cutPlanes'
 
 export type Motion = 'orbit' | 'pan' | 'zoom'
-export type ModelTool = { mode: 'move'; motion: Motion } | { mode: 'pick' | 'mark'; kind: EntityKind }
+export type ModelTool = { mode: 'move'; motion: Motion } |
+  { mode: 'pick' | 'mark'; kind: EntityKind } | { mode: 'loop'; kind: 'edge' }
+
+export interface ScenePlane { id: string; plane: PlaneBasis; color: string; selected?: boolean }
+export interface HandlePosition { anchor: [number, number]; move: [number, number]; mmPerPixel: number; direction: [number, number] }
 
 export interface SceneState {
   tool: ModelTool
   selection: Selection | null
-  section?: Section
-  navigator?: { pose?: CameraPose; aspect: number; sectionView?: SectionViewState }
+  planes?: ScenePlane[]
+  dragPlane?: ScenePlane
+  loopEdges?: string[]
+  navigator?: { pose?: CameraPose; aspect: number; section?: boolean; frame?: Point[] }
 }
 
 const variables = {
@@ -37,18 +42,20 @@ const variables = {
 const modelFrameScale = 1.55
 
 export function createModelScene({
-  host, data, initialPose, readOnly, onPick, onPose, onCursor, onViewport, onLost, onRendered,
+  host, data, initialPose, readOnly, onPick, onPlanePick, onPose, onCursor, onViewport, onLost, onRendered, onHandles,
 }: {
   host: HTMLDivElement
   data: ModelData
   initialPose?: CameraPose
   readOnly: boolean
   onPick: (selection: Selection | null) => void
+  onPlanePick: (id: string) => void
   onPose: (pose: CameraPose) => void
   onCursor: (point: Selection['point']) => void
   onViewport: (aspect: number) => void
   onLost: () => void
   onRendered: (axes: [number, number][]) => void
+  onHandles: (handles: HandlePosition | undefined) => void
 }) {
   const canvas = document.createElement('canvas')
   const context = canvas.getContext('webgl2', { antialias: true, alpha: false })
@@ -75,8 +82,7 @@ export function createModelScene({
   const selectedFace = material.clone()
   const edgeMaterial = new LineBasicMaterial({ transparent: true, opacity: 0.48 })
   const selectedEdge = new LineMaterial({ linewidth: 3, depthWrite: false })
-  const highlightedEdge = new LineSegments2(new LineSegmentsGeometry(), selectedEdge)
-  highlightedEdge.visible = false
+  const highlightedEdges = new Group()
   const surface = new Group()
   for (const face of data.faces) {
     face.material = material
@@ -90,7 +96,7 @@ export function createModelScene({
   keyLight.position.set(-0.5, 1, 0.8)
   const fillLight = new DirectionalLight(0xdce7ff, 0.8)
   fillLight.position.set(0.9, 0.4, -1)
-  scene.add(surface, highlightedEdge, new HemisphereLight(0xffffff, 0x85869a, 1.5),
+  scene.add(surface, highlightedEdges, new HemisphereLight(0xffffff, 0x85869a, 1.5),
     new AmbientLight(0xffffff, 0.25), keyLight, fillLight)
 
   const grid = new GridHelper(longest * 5, 50)
@@ -99,20 +105,63 @@ export function createModelScene({
   grid.material.transparent = true
   grid.material.opacity = 0.59
   grid.material.depthWrite = false
-  const sectionMaterial = new MeshBasicMaterial({ side: DoubleSide, transparent: true, opacity: 0.18,
-    depthWrite: false })
-  const sectionOutline = new LineBasicMaterial({ transparent: true, opacity: 0.87 })
+  const planeGroup = new Group()
+  const planeSize = longest * 1.33
+  const planeGeometry = new PlaneGeometry(planeSize, planeSize)
+  const boundaryGeometry = new BufferGeometry().setFromPoints([
+    new Vector3(-0.5, -0.5, 0), new Vector3(0.5, -0.5, 0),
+    new Vector3(0.5, 0.5, 0), new Vector3(-0.5, 0.5, 0),
+  ].map(point => point.multiplyScalar(planeSize)))
   const frameMaterial = new LineBasicMaterial({ transparent: true, opacity: 0.8 })
-  const sectionPlane = new Mesh(new PlaneGeometry(longest * 1.1, longest * 0.65), sectionMaterial)
   const frame = new LineLoop(new BufferGeometry(), frameMaterial)
-  const boundary = new LineLoop(new BufferGeometry().setFromPoints([
-    new Vector3(-longest * 0.55, -longest * 0.325), new Vector3(longest * 0.55, -longest * 0.325),
-    new Vector3(longest * 0.55, longest * 0.325), new Vector3(-longest * 0.55, longest * 0.325),
-  ]), sectionOutline)
-  sectionPlane.add(boundary)
-  sectionPlane.visible = false
-  frame.visible = false
-  scene.add(grid, sectionPlane, frame)
+  const planeNormal = new ArrowHelper(new Vector3(0, 1, 0), new Vector3(), longest * 0.47)
+  planeNormal.visible = false
+  scene.add(grid, planeGroup, planeNormal, frame)
+
+  function clearPlanes() {
+    for (const mesh of planeGroup.children as Mesh<PlaneGeometry, MeshBasicMaterial>[]) {
+      mesh.material.dispose()
+      const boundary = mesh.children[0] as LineLoop<BufferGeometry, LineBasicMaterial>
+      boundary.material.dispose()
+    }
+    planeGroup.clear()
+  }
+
+  function setPlanes(planes: ScenePlane[]) {
+    clearPlanes()
+    const style = getComputedStyle(host)
+    planeNormal.visible = false
+    frameMaterial.color.set(style.getPropertyValue(variables.section).trim())
+    for (const item of planes) {
+      const color = new Color(style.getPropertyValue(item.color).trim())
+      const mesh = new Mesh(planeGeometry, new MeshBasicMaterial({
+        color, side: DoubleSide, transparent: true, opacity: item.selected ? 0.23 : 0.12, depthWrite: false,
+      }))
+      const boundary = new LineLoop(boundaryGeometry, new LineBasicMaterial({
+        color, transparent: true, opacity: item.selected ? 0.94 : 0.55, depthWrite: false,
+      }))
+      const normal = cadToWorld(item.plane.normal).normalize()
+      const origin = cadToWorld(item.plane.origin)
+      mesh.position.copy(data.center).addScaledVector(normal, -normal.dot(data.center.clone().sub(origin)))
+      mesh.quaternion.setFromUnitVectors(new Vector3(0, 0, 1), normal)
+      mesh.userData.planeId = item.id
+      mesh.add(boundary)
+      planeGroup.add(mesh)
+      if (readOnly && item.selected) {
+        planeNormal.visible = true
+        planeNormal.position.copy(mesh.position)
+        planeNormal.setDirection(normal)
+        planeNormal.setColor(color)
+        frameMaterial.color.copy(color)
+      }
+    }
+    host.dataset.planes = String(planes.length)
+  }
+
+  function clearHighlights() {
+    for (const edge of highlightedEdges.children as LineSegments2[]) edge.geometry.dispose()
+    highlightedEdges.clear()
+  }
 
   const background = new Color()
   let width = 0
@@ -128,6 +177,24 @@ export function createModelScene({
     animation = 0
     if (!width || !height || renderer.getContext().isContextLost()) return
     renderer.render(scene, camera)
+    const plane = state.dragPlane?.plane
+    if (plane) {
+      const project = (point: Vector3): [number, number] => {
+        point.project(camera)
+        return [(point.x + 1) * width / 2, (1 - point.y) * height / 2]
+      }
+      const normal = cadToWorld(plane.normal).normalize()
+      const origin = cadToWorld(plane.origin)
+      const center = data.center.clone().addScaledVector(normal, -normal.dot(data.center.clone().sub(origin)))
+      const anchor = project(center.clone())
+      const tick = project(center.clone().addScaledVector(normal, longest * 0.25))
+      const dx = tick[0] - anchor[0]
+      const dy = tick[1] - anchor[1]
+      const length = Math.hypot(dx, dy)
+      const direction: [number, number] = length > 3 ? [dx / length, dy / length] : [0, -1]
+      const mmPerPixel = length > 3 ? longest * 250 / length : (camera.top - camera.bottom) * 1000 / (camera.zoom * height)
+      onHandles({ anchor, direction, mmPerPixel, move: [anchor[0] + direction[0] * 50, anchor[1] + direction[1] * 50] })
+    } else onHandles(undefined)
     const inverse = camera.quaternion.clone().invert()
     onRendered([new Vector3(1, 0, 0), new Vector3(0, 0, -1), new Vector3(0, 1, 0)].map(axis => {
       axis.applyQuaternion(inverse)
@@ -176,9 +243,7 @@ export function createModelScene({
     selectedFace.color.copy(color(variables.picked))
     selectedFace.emissive.copy(selectedFace.color).multiplyScalar(0.16)
     selectedEdge.color.copy(color(variables.pickedEdge))
-    sectionMaterial.color.copy(color(variables.section))
-    sectionOutline.color.copy(sectionMaterial.color)
-    frameMaterial.color.copy(sectionOutline.color)
+    setPlanes(state.planes ?? [])
     const replacement = new GridHelper(longest * 5, 50, color(variables.gridMajor), color(variables.grid))
     grid.geometry.dispose()
     grid.geometry = replacement.geometry
@@ -189,11 +254,10 @@ export function createModelScene({
   function updateNavigator(view: SceneState['navigator']) {
     frame.visible = Boolean(view)
     if (!view) return
-    if (state.section && view.sectionView) {
-      const points = sectionFrame(state.section, view.sectionView, view.aspect)
-      if (!points) { frame.visible = false; return }
+    if (view.section) {
+      if (!view.frame?.length) { frame.visible = false; return }
       frame.geometry.dispose()
-      frame.geometry = new BufferGeometry().setFromPoints(points.map(cadToWorld))
+      frame.geometry = new BufferGeometry().setFromPoints(view.frame.map(cadToWorld))
       return
     }
     const source = view.pose ?? { position: defaultPosition.toArray(), target: data.center.toArray(), zoom: 1 }
@@ -210,36 +274,28 @@ export function createModelScene({
   }
 
   function setState(next: SceneState) {
-    const geometryChanged = next.selection !== state.selection || next.tool !== state.tool
-    const sectionChanged = next.section !== state.section
+    const geometryChanged = next.selection !== state.selection || next.tool !== state.tool || next.loopEdges !== state.loopEdges
+    const planesChanged = next.planes !== state.planes
     const navigatorChanged = next.navigator !== state.navigator
     state = next
     if (geometryChanged) {
       data.faces.forEach(face => { face.material = material })
       const selection = next.selection?.reference
-      const highlighted = selection && data.lookup.get(selection.entity_id)
-      highlightedEdge.visible = Boolean(highlighted && !(highlighted instanceof Mesh))
-      if (highlighted instanceof Mesh) highlighted.material = selectedFace
-      else if (highlighted) {
-        highlightedEdge.geometry.dispose()
-        highlightedEdge.geometry = new LineSegmentsGeometry().fromLineSegments(highlighted)
+      clearHighlights()
+      const entities = next.loopEdges?.length ? next.loopEdges : selection ? [selection.entity_id] : []
+      for (const entity of entities) {
+        const geometry = data.lookup.get(entity)
+        if (geometry instanceof Mesh) geometry.material = selectedFace
+        else if (geometry) highlightedEdges.add(new LineSegments2(new LineSegmentsGeometry().fromLineSegments(geometry), selectedEdge))
       }
+      host.dataset.highlightedEdges = String(highlightedEdges.children.length)
       if (selection?.kind === 'part') data.faces.forEach(face => { face.material = selectedFace })
       host.dataset.tool = next.tool.mode === 'move' ? next.tool.motion : 'pick'
       controls.mouseButtons.LEFT = next.tool.mode === 'move' && next.tool.motion === 'pan' ? 2 :
         next.tool.mode === 'move' && next.tool.motion === 'zoom' ? 1 : 0
     }
-    if (sectionChanged) {
-      sectionPlane.visible = Boolean(next.section)
-      if (next.section) {
-        const normal = cadToWorld(next.section.plane.normal).normalize()
-        const origin = cadToWorld(next.section.plane.origin)
-        const offset = normal.dot(data.center.clone().sub(origin))
-        sectionPlane.position.copy(data.center).addScaledVector(normal, -offset)
-        sectionPlane.quaternion.setFromUnitVectors(new Vector3(0, 0, 1), normal)
-      }
-    }
-    if (navigatorChanged || sectionChanged) updateNavigator(next.navigator)
+    if (planesChanged) setPlanes(next.planes ?? [])
+    if (navigatorChanged) updateNavigator(next.navigator)
     draw()
   }
 
@@ -281,6 +337,13 @@ export function createModelScene({
     if (!start || event.button !== 0 || state.tool.mode === 'move' ||
         Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return
     const face = intersections(event.clientX, event.clientY)[0]
+    if (state.dragPlane) {
+      const hit = ray.intersectObjects(planeGroup.children, false)[0]
+      if (hit && (!face || hit.distance <= face.distance) && hit.object.userData.planeId !== 'archive') {
+        onPlanePick(hit.object.userData.planeId)
+        return
+      }
+    }
     const hit = state.tool.kind === 'edge' ? findEdge() : face
     const cad = hit?.object.userData.cad_reference
     const kind = state.tool.kind
@@ -328,12 +391,13 @@ export function createModelScene({
       renderer.domElement.removeEventListener('webglcontextlost', onLost)
       grid.geometry.dispose()
       grid.material.dispose()
-      sectionPlane.geometry.dispose()
-      boundary.geometry.dispose()
+      clearPlanes()
+      clearHighlights()
+      planeNormal.dispose()
+      planeGeometry.dispose()
+      boundaryGeometry.dispose()
       frame.geometry.dispose()
-      highlightedEdge.geometry.dispose()
-      for (const item of [material, selectedFace, edgeMaterial, selectedEdge,
-        sectionMaterial, sectionOutline, frameMaterial]) item.dispose()
+      for (const item of [material, selectedFace, edgeMaterial, selectedEdge, frameMaterial]) item.dispose()
       renderer.dispose()
       renderer.forceContextLoss()
       renderer.domElement.remove()
