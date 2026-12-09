@@ -6,7 +6,8 @@ use crate::{
         CorrectParameterEdit, CorrectRecessEdit, FinishAttempt, Outcome, PreviewInput, RecessGoal,
         ResumeAttempt, SnapshotInput, StartAttempt,
     },
-    source_edit::{BuildJob, BuildSource, SourceGoal},
+    source_edit::{BuildJob, BuildSource, is_source_goal},
+    source_project::ProjectGoal,
     store::{Error, Result, Store},
 };
 use serde_json::Value;
@@ -112,7 +113,7 @@ impl Docker {
     }
 
     async fn launch(&self, name: &str, attempt: &Value, socket: &Path) -> Result<()> {
-        let image = if SourceGoal::read(attempt["goal"].as_str().unwrap()).is_some() {
+        let image = if is_source_goal(attempt["goal"].as_str().unwrap()) {
             self.source_agent_image.as_ref().unwrap_or(&self.image)
         } else {
             &self.image
@@ -410,7 +411,7 @@ impl AgentSocket {
         source_runner: Option<Arc<AgentSupervisor>>,
     ) -> Result<Self> {
         let id = attempt["id"].as_str().unwrap();
-        let base = attempt["base_preview_id"].as_str().unwrap();
+        let base = attempt["base_preview_id"].as_str();
         let path = directory.join(format!("{id}.sock"));
         let listener = UnixListener::bind(&path)?;
         if let Err(error) = fs::set_permissions(&path, fs::Permissions::from_mode(0o600)) {
@@ -578,12 +579,12 @@ impl AgentSupervisor {
     }
 
     pub async fn start(self: Arc<Self>, sid: String, input: StartAttempt) -> Result<Value> {
-        if (RecessGoal::scripted(&input.goal).is_some() || SourceGoal::read(&input.goal).is_some())
+        if (RecessGoal::scripted(&input.goal).is_some() || is_source_goal(&input.goal))
             && !self.scripted_replay
         {
             return Err(Error::invalid("Scripted replay is disabled"));
         }
-        if input.base_preview_id.is_none() {
+        if input.base_preview_id.is_none() && ProjectGoal::read(&input.goal).is_none() {
             return Err(Error::new(
                 422,
                 "bad_input",
@@ -882,7 +883,7 @@ impl AgentSupervisor {
             self.cad_worker(),
             &self.socket_dir,
             attempt,
-            (self.scripted_replay && SourceGoal::read(attempt["goal"].as_str().unwrap()).is_some())
+            (self.scripted_replay && is_source_goal(attempt["goal"].as_str().unwrap()))
                 .then(|| self.clone()),
         ) {
             Ok(socket) => socket,

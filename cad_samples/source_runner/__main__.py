@@ -46,11 +46,12 @@ def build(root, job):
     # Source inventory comes from the exact submitted bytes.
     inventory = artifacts(source)
     source_hash = sha256(json.dumps(inventory, sort_keys=True).encode())
-    base = job["base_identity"]
+    base = job.get("base_identity")
+    identity_seed = job["root_identity"] if base is None else base
     sys.path.insert(0, str(root))
     with redirect_stdout(sys.stderr):
         project = importlib.import_module("cad_project.model")
-        shape = project.make_model(base["version"])
+        shape = project.make_model(identity_seed["version"])
         parameters = dict(getattr(project, "PARAMETERS", {}), units="mm")
     if not isinstance(shape, cq.Shape) or not shape.isValid() or len(shape.Solids()) != 1:
         raise ValueError("The project entry point must return one valid CadQuery solid")
@@ -63,8 +64,8 @@ def build(root, job):
     export_step(shape, directory / "model.step")
     geometry = digest(brep)
     kernel = {"cadquery": cq.__version__, "cadquery-ocp": importlib.metadata.version("cadquery-ocp")}
-    fingerprint = json.dumps([base, source_hash, geometry, kernel, mesh_settings], sort_keys=True).encode()
-    identity = {**base, "preview_id": "preview-" + sha256(fingerprint), "geometry_sha256": geometry}
+    fingerprint = json.dumps([identity_seed, source_hash, geometry, kernel, mesh_settings], sort_keys=True).encode()
+    identity = {**identity_seed, "preview_id": "preview-" + sha256(fingerprint), "geometry_sha256": geometry}
     mesh = export_meshes(shape, directory, identity,
                          mesh_settings["linear_deflection_mm"], mesh_settings["angular_deflection_radians"])
     shape = cq.Shape.importBrep(str(brep))
@@ -81,7 +82,8 @@ def build(root, job):
             })
     write_json(directory / "geometry-index.json", index)
     manifest = {"schema": "cad-sample-snapshot/v1", "identity": identity,
-                "base_preview_id": base["preview_id"], "units": {"CAD": "mm", "STL": "mm", "GLB": "m"},
+                "base_preview_id": None if base is None else base["preview_id"],
+                "units": {"CAD": "mm", "STL": "mm", "GLB": "m"},
                 "parameters": parameters, "source": {"path": "../source", "sha256": source_hash},
                 "kernel": kernel, "meshing": mesh_settings, "volume_mm3": shape.Volume(),
                 "bbox_mm": bbox(shape), "artifacts": artifacts(directory)}

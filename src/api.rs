@@ -7,6 +7,7 @@ use crate::{
     releases::{ReleasePage, ReleaseSelection},
     slicing::{ConfirmationInput, SlicePlan, Slicer},
     source_edit::{BuildSource, StartSourceDialogue, StartSourceEdit},
+    source_project::StartSourceProject,
     store::{Error, Result, Store},
     supplements::{self, SupplementInput},
 };
@@ -116,6 +117,10 @@ fn router_with_worker(
         .route("/v1/sessions/{id}/managed-attempts", post(start_managed))
         .route("/v1/sessions/{id}/source-edits", post(start_source_edit))
         .route(
+            "/v1/sessions/{id}/source-projects",
+            post(start_source_project),
+        )
+        .route(
             "/v1/sessions/{id}/source-dialogues",
             post(start_source_dialogue),
         )
@@ -195,20 +200,16 @@ pub(crate) fn agent_socket_router(
     store: Arc<Store>,
     cad: Option<Arc<CadWorker>>,
     attempt_id: &str,
-    base_id: &str,
+    base_id: Option<&str>,
     source_runner: Option<Arc<AgentSupervisor>>,
 ) -> Router {
     let attempt = format!("/v1/attempts/{attempt_id}");
-    let base = format!("/v1/previews/{base_id}");
-    let artifacts = format!("{base}/artifacts/");
-    let annotations = format!("{base}/annotations");
-    let resolve = format!("{base}/resolve");
+    let base = base_id.map(|id| format!("/v1/previews/{id}"));
     let checkpoint = format!("{attempt}/checkpoint");
     let events = format!("{attempt}/events");
     let previews = format!("{attempt}/previews");
     let supplement_prefix = format!("{previews}/");
     let build_source = format!("{attempt}/build-source");
-    let source_version = format!("{base}/source-version");
     let source_enabled = source_runner.is_some();
     let mut router = router_with_worker(store, cad, None, None);
     if let Some(runner) = source_runner {
@@ -227,16 +228,23 @@ pub(crate) fn agent_socket_router(
         let allowed = match *request.method() {
             Method::GET => {
                 path == attempt
-                    || path == base
-                    || path == annotations
-                    || (source_enabled && path == source_version)
-                    || path.starts_with(&artifacts)
+                    || base
+                        .as_ref()
+                        .and_then(|base| path.strip_prefix(base))
+                        .is_some_and(|tail| {
+                            matches!(tail, "" | "/annotations")
+                                || (source_enabled && tail == "/source-version")
+                                || tail.starts_with("/artifacts/")
+                        })
+            }
+            Method::POST if base.is_none() => {
+                source_enabled && (path == build_source || path == events)
             }
             Method::POST => {
                 (source_enabled && path == build_source)
                     || path == checkpoint
                     || path == previews
-                    || path == resolve
+                    || path.strip_suffix("/resolve") == base.as_deref()
                     || path == events
                     || path
                         .strip_prefix(&supplement_prefix)
@@ -387,6 +395,26 @@ async fn start_source_edit(
     let sid = id.clone();
     let goal = run(store, move |s| s.source_edit_goal(&sid, input)).await?;
     Ok((StatusCode::CREATED, Json(supervisor.start(id, goal).await?)))
+}
+
+async fn start_source_project(
+    Extension(supervisor): Extension<Option<Arc<AgentSupervisor>>>,
+    Path(id): Path<String>,
+    Body(input): Body<StartSourceProject>,
+) -> Result<impl IntoResponse> {
+    let supervisor = supervisor
+        .filter(|manager| manager.scripted_replay())
+        .ok_or_else(|| {
+            Error::new(
+                503,
+                "source_edit_disabled",
+                "Enable managed local scripted replay",
+            )
+        })?;
+    Ok((
+        StatusCode::CREATED,
+        Json(supervisor.start(id, input.plan()?).await?),
+    ))
 }
 
 async fn start_source_dialogue(

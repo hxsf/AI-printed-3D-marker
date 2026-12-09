@@ -1,0 +1,132 @@
+{
+  "input": "创建方形垫片 边长 40 mm 孔径 8 mm 厚度 4 mm",
+  "patch": {
+    "kind": "replace",
+    "path": "model.py",
+    "before": "\"hole_diameter_mm\": 8,",
+    "after": "\"hole_diameter_mm\": 10,"
+  },
+  "root": {
+    "preview_id": "baa9d91d-3856-4a79-bca1-19ef4cfe4f26",
+    "assets": {
+      "geometry-index.json": {
+        "bytes": 22023,
+        "sha256": "c6483cd0495ed4b9c4d7ea7d99449be3405e496b1cecccafa238ae4591139b16"
+      },
+      "manifest.json": {
+        "bytes": 1709,
+        "sha256": "550aced4aba19a83ac80147ecdeb72449f82abfa09629d91bd32f81922aa5f6d"
+      },
+      "model.brep": {
+        "bytes": 3924,
+        "sha256": "64214ed6e4c4d4b63a0d059bbe01c7dd0ad4075f7719b2d91392bd552e758fcc"
+      },
+      "model.glb": {
+        "bytes": 59056,
+        "sha256": "2071ea233d527ff3d1d81a9ff4fdedfe96bb483a6019c1b3b4f16c9f634ccc12"
+      },
+      "model.step": {
+        "bytes": 20200,
+        "sha256": "998e71c8a881f1a2bada5c4670d5ad4a5e9a2e710a093d71542734970839aad1"
+      },
+      "source/inventory.json": {
+        "bytes": 123,
+        "sha256": "427513235d58aad0815750c7f2974137984b01f1404fbf89e1dec70047e74193"
+      },
+      "source/model.py": {
+        "bytes": 352,
+        "sha256": "74a09c5a157d72793980dbae8ae2f59f61913918c3045fe4d242a84404f819a4"
+      },
+      "model.stl": {
+        "bytes": 21884,
+        "sha256": "6b3ed5dd7db6a9d901f81798eed24dde4378243febc8deeb50f10d82d79a3ab3"
+      }
+    },
+    "triangles": 436,
+    "section": {
+      "hole_diameter_mm": 8.0,
+      "wall_x_mm": [
+        -4.0,
+        4.0
+      ],
+      "section_brep_sha256": "df9b133752897ac77135072b1c4c96bfee95a146d356bf327860ded35eff4d53"
+    },
+    "git": {
+      "commit": "d5315be66b616241125118de9339f5939e64b67b",
+      "parent_commit": null,
+      "model_py": {
+        "bytes": 352,
+        "sha256": "74a09c5a157d72793980dbae8ae2f59f61913918c3045fe4d242a84404f819a4"
+      }
+    },
+    "create_tool": {
+      "byte_length": 352,
+      "path": "model.py",
+      "sha256": "74a09c5a157d72793980dbae8ae2f59f61913918c3045fe4d242a84404f819a4",
+      "tool": "create_source_file"
+    }
+  },
+  "child": {
+    "preview_id": "6de15588-d941-46d7-96fc-2a3aaacc35f4",
+    "assets": {
+      "geometry-index.json": {
+        "bytes": 21989,
+        "sha256": "e02d64454ff32a9f8dea2022ee3ddfaab6290d09b31a5152cb1e2417aa233f14"
+      },
+      "manifest.json": {
+        "bytes": 1779,
+        "sha256": "d460c29b8dd727f931e29235a626c557907c180c1c1424f16df416ce3b19d4d5"
+      },
+      "model.brep": {
+        "bytes": 3924,
+        "sha256": "e94ba98ea00cd2eaa24d419c5e920ed6618383b9e3e558d142499d517996e992"
+      },
+      "model.glb": {
+        "bytes": 59060,
+        "sha256": "952d61d60d0ad2e92640ba57a321a8eba9ee04de9740e73caca0f2ee83b857c6"
+      },
+      "model.step": {
+        "bytes": 20204,
+        "sha256": "deb64459972c43cd55895baf8344b479c4781d9a1bad4e3094f26e412fd96da7"
+      },
+      "source/inventory.json": {
+        "bytes": 123,
+        "sha256": "9f5749ca2e74e95b8d9728a1438982aad52b2224cd448201a92993b548936a04"
+      },
+      "source/model.py": {
+        "bytes": 353,
+        "sha256": "8f9324ff559df2a8f1415f7aa4e4f8fcff3a029a91b3758facfd9886a46390c4"
+      },
+      "model.stl": {
+        "bytes": 21884,
+        "sha256": "516a742d13eed0cee7cdc96598a05dd70b29993ae965674f656c21533a8e7369"
+      }
+    },
+    "triangles": 436,
+    "section": {
+      "hole_diameter_mm": 10.0,
+      "wall_x_mm": [
+        -5.0,
+        5.0
+      ],
+      "section_brep_sha256": "31c75b45b2f838a6fbe64affe445cb45f9942cbf49efaedd7026a9372187e1b3"
+    },
+    "git": {
+      "commit": "14434ade7f7b2cd07fcf70d9f5aa3e2e0d623a1b",
+      "parent_commit": "d5315be66b616241125118de9339f5939e64b67b",
+      "model_py": {
+        "bytes": 353,
+        "sha256": "8f9324ff559df2a8f1415f7aa4e4f8fcff3a029a91b3758facfd9886a46390c4"
+      }
+    }
+  },
+  "rejections": [
+    "source_project_intent",
+    "source_project_dimensions",
+    "source_project_not_empty",
+    "stale_attempt"
+  ],
+  "history_root_unchanged": true,
+  "non_managed_request": "503 source_edit_disabled",
+  "runtime_note": "Current API, Agent and Python runner on rootless Docker lightweight test bases with read-only mounted CadQuery 2.7.0/OCP runtime."
+}

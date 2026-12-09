@@ -1,13 +1,18 @@
 //! Version-bound source tools shared by direct edits and the local dialogue loop.
-use super::{Result, RunContext, fs, report_preview};
+use super::{Api, Result, RunContext, fs, report_preview};
 use marker_m1::{
     source_checkpoint::SourceCheckpoint,
-    source_edit::{SourceEdit, SourceGoal, validate_edit, validate_source_path},
+    source_edit::{SourceEdit, SourceGoal, SourceObservation, validate_edit, validate_source_path},
+    source_project::ProjectGoal,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, path::PathBuf, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 #[derive(Deserialize)]
 pub(super) struct SourceFile {
@@ -16,15 +21,32 @@ pub(super) struct SourceFile {
     pub sha256: String,
 }
 
-pub(super) struct SourceWorkspace<'a, 'ctx> {
-    ctx: &'a RunContext<'ctx>,
+pub(super) struct SourceWorkspace<'a> {
+    api: &'a Api,
+    attempt_path: &'a str,
+    revision: i64,
+    base_path: Option<&'a str>,
     directory: PathBuf,
     pub inventory: Vec<SourceFile>,
     pub edited: BTreeMap<String, String>,
 }
 
-impl<'a, 'ctx> SourceWorkspace<'a, 'ctx> {
-    pub fn open(ctx: &'a RunContext<'ctx>, commit: &str) -> Result<Self> {
+impl<'a> SourceWorkspace<'a> {
+    fn empty(api: &'a Api, attempt_path: &'a str, revision: i64, workspace: &Path) -> Result<Self> {
+        let directory = workspace.join("source-edits");
+        fs::create_dir(&directory)?;
+        Ok(Self {
+            api,
+            attempt_path,
+            revision,
+            base_path: None,
+            directory,
+            inventory: Vec::new(),
+            edited: BTreeMap::new(),
+        })
+    }
+
+    pub fn open(ctx: &RunContext<'a>, commit: &str) -> Result<Self> {
         let version: Value = ctx
             .api
             .get(&format!("{}/source-version", ctx.base_path))?
@@ -32,14 +54,10 @@ impl<'a, 'ctx> SourceWorkspace<'a, 'ctx> {
         if version["preview_id"] != ctx.base_id || version["source"]["source_commit_id"] != commit {
             return Err("Source inventory does not bind the requested commit".into());
         }
-        let directory = ctx.workspace.join("source-edits");
-        fs::create_dir(&directory)?;
-        Ok(Self {
-            ctx,
-            directory,
-            inventory: serde_json::from_value(version["source"]["files"].clone())?,
-            edited: BTreeMap::new(),
-        })
+        let mut workspace = Self::empty(ctx.api, ctx.attempt_path, ctx.revision, &ctx.workspace)?;
+        workspace.base_path = Some(ctx.base_path);
+        workspace.inventory = serde_json::from_value(version["source"]["files"].clone())?;
+        Ok(workspace)
     }
 
     fn file(&self, name: &str) -> Option<&SourceFile> {
@@ -54,10 +72,12 @@ impl<'a, 'ctx> SourceWorkspace<'a, 'ctx> {
         let file = self
             .file(name)
             .ok_or("Source file is not in the selected Git inventory")?;
+        let base = self
+            .base_path
+            .ok_or("Initial project has no archived base")?;
         let bytes = self
-            .ctx
             .api
-            .get(&format!("{}/artifacts/{}", self.ctx.base_path, file.name))?
+            .get(&format!("{base}/artifacts/{}", file.name))?
             .bytes()?;
         if file.byte_length != bytes.len() as u64
             || file.sha256 != format!("{:x}", Sha256::digest(&bytes))
@@ -112,33 +132,52 @@ impl<'a, 'ctx> SourceWorkspace<'a, 'ctx> {
         Ok(())
     }
 
-    pub fn build(&self, dialogue: bool) -> Result<Option<Value>> {
-        let ctx = self.ctx;
-        ctx.api
+    pub fn build(&self, plan_source: &str) -> Result<Option<Value>> {
+        let message = if self.base_path.is_some() {
+            "已读取选定版本并应用源码变更，正在隔离环境重算 CAD。"
+        } else {
+            "已创建第一份项目源码，正在隔离环境生成 CAD。"
+        };
+        self.api
             .post(
-                &format!("{}/events", ctx.attempt_path),
+                &format!("{}/events", self.attempt_path),
                 json!({
-                    "input_revision": ctx.revision, "stage": "cad_build",
-                    "message": "已读取选定版本并应用源码变更，正在隔离环境重算 CAD。",
+                    "input_revision": self.revision, "stage": "cad_build", "message": message,
                 }),
             )?
             .error_for_status()?;
-        let response = ctx
+        let response = self
             .api
             .client
-            .post(format!("{}{}/build-source", ctx.api.url, ctx.attempt_path))
+            .post(format!(
+                "{}{}/build-source",
+                self.api.url, self.attempt_path
+            ))
             .timeout(Duration::from_secs(150))
-            .json(&json!({"input_revision": ctx.revision, "files": self.edited}))
+            .json(&json!({"input_revision": self.revision, "files": self.edited}))
             .send()?;
-        report_preview(
-            response,
-            if dialogue {
-                "source_dialogue"
-            } else {
-                "versioned_source"
-            },
-        )
+        report_preview(response, plan_source)
     }
+}
+
+pub(super) fn run_project(
+    api: &Api,
+    attempt_path: &str,
+    revision: i64,
+    workspace: &Path,
+    goal: ProjectGoal,
+) -> Result<bool> {
+    goal.validate().map_err(|error| error.message)?;
+    let mut source = SourceWorkspace::empty(api, attempt_path, revision, workspace)?;
+    let create = goal.source();
+    let bytes = source.apply(&create)?.as_bytes();
+    api.post(&format!("{attempt_path}/events"), json!({
+        "input_revision": revision, "stage": "source_tool", "message": "已创建 model.py。",
+        "source_tool": SourceObservation::CreateSourceFile {
+            path: create.path().into(), sha256: format!("{:x}", Sha256::digest(bytes)), byte_length: bytes.len(),
+        },
+    }))?.error_for_status()?;
+    Ok(source.build("initial_source_project")?.is_some())
 }
 
 pub(super) fn run(
@@ -166,7 +205,7 @@ pub(super) fn run(
     if compact {
         super::gate(ctx.pause_after, "source-patch")?;
     }
-    let archived = source.build(false)?.is_some();
+    let archived = source.build("versioned_source")?.is_some();
     if compact && !archived {
         ctx.api
             .post(

@@ -198,6 +198,19 @@ impl Store {
                 ));
             }
         }
+        if let Some(goal) = crate::source_project::ProjectGoal::read(&input.goal) {
+            goal.validate()?;
+            if input.base_preview_id.is_some() || !current["current_preview_id"].is_null() {
+                return Err(Error::new(
+                    409,
+                    "source_project_not_empty",
+                    "Start a project in a session without previews",
+                ));
+            }
+            if current["state"] != "idle" {
+                return Err(Error::new(409, "agent_busy", "Wait for the active attempt"));
+            }
+        }
         let result = self.replace_attempt(&tx, sid, input, None)?;
         tx.commit()?;
         Ok(result)
@@ -454,7 +467,8 @@ impl Store {
         if matches!(kind, "attempt_started" | "attempt_corrected")
             && (sample_edit
                 || ManualRecessGoal::read(&input.goal).is_some()
-                || source_goal.is_some())
+                || source_goal.is_some()
+                || crate::source_project::ProjectGoal::read(&input.goal).is_some())
         {
             result["acceptance_event"] = accepted;
         }
@@ -465,6 +479,11 @@ impl Store {
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let a = fence(&tx, aid, input.input_revision, true)?;
+        if crate::source_project::ProjectGoal::read(a["goal"].as_str().unwrap()).is_some() {
+            return Err(Error::invalid(
+                "An initial project completes as a single build",
+            ));
+        }
         use crate::source_checkpoint::{
             SOURCE_CHECKPOINT_SCHEMA, SOURCE_PATCH_SCHEMA, SourcePatchRequest,
         };
@@ -555,7 +574,7 @@ impl Store {
             ));
         }
         if matches!(input.outcome, Outcome::Completed)
-            && crate::source_edit::SourceGoal::read(a["goal"].as_str().unwrap()).is_some()
+            && crate::source_edit::is_source_goal(a["goal"].as_str().unwrap())
         {
             return Err(Error::invalid(
                 "Source edits complete by archiving their build",
@@ -607,14 +626,17 @@ impl Store {
         // No expensive decoding or parsing inside the transaction. Eligibility and
         // CAD/base association are still checked under the same write lock as commit.
         let a = fence(&tx, aid, input.input_revision, true)?;
-        let source_goal = crate::source_edit::SourceGoal::read(a["goal"].as_str().unwrap());
-        if source_goal.is_some() != source_build {
+        let command = a["goal"].as_str().unwrap();
+        if crate::source_edit::is_source_goal(command) != source_build {
             return Err(Error::invalid(
                 "Source snapshots must come from the isolated build runner",
             ));
         }
-        if let Some(goal) = source_goal {
-            goal.verify_meshing(&snapshot.manifest)?;
+        if let Some(goal) = crate::source_edit::SourceGoal::read(command) {
+            crate::source_edit::verify_meshing(&snapshot.manifest, goal.meshing())?;
+        }
+        if let Some(project) = crate::source_project::ProjectGoal::read(command) {
+            project.verify_result(&a["model_uid"], &snapshot)?;
         }
         let sid = a["session_id"].as_str().unwrap();
         validate_cad_base(
@@ -903,11 +925,32 @@ impl Store {
                 "Patch success must be recorded by the checkpoint endpoint",
             ));
         }
+        let valid_source_tool = match &input.source_tool {
+            Some(crate::source_edit::SourceObservation::CreateSourceFile {
+                path,
+                sha256,
+                byte_length,
+            }) => crate::source_project::ProjectGoal::read(a["goal"].as_str().unwrap())
+                .is_some_and(|project| {
+                    let crate::source_edit::SourceEdit::Create {
+                        path: expected,
+                        text,
+                    } = project.source()
+                    else {
+                        return false;
+                    };
+                    *path == expected
+                        && *byte_length == text.len()
+                        && *sha256 == crate::snapshot::hash(text.as_bytes())
+                }),
+            Some(_) => source_dialogue,
+            None => true,
+        };
         if input.source_tool.is_some() != matches!(input.stage, Some(ProgressStage::SourceTool))
-            || (input.source_tool.is_some() && !source_dialogue)
+            || !valid_source_tool
         {
             return Err(Error::invalid(
-                "Source tool results belong to a source dialogue",
+                "Source tool result does not match the accepted source workflow",
             ));
         }
         if let Some(pid) = &input.preview_id {
