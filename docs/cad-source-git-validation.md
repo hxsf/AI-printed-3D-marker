@@ -36,6 +36,6 @@ Python 环境需安装 Playwright。可加 `--baseline-data` 指向 #52 生成�
 
 使用 Rust `1.96.0`、Git `2.56.1`、Chromium `156.0.8078.79` 和 Bambu Studio CLI `02.09.02.62`。C1、C2 均真实重建 CAD 并各切两盘，从指定的 C1 发布并实际下载。保留 schema 7 副本上的两个旧发布和原队列。新发布可在另一会话中查看 Commit ID 和源码清单。重启和独立停机副本恢复后仍可读取，并验证 Git 引用、源码和 3MF 损坏的拒绝路径。 [结构化证据](evidence/cad-source-git-workbench.json) · [选回 C1 发布](evidence/cad-source-git-release.png) · [跨会话历史](evidence/cad-source-git-history.png)
 
-发行构建、Rust fmt、Clippy 和 HTTP 契约通过。验收使用公开样件与确定性 CAD Agent。用户机器、反代和设备未实测。
+发行构建、Rust fmt、Clippy 和 HTTP 契约通过。生产补充材料回归也通过，从 schema 5 启动，验证重建候选的图片和剖面回放、新发布绑定及旧队列读回。验收使用公开样件与确定性 CAD Agent。用户机器、反代和设备未实测。 [补充材料回归](evidence/cad-source-git-supplement-regression.json)
 
 原 5173 先停机备份，在独立目录恢复并重启。通过后使用 `06ce14a` 的生产构建在原目录升级。核对同一个 SQLite 文件、所有旧表行、两条队列和 57 份切片 BLOB。只读 Chromium 检查再次验证原模型 GLB 的 WebCrypto 摘要，历史显示「未记录」。 [备份恢复](evidence/cad-source-git-trial-restore.json) · [原入口升级](evidence/cad-source-git-trial-live.json)

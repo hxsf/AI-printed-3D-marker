@@ -141,7 +141,7 @@ flowchart LR
     DB -->|SQLite 回滚或中断| Hidden["可能留有私有 Git 引用 · API 历史不可见"]
 ```
 
-迟到尝试在 Git 写入前被围栏拒绝。Git 写成功后若 SQLite 回滚，私有引用可留作诊断，API 历史以已提交的 SQLite 登记为准。进程重启后校验已登记的 Git 源。发现缺失时拒绝源码校验和正式下载，迁移不会为旧预览创建提交。 [失败路径复现](cad-source-git-validation.md)
+迟到尝试在 Git 写入前被围栏拒绝。Git 写成功后若 SQLite 回滚，私有引用可留作诊断，API 历史以已提交的 SQLite 登记为准。进程重启后，API 在读取源码清单或交付归档时重新校验已登记的 Git 源。发现缺失时拒绝源码校验和正式下载，迁移不会为旧预览创建提交。 [失败路径复现](cad-source-git-validation.md)
 
 ## 候选补充材料
 

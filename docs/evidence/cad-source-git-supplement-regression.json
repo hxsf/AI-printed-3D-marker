@@ -1,0 +1,170 @@
+{
+  "browser": "156.0.8078.79",
+  "api_backup": {
+    "from_schema": 5,
+    "to_schema": 8,
+    "original_sha256": "42478e26bcee67055cf583ba7fc4f8c88d8482f34feae8143c59a8e2be858812",
+    "identical_existing_tables": [
+      "annotations",
+      "attempts",
+      "conversation_messages",
+      "events",
+      "model_approvals",
+      "preview_snapshots",
+      "previews",
+      "print_queue",
+      "sessions",
+      "slice_artifacts",
+      "slice_confirmations",
+      "slice_jobs",
+      "snapshot_artifacts"
+    ]
+  },
+  "agent": {
+    "user": "1000:1000",
+    "mounts": {
+      "/work": true,
+      "/run/marker-agent.sock": false
+    },
+    "network_mode": "none",
+    "read_only_rootfs": true,
+    "attempt_id": "e17cb165-1a0f-4ef7-827d-59a184e1336b",
+    "preview_id": "c9340c04-44bc-4372-a2ca-dd25eb8848bf",
+    "input_revision": 3,
+    "created": {
+      "text": 18,
+      "image": 19,
+      "section": 20
+    },
+    "idempotent_retry": 200,
+    "conflict": 409,
+    "wrong_attempt": 403,
+    "wrong_session_preview": 422,
+    "stale": 409
+  },
+  "candidate_cad_identity": {
+    "geometry_sha256": "c7085579d839eebb2183f23d1c32536692c8ee50fe902235139de3a14ef92c01",
+    "model_uid": "fan-seat-sample",
+    "part_id": "fan-seat",
+    "preview_id": "preview-85fa4f71a072e6c4c3a5f1369bb4ce5d04ae4e8a9f6fcac54dd74b89aee6102c",
+    "version": "b-counterbore"
+  },
+  "candidate_model_digests": {
+    "manifest.json": "5ed5a07bd3c63bda958be36a29419ebe295c30bdddf5e2fa9506bfc0d6fdf4db",
+    "model.brep": "c7085579d839eebb2183f23d1c32536692c8ee50fe902235139de3a14ef92c01",
+    "model.glb": "1217d9dfd43c23b34ab261ea05cd84b0544d0ea8e645cd29a0519aaf65d61979",
+    "model.stl": "815626995de4106fc00276706392f5a3f255c2bc87ea6e23b03196b3b17b4fd9"
+  },
+  "section": {
+    "coordinate_system": "right-handed CAD XYZ; plate bottom Z=0; top Z=6",
+    "horizontal_axis": [
+      -1.0,
+      0.0,
+      0.0
+    ],
+    "normal": [
+      0.0,
+      -1.0,
+      0.0
+    ],
+    "origin": [
+      0.0,
+      18.0,
+      0.0
+    ],
+    "units": "mm",
+    "vertical_axis": [
+      0.0,
+      0.0,
+      1.0
+    ],
+    "view_direction": [
+      0.0,
+      -1.0,
+      0.0
+    ],
+    "brep_sha256": "441d0c0fa7c57e7816b575466f9ae4bb8cb98b30238a766dd22edf7d8f3e7798",
+    "recess_wall_mm": 2.4
+  },
+  "published_candidate": {
+    "binding": {
+      "approval": {
+        "id": "7f087178-eb45-47e7-a059-1cc092dec03e",
+        "manifest_sha256": "5ed5a07bd3c63bda958be36a29419ebe295c30bdddf5e2fa9506bfc0d6fdf4db",
+        "model_stl_sha256": "815626995de4106fc00276706392f5a3f255c2bc87ea6e23b03196b3b17b4fd9",
+        "preview_id": "c9340c04-44bc-4372-a2ca-dd25eb8848bf"
+      },
+      "cad_identity": {
+        "geometry_sha256": "c7085579d839eebb2183f23d1c32536692c8ee50fe902235139de3a14ef92c01",
+        "model_uid": "fan-seat-sample",
+        "part_id": "fan-seat",
+        "preview_id": "preview-85fa4f71a072e6c4c3a5f1369bb4ce5d04ae4e8a9f6fcac54dd74b89aee6102c",
+        "version": "b-counterbore"
+      },
+      "model_3mf": {
+        "byte_length": 563357,
+        "sha256": "afd8152ad95f19ccdd27e161e4f4aee4ef1667b2a6f073a7489ff42575a68640"
+      },
+      "selection": {
+        "confirmation_id": "9938c975-157f-4c0d-8700-44664b5a0ab4",
+        "manifest_sha256": "5ed5a07bd3c63bda958be36a29419ebe295c30bdddf5e2fa9506bfc0d6fdf4db",
+        "preview_id": "c9340c04-44bc-4372-a2ca-dd25eb8848bf",
+        "receipt_sha256": "841144752bce88d8ad4d856ba99d6551faeeec3a997b981497e98d250f5aee96",
+        "semver": "1.0.0",
+        "slice_id": "2d3582c6-9dbb-4eae-9eb9-faf847af07eb",
+        "sliced_3mf_sha256": "afd8152ad95f19ccdd27e161e4f4aee4ef1667b2a6f073a7489ff42575a68640"
+      },
+      "session_id": "ddd0cb59-caca-4902-b5bd-386cb63fad21",
+      "source_bundle_sha256": "5d291d7e87ad879cfd44a5edd9bd7a39fb8505dd900a52e6136b3de41330c928",
+      "source_commit_id": "459359415fa688833d4604e0dea52fe49b870489"
+    },
+    "confirmation_id": "9938c975-157f-4c0d-8700-44664b5a0ab4",
+    "created_at": "2026-12-09T08:14:18.529Z",
+    "download_url": "/v1/releases/85799abf-ff66-4dcf-b967-3e760c163579/3mf",
+    "id": "85799abf-ff66-4dcf-b967-3e760c163579",
+    "preview_id": "c9340c04-44bc-4372-a2ca-dd25eb8848bf",
+    "semver": "1.0.0",
+    "sequence": 1
+  },
+  "published_source_identity": {
+    "manifest_sha256": "5ed5a07bd3c63bda958be36a29419ebe295c30bdddf5e2fa9506bfc0d6fdf4db",
+    "source_bundle_sha256": "5d291d7e87ad879cfd44a5edd9bd7a39fb8505dd900a52e6136b3de41330c928",
+    "model_stl_sha256": "815626995de4106fc00276706392f5a3f255c2bc87ea6e23b03196b3b17b4fd9",
+    "cad_identity": {
+      "geometry_sha256": "c7085579d839eebb2183f23d1c32536692c8ee50fe902235139de3a14ef92c01",
+      "model_uid": "fan-seat-sample",
+      "part_id": "fan-seat",
+      "preview_id": "preview-85fa4f71a072e6c4c3a5f1369bb4ce5d04ae4e8a9f6fcac54dd74b89aee6102c",
+      "version": "b-counterbore"
+    }
+  },
+  "published_3mf_download_sha256": "afd8152ad95f19ccdd27e161e4f4aee4ef1667b2a6f073a7489ff42575a68640",
+  "unchanged_queue_id": "8531a4a4-6849-4398-bc80-78c10f1882aa",
+  "preserved_message_id": 1,
+  "original": {
+    "preview_id": "174def90-f6ef-44fb-831a-8445d1fd3576",
+    "slice_id": "6f544342-dc08-4580-8c8e-c62fcd531df8",
+    "queue": "8531a4a4-6849-4398-bc80-78c10f1882aa",
+    "digests": {
+      "effective-config.json": "82768248e9e6593e5b856bd40a76040339bae1aa1819108ef17d890f99d71b4e",
+      "filament.json": "71353ee0c68052c6b7049dc21b8f1b4e7677df354c70931a71fc9772b5442f5e",
+      "input.3mf": "594757bf731f129eab055fda0e83f6a723761c36e0d0fd140ecef5da745b12c5",
+      "job.json": "59bb9a935b557476730fb408746e17b84d981db116049f1bc5c1331ff7da2f37",
+      "machine.json": "870901a9bdd7a706f19a5b5205c7528941d1bd9a1205c51d74d05d9de5f23f7a",
+      "model-settings.xml": "fbfdca0d34c396db86eb0c2070a84306e239ff12df201f944c7fa0338211f417",
+      "plate_1-input.json": "4f43c2afda8d0b85c2cb4f96d1e953c13899996333aac99ba3063022e16c254b",
+      "plate_1.gcode": "0d05d7c81f132b47401f10de5616723916aa6a3489bbbe4f7b756b55c2f9f3b4",
+      "plate_1.json": "5cd6278a36c2853610c5f3ef93de68f3a2f77bd54c1962bb3a674b9751b7d2c2",
+      "plate_2-input.json": "cff84ff8f55b44af8680ea7003f0c5e9ae79e3cefce544125deb5e91bf34682a",
+      "plate_2.gcode": "ca9bd0996f34c9f4346686f747da2391f5fa5a6ea6537f1497bf935866c722c7",
+      "plate_2.json": "cf4a09482710f785053234c7f5b2c8a1a55b3dfe1ae017a423588c40753981ed",
+      "preset-sources.json": "416828433ee32938f4fdbc75245228e25e0460db887d5093579704c6ecd71f69",
+      "process.json": "527085628be077bbae6658caef862118e32a130732b683ace5390a1455e8bf52",
+      "receipt.json": "918c3897e7dad8fc3ff0beac78655634d98257d3b8ce65020e3c336f7ad3ee76",
+      "result.json": "0529c2ec760f8ae863c96eda734f21c7f57e06726c61fb1a2eabcf7c2ef05a93",
+      "slice-info.xml": "36e96f2f9993a1fdd247f0a1f225cd9e6b107be6fca29c5a680974fd4e39c80b",
+      "slice.log": "c4ca1380c05487e205d03f0d07c1992d526ed374f7418763a33df06024c30df7",
+      "sliced.3mf": "d9a7707d8ce7072ce390afae4438294e816c0038316509399c0a78d4ca65f7ce"
+    }
+  }
+}
