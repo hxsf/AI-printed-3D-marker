@@ -1170,10 +1170,26 @@ mod tests {
 
     #[test]
     fn history_is_scoped_bounded_ordered_and_never_serializes_private_payloads() {
+        fn assert_no_private_fields(value: &Value) {
+            match value {
+                Value::Object(fields) => {
+                    for (key, value) in fields {
+                        assert!(
+                            !matches!(key.as_str(), "checkpoint" | "raw" | "workspace_path"),
+                            "private field exported: {key}"
+                        );
+                        assert_no_private_fields(value);
+                    }
+                }
+                Value::Array(values) => values.iter().for_each(assert_no_private_fields),
+                _ => {}
+            }
+        }
+
         let conn = database();
         for i in 0..210 {
             conn.execute("INSERT INTO conversation_messages(session_id,submission_id,request_sha256,text,attachments) VALUES (?1,?2,'hash',?3,'[]')",params![SID,i.to_string(),"界".repeat(3000)]).unwrap();
-            conn.execute("INSERT INTO events(session_id,attempt_id,kind,payload) VALUES (?1,?2,'progress',?3)",params![SID,AID,json!({"message":"visible progress","stage":"cad_build","raw":"PRIVATE RAW","checkpoint":{"files":"PRIVATE CODE"}}).to_string()]).unwrap();
+            conn.execute("INSERT INTO events(session_id,attempt_id,kind,payload) VALUES (?1,?2,'progress',?3)",params![SID,AID,json!({"message":"visible progress","stage":"cad_build","raw":"PRIVATE RAW","checkpoint":{"files":"PRIVATE CODE"},"workspace_path":"PRIVATE WORKSPACE"}).to_string()]).unwrap();
         }
         conn.execute("INSERT INTO conversation_messages(session_id,submission_id,request_sha256,text,attachments) VALUES (?1,'other','hash','OTHER SESSION','[]')",[OTHER]).unwrap();
         let content = collect(&conn, SID, Some(1), 1, &[]).unwrap();
@@ -1199,10 +1215,13 @@ mod tests {
         for (name, bytes, _) in &content.files {
             assert!(bytes.len() <= HISTORY_BYTES);
             let text = std::str::from_utf8(bytes).unwrap();
-            for secret in ["PRIVATE", "OTHER SESSION", "workspace_path", "checkpoint"] {
-                assert!(!text.contains(secret));
+            for secret in ["PRIVATE", "OTHER SESSION"] {
+                assert!(!text.contains(secret), "private content exported: {secret}");
             }
             let json: Value = serde_json::from_slice(bytes).unwrap();
+            // Field names must be absent, while public kind/scope text may
+            // legitimately describe a checkpoint without exporting its data.
+            assert_no_private_fields(&json);
             let rows = json[if name == "messages.json" {
                 "messages"
             } else {

@@ -117,7 +117,7 @@ def main():
             process.stdout.close()
             process.stderr.close()
         db = sqlite3.connect(data / "state.sqlite3")
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 14
         assert db.execute("SELECT count(*) FROM preview_snapshots").fetchone()[0] == 0
         assert db.execute("SELECT stl,sha256 FROM previews WHERE id='legacy-preview'").fetchone() == (stl,digest)
         db.close()
