@@ -8,6 +8,9 @@ bind=${MARKER_BIND:-127.0.0.1:3000}
 web=${MARKER_WEB_DIR:-./web/dist}
 python=${MARKER_CAD_PYTHON:-./.venv/bin/python}
 image=${MARKER_AGENT_IMAGE:-marker-agent:local}
+source_image=${MARKER_SOURCE_AGENT_IMAGE:-}
+initial_project_decision=${MARKER_INITIAL_PROJECT_DECISION:-}
+feedback_storage_bytes=${MARKER_FEEDBACK_STORAGE_BYTES:-}
 socket=${MARKER_DOCKER_SOCKET:-${XDG_RUNTIME_DIR:+${XDG_RUNTIME_DIR}/docker.sock}}
 socket=${socket:-/var/run/docker.sock}
 bins=./target/release
@@ -46,7 +49,22 @@ case ${1:-help} in
     [[ -n ${BAMBU_STUDIO:-} ]] || fail "Set BAMBU_STUDIO to the installed Bambu Studio CLI executable."
     [[ -n ${BAMBU_PROFILES:-} ]] || fail "Set BAMBU_PROFILES to the same release's resources/profiles/BBL directory."
     replay=()
+    if [[ -n $feedback_storage_bytes ]]; then
+      replay+=(--feedback-storage-bytes "$feedback_storage_bytes")
+    fi
     if [[ ${MARKER_SCRIPTED_REPLAY:-0} == 1 ]]; then replay+=(--scripted-replay); fi
+    if [[ -n $source_image ]]; then
+      [[ ${MARKER_SCRIPTED_REPLAY:-0} == 1 ]] \
+        || fail "MARKER_SOURCE_AGENT_IMAGE requires MARKER_SCRIPTED_REPLAY=1."
+      replay+=(--source-agent-image "$source_image")
+    fi
+    if [[ -n $initial_project_decision ]]; then
+      [[ ${MARKER_SCRIPTED_REPLAY:-0} == 1 ]] \
+        || fail "MARKER_INITIAL_PROJECT_DECISION requires MARKER_SCRIPTED_REPLAY=1."
+      [[ -f $initial_project_decision && -r $initial_project_decision && -x $initial_project_decision ]] \
+        || fail "MARKER_INITIAL_PROJECT_DECISION must name a readable executable file: $initial_project_decision"
+      replay+=(--initial-project-decision "$initial_project_decision")
+    fi
     umask 077
     exec "$bins/marker-api" --data-dir "$data" --bind "$bind" --web-dir "$web" \
       --cad-python "$python" --docker-socket "$socket" --agent-image "$image" \

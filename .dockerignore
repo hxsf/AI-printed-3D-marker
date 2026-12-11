@@ -1,0 +1,16 @@
+.git
+target
+web/node_modules
+web/dist
+data
+.venv
+**/__pycache__
+**/*.pyc
+**/*.db
+**/*.sqlite*
+**/*.log
+.env
+.env.*
+*.zip
+*.bundle
+**/node_modules

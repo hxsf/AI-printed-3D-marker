@@ -1,0 +1,39 @@
+services:
+  api:
+    image: "${API_IMAGE:-ghcr.io/hxsf/ai-printed-3d-marker-api:${IMAGE_TAG:?Set IMAGE_TAG to the complete 40-character commit SHA}}"
+    pull_policy: always
+    environment:
+      MARKER_IMAGE_TAG: "${IMAGE_TAG:?Set IMAGE_TAG to the complete 40-character commit SHA}"
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - api-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=512m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 30s
+    networks: [ingress, workbench]
+  worker:
+    image: "${WORKER_IMAGE:-ghcr.io/hxsf/ai-printed-3d-marker-worker:${IMAGE_TAG:?Set IMAGE_TAG to the complete 40-character commit SHA}}"
+    pull_policy: always
+    depends_on:
+      api:
+        condition: service_healthy
+    volumes:
+      - worker-work:/work
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=512m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 45s
+    networks: [workbench]
+volumes:
+  api-data:
+  worker-work:
+networks:
+  ingress: {}
+  workbench:
+    internal: true

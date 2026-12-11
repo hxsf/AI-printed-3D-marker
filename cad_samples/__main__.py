@@ -7,6 +7,7 @@ import sys
 
 from .generate import build, build_candidate, compare
 from .snapshot import resolve
+from .part_comparison import compare_snapshots
 
 
 def main() -> int:
@@ -26,6 +27,10 @@ def main() -> int:
     difference.add_argument("--before", type=Path, required=True)
     difference.add_argument("--after", type=Path, required=True)
     difference.add_argument("--output", type=Path, required=True)
+    instances = commands.add_parser("compare-parts", help="Separate declared part placement from local shape changes")
+    instances.add_argument("--before", type=Path, required=True)
+    instances.add_argument("--after", type=Path, required=True)
+    instances.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
         if args.command == "build":
@@ -34,6 +39,8 @@ def main() -> int:
             result = build_candidate(args.output, args.base)
         elif args.command == "resolve":
             result = resolve(args.snapshot, json.loads(args.reference.read_text()))
+        elif args.command == "compare-parts":
+            result = compare_snapshots(args.before, args.after, args.output)
         else:
             result = compare(args.before, args.after, args.output)
     except (ValueError, OSError, KeyError, IndexError, RuntimeError) as error:

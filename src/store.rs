@@ -1,4 +1,6 @@
 use crate::contract::*;
+use crate::project_dialogue::ProjectDialogue;
+use crate::source_project::ProjectGoal;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
 use std::{io::Cursor, path::PathBuf, sync::Mutex};
@@ -96,6 +98,11 @@ impl Store {
     }
 
     pub fn open(root: PathBuf) -> Result<Self> {
+        Self::open_with_feedback_budget(root, None)
+    }
+
+    /// Administrator-only startup setting; None keeps the stored data-directory limit.
+    pub fn open_with_feedback_budget(root: PathBuf, feedback_limit: Option<u64>) -> Result<Self> {
         std::fs::create_dir_all(&root)?;
         let root = root.canonicalize()?;
         let mut connection = Connection::open(root.join("state.sqlite3"))?;
@@ -105,11 +112,21 @@ impl Store {
         )?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version > 8 {
+        if version > 14 {
             return Err(Error::internal("Database schema is newer than this API"));
+        }
+        if version < 13 {
+            // Replace only the three draft DELETE guards atomically with v13 DDL.
+            // Captures without the new frozen opt-in policy remain immutable.
+            tx.execute_batch(
+                "DROP TRIGGER IF EXISTS immutable_feedback_capture_delete;
+                 DROP TRIGGER IF EXISTS immutable_feedback_capture_file_delete;
+                 DROP TRIGGER IF EXISTS immutable_feedback_image_delete;",
+            )?;
         }
         // Both v6 branches used the same version for different tables. Run all additive DDL.
         tx.execute_batch(include_str!("schema.sql"))?;
+        crate::feedback_budget::init(&tx, feedback_limit, version < 12)?;
         tx.commit()?;
         Ok(Self {
             connection: Mutex::new(connection),
@@ -147,7 +164,25 @@ impl Store {
         text(&input.goal, "goal", 32_768)?;
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let current = session(&tx, sid)?;
+        let result = self.start_attempt_in(&tx, sid, input, false)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    pub(crate) fn start_attempt_in(
+        &self,
+        tx: &Connection,
+        sid: &str,
+        input: StartAttempt,
+        from_message: bool,
+    ) -> Result<Value> {
+        text(&input.goal, "goal", 32_768)?;
+        if ProjectDialogue::reserved(&input.goal) || ProjectGoal::reserved(&input.goal) {
+            return Err(Error::invalid(
+                "Initial dialogue starts from a saved user message",
+            ));
+        }
+        let current = session(tx, sid)?;
         if current["input_revision"].as_i64() != Some(input.expected_input_revision) {
             return Err(Error::new(
                 409,
@@ -171,7 +206,7 @@ impl Store {
             let demo = goal
                 .demo
                 .ok_or_else(|| Error::reference("A saved sample annotation is required"))?;
-            let (base, expected) = recess_goal(&tx, sid, demo, goal.depth_mm)?;
+            let (base, expected) = recess_goal(tx, sid, demo, goal.depth_mm)?;
             if input.base_preview_id.as_deref() != Some(&base)
                 || expected.annotation_id != goal.annotation_id
                 || expected.dialogue != goal.dialogue
@@ -183,6 +218,11 @@ impl Store {
         }
         if let Some(goal) = crate::source_edit::SourceGoal::read(&input.goal) {
             goal.validate()?;
+            if goal.message.is_some() && !from_message {
+                return Err(Error::invalid(
+                    "Message-bound source attempts must use /messages",
+                ));
+            }
             let base = input
                 .base_preview_id
                 .as_deref()
@@ -190,17 +230,18 @@ impl Store {
             if current["state"] != "idle" {
                 return Err(Error::new(409, "agent_busy", "Wait for the active attempt"));
             }
-            if crate::source_git::source_commit(&tx, base)?.as_deref()
+            if crate::source_git::source_commit(tx, base)?.as_deref()
                 != Some(&goal.source_commit_id)
             {
                 return Err(Error::reference(
                     "Source commit does not bind the selected preview",
                 ));
             }
+            if let Some(parameter) = &goal.parameter {
+                crate::parameters::verify_source_goal(self.root(), tx, base, &goal, parameter)?;
+            }
         }
-        let result = self.replace_attempt(&tx, sid, input, None)?;
-        tx.commit()?;
-        Ok(result)
+        self.replace_attempt(tx, sid, input, None)
     }
 
     pub(crate) fn recess_edit_goal(
@@ -297,7 +338,7 @@ impl Store {
     }
 
     pub(crate) fn editable_parameters(&self, preview: &str) -> Result<Value> {
-        crate::parameters::declaration(&*self.connection()?, preview)
+        crate::parameters::declaration(self.root(), &*self.connection()?, preview)
     }
 
     pub(crate) fn parameter_edit_goal(
@@ -306,7 +347,16 @@ impl Store {
         input: StartParameterEdit,
     ) -> Result<StartAttempt> {
         let conn = self.connection()?;
-        let session = session(&conn, sid)?;
+        self.parameter_edit_goal_in(&conn, sid, input)
+    }
+
+    pub(crate) fn parameter_edit_goal_in(
+        &self,
+        conn: &Connection,
+        sid: &str,
+        input: StartParameterEdit,
+    ) -> Result<StartAttempt> {
+        let session = session(conn, sid)?;
         if session["input_revision"].as_i64() != Some(input.expected_input_revision) {
             return Err(Error::new(
                 409,
@@ -331,9 +381,13 @@ impl Store {
                 "The base preview must belong to the session",
             ));
         }
-        let value =
-            crate::parameters::value_for_edit(&conn, &input.base_preview_id, input.parameter)?;
-        parameter_attempt(input.expected_input_revision, &input.base_preview_id, value)
+        crate::parameters::attempt(
+            self.root(),
+            conn,
+            input.expected_input_revision,
+            &input.base_preview_id,
+            input.parameter,
+        )
     }
 
     pub(crate) fn correct_parameter_edit(
@@ -344,13 +398,19 @@ impl Store {
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let previous = fence(&tx, aid, input.input_revision, true)?;
-        let goal = ManualRecessGoal::read(previous["goal"].as_str().unwrap())
+        let target = crate::parameters::target(previous["goal"].as_str().unwrap())
             .ok_or_else(|| Error::invalid("Only a manual parameter attempt can be revised here"))?;
         let base = previous["base_preview_id"]
             .as_str()
             .ok_or_else(|| Error::reference("A declared base preview is required"))?;
-        let value = crate::parameters::value_for_edit(&tx, base, input.parameter)?;
-        if goal.depth_mm == value {
+        let replacement = crate::parameters::attempt(
+            self.root(),
+            &tx,
+            input.input_revision,
+            base,
+            input.parameter,
+        )?;
+        if crate::parameters::target(&replacement.goal) == Some(target) {
             return Err(Error::new(
                 422,
                 "parameter_unchanged",
@@ -361,7 +421,7 @@ impl Store {
         let result = self.replace_attempt(
             &tx,
             sid,
-            parameter_attempt(input.input_revision, base, value)?,
+            replacement,
             Some(AttemptOrigin::Correction { previous: aid }),
         )?;
         tx.commit()?;
@@ -372,7 +432,9 @@ impl Store {
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let previous = fence(&tx, aid, input.input_revision, true)?;
-        if previous["checkpoint"].is_null() {
+        if previous["checkpoint"].is_null()
+            && ProjectDialogue::read(previous["goal"].as_str().unwrap()).is_none()
+        {
             return Err(Error::new(
                 409,
                 "no_checkpoint",
@@ -396,6 +458,50 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(result)
+    }
+
+    pub(crate) fn enqueue_initial_message(
+        &self,
+        tx: &Connection,
+        sid: &str,
+        message_id: i64,
+        blocked: bool,
+    ) -> Result<Option<Value>> {
+        let current = session(tx, sid)?;
+        if !current["current_preview_id"].is_null() {
+            return Ok(None);
+        }
+        let mut clarification_of = None;
+        let mut correction_of = None;
+        if let Some(id) = current["current_attempt_id"].as_str() {
+            let prior = attempt(tx, id)?;
+            if let Some(goal) = ProjectDialogue::read(prior["goal"].as_str().unwrap()) {
+                if pending_clarification(&prior).is_some_and(ClarificationNeed::is_initial_project)
+                {
+                    clarification_of = Some(id.to_owned());
+                } else if prior["state"] == "running" {
+                    correction_of = Some(id);
+                    clarification_of = goal.clarification_of;
+                }
+            } else if current["state"] == "running" || pending_clarification(&prior).is_some() {
+                return Ok(None);
+            }
+        }
+        if blocked {
+            return Err(Error::new(409, "agent_busy", "Managed Agent needs cleanup"));
+        }
+        let input = StartAttempt {
+            expected_input_revision: current["input_revision"].as_i64().unwrap(),
+            base_preview_id: None,
+            goal: serde_json::to_string(&ProjectDialogue::new(message_id, clarification_of))?,
+        };
+        self.replace_attempt(
+            tx,
+            sid,
+            input,
+            correction_of.map(|previous| AttemptOrigin::Correction { previous }),
+        )
+        .map(Some)
     }
 
     fn replace_attempt(
@@ -423,7 +529,7 @@ impl Store {
         tx.execute("INSERT INTO attempts(id,session_id,input_revision,base_preview_id,goal,workspace_path,checkpoint) VALUES (?1,?2,?3,?4,?5,?6,?7)",
             params![aid,sid,revision,input.base_preview_id,input.goal,workspace.to_string_lossy(),checkpoint])?;
         tx.execute("UPDATE sessions SET current_attempt_id=?1,input_revision=?2,state='running' WHERE id=?3", params![aid,revision,sid])?;
-        let (kind, payload) = match origin {
+        let (kind, mut payload) = match origin {
             Some(AttemptOrigin::Resume { previous, .. }) => (
                 "attempt_resumed",
                 json!({
@@ -436,6 +542,10 @@ impl Store {
             ),
             None => ("attempt_started", json!({"input_revision":revision})),
         };
+        if let Some(dialogue) = ProjectDialogue::read(&input.goal) {
+            payload["message_id"] = json!(dialogue.message_id);
+            payload["clarification_of"] = json!(dialogue.clarification_of);
+        }
         let accepted = event(tx, sid, &aid, None, kind, payload)?;
         let mut result = attempt(tx, &aid)?;
         let sample_edit = serde_json::from_str::<RecessGoal>(&input.goal).is_ok_and(|goal| {
@@ -447,7 +557,8 @@ impl Store {
         if matches!(kind, "attempt_started" | "attempt_corrected")
             && (sample_edit
                 || ManualRecessGoal::read(&input.goal).is_some()
-                || crate::source_edit::SourceGoal::read(&input.goal).is_some())
+                || crate::source_edit::SourceGoal::read(&input.goal).is_some()
+                || ProjectGoal::read(&input.goal).is_some())
         {
             result["acceptance_event"] = accepted;
         }
@@ -458,6 +569,13 @@ impl Store {
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let a = fence(&tx, aid, input.input_revision, true)?;
+        if ProjectGoal::read(a["goal"].as_str().unwrap()).is_some()
+            || ProjectDialogue::read(a["goal"].as_str().unwrap()).is_some()
+        {
+            return Err(Error::invalid(
+                "An initial project completes as a single build",
+            ));
+        }
         use crate::source_checkpoint::{
             SOURCE_CHECKPOINT_SCHEMA, SOURCE_PATCH_SCHEMA, SourcePatchRequest,
         };
@@ -541,7 +659,7 @@ impl Store {
             ));
         }
         if matches!(input.outcome, Outcome::Completed)
-            && crate::source_edit::SourceGoal::read(a["goal"].as_str().unwrap()).is_some()
+            && crate::source_edit::is_source_goal(a["goal"].as_str().unwrap())
         {
             return Err(Error::invalid(
                 "Source edits complete by archiving their build",
@@ -590,15 +708,17 @@ impl Store {
         validate_stl(&model.bytes)?;
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // No expensive decoding or parsing inside the transaction. Eligibility and
-        // CAD/base association are still checked under the same write lock as commit.
+        // Main snapshot decoding and validation run before the transaction.
+        // Eligibility, CAD/base association and parameter-diff metadata bindings
+        // are checked under the same write fence as the archive commit.
         let a = fence(&tx, aid, input.input_revision, true)?;
-        if crate::source_edit::SourceGoal::read(a["goal"].as_str().unwrap()).is_some()
-            != source_build
-        {
+        if crate::source_edit::is_source_goal(a["goal"].as_str().unwrap()) != source_build {
             return Err(Error::invalid(
                 "Source snapshots must come from the isolated build runner",
             ));
+        }
+        if let Some(project) = ProjectGoal::for_attempt(&a) {
+            project.verify_result(&a["model_uid"], &snapshot)?;
         }
         let sid = a["session_id"].as_str().unwrap();
         validate_cad_base(
@@ -608,6 +728,17 @@ impl Store {
             &snapshot,
             &manifest.sha256,
         )?;
+        if crate::source_edit::SourceGoal::read(a["goal"].as_str().unwrap())
+            .is_some_and(|goal| goal.parameter.is_some())
+        {
+            let base = a["base_preview_id"].as_str().ok_or_else(Error::missing)?;
+            let before: Value = tx.query_row(
+                "SELECT cad_identity FROM preview_snapshots WHERE preview_id=?1",
+                [base],
+                |row| parse(row.get(0)?),
+            )?;
+            crate::parameter_diff::validate_result(&snapshot, &before)?;
+        }
         crate::parameters::validate_result(&tx, &a, &snapshot, input.complete)?;
         let pid = id();
         if let Some(goal) = RecessGoal::scripted(a["goal"].as_str().unwrap()) {
@@ -844,12 +975,16 @@ impl Store {
         if let Some(need) = input.clarification {
             let scripted_text = RecessGoal::scripted(a["goal"].as_str().unwrap())
                 .is_some_and(|goal| goal.dialogue.is_some() && goal.depth_mm.is_none());
-            if !(if need.is_source() {
+            if !(if need.is_initial_project() {
+                ProjectDialogue::read(a["goal"].as_str().unwrap()).is_some()
+                    && a["checkpoint"].is_null()
+            } else if need.is_source() {
                 source_dialogue
             } else {
                 scripted_text
             }) || !a["checkpoint"].is_null()
                 || input.source_tool.is_some()
+                || input.tool_timing.is_some()
                 || input.preview_id.is_some()
                 || !matches!(input.stage, Some(ProgressStage::ScriptedReply))
                 || input.message != need.question()
@@ -887,12 +1022,48 @@ impl Store {
                 "Patch success must be recorded by the checkpoint endpoint",
             ));
         }
+        let valid_source_tool = match &input.source_tool {
+            Some(crate::source_edit::SourceObservation::CreateSourceFile {
+                path,
+                sha256,
+                byte_length,
+            }) => ProjectGoal::for_attempt(&a).is_some_and(|project| {
+                project.files().get(path).is_some_and(|text| {
+                    *byte_length == text.len() && *sha256 == crate::snapshot::hash(text.as_bytes())
+                })
+            }),
+            Some(_) => source_dialogue,
+            None => true,
+        };
         if input.source_tool.is_some() != matches!(input.stage, Some(ProgressStage::SourceTool))
-            || (input.source_tool.is_some() && !source_dialogue)
+            || !valid_source_tool
         {
             return Err(Error::invalid(
-                "Source tool results belong to a source dialogue",
+                "Source tool result does not match the accepted source workflow",
             ));
+        }
+        if let Some(timing) = &input.tool_timing {
+            use crate::operation_trace::{ToolName, ToolStatus};
+            timing.validate()?;
+            let valid = match &input.source_tool {
+                Some(observation) => {
+                    matches!(timing.status, ToolStatus::Completed)
+                        && timing.matches_observation(observation)
+                }
+                None => {
+                    matches!(input.stage, Some(ProgressStage::CadBuild))
+                        && matches!(timing.tool, ToolName::BuildSource)
+                        && matches!(timing.status, ToolStatus::Started)
+                        && (crate::source_edit::SourceGoal::read(a["goal"].as_str().unwrap())
+                            .is_some()
+                            || ProjectGoal::for_attempt(&a).is_some())
+                }
+            };
+            if !valid || input.preview_id.is_some() {
+                return Err(Error::invalid(
+                    "Tool timing must match a completed source observation or a source build start",
+                ));
+            }
         }
         if let Some(pid) = &input.preview_id {
             let owner = tx
@@ -931,6 +1102,10 @@ impl Store {
             }
             payload["stage"] = json!(stage);
         }
+        if let Some(timing) = input.tool_timing {
+            payload["tool_timing"] = json!(timing);
+            payload["input_revision"] = json!(input.input_revision);
+        }
         let result = event(
             &tx,
             a["session_id"].as_str().unwrap(),
@@ -953,17 +1128,6 @@ impl Store {
         Ok(stmt.query_map(params![sid,after], |r| Ok(json!({"id":r.get::<_,i64>(0)?,"session_id":sid,"attempt_id":r.get::<_,String>(1)?,"preview_id":r.get::<_,Option<String>>(2)?,"kind":r.get::<_,String>(3)?,"payload":parse(r.get(4)?)?})))?
             .collect::<std::result::Result<Vec<_>,_>>()?)
     }
-}
-
-fn parameter_attempt(revision: i64, base: &str, value: f64) -> Result<StartAttempt> {
-    Ok(StartAttempt {
-        expected_input_revision: revision,
-        base_preview_id: Some(base.to_owned()),
-        goal: serde_json::to_string(&ManualRecessGoal {
-            command: MANUAL_RECESS_COMMAND.into(),
-            depth_mm: value,
-        })?,
-    })
 }
 
 fn recess_goal(
@@ -1065,19 +1229,19 @@ fn validate_demo_depth(depth_mm: f64) -> Result<()> {
     Ok(())
 }
 
-fn session(conn: &Connection, sid: &str) -> Result<Value> {
+pub(crate) fn session(conn: &Connection, sid: &str) -> Result<Value> {
     conn.query_row("SELECT s.model_uid,s.input_revision,s.current_attempt_id,s.current_preview_id,s.state,a.checkpoint FROM sessions s LEFT JOIN attempts a ON a.id=s.current_attempt_id WHERE s.id=?1", [sid], |r| {
         let checkpoint = r.get::<_,Option<String>>(5)?.map(parse).transpose()?;
         Ok(json!({"id":sid,"model_uid":r.get::<_,String>(0)?,"input_revision":r.get::<_,i64>(1)?,"current_attempt_id":r.get::<_,Option<String>>(2)?,"current_preview_id":r.get::<_,Option<String>>(3)?,"state":r.get::<_,String>(4)?,"checkpoint":checkpoint}))
     }).optional()?.ok_or_else(Error::missing)
 }
 
-fn attempt(conn: &Connection, aid: &str) -> Result<Value> {
+pub(crate) fn attempt(conn: &Connection, aid: &str) -> Result<Value> {
     let mut result = conn.query_row("SELECT a.session_id,s.model_uid,a.input_revision,a.base_preview_id,a.goal,a.workspace_path,a.state,a.checkpoint FROM attempts a JOIN sessions s ON s.id=a.session_id WHERE a.id=?1", [aid], |r| {
         let checkpoint = r.get::<_,Option<String>>(7)?.map(parse).transpose()?;
         Ok(json!({"id":aid,"session_id":r.get::<_,String>(0)?,"model_uid":r.get::<_,String>(1)?,"input_revision":r.get::<_,i64>(2)?,"base_preview_id":r.get::<_,Option<String>>(3)?,"goal":r.get::<_,String>(4)?,"workspace_path":r.get::<_,String>(5)?,"state":r.get::<_,String>(6)?,"checkpoint":checkpoint}))
     }).optional()?.ok_or_else(Error::missing)?;
-    if let Some(goal) = ManualRecessGoal::read(result["goal"].as_str().unwrap()) {
+    if let Some(target) = crate::parameters::target(result["goal"].as_str().unwrap()) {
         let preview_id: Option<String> = if result["state"] == "completed" {
             conn.query_row(
                 "SELECT id FROM previews WHERE attempt_id=?1 AND input_revision=?2",
@@ -1089,7 +1253,7 @@ fn attempt(conn: &Connection, aid: &str) -> Result<Value> {
             None
         };
         result["parameter_edit"] = json!({
-            "parameter_id": RECESS_PARAMETER_ID, "value": goal.depth_mm,
+            "parameter_id": target.parameter_id, "value": target.value,
             "result_preview_id": preview_id,
         });
     }
@@ -1331,4 +1495,495 @@ fn validate_stl(bytes: &[u8]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod source_parameter_tests {
+    use super::*;
+    use crate::{
+        snapshot::hash,
+        source_edit::{BuildSource, SourceEdit, SourceGoal},
+    };
+    use std::collections::BTreeMap;
+
+    // Storage/verified-Git fixture only: this test does not produce CAD geometry.
+    fn declared_archive(declared: bool) -> (tempfile::TempDir, Store, String, String) {
+        let data = tempfile::tempdir().unwrap();
+        let store = Store::open(data.path().into()).unwrap();
+        let sid = store.create_session().unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let imported = store
+            .start_attempt(
+                &sid,
+                StartAttempt {
+                    expected_input_revision: 0,
+                    base_preview_id: None,
+                    goal: "public source fixture".into(),
+                },
+            )
+            .unwrap();
+        let aid = imported["id"].as_str().unwrap();
+        let pid = id();
+        let mut sources = BTreeMap::from([
+            (
+                "dimensions.py",
+                include_bytes!("../tests/fixtures/source_parameter_plate/dimensions.py").to_vec(),
+            ),
+            (
+                "editable_parameters.py",
+                include_bytes!("../tests/fixtures/source_parameter_plate/editable_parameters.py")
+                    .to_vec(),
+            ),
+            (
+                "model.py",
+                include_bytes!("../tests/fixtures/source_parameter_plate/model.py").to_vec(),
+            ),
+        ]);
+        if !declared {
+            sources.remove("editable_parameters.py");
+        }
+        let inventory = sources
+            .iter()
+            .map(|(name, bytes)| {
+                format!(
+                    "{}: {{\"bytes\": {}, \"sha256\": {}}}",
+                    serde_json::to_string(name).unwrap(),
+                    bytes.len(),
+                    serde_json::to_string(&hash(bytes)).unwrap()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let inventory = format!("{{{inventory}}}");
+        let brep = b"storage fixture BREP bytes only".to_vec();
+        let identity = json!({"model_uid":"public-source-fixture","part_id":"plate","version":"v1",
+            "preview_id":"unit-base-cad","geometry_sha256":hash(&brep)});
+        let index = serde_json::to_vec(
+            &json!({"schema":"cad-geometry-index/v1","identity":identity,"units":"mm"}),
+        )
+        .unwrap();
+        let manifest = serde_json::to_vec(
+            &json!({"schema":"cad-sample-snapshot/v1","identity":identity,
+            "source":{"sha256":hash(inventory.as_bytes())}, "artifacts": {
+                "model.brep":{"sha256":hash(&brep),"bytes":brep.len()},
+                "geometry-index.json":{"sha256":hash(&index),"bytes":index.len()}
+            }}),
+        )
+        .unwrap();
+        sources.insert("inventory.json", inventory.into_bytes());
+        {
+            let conn = store.connection().unwrap();
+            conn.execute("INSERT INTO previews(id,session_id,attempt_id,input_revision,source_python,parameters,geometry_refs,stl,sha256) VALUES (?1,?2,?3,1,'fixture','{}','[]',x'00','test')",params![pid,sid,aid]).unwrap();
+            conn.execute("INSERT INTO preview_snapshots(preview_id,cad_identity,manifest_sha256) VALUES (?1,?2,?3)",params![pid,identity.to_string(),hash(&manifest)]).unwrap();
+            for (name, bytes) in sources
+                .iter()
+                .map(|(name, bytes)| (format!("source/{name}"), bytes))
+                .chain([
+                    ("manifest.json".into(), &manifest),
+                    ("model.brep".into(), &brep),
+                    ("geometry-index.json".into(), &index),
+                ])
+            {
+                conn.execute("INSERT INTO snapshot_artifacts(preview_id,name,content,sha256,media_type) VALUES (?1,?2,?3,?4,'text/plain')",params![pid,name,bytes,hash(bytes)]).unwrap();
+            }
+            let commit = crate::source_git::archive(store.root(), &conn, &pid).unwrap();
+            conn.execute(
+                "INSERT INTO preview_source_commits(preview_id,commit_id) VALUES (?1,?2)",
+                params![pid, commit],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE sessions SET current_preview_id=?1 WHERE id=?2",
+                params![pid, sid],
+            )
+            .unwrap();
+        }
+        store
+            .finish(
+                aid,
+                FinishAttempt {
+                    input_revision: 1,
+                    outcome: Outcome::Completed,
+                },
+            )
+            .unwrap();
+        (data, store, sid, pid)
+    }
+    fn parameter(value: f64) -> ParameterEdit {
+        ParameterEdit {
+            parameter_id: "opening_radius_mm".into(),
+            value,
+        }
+    }
+    fn request(base: &str, revision: i64, value: f64) -> StartParameterEdit {
+        StartParameterEdit {
+            expected_input_revision: revision,
+            base_preview_id: base.into(),
+            parameter: parameter(value),
+        }
+    }
+
+    #[test]
+    fn existing_archive_without_declaration_is_read_only_and_unsupported() {
+        let (_data, store, sid, base) = declared_archive(false);
+        let before = store.artifact(&base, "source/dimensions.py").unwrap().0;
+        let commit = crate::source_git::source_commit(&store.connection().unwrap(), &base).unwrap();
+        assert_eq!(
+            store.editable_parameters(&base).unwrap(),
+            json!({"preview_id":base,"profile":null,"parameters":[]})
+        );
+        assert_eq!(
+            store
+                .parameter_edit_goal(&sid, request(&base, 1, 4.5))
+                .err()
+                .unwrap()
+                .code,
+            "parameters_unsupported"
+        );
+        assert_eq!(store.session(&sid).unwrap()["input_revision"], 1);
+        assert!(
+            store
+                .artifact(&base, "source/editable_parameters.py")
+                .is_err()
+        );
+        assert_eq!(
+            store.artifact(&base, "source/dimensions.py").unwrap().0,
+            before
+        );
+        assert_eq!(
+            crate::source_git::source_commit(&store.connection().unwrap(), &base).unwrap(),
+            commit
+        );
+    }
+
+    #[test]
+    fn source_parameter_acceptance_recomputes_binding_and_freezes_selected_commit() {
+        let (_data, store, sid, base) = declared_archive(true);
+        let before = store.artifact(&base, "source/dimensions.py").unwrap().0;
+        let declared = store.editable_parameters(&base).unwrap();
+        assert_eq!(declared["profile"], crate::source_parameters::PROFILE);
+        assert_eq!(declared["parameters"][0]["value"], 4.0);
+        for value in [4.0, 4.1, 8.25] {
+            assert!(
+                store
+                    .parameter_edit_goal(&sid, request(&base, 1, value))
+                    .is_err()
+            );
+        }
+        let other = store.create_session().unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(
+            store
+                .parameter_edit_goal(&other, request(&base, 0, 4.5))
+                .is_err()
+        );
+        let accepted = store
+            .parameter_edit_goal(&sid, request(&base, 1, 4.5))
+            .unwrap();
+        let mut goal = SourceGoal::read(&accepted.goal).unwrap();
+        assert_eq!(goal.parameter, Some(parameter(4.5)));
+        assert!(goal.message.is_none() && goal.text.is_none());
+        let commit = goal.source_commit_id.clone();
+        assert_eq!(
+            Some(commit.clone()),
+            crate::source_git::source_commit(&store.connection().unwrap(), &base).unwrap()
+        );
+        goal.edits = vec![SourceEdit::Replace {
+            path: "dimensions.py".into(),
+            before: "RADIUS_MM = 4.0".into(),
+            after: "RADIUS_MM = 6.0".into(),
+        }];
+        assert!(
+            store
+                .start_attempt(
+                    &sid,
+                    StartAttempt {
+                        expected_input_revision: 1,
+                        base_preview_id: Some(base.clone()),
+                        goal: serde_json::to_string(&goal).unwrap()
+                    }
+                )
+                .is_err()
+        );
+        assert_eq!(store.session(&sid).unwrap()["input_revision"], 1);
+        let attempt = store.start_attempt(&sid, accepted).unwrap();
+        assert_eq!(
+            attempt["parameter_edit"],
+            json!({"parameter_id":"opening_radius_mm","value":4.5,"result_preview_id":null})
+        );
+        assert_eq!(
+            store.artifact(&base, "source/dimensions.py").unwrap().0,
+            before
+        );
+        assert_eq!(
+            store
+                .parameter_edit_goal(&sid, request(&base, 1, 4.5))
+                .err()
+                .unwrap()
+                .code,
+            "revision_conflict"
+        );
+        assert_eq!(
+            store
+                .parameter_edit_goal(&sid, request(&base, 2, 4.5))
+                .err()
+                .unwrap()
+                .code,
+            "agent_busy"
+        );
+        assert_eq!(store.session(&sid).unwrap()["input_revision"], 2);
+    }
+
+    #[test]
+    fn correction_stays_on_original_base_and_build_changes_only_one_literal() {
+        let (_data, store, sid, base) = declared_archive(true);
+        let accepted = store
+            .parameter_edit_goal(&sid, request(&base, 1, 4.5))
+            .unwrap();
+        let first = store.start_attempt(&sid, accepted).unwrap();
+        let aid = first["id"].as_str().unwrap();
+        assert_eq!(
+            store
+                .correct_parameter_edit(
+                    aid,
+                    CorrectParameterEdit {
+                        input_revision: 2,
+                        parameter: parameter(4.5)
+                    }
+                )
+                .err()
+                .unwrap()
+                .code,
+            "parameter_unchanged"
+        );
+        let next = store
+            .correct_parameter_edit(
+                aid,
+                CorrectParameterEdit {
+                    input_revision: 2,
+                    parameter: parameter(4.75),
+                },
+            )
+            .unwrap();
+        assert_eq!(next["base_preview_id"], base);
+        assert_eq!(next["parameter_edit"]["value"], 4.75);
+        assert_eq!(next["input_revision"], 3);
+        assert_eq!(store.attempt(aid).unwrap()["state"], "superseded");
+        let old = SourceGoal::read(first["goal"].as_str().unwrap()).unwrap();
+        let goal = SourceGoal::read(next["goal"].as_str().unwrap()).unwrap();
+        assert_eq!(old.source_commit_id, goal.source_commit_id);
+        let original =
+            String::from_utf8(store.artifact(&base, "source/dimensions.py").unwrap().0).unwrap();
+        let updated = goal.edits[0].apply(Some(&original)).unwrap();
+        assert_eq!(updated, original.replacen("4.0", "4.75", 1));
+        let files = BTreeMap::from([("dimensions.py".into(), updated)]);
+        let next_id = next["id"].as_str().unwrap();
+        let job = store
+            .source_build_job(
+                next_id,
+                BuildSource {
+                    tool_call_id: None,
+                    input_revision: 3,
+                    files: files.clone(),
+                },
+            )
+            .unwrap();
+        assert_eq!(job.files.len(), 3);
+        assert_eq!(job.files["dimensions.py"], files["dimensions.py"]);
+        let diff_base = job.parameter_diff_base.as_ref().unwrap();
+        assert_eq!(diff_base.identity["preview_id"], "unit-base-cad");
+        assert_eq!(
+            diff_base.brep_sha256,
+            hash(b"storage fixture BREP bytes only")
+        );
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        assert_eq!(
+            STANDARD.decode(&diff_base.brep_base64).unwrap(),
+            b"storage fixture BREP bytes only"
+        );
+        let mut forged = files.clone();
+        forged.insert("model.py".into(), "wrong".into());
+        assert!(
+            store
+                .source_build_job(
+                    next_id,
+                    BuildSource {
+                        tool_call_id: None,
+                        input_revision: 3,
+                        files: forged
+                    }
+                )
+                .is_err()
+        );
+        assert_eq!(
+            store
+                .source_build_job(
+                    aid,
+                    BuildSource {
+                        tool_call_id: None,
+                        input_revision: 2,
+                        files: Default::default()
+                    }
+                )
+                .err()
+                .unwrap()
+                .code,
+            "stale_attempt"
+        );
+        assert_eq!(
+            store.editable_parameters(&base).unwrap()["parameters"][0]["value"],
+            4.0
+        );
+        assert_eq!(
+            store.artifact(&base, "source/dimensions.py").unwrap().0,
+            original.as_bytes()
+        );
+        // Ordinary direct source edits retain the previous private job shape.
+        store
+            .finish(
+                next_id,
+                FinishAttempt {
+                    input_revision: 3,
+                    outcome: Outcome::Failed,
+                },
+            )
+            .unwrap();
+        let mut ordinary = SourceGoal::read(next["goal"].as_str().unwrap()).unwrap();
+        ordinary.parameter = None;
+        let ordinary = store
+            .start_attempt(
+                &sid,
+                StartAttempt {
+                    expected_input_revision: 3,
+                    base_preview_id: Some(base),
+                    goal: serde_json::to_string(&ordinary).unwrap(),
+                },
+            )
+            .unwrap();
+        let job = store
+            .source_build_job(
+                ordinary["id"].as_str().unwrap(),
+                BuildSource {
+                    tool_call_id: None,
+                    input_revision: 4,
+                    files,
+                },
+            )
+            .unwrap();
+        assert!(
+            serde_json::to_value(job)
+                .unwrap()
+                .get("parameter_diff_base")
+                .is_none()
+        );
+    }
+}
+
+#[cfg(test)]
+mod tool_timing_event_tests {
+    use super::*;
+    use crate::operation_trace::{StageClock, ToolName, ToolStatus};
+
+    fn active_source() -> (tempfile::TempDir, Store, String, String) {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path().into()).unwrap();
+        let sid = store.create_session().unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let a = store
+            .start_attempt(
+                &sid,
+                StartAttempt {
+                    expected_input_revision: 0,
+                    base_preview_id: None,
+                    goal: "event boundary fixture".into(),
+                },
+            )
+            .unwrap();
+        let aid = a["id"].as_str().unwrap().to_owned();
+        // Exercise event admission only; this fixture does not import source or CAD.
+        let goal = json!({"command":crate::source_edit::COMMAND,
+            "source_commit_id":"a".repeat(40),"text":"开口半径改为 12 mm"});
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE attempts SET goal=?1 WHERE id=?2",
+                params![goal.to_string(), aid],
+            )
+            .unwrap();
+        (directory, store, sid, aid)
+    }
+
+    fn list_input() -> EventInput {
+        serde_json::from_value(
+            json!({"input_revision":1,"message":"listed","stage":"source_tool",
+            "source_tool":{"tool":"list_source","source_commit_id":"a".repeat(40),"file_count":1}}),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn tool_timing_events_preserve_legacy_and_record_only_matching_completed_tools() {
+        let (_dir, store, sid, aid) = active_source();
+        let legacy = store.append_event(&aid, list_input()).unwrap();
+        assert!(legacy["payload"].get("tool_timing").is_none());
+        let mut input = list_input();
+        input.tool_timing =
+            Some(StageClock::start().tool(ToolName::ListSource, ToolStatus::Completed));
+        let expected = serde_json::to_value(&input.tool_timing).unwrap();
+        let recorded = store.append_event(&aid, input).unwrap();
+        assert_eq!(recorded["payload"]["tool_timing"], expected);
+        let before = store.events(&sid, 0).unwrap();
+        for (tool, status) in [
+            (ToolName::ReadSource, ToolStatus::Completed),
+            (ToolName::ListSource, ToolStatus::Started),
+            (ToolName::ListSource, ToolStatus::Failed),
+        ] {
+            let mut input = list_input();
+            input.tool_timing = Some(StageClock::start().tool(tool, status));
+            assert_eq!(store.append_event(&aid, input).unwrap_err().status, 422);
+        }
+        assert_eq!(store.events(&sid, 0).unwrap(), before);
+    }
+
+    #[test]
+    fn tool_timing_build_only_accepts_start_and_never_relabels_a_clarification() {
+        let (_dir, store, sid, aid) = active_source();
+        let mut build: EventInput = serde_json::from_value(json!({"input_revision":1,
+            "message":"building","stage":"cad_build"}))
+        .unwrap();
+        build.tool_timing =
+            Some(StageClock::start().tool(ToolName::BuildSource, ToolStatus::Started));
+        let started = store.append_event(&aid, build).unwrap();
+        assert_eq!(started["payload"]["tool_timing"]["status"], "started");
+        assert!(started["payload"]["tool_timing"]["elapsed_ms"].is_null());
+        let before = store.events(&sid, 0).unwrap();
+        let mut build: EventInput = serde_json::from_value(json!({"input_revision":1,
+            "message":"building","stage":"cad_build"}))
+        .unwrap();
+        build.tool_timing =
+            Some(StageClock::start().tool(ToolName::BuildSource, ToolStatus::Completed));
+        assert_eq!(store.append_event(&aid, build).unwrap_err().status, 422);
+        let need = ClarificationNeed::SourceBoreScope;
+        let input = EventInput {
+            input_revision: 1,
+            preview_id: None,
+            message: need.question().into(),
+            stage: Some(ProgressStage::ScriptedReply),
+            clarification: Some(need),
+            source_tool: None,
+            tool_timing: Some(
+                StageClock::start().tool(ToolName::ReadSource, ToolStatus::Completed),
+            ),
+        };
+        assert_eq!(store.append_event(&aid, input).unwrap_err().status, 422);
+        assert_eq!(store.events(&sid, 0).unwrap(), before);
+        assert_eq!(store.attempt(&aid).unwrap()["state"], "running");
+    }
 }

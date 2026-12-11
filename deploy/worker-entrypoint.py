@@ -1,0 +1,472 @@
+#!/usr/bin/env python3
+"""Single fixed-producer Worker. API state and CAD scratch never share a volume.
+
+An unresolved claim is durable and blocks further work. Restart reconciles it;
+it never starts CAD again. This is deliberately not a source/model executor.
+"""
+import argparse
+import fcntl
+import json
+import math
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import threading
+import time
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urlsplit
+from urllib.request import ProxyHandler, Request, build_opener
+from uuid import UUID, uuid4
+
+
+TERMINAL = {"completed", "failed", "superseded"}
+JOURNAL_SCHEMA = "fixed-cad-worker-journal/v1"
+IDENTITY_SCHEMA = "fixed-cad-worker-identity/v1"
+MAX_RESPONSE = 1024 * 1024
+
+
+class Blocked(Exception):
+    """Keep the journal and do not claim or execute another job."""
+
+
+class APIError(Exception):
+    def __init__(self, status, code):
+        super().__init__(code)
+        self.status = status
+        self.code = code
+
+
+def canonical_uuid(value):
+    try:
+        if not isinstance(value, str) or str(UUID(value)) != value:
+            raise ValueError()
+    except (ValueError, AttributeError):
+        raise Blocked("invalid_uuid") from None
+    return value
+
+
+def durable_json(path, value):
+    temporary = path.with_name(f".{path.name}.{uuid4()}.tmp")
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as output:
+            json.dump(value, output, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            output.write("\n")
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, path)
+        sync_directory(path.parent)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def read_json(path):
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_RESPONSE:
+        raise Blocked("invalid_local_journal")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def pid_namespace():
+    return os.readlink("/proc/self/ns/pid")
+
+
+def process_stat(pid):
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return {"state": fields[0], "group": int(fields[2]), "start_time": fields[19]}
+    except FileNotFoundError:
+        return None
+    except (OSError, IndexError, ValueError):
+        raise Blocked("process_identity_unavailable") from None
+
+
+def group_live(group):
+    """Only inspect Linux process metadata; never process argv or environment."""
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdecimal():
+            info = process_stat(entry.name)
+            if info and info["group"] == group and info["state"] not in {"Z", "X"}:
+                return True
+    return False
+
+
+class API:
+    def __init__(self, url, timeout=10):
+        parsed = urlsplit(url)
+        if (parsed.scheme not in {"http", "https"} or not parsed.hostname
+                or parsed.username or parsed.password or parsed.query or parsed.fragment
+                or parsed.path not in {"", "/"}):
+            raise ValueError("API_URL must be an HTTP origin without credentials or path")
+        self.url = url.rstrip("/")
+        self.timeout = timeout
+        self.opener = build_opener(ProxyHandler({}))
+
+    def request(self, method, path, body=None):
+        data = None if body is None else json.dumps(body, separators=(",", ":")).encode()
+        request = Request(self.url + path, data=data, method=method,
+                          headers={"Content-Type": "application/json"} if data is not None else {})
+        try:
+            response = self.opener.open(request, timeout=self.timeout)
+        except HTTPError as error:
+            response = error
+        except (URLError, TimeoutError, OSError):
+            raise APIError(None, "api_unreachable") from None
+        with response:
+            try:
+                raw = response.read(MAX_RESPONSE + 1)
+            except (TimeoutError, OSError):
+                raise APIError(None, "api_unreachable") from None
+            if len(raw) > MAX_RESPONSE:
+                raise APIError(response.status, "api_response_too_large")
+            try:
+                value = json.loads(raw)
+            except (ValueError, UnicodeError):
+                raise APIError(response.status, "api_response_invalid") from None
+            if not 200 <= response.status < 300:
+                # Do not log remote messages, raw tools, request data or URLs.
+                code = value.get("error", {}).get("code") if isinstance(value, dict) else None
+                code = code if isinstance(code, str) and code.replace("_", "").isalnum() else "api_error"
+                raise APIError(response.status, code)
+            return value
+
+
+def validate_job(job, worker_id):
+    if not isinstance(job, dict):
+        raise Blocked("invalid_job")
+    for key in ("id", "attempt_id", "session_id", "base_preview_id", "worker_id"):
+        canonical_uuid(job.get(key))
+    if job["id"] != job["attempt_id"] or job["worker_id"] != worker_id:
+        raise Blocked("job_owner_mismatch")
+    revision = job.get("input_revision")
+    if type(revision) is not int or not 0 < revision <= 2**63 - 1:
+        raise Blocked("invalid_job_revision")
+    if job.get("state") not in {"claimed", "settled"}:
+        raise Blocked("invalid_job_state")
+    try:
+        goal = json.loads(job["goal"])
+    except (KeyError, TypeError, ValueError):
+        raise Blocked("invalid_fixed_goal") from None
+    if not isinstance(goal, dict) or set(goal) != {"command", "depth_mm"}:
+        raise Blocked("invalid_fixed_goal")
+    value = goal["depth_mm"]
+    if (goal["command"] != "set_manual_recess_depth" or type(value) not in {int, float}
+            or not math.isfinite(value) or not 0.10 <= value <= 5.90
+            or abs(value * 100 - round(value * 100)) > 1e-7):
+        raise Blocked("invalid_fixed_goal")
+    return job
+
+
+class Worker:
+    def __init__(self, api, root, cad_agent="/app/bin/cad-agent", python=sys.executable,
+                 producer_dir="/app", poll_seconds=1, task_timeout=180, stop_timeout=10):
+        self.api = api
+        self.root = Path(root).resolve()
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.lock_fd = os.open(self.root / "worker.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(self.lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(self.lock_fd)
+            self.lock_fd = None
+            raise Blocked("worker_directory_locked") from None
+        try:
+            self.worker_id = self.load_identity()
+        except Exception:
+            os.close(self.lock_fd)
+            self.lock_fd = None
+            raise
+        self.active = self.root / "active.json"
+        self.history = self.root / "journals"
+        self.history.mkdir(mode=0o700, exist_ok=True)
+        self.workspaces = self.root / "attempts"
+        self.workspaces.mkdir(mode=0o700, exist_ok=True)
+        self.cad_agent, self.python, self.producer_dir = cad_agent, python, str(producer_dir)
+        self.poll_seconds, self.task_timeout, self.stop_timeout = poll_seconds, task_timeout, stop_timeout
+        self.stopping = threading.Event()
+        self.child = None
+
+    def load_identity(self):
+        path = self.root / "worker-id.json"
+        if path.exists():
+            identity = read_json(path)
+            if identity.get("schema") != IDENTITY_SCHEMA:
+                raise Blocked("invalid_worker_identity")
+            return canonical_uuid(identity.get("worker_id"))
+        # Missing identity with existing state must never establish a new owner.
+        if any(path.name != "worker.lock" for path in self.root.iterdir()):
+            raise Blocked("worker_identity_missing")
+        identity = {"schema": IDENTITY_SCHEMA, "worker_id": str(uuid4())}
+        durable_json(path, identity)
+        return identity["worker_id"]
+
+    def log(self, event, **fields):
+        print(json.dumps({"event": event, "worker_id": self.worker_id, **fields}, sort_keys=True), flush=True)
+
+    def stop(self, *_):
+        self.stopping.set()
+
+    def save(self, journal):
+        durable_json(self.active, journal)
+
+    def load_journal(self):
+        journal = read_json(self.active)
+        if journal.get("schema") != JOURNAL_SCHEMA or journal.get("worker_id") != self.worker_id:
+            raise Blocked("invalid_local_journal")
+        validate_job(journal.get("job"), self.worker_id)
+        if journal.get("phase") not in {"claimed", "spawn_pending", "running", "exited", "settled"}:
+            raise Blocked("invalid_local_journal")
+        return journal
+
+    def attempt(self, journal):
+        job = journal["job"]
+        attempt = self.api.request("GET", f"/v1/attempts/{job['attempt_id']}")
+        for key in ("session_id", "input_revision", "base_preview_id", "goal"):
+            if attempt.get(key) != job[key]:
+                raise Blocked("attempt_binding_mismatch")
+        if attempt.get("id") != job["attempt_id"]:
+            raise Blocked("attempt_binding_mismatch")
+        if attempt.get("state") not in TERMINAL | {"running"}:
+            raise Blocked("attempt_state_unknown")
+        return attempt
+
+    def check_owner(self, journal):
+        job = journal["job"]
+        response = self.api.request("GET", f"/v1/worker/jobs/{job['id']}?" + urlencode({"worker_id": self.worker_id}))
+        current = validate_job(response.get("job"), self.worker_id)
+        for key in ("id", "attempt_id", "session_id", "input_revision", "base_preview_id", "goal", "worker_id"):
+            if current.get(key) != job[key]:
+                raise Blocked("job_binding_mismatch")
+
+    def acknowledge(self, journal):
+        job = journal["job"]
+        response = self.api.request("POST", f"/v1/worker/jobs/{job['id']}/complete",
+                                    {"worker_id": self.worker_id, "input_revision": job["input_revision"]})
+        done = validate_job(response.get("job"), self.worker_id)
+        if (response.get("released") is not True
+                or any(done[key] != job[key] for key in ("id", "attempt_id", "session_id",
+                       "input_revision", "base_preview_id", "goal", "worker_id"))
+                or done["state"] != "settled" or done.get("attempt_state") not in TERMINAL):
+            raise Blocked("invalid_completion_receipt")
+        journal.update(phase="settled", attempt_state=done["attempt_state"])
+        self.save(journal)
+        destination = self.history / f"{job['id']}.json"
+        if destination.exists():
+            raise Blocked("duplicate_local_history")
+        os.replace(self.active, destination)
+        sync_directory(self.root)
+        sync_directory(self.history)
+        self.log("job_settled", attempt_id=job["attempt_id"], attempt_state=done["attempt_state"])
+
+    def prove_exited(self, journal):
+        if journal.get("child_group_exited") is True:
+            return True
+        if journal["phase"] == "claimed":
+            # The durable spawn_pending barrier is written before Popen.
+            journal.update(phase="exited", child_group_exited=True, exit_reason="not_spawned")
+            self.save(journal)
+            return True
+        identity = journal.get("child")
+        if not isinstance(identity, dict) or identity.get("pid_namespace") != pid_namespace():
+            return False
+        pid = identity.get("pid")
+        if type(pid) is not int or pid <= 1 or identity.get("group") != pid:
+            return False
+        info = process_stat(pid)
+        if info is not None and info["start_time"] != identity.get("start_time"):
+            return False  # PID reuse is not evidence about our former process group.
+        if group_live(pid):
+            return False
+        journal.update(phase="exited", child_group_exited=True, exit_reason="observed_group_exited")
+        self.save(journal)
+        return True
+
+    def reconcile(self, journal):
+        if self.child is not None:
+            # A previous cleanup failure must not be bypassed by a terminal API
+            # receipt or lose its process handle when the next job is claimed.
+            self.terminate_group(self.child)
+            journal.update(phase="exited", child_group_exited=True,
+                           exit_code=self.child.returncode, exit_reason="cleanup_confirmed")
+            self.save(journal)
+            self.child = None
+        self.check_owner(journal)
+        attempt = self.attempt(journal)
+        if attempt["state"] in TERMINAL:
+            identity = journal.get("child")
+            if isinstance(identity, dict) and identity.get("pid_namespace") == pid_namespace():
+                group = identity.get("group")
+                if type(group) is not int or group <= 1 or group_live(group):
+                    raise Blocked("child_exit_unconfirmed")
+            # Across namespaces a terminal API attempt proves a write fence, not
+            # old process resource isolation. Never execute this attempt again.
+            self.acknowledge(journal)
+            return
+        if not self.prove_exited(journal):
+            raise Blocked("child_exit_unconfirmed")
+        try:
+            self.api.request("POST", f"/v1/attempts/{journal['job']['attempt_id']}/finish",
+                             {"input_revision": journal["job"]["input_revision"], "outcome": "failed"})
+        except APIError as error:
+            if error.status != 409 or error.code != "stale_attempt":
+                raise
+        if self.attempt(journal)["state"] not in TERMINAL:
+            raise Blocked("attempt_not_terminal")
+        self.acknowledge(journal)
+
+    def terminate_group(self, child):
+        for sig, seconds in ((signal.SIGTERM, self.stop_timeout), (signal.SIGKILL, self.stop_timeout)):
+            try:
+                os.killpg(child.pid, sig)
+            except ProcessLookupError:
+                pass
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                child.poll()
+                if not group_live(child.pid):
+                    child.wait(timeout=1)
+                    return
+                time.sleep(0.05)
+        raise Blocked("child_exit_unconfirmed")
+
+    def execute(self, journal):
+        if self.child is not None:
+            raise Blocked("previous_child_cleanup_pending")
+        job = journal["job"]
+        self.check_owner(journal)
+        if self.attempt(journal)["state"] != "running":
+            return self.reconcile(journal)
+        workspace = self.workspaces / job["attempt_id"]
+        workspace.mkdir(mode=0o700)  # Existing scratch is never reused for a new CAD execution.
+        journal.update(phase="spawn_pending", workspace=str(workspace), child_group_exited=False)
+        self.save(journal)
+        if self.stopping.is_set():
+            journal.update(phase="exited", child_group_exited=True, exit_reason="not_spawned")
+            self.save(journal)
+            return self.reconcile(journal)
+        command = [self.cad_agent, "--api", self.api.url, "--attempt", job["attempt_id"],
+                   "--workspace", str(workspace), "--python", self.python]
+        environment = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/tmp",
+                       "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
+                       "XDG_CACHE_HOME": str(workspace / "cache")}
+        try:
+            self.child = subprocess.Popen(command, cwd=self.producer_dir, env=environment,
+                                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                          stderr=subprocess.DEVNULL, start_new_session=True,
+                                          pass_fds=(self.lock_fd,))
+        except OSError:
+            journal.update(phase="exited", child_group_exited=True, exit_reason="spawn_failed")
+            self.save(journal)
+            return self.reconcile(journal)
+        child = self.child
+        try:
+            info = process_stat(child.pid)
+            journal.update(phase="running", child={"pid": child.pid, "group": child.pid,
+                           "start_time": info["start_time"] if info else None,
+                           "pid_namespace": pid_namespace()})
+            self.save(journal)
+            self.log("cad_started", attempt_id=job["attempt_id"])
+            deadline = time.monotonic() + self.task_timeout
+            while child.poll() is None and not self.stopping.is_set() and time.monotonic() < deadline:
+                self.stopping.wait(0.1)
+            reason = "exited"
+            if self.stopping.is_set() or child.poll() is None:
+                reason = "stopped" if self.stopping.is_set() else "timeout"
+                self.terminate_group(child)
+            else:
+                child.wait()
+                if group_live(child.pid):
+                    self.terminate_group(child)
+            journal.update(phase="exited", child_group_exited=True,
+                           exit_code=child.returncode, exit_reason=reason)
+            self.save(journal)
+            self.log("cad_exited", attempt_id=job["attempt_id"], exit_code=child.returncode)
+        finally:
+            if child.poll() is None or group_live(child.pid):
+                self.terminate_group(child)
+            self.child = None
+        self.reconcile(journal)
+
+    def step(self):
+        if self.active.exists():
+            return self.reconcile(self.load_journal())
+        receipt = self.api.request("POST", "/v1/worker/jobs/claim", {"worker_id": self.worker_id})
+        if receipt.get("job") is None:
+            if receipt.get("resumed") is not False:
+                raise Blocked("invalid_empty_claim")
+            return
+        job = validate_job(receipt["job"], self.worker_id)
+        if receipt.get("resumed") is not False:
+            raise Blocked("claimed_job_has_no_local_journal")
+        if job["state"] != "claimed":
+            raise Blocked("invalid_new_claim")
+        journal = {"schema": JOURNAL_SCHEMA, "worker_id": self.worker_id, "job": job,
+                   "phase": "claimed", "child_group_exited": False}
+        self.save(journal)
+        self.execute(journal)
+
+    def run(self):
+        last_error = None
+        self.log("worker_ready")
+        while not self.stopping.is_set():
+            try:
+                self.step()
+                last_error = None
+            except (APIError, Blocked) as error:
+                code = error.code if isinstance(error, APIError) else str(error)
+                if code != last_error:
+                    self.log("worker_blocked", code=code)
+                    last_error = code
+            self.stopping.wait(self.poll_seconds)
+        # Shutdown never drops an unresolved journal to make another claim possible.
+        self.log("worker_stopped", unresolved=self.active.exists())
+
+    def close(self):
+        if self.child is not None:
+            self.terminate_group(self.child)
+            self.child = None
+        if self.lock_fd is not None:
+            os.close(self.lock_fd)
+            self.lock_fd = None
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--api", default=os.environ.get("API_URL", "http://api:3000"))
+    parser.add_argument("--work-dir", type=Path, default=os.environ.get("WORKER_ROOT", "/work"))
+    parser.add_argument("--cad-agent", default="/app/bin/cad-agent")
+    parser.add_argument("--python", default=sys.executable)
+    parser.add_argument("--producer-dir", default="/app")
+    parser.add_argument("--poll-seconds", type=float, default=1)
+    parser.add_argument("--task-timeout", type=float, default=180)
+    parser.add_argument("--stop-timeout", type=float, default=10)
+    args = parser.parse_args()
+    if min(args.poll_seconds, args.task_timeout, args.stop_timeout) <= 0:
+        parser.error("intervals must be positive")
+    worker = None
+    try:
+        worker = Worker(API(args.api), args.work_dir, args.cad_agent, args.python,
+                        args.producer_dir, args.poll_seconds, args.task_timeout, args.stop_timeout)
+        signal.signal(signal.SIGTERM, worker.stop)
+        signal.signal(signal.SIGINT, worker.stop)
+        worker.run()
+        return 0
+    except (Blocked, OSError, ValueError):
+        print(json.dumps({"event": "worker_fatal", "code": "local_state_or_configuration_invalid"}), flush=True)
+        return 1
+    finally:
+        if worker is not None:
+            worker.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -44,10 +44,10 @@ enum Material {
     },
 }
 
-struct Asset {
-    bytes: Vec<u8>,
-    content_type: &'static str,
-    digest: String,
+pub(crate) struct Asset {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) content_type: &'static str,
+    pub(crate) digest: String,
 }
 
 impl Asset {
@@ -66,7 +66,7 @@ impl Asset {
     }
 }
 
-fn raster(encoded: &str) -> Result<Asset> {
+pub(crate) fn raster(encoded: &str) -> Result<Asset> {
     if encoded.len() > IMAGE_LIMIT.div_ceil(3) * 4 {
         return Err(Error::invalid("Image must be at most 2 MiB"));
     }

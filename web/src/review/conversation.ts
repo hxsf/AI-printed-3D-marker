@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { usePreference } from '../workbench/preferences'
 import { errorMessage, json, RequestError } from './api'
 import type { Annotation, Point } from './api'
@@ -40,6 +40,17 @@ export type AttachmentSource =
 interface AttachmentOf<Source> { id: string; preview_id: string; source: Source }
 export type Attachment = AttachmentOf<AttachmentSource>
 
+export interface SourceContext {
+  base_preview_id: string | null
+  source_commit_id: string | null
+  expected_input_revision: number
+  clarification_of?: string
+}
+
+export type SourceDispatch =
+  | { status: 'accepted'; attempt_id: string; base_preview_id: string; source_commit_id: string }
+  | { status: 'disabled' | 'no_action' }
+
 export interface Message {
   id: number
   session_id: string
@@ -47,12 +58,15 @@ export interface Message {
   role: 'user'
   text: string
   attachments: Attachment[]
+  source_context?: SourceContext
+  source_dispatch?: SourceDispatch
 }
 
 interface Submission {
   submission_id: string
   text: string
   attachments: AttachmentOf<SourceInput>[]
+  source_context?: SourceContext
 }
 
 type DraftAttachment = { checked: boolean; version?: string } & (
@@ -120,19 +134,29 @@ function freezeInput(attachment: Attachment): AttachmentOf<SourceInput> {
   }
 }
 
-function prepare(draft: Draft): Pending {
+function prepare(draft: Draft, sourceContext?: SourceContext): Pending {
   const selected = draft.attachments.filter(item => item.checked)
   const attachments = selected.map(item => freezeInput(draftAttachment(item)))
   const versions = Object.fromEntries(attachments.map((item, index) => [item.id, selected[index].version ?? null]))
-  return { payload: { submission_id: crypto.randomUUID(), text: draft.message, attachments },
+  return { payload: { submission_id: crypto.randomUUID(), text: draft.message, attachments,
+    ...(sourceContext ? { source_context: { ...sourceContext } } : {}) },
     textVersion: draft.textVersion, versions }
 }
 
 function checkedReceipt(receipt: Message, sessionId: string, payload: Submission) {
+  const expected = payload.source_context
+  const actual = receipt.source_context
   if (receipt.session_id !== sessionId || receipt.submission_id !== payload.submission_id ||
       receipt.text !== payload.text || receipt.attachments.length !== payload.attachments.length ||
       receipt.attachments.some((item, i) => item.id !== payload.attachments[i].id ||
-        item.preview_id !== payload.attachments[i].preview_id || item.source.kind !== payload.attachments[i].source.kind)) {
+        item.preview_id !== payload.attachments[i].preview_id || item.source.kind !== payload.attachments[i].source.kind) ||
+      Boolean(expected) !== Boolean(actual) || (expected && actual &&
+        (actual.base_preview_id !== expected.base_preview_id || actual.source_commit_id !== expected.source_commit_id ||
+          actual.expected_input_revision !== expected.expected_input_revision || actual.clarification_of !== expected.clarification_of)) ||
+      (expected && !['accepted', 'disabled', 'no_action'].includes(receipt.source_dispatch?.status ?? '')) ||
+      (receipt.source_dispatch?.status === 'accepted' && (!actual ||
+        receipt.source_dispatch.base_preview_id !== actual.base_preview_id ||
+        receipt.source_dispatch.source_commit_id !== actual.source_commit_id || !receipt.source_dispatch.attempt_id))) {
     throw new Error('收到不匹配的消息回执')
   }
 }
@@ -157,6 +181,11 @@ export function useConversation(sessionId?: string) {
   const [activity, setActivity] = useState<Record<string, { sending?: boolean; error?: string }>>({})
   const inFlight = useRef(new Set<string>())
   const history = useResource(sessionId, signal => readHistory(sessionId!, signal))
+  useEffect(() => {
+    if (!sessionId || history.error === undefined) return
+    const timer = window.setTimeout(history.retry, 1800)
+    return () => window.clearTimeout(timer)
+  }, [sessionId, history.error, history.retry])
   const draft = sessionId ? drafts[sessionId] ?? emptyDraft : emptyDraft
   const messages = [...new Map([
     ...(history.data ?? []), ...(sessionId ? received[sessionId] ?? [] : []),
@@ -170,10 +199,10 @@ export function useConversation(sessionId?: string) {
     return drafts[session]?.attachments.some(item => draftAttachment(item).id === id) ?? false
   }
 
-  async function send() {
+  async function send(sourceContext?: SourceContext) {
     if (!sessionId || inFlight.current.has(sessionId)) return
     const id = sessionId
-    const pending = draft.pending ?? prepare(draft)
+    const pending = draft.pending ?? prepare(draft, sourceContext)
     const { payload, textVersion, versions } = pending
     if (!payload.text.trim() && !payload.attachments.length) return
     inFlight.current.add(id)
@@ -194,6 +223,7 @@ export function useConversation(sessionId?: string) {
         pending: undefined,
       }))
       setActivity(previous => ({ ...previous, [id]: {} }))
+      return receipt
     } catch (error) {
       // A rejected payload may be corrected. An unknown outcome keeps the same submission ID.
       if (error instanceof RequestError && error.status && error.status >= 400 && error.status < 500) {

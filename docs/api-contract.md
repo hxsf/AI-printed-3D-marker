@@ -171,6 +171,7 @@ API 从 manifest 派生参数，从已校验的 `source/model.py` 派生 `source
 | `GET /v1/attempts/{id}` | 执行输入、状态与检查点。 |
 | `POST /v1/attempts/{id}/checkpoint` | `input_revision`、`checkpoint`；返回更新后的执行。 |
 | `POST /v1/attempts/{id}/replace-agent` | `input_revision`。为当前受管 Agent 创建接替尝试并终止旧容器，返回新尝试。 |
+| `POST /v1/sessions/{sid}/attempts/{aid}/stop` | `{input_revision}`。精确停止当前受管尝试；首次 `202` 返回持久回执，同一请求重试读回原尝试的清理状态。见[用户主动停止](#用户主动停止当前受管尝试)。 |
 | `POST /v1/attempts/{id}/resume` | `input_revision`。返回 `201` 和复制了检查点的新执行。 |
 | `POST /v1/attempts/{id}/previews` | `input_revision`、完整 `snapshot`、可选 `complete`（默认 false）。返回 `201` 和冻结的预览。 |
 | `GET /v1/sessions/{id}/previews` | 按创建顺序返回历史预览数组。 |
@@ -183,7 +184,7 @@ API 从 manifest 派生参数，从已校验的 `source/model.py` 派生 `source
 | `POST /v1/previews/{id}/cad-review` | 按 API 预览 ID 对归档 BREP 做精确剖面、拾取方向、边环或测量查询。见[实时 CAD 查询](#实时-cad-查询)。 |
 | `POST /v1/previews/{id}/annotations` | `{reference:{preview_id,kind,entity_id},text}`；`201` 带 ID 的标注。 |
 | `GET /v1/previews/{id}/annotations` | 该预览的标注数组。 |
-| `POST /v1/sessions/{id}/messages` | 原子追加用户文字与选中的附件，新建返回 `201`，同载荷重放返回 `200`。 |
+| `POST /v1/sessions/{id}/messages` | 原子追加用户文字与选中附件；可选源码上下文按显式离线配置接受尝试。新建返回 `201`，同载荷重放返回 `200`。 |
 | `GET /v1/sessions/{id}/messages?after=0` | 按消息 ID 递增读取最多 20 条用户消息及其冻结附件。 |
 | `POST /v1/attempts/{id}/events` | `input_revision`、可空 `preview_id`、`message`；`201` 追加文字事件。 |
 | `POST /v1/attempts/{attempt}/previews/{preview}/supplements` | 候选补充材料。首次返回 `201`，符合围栏的同载荷重试返回 `200` 与原事件。 |
@@ -193,7 +194,143 @@ API 从 manifest 派生参数，从已校验的 `source/model.py` 派生 `source
 
 标注支持 `part`、`face`、`edge`，必须在该版派生清单中存在。`resolve` 支持 `face`、`edge`，返回的 `cad_reference` 是原始完整引用，`locator` 是原始索引条目；不把同名面/边自动跨版重绑。请求的 API `preview_id` 必须与路径一致。
 
-文字进度可在预览前发送，补充说明可在预览后绑定该执行的某份预览。事件类型为 `progress`、`supplement`，以及 API 产生的 `attempt_started`、`attempt_resumed`、`attempt_corrected`、`checkpoint`、`preview`、`attempt_finished`。保存最后收到的 ID 后，以 `after` 继续读取直至空数组。同一会话的事件 ID 不保证连续。随完整快照导入的剖面可以下载，实时 CAD 查询直接返回辅助结果。
+文字进度可在预览前发送，补充说明可在预览后绑定该执行的某份预览。事件类型为 `progress`、`supplement`，以及 API 产生的 `attempt_started`、`attempt_resumed`、`attempt_corrected`、`checkpoint`、`preview`、`attempt_finished`、`attempt_stop_requested`、`attempt_stop_recovery_ready`、`attempt_stop_cleanup`。保存最后收到的 ID 后，以 `after` 继续读取直至空数组。同一会话的事件 ID 不保证连续。随完整快照导入的剖面可以下载，实时 CAD 查询直接返回辅助结果。
+
+客户端读取恢复复用上述 GET，不增加事件协议。项目读取失败后继续原轮询：已有 running 会话时约 500 ms，否则约 1800 ms；成功读到空会话清单仍不安排轮询。已有页面沿各会话上次成功事件游标续接，reload 则重新加载 API 记录。消息历史仅在读取错误时约 1800 ms 重试 GET，成功即停止错误重试；切会话或卸载取消旧历史请求与定时器。它不自动重发消息或其他 POST，也不改变未确认发送回执的处理。[对应 API 契约](api-contract.md)
+
+### 原事件内的操作阶段观察
+
+不新增追踪端点、事件总线或表。新普通消息实际接受为建模尝试时，API 在原 `attempt_started` / `attempt_corrected` 事件的同一未提交事务内补 `api_acceptance`（`api-message-admission/v1`）：以消息 `submission_id` 为 `operation_id`，带消息 ID、开始时间、耗时和固定 observer/scope。聊天不伪造建模准入；相同 HTTP 提交返回原回执，不重复写观察。该时长从已解码消息进入校验起，到准入记录、最终 COMMIT 前止，不包含请求传输、JSON 解码、COMMIT 完成或 Agent 启动。
+
+原 source-tool progress / PatchSource checkpoint 可带可选 `tool_timing:{call_id,tool,started_unix_ms,elapsed_ms,status}`。API 校验 UUID、非零开始时间、0–600,000 ms 的完成时长及工具/事件一致性；缺字段兼容旧调用，不生成零耗时。ListSource/ReadSource/CreateSourceFile 为匹配观察的 completed，PatchSource 为匹配检查点的 completed；BuildSource 只记录 started，`elapsed_ms:null`，私有 build 请求可携 `tool_call_id`，必须对应本 attempt 唯一有效的 BuildSource start。该字段是 Agent 上报观察，不是 API 独立测量或完成承诺。
+
+受管源码 BuildSource 由服务端追加原 `progress {stage:"cad_build",cad_trace:...}`，绑定 attempt/revision、`build_id` 和可用的工具 call ID。三阶段为 `requested`、`finished`、`archived`；runner 观察可含创建回执中的完整容器 ID、状态/时长、清理确认与受限错误码。`archived` 只在实际归档成功后关联同 attempt 的 preview 与 source commit；`finished` 成功仍不等于归档成功。服务端收尾观察可记录到已失效旧 attempt，但不解除写入围栏、不发布几何或改变尝试状态；观察写入失败不改变构建/清理结果。
+
+| 时长 | 测量边界 |
+| --- | --- |
+| Agent `tool_timing.elapsed_ms` | 该工具在 Agent 内的实际执行，可能含读取归档/API 的等待；不含后续进度上报。PatchSource 在发送 checkpoint 前取值，不含 API 确认。BuildSource 尚无 Agent 结束时长。 |
+| `cad_trace.runner.elapsed_ms` | Docker attach CLI 已启动后，到输入/输出、退出、超时或取消被观察；不含此前 create 和之后清理，不是纯内核计算。 |
+| `cad_trace.elapsed_ms` | 服务端 BuildSource 协调入口起的累计时长。requested 为 null；finished 包含 runner 收包与清理；archived 还包含结果核验和实际归档。 |
+
+开始时间是记录方 wall clock，elapsed 来自其局部单调计时，整数毫秒向下取整，实测不足 1 ms 可为 0；缺失仍为 null / not_recorded。不能跨进程减时间戳或把嵌套阶段相加当作端到端/纯 CAD 内核耗时。旧 coordinator、未采本地工具时长的直接工作流、提前退出或未上报步骤不补造时长。
+
+## 本机反馈快照
+
+反馈是显式的本机 HTTP 记录与导出；工作台只在下述已有动作回调中报告，不采集通用浏览器遥测，也不是 Agent 工具或 GitHub issue。当前没有 project ID；`workbench-sessions.json` 的项目显示名不参与权限或范围推导。操作环的容量覆盖当前 API 数据库，每次查询和导出只包含路径指定的一个 session。数据目录只是单机存储边界，不新增项目权限。
+
+| 方法与路径 | 请求 / 返回 |
+| --- | --- |
+| `POST /v1/sessions/{sid}/feedback-actions` | `{submission_id,action}`，最多 2 KiB。校验引用属于该会话后记录，首次 `201`，仍保留的相同 UUID/载荷返回 `200`。 |
+| `GET /v1/sessions/{sid}/feedback-actions` | 该会话仍保留的记录、字节数和已淘汰计数；不是全库动作列表。 |
+| `POST /v1/sessions/{sid}/feedback` | 最多 64 KiB，选择已存操作与版本、填写期望/实际并显式选择证据。首次 `201` 返回冻结 manifest 与压缩包描述符；相同 UUID/载荷 `200` 读回原快照。 |
+| `GET /v1/sessions/{sid}/feedback/{id}` | 原 manifest 与归档 SHA-256、长度、媒体类型、下载地址。 |
+| `GET /v1/sessions/{sid}/feedback/{id}/bundle` | 核对已存压缩包 SHA-256 后下载 `feedback.tar.gz`，`application/gzip`，ETag 为该摘要。 |
+
+动作枚举仅含 `preview_opened {preview_id}`、`slice_plate_opened {preview_id,slice_id,plate}`、`compared {before_preview_id,after_preview_id}`、`annotation_selected {annotation_id}`、`message_sent {message_id}`、`event_inspected {event_id}`。记录带服务端 sequence、时间和 `origin:"explicit_http_record"`，继续兼容直接 HTTP 调用与工作台回调；该字段不构成浏览器来源或真实手势的密码学证明。当前数据库全局最多保留 200 条且合计不超过 65,536 字节，超限按 sequence 淘汰最旧记录，保留每会话淘汰计数；被淘汰记录不再承担永久 UUID 去重。仍保留的 UUID 换载荷为 `409 action_submission_conflict`。
+
+工作台报告三类既有动作：`preview_opened` 来自用户明确打开历史条目或对话预览卡的回调，先核对目标是已知、绑定正确的归档 preview；`annotation_selected` 来自几何标注保存完成并加入消息草稿，或用户明确定位已有标注，后者须通过引用核验与过期异步请求检查；`slice_plate_opened` 来自明确打开切片结果卡、并排打开或选择盘按钮。普通标签焦点、自动载入、轮询、刷新、切片层调整和未保存的几何拾取不报告；载荷仅含动作类型及必要既有身份，不加入文字、刀路或原始几何。
+
+`slice_plate_opened.plate` 是从 1 开始的整数盘号。后端复用 `slicing::feedback_plate`，按指定 session、preview、slice 和盘核对同会话归属、已批准预览、`ready` 不可变切片归档、实际盘记录及资产摘要，不读取 latest；错版、错盘、跨会话或缺少可信归档均拒绝。它只追加动作，不确认切片、不入队、不改变既有归档。新增枚举不改变 schema 12 或动作环格式；旧动作仍可读，但旧二进制不认识新枚举，不能承诺含新动作的库可降级读取。
+
+Web 在上述明确打开回调中保存仅内存存在的目标意图，冻结 session/preview/slice/plate；只有同一目标的 `pathKey` 对应刀路经过摘要核验、真实 Canvas 就绪，且意图仍有效，才记录。后来的点击替换该标签的旧意图，标签隐藏或关闭取消未完成意图；重建页面不会恢复待发意图。发送前消费意图，异步旧结果不能为新盘或另一会话记账，迟到 POST 回应也不修改 Viewer。
+
+发送时固定原 preview 的 session/ID，每次仅发一个带超时的同源一次性 POST，不等待回执来完成原操作，无重试、补发队列或动作环 GET 依赖。失败、额度拒绝和超时不阻塞原预览、标注或切片盘查看流程；超时也可能已由服务端持久化，因此只提供尽力记录。sequence 是服务端接收并写入的顺序，不能当作严格点击顺序。后端 200 条/65,536 字节环及数据目录反馈预算保持原合同；不新增反馈按钮、控件或视觉。本段说明接线范围，不追加浏览器验收结论。
+
+创建反馈输入为 `{submission_id,event_id,preview_id,expected,actual,description?,message_id?,evidence?,slice_id?}`。`expected`、`actual` 必填，`description` 可选，单项最多 8192 UTF-8 字节。选定 event 必须属于该 session 的 attempt；preview 必须已归档，且只能是该 attempt 的基准或结果，不能仅凭同 session 任意配对。支持已有版本的 running、completed、failed 操作；尚无归档版本的纯启动/UI 问题不在本切面内。源消息仅按 `conversation_source_inputs.attempt_id` 精确绑定当前 attempt，不沿恢复或接替链回溯。可选 `message_id` 必须等于这一绑定；无绑定时 manifest 的 `origin_message_status` 为 `not_available`，显式指定不匹配消息返回 `422`。
+
+`evidence` 最多 4 项且不可重复：`{kind:"message_attachment",message_id,attachment_id}` 或 `{kind:"supplement",preview_id,supplement_id}`。它们必须已存在且属于同一 session；可以明确引用旧 preview，导出仍保留旧身份，不重绑为反馈选定版本。不接受上传字节、调用方路径或 URL。当前消息没有用户图片上传，图片只复用显式选择、已归档且规范化的 supplement PNG；核对事件、描述符、摘要、长度及 PNG 限制，不做 OCR。剖面只投影已存精确结果的身份、平面、状态、摘要和计数，不重新运行 CAD，也不导出绘图坐标或相机。
+
+包内固定文件为 `manifest.json`、`feedback.json`、`version.json`、`actions.json`、`messages.json`、`events.json`、`process.json`，另有被选证据的 `evidence/0001.json` 等及需要的 PNG。消息最多 100 条、事件最多 200 条，每类完整 JSON 不超过 256 KiB：优先保留所选事件与已绑定源消息，再从最新记录取有界窗口，按完整行从旧到新导出；报告高水位、省略数量与锚点保留状态。解析已存 payload 后只投影允许的可见字段与类型化工具观察；目标、检查点源码、模型内部推理、原始工具输出、环境和未选证据不写入包。`version.json` 带归档身份、manifest 摘要、源码 commit、STL 摘要/长度和受限数值参数，不含源码或模型二进制。可选 slice 必须属于该 preview 的批准归档，只记录已存计划/状态/凭证；未选时明确不采集工艺预设，不切片。
+
+可见文本先应用 `declared-credential-patterns/v1` 声明模式过滤，再按 UTF-8 边界截断；参数键名也过滤，声明凭据赋值模式覆盖键与等号间的空白及 CR/LF。manifest 记录过滤、截断和省略统计。这不是完整秘密检测，图片内容没有 OCR 审查。生成包使用现成 GNU `/usr/bin/tar` 与 gzip、固定成员名、私有临时目录和清空的子进程环境，不读取调用方文件。未压缩归档总量上限 8 MiB，包含 tar 头与填充；manifest 列出其他成员摘要，自身由 HTTP 回执的完整压缩包摘要覆盖。
+
+创建在同一 SQLite 事务内冻结读取截止位置、内容、manifest 与压缩字节；后续消息和环淘汰不改变原包。不匹配引用为 `422 invalid_reference`；参数/容量无效为 `422 bad_input`，HTTP body 超限为 `413`；反馈 UUID 换载荷为 `409 feedback_conflict`，归档摘要异常为 `409 feedback_archive_mismatch`，本机 tar/gzip 不可用为 `503 feedback_archive_unavailable`。缺失或跨 session 查询不到的反馈为 `404`。这些路由的成功及错误响应均带 `no-store` / `nosniff`，Agent 私有 socket 不开放这些入口。[对应 API 契约](api-contract.md)
+
+### 冻结所选操作的阶段关联
+
+新一次性反馈和新 capture 的 `events.json.operation_trace` 使用 `feedback-operation-trace/v1`，只在捕获事务内读取一次：选中 event 定位精确 session/attempt/revision，以该会话当时事件高水位为含端点 cutoff。`agent_tools`、`cad_builds` 只含该 attempt/revision 的合法记录，不吸收同会话其他尝试或其他会话数据；缺失为 `not_recorded`，不从前后事件推算耗时，CAD `kernel_elapsed` 明确未记录。
+
+`operation` 首先查精确消息绑定；只有唯一、合法的 `attempt_resumed.previous_attempt_id` 边才可沿同会话较小修订回溯，最多 8 条、拒绝环或歧义，仅关联根消息/API admission。纠偏、相邻事件和复制 goal 都不能替代这条边。此关联不改变原 `selection.origin_message_id` 的精确 attempt 语义，也不把前驱工具/CAD 合并进所选尝试。
+
+按 ID 升序最多扫描 64 个带追踪字段的候选事件，投影最多 64 KiB；报告缺失、非法、截断及已观察起止覆盖，超字节限从末端省略，不把仅有 start 当成零时长。含 trace 的完整 `events.json` 仍最多 256 KiB，必要时去掉非锚点历史行并更新统计，保留选中事件。晚导出复用原冻结字节，既有 capture/包不回填；无数据库 schema 变化或新的公开追踪 API。
+
+### 即时捕获、延后导出
+
+原 `POST /feedback` 的一次性冻结及其 GET/download 保留。新增 capture 先固定问题发生时的上下文，用户可稍后填写描述并导出；没有可变草稿，也不要求捕获时已有归档版本。
+
+| 方法与路径 | 请求 / 返回 |
+| --- | --- |
+| `POST /v1/sessions/{sid}/feedback-captures` | 最多 2 KiB，`{submission_id,event_id,attempt_id,message_id?,preview_id?,slice_id?}`；首次 `201`，相同 UUID/载荷 `200` 回读原 capture。 |
+| `GET /v1/sessions/{sid}/feedback-captures/{id}` | `{id,session_id,manifest,manifest_sha256}`，核对已存 manifest 摘要。 |
+| `POST /v1/sessions/{sid}/feedback-captures/{id}/export` | 最多 64 KiB，`{submission_id,expected,actual,description?,evidence?,body?,image_ids?}`；首次 `201` 返回原反馈格式的不可变包回执，同 UUID/载荷 `200` 回读。补充材料规则见下。 |
+| `POST /v1/sessions/{sid}/feedback-captures/{id}/discard` | 最多 128 B，仅 `{}`。显式丢弃支持此策略且尚未导出的草稿；`200 {id,session_id,status:"discarded"}`，相同目标重试返回同一回执。 |
+
+捕获必须显式指定同 session 内精确对应的 event 与 attempt。源消息仍只按当前 attempt 的持久绑定校验；preview 若提供，仍须是该操作已归档的 base/result。省略或传 null 不推断最近版本：`version.json` 为 `null`，`selection.preview_status` 在会话无 preview 记录时为 `not_archived`，已有记录但未选时为 `not_selected`；明确选定则为 `selected`。后续新增候选不会填补原 null。`slice_id` 只能随明确选中的归档 preview 提供。无归档操作可以捕获，但仍不能省略已存 event/attempt 来报告任意启动/UI 问题。
+
+同一事务冻结已经净化的 `actions.json`、`messages.json`、`events.json`、`version.json`、`process.json` 字节和 `workbench-feedback-capture/v1` manifest。核心文件加 manifest 合计最多 1 MiB；manifest 记录文件摘要/长度及 `cutoff.messages_through`、`cutoff.events_through`，两者都是捕获时该会话的含端点高水位。历史窗口继续优先保留选定 event 与精确绑定源消息，再按原有行数/字节上限取最近完整记录。
+
+延后导出复用原核心字节，不重新读取最新历史、动作、版本或工艺状态，也不允许调用方覆盖 selection。最多 4 项晚选证据仍须同 session：消息附件的消息 ID 不大于 `messages_through`，supplement 必须有不晚于 `events_through` 的对应持久事件，均继续核对旧身份和内容摘要。证据可以属于明确选中的旧版本；捕获后产生的证据拒绝。普通 API 的消息/事件只追加，但这些原表没有不可变 DB trigger；cutoff 不是抵抗直接 SQL 改写或替换数据库的保证。
+
+导出沿用 `workbench-feedback/v1`，新增 `manifest.capture` 绑定原 capture ID、创建时间、manifest 摘要及核心文件描述符；最终 tar/gzip 仍最多 8 MiB。不同 submission 可为同 capture 生成不同描述的独立不可变包；导出 submission 与原 `/feedback` 共用该 session 的去重空间，换 capture 或载荷为 `409 feedback_conflict`。capture submission 换载荷为 `409 feedback_capture_conflict`；manifest 或首次导出时核心文件完整性不符为 `409 feedback_capture_mismatch`。其他引用、容量、body 与打包错误沿用原反馈错误码，所有成功/错误响应仍带 `no-store`/`nosniff`。
+
+schema 10 新增 `feedback_captures`、`feedback_capture_files` 与不可变 UPDATE/DELETE 触发器；schema 13 仅为下述显式丢弃替换三个草稿 DELETE 守卫，UPDATE 仍禁止。1 MiB capture 和 8 MiB export 是单次上限；当前还受下方数据目录整体反馈预算约束，未实现后台 GC。该阶段的 UI/上传边界见[对应 API 契约](api-contract.md)，后续用户材料见下。
+
+### 显式丢弃未导出草稿
+
+只有新 capture 冻结的 `manifest.discard_policy:"explicit_unexported/v1"` 支持 discard；旧 capture 不回填该标识，包括已导出的旧 capture 均优先返回 `409 feedback_capture_legacy`。带新策略但已生成任何反馈包的 capture 返回 `409 feedback_capture_exported`。不存在或不属于路径 session 的 ID 返回 `404`，不会泄露另一会话的丢弃状态。关闭页面、刷新、其他请求失败或满额不触发自动丢弃；当前没有 Web 操作入口。显式 discard 的回执不可用时，不能据此判断未提交，可重试同一目标取得确定回执。
+
+discard 在一个 IMMEDIATE 事务中先核验同 session 所有反馈包的真实 archive、manifest、成员及 capture 关联，再核算预算，保存仅含 `id/session_id/submission_id/request_sha256` 四项 TEXT 的不可变删除身份，删除该 capture 的图片、核心文件与 capture 行。不能证明包关联时拒绝，不把损坏包当成未导出；沿用 `409 feedback_archive_mismatch` 等已有完整性错误。export、上传与 discard 在原 SQLite 写事务间串行：先导出则不可丢弃，先丢弃则后续请求不可复活；无文件系统 unlink。
+
+丢弃后同 session 的 GET、图片读取/上传、export 及原创建 UUID/同载荷重放返回 `410 feedback_capture_discarded`；原 UUID 换载荷仍是 `409 feedback_capture_conflict`。重复 discard 返回原 `200`，重启保持。schema 13 的删除身份也计入总体预算；满额或超额仍可显式回收，但未知计量返回 `503 feedback_storage_unavailable`，事务必须证明回收后的逻辑占用减少才提交。释放的是反馈逻辑内容额度，不保证 SQLite/WAL 文件缩小或安全擦除；已导出包、其他草稿及业务归档不删除。[对应 API 契约](api-contract.md)
+
+### 成功切片的历史盘反馈
+
+`POST /v1/sessions/{sid}/feedback-captures` 可额外提供 `plate_number`，是从 1 开始的明确盘号，必须同时提供 `slice_id` 和 `preview_id`。只接受该预览已批准且 `ready` 的切片作业；不要求打印确认，不新增确认或入队动作。原无盘号请求保持原有语义与去重摘要。schema 10 不变。
+
+`attempt_id/event_id` 仍标识原 CAD 操作上下文，不能填写 slice ID：既有 `slice_jobs` 是独立执行域，没有 CAD attempt 或会话工具事件。manifest 的 selection 另记 `slice_execution_kind:"slice_job"`、`slice_id`、`plate_number`，经 `slice → approval → preview/session` 精确绑定，与 `version.json` 的源码 commit 一致。既不查询 latest，也不借别版归档补缺。
+
+`process.json` 使用 `feedback-slice-plate/v1`：核对批准的 manifest/STL 实际字节、完整 receipt job、全部已归档资产摘要和长度，再核对唯一盘记录、固定 `plate_N` 资产名、盘输入中的 slice/approval/计划及输入摘要。导出只含选中盘计划、已有切片器估时/总用料/支撑摘要、slicer 版本、已归档有效配置白名单、预设来源摘要和相关资产描述符。`effective_config_scope:"whole_slice_job"` 表示有效配置属于整次切片；`support_used` 不证明孔内位置，`support_location` 明确为 `not_determined_by_plate_summary`。缺失可选字段为 null/unavailable，支撑单独用料无真实记录时不估算。不会读取当前安装预设，也不夹入完整 3MF、G-code、配置脚本或日志。
+
+错误盘号、错版或跨会话归属为 `422 invalid_reference`；非 ready 为 `409 slice_not_ready`；必需回执/资产缺失或错配拒绝，不伪装成缺少可选统计。捕获后晚填导出直接复用冻结 process 字节，新切片、确认或新版都不改原包。一次 submission 改盘号仍是 capture 冲突。[对应 API 契约](api-contract.md)
+
+### 晚填正文与用户显式图片
+
+已冻结的 capture 可接收本机用户补充图片；图片与捕获的操作/会话核心分开，不推进 cutoff，不生成 Agent 事件。没有可变正文草稿或自动保存：正文在 export 请求中填写，形成独立不可变包，原 capture 和旧导出保持不变。
+
+| 入口 | 合同 |
+| --- | --- |
+| `POST /v1/sessions/{sid}/feedback-captures/{id}/images` | 最多 3 MiB JSON，`{submission_id,alt,data_base64}`，无文件名、路径、URL 或自报媒体类型。首次 `201`；同 capture/UUID/内容 `200`，换内容 `409`。 |
+| `GET /v1/sessions/{sid}/feedback-captures/{id}/images/{image_id}/asset` | 仅返回该会话/草稿的规范化 PNG；核对摘要/媒体/尺寸，复用 artifact 响应并带 `no-store`、`nosniff`、ETag。 |
+
+沿用 preview supplement 的真实 PNG/JPEG 解码与重新编码：源文件及规范化 PNG 各最多 2 MiB，宽高各最多 2048 像素、解码分配最多 32 MiB。EXIF、文本及尾随原字节不复制，只保存新 PNG；不做 OCR，不保证图像像素没有敏感信息。每 capture 最多 4 张、合计最多 6 MiB 规范化字节，在事务中核对预算；未选图片保存在本机草稿附件中，**不会自动入包**。不支持动画语义或其他媒体格式。`alt` 非空且最多 256 UTF-8 字节，可见输出沿用凭据模式过滤。
+
+export 可加 `image_ids:[UUID,...]`，至多 4 个且不得重复，只允许当前 capture 已上传图片；不接受其他草稿、其他会话或未知图片。旧 `evidence` 仍是截止位置内的历史受管证据，保持原归属/时间限制；新图片是用户主动的晚填材料，不冒充原历史。原数据模型没有独立 project ID，边界仍是当前 API 数据目录和精确 session/capture，不按 UI 项目名称借用附件。
+
+可选 `body` 二选一：`{"format":"markdown","text":"## 预期\n只改选中的孔"}`；或 `{"format":"rich_text","blocks":[{"type":"paragraph","text":"实际结果与预期不符"}]}`。body 完整序列化 JSON 最多 16 KiB；结构化正文 1–64 块，每块非空且最多 4096 字节，类型仅 paragraph/heading/quote/code/bullet，拒绝未知字段。Markdown 不支持含 `<` 的原始 HTML、`![对应 API 契约](api-contract.md)
+
+### 数据目录整体反馈写入预算
+
+schema 12 加性保存一个管理员预算 `feedback_budget_settings`。新库或旧库首次升级默认 **64 MiB（67,108,864 字节）**；API 启动参数 `--feedback-storage-bytes N` 可显式保存正整数新值，省略时沿用已有值，重启不自动恢复默认。HTTP/Agent 请求不能指定预算；无新增公共管理 API。
+
+计量覆盖当前数据目录所有会话的 `feedback_actions`、`feedback_action_stats`、`feedback_captures`、`feedback_capture_files`、`feedback_images`、`feedback_snapshots`、schema 13 的 `feedback_capture_discards` 和预算设置表。每个 TEXT 按实际 UTF-8 字节、BLOB 按实际字节、INTEGER 按 8 字节，再每行加 1024 字节额度。草稿 manifest/核心、图片本体/说明、已完成包的压缩字节和单存 manifest、保留的删除身份都计入，不信任字段里自报的 byte_length 或 manifest 摘要描述。每次写入从实际行重新核对，不维护可能漂移的已用量缓存。
+
+五条既有反馈写入口在 `BEGIN IMMEDIATE` 事务内守住同一预算：一次性 `/feedback`、新 capture、capture export、图片上传和动作追加。新 capture/image/snapshot 在插入前计算完整待存行；动作环沿用原有淘汰机制，核对事务完成后的实际行与统计，拒绝时整个事务回滚，包括占位行、淘汰及 sequence。只在幂等检查后核预算，已存在的合法重试仍返回原结果，不为拒绝新增事件或错误材料。
+
+超额返回 **507 `feedback_storage_full`**，消息包含已用量、本次检查的预留量和限额（满额早检可能只预留最少 1 字节，并非最终包大小）；计量结构、字段类型、版本或整数总量不能证明时返回 **503 `feedback_storage_unavailable`**，不假设为零。旧数据已超额或管理员把限制降到已用量以下时，新反馈写入被拒绝，已有草稿/图片/包仍按原入口读取、摘要核对和重试，不自动删除。已有 schema 12 或更新数据库的预算记录缺失时不重新填默认值；schema 13 升级仍只对版本低于 12 的库初始化预算，无覆盖配置可启动只读反馈，写入拒绝。
+
+这是反馈持久内容的有界预算，**不是整个 SQLite 文件或文件系统的硬配额**。每行额度不等于实测索引/页/WAL 开销；打包临时目录沿用单包上限并自动收尾，模型/源码/切片、其他日志和非反馈业务不纳入。仍须给 SQLite/WAL 与临时空间留余量；本轮不模拟物理磁盘耗尽、不自动清理内容，也不新增后台任务。[对应 API 契约](api-contract.md)
+
+### 本地 Issue 正文草稿
+
+`POST /v1/sessions/{sid}/feedback/{id}/issue-draft` 只读一个已冻结反馈包，返回本机 Markdown 草稿，不批准或发送 issue。JSON body 最多 1024 字节，缺省请求为 `{}`；可选 `include_text` 是 `expected`、`actual`、`description`、`body` 的数组，最多 4 项且不可重复，拒绝未知字段或枚举。可选 `download` 默认 false。成功为 `200 text/markdown; charset=utf-8`，正文最多 96 KiB；`Content-Disposition` 为 inline 或 download=true 时的 attachment，文件名固定 `issue-draft.md`。成功与错误响应均带 `no-store`/`nosniff`。
+
+入口按精确 session/snapshot 查找，先由不可变行回执核对压缩包长度不超过 8 MiB + 64 KiB，再读取包并核对已存 SHA；仅在内存中严格读取本服务固定成员的 USTAR/gzip，解压最多 8 MiB；拒绝非固定成员、重复名、链接/特殊成员、拼接 gzip 流和尾随数据，核对 manifest 与持久回执一致、完整成员集合及每项 SHA/长度/媒体类型。不会解压到调用方路径、调用外部解包程序，或从最新会话、文件、模型、日志、环境补缺。session 范围检查沿用现有本机 API 边界，不新增身份认证，也不证明调用者是文字作者。
+
+缺省只输出固定白名单标签：所选事件类型、该事件记录的已知阶段、捕获时执行状态。未知值显示未记录；结构化错误类别与应用版本没有冻结记录，明确显示未记录，不从 failed 状态或自由文本推测原因。切片器版本仅接受已归档 `feedback-slice-plate/v1` 中的 Bambu Studio，版本严格为四组点分 ASCII 数字、每组 1–3 位；其余显示未记录或不在公开字段清单内。
+
+默认不带用户文字，也不自动输出 ID、源码路径、摘要、预设/材料名、对话、动作明细、图片、日志或附件链接。只有 `include_text` 明确选中的已冻结用户字段进入正文：补充正文的 rich_text 仅投影各块文字，不恢复样式；文字再次经过既有声明凭据模式过滤，并置于比原文围栏更长的自适应代码围栏内，HTML、链接与图片语法均保持惰性文本。过滤不保证文字适合公开；显式选入的文字仍需用户审查，草稿不附私有诊断包。
+
+选中但不存在的文字字段、重复/非法选择或输出超限为 `422 bad_input`；请求体超限为 `413`；反馈不存在或不属于路径 session 为 `404`；归档/manifest/成员损坏或绑定不一致为 `409 feedback_archive_mismatch`。生成草稿不持久化行、不改 schema 或反馈预算，不追加事件或材料。没有新 UI、GitHub/网络调用、模型、CAD 或切片行为。[对应 API 契约](api-contract.md)
 
 ## 候选补充材料
 
@@ -234,12 +371,13 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 | `operation` | 请求字段 | `result` |
 | --- | --- | --- |
 | `section` | `section_id` 为非空稳定字符串（最多 128 字节），`revision` 为非负的 JavaScript 安全整数。`origin_mm` 和非零 `normal` 各有三个数。 | `cad-plane-section/v1`。沿用 `section_id`、`revision`，`plane` 返回归一化后的法向和二维坐标系。`edges` 包含真实曲线属性和 `display_polyline_uv_mm`。`isolated_points_mm` 给出孤立接触点。存在精确截线或接触点 BREP 时，`brep` 为 `{sha256,byte_length,data_base64}`，否则为 `null`。 |
+| `comparison_section` | 同一切面字段，另含 `comparison_id`、实际 `part_id` 和 `side: "removed" \| "added"`；查询对象是候选已归档且绑定其实际基准的差异区域。 | 同一 `cad-plane-section/v1`，另含 `comparison`：比较 ID、part/side、报告与输入区域摘要、完整 before/after 身份。见[已归档 CAD 差异](#已归档-cad-差异)。 |
 | `pick_direction` | `reference` 为该 API 预览的 `{preview_id,kind,entity_id}`，`kind` 取 `face` 或 `edge`。`point_mm` 有三个数，`max_distance_mm` 为正数。 | `cad-pick-direction/v1`。`resolved` 返回原生引用、输入和投影点、距离、单位 `direction` 与 `direction_kind`（`face_normal` 或 `edge_tangent`）。 |
 | `edge_loops` | `edge` 和 `face` 都使用 API 引用，分别要求 `kind` 为 `edge` 或 `face`，至少提供一个。 | `cad-edge-loops/v1`。候选保留 `loop_id`、按环顺序的原生 CAD 边引用和相关面。只给面返回 `listed` 或 `not_found`。给出边后返回 `resolved`、`ambiguous` 或 `not_found`。按面限定可缩小共享边的候选。 |
 | `measure_distance` | `points` 固定两个。每个点提交一个同版面或边 `reference`、CAD 坐标 `point_mm` 和正的 `max_distance_mm`。 | `cad-distance-measurement/v1`，`status:"measured"`。返回按请求顺序的两个原生引用、输入点、吸附点及每次吸附的 `snap_distance_mm`，以及吸附点之间的 `distance_mm`。 |
 | `measure_circle` | `edge` 是同版 CAD 边的 API 引用。 | `cad-circle-measurement/v1`。圆或圆弧返回 `measured`、`geometry_type:"CIRCLE"`、`closed`、`centre_mm`、`radius_mm`、`diameter_mm`。其他边返回 `unsupported` 和实际几何类型。 |
 
-这些操作共用成功响应 `{preview_id,cad_identity,result}`。`preview_id` 是 API UUID，`cad_identity.preview_id` 是 producer 身份，`cad_identity.geometry_sha256` 是输入 BREP 摘要。结果中的原生引用可用 `part_id/element_id` 生成 API `entity_id`，配上响应外层的 `preview_id`。
+这些操作共用成功响应 `{preview_id,cad_identity,result}`。`preview_id` 是 API UUID，`cad_identity.preview_id` 是 producer 身份，`cad_identity.geometry_sha256` 是该预览完整模型的 BREP 摘要；区域剖面的实际输入另由 `result.comparison.region_sha256` 绑定。结果中的原生引用可用 `part_id/element_id` 生成 API `entity_id`，配上响应外层的 `preview_id`；差异区域不生成原模型面引用。
 
 `plane.origin`、`horizontal_axis` 和 `vertical_axis` 原样来自 CAD worker。把 `display_polyline_uv_mm` 的 `(u,v)` 还原为模型空间点时，使用 `origin + u × horizontal_axis + v × vertical_axis`。U/V 是本次结果的传输坐标系，UI 相机的平移、缩放和朝向由调用方维护。当归一化法向跨过 `abs(normal.z) = 0.99` 时，参考轴会切换。例如 `normal = (sin θ, 0, cos θ)`，θ 从 8.10° 增至 8.12° 时，返回 U 轴会转 90°，模型截线仍随平面连续变化。需要跨次比较时，先还原到模型空间。
 
@@ -285,7 +423,7 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 
 ## 对话消息与附件
 
-`POST /v1/sessions/{id}/messages` 接收 `{submission_id,text,attachments}`。客户端在发送时固定 UUID、文字与勾选的附件。文字最多 32 KiB；空白文字需至少一个附件。每条最多 16 个附件，冻结数据合计最多 1 MiB。附件形状为 `{id,preview_id,source}`，ID 在当次提交内唯一，预览必须属于路径中的会话。
+`POST /v1/sessions/{id}/messages` 接收 `{submission_id,text,attachments,source_context?}`。客户端在发送时固定 UUID、文字、勾选附件和可选源码执行上下文。文字最多 32 KiB；空白文字需至少一个附件。每条最多 16 个附件，冻结数据合计最多 1 MiB。附件形状为 `{id,preview_id,source}`，ID 在当次提交内唯一，预览必须属于路径中的会话。
 
 | `source.kind` | 输入与冻结记录 |
 | --- | --- |
@@ -296,15 +434,57 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 
 `view_ink` 的 `drawing: "text"` 保存一个归一化位置和 1–2048 字节的非空 `text`。 `drawing: "arrow"` 保存两个不同位置，按起点、终点排列。两者可同时给出与点列一一对应的 `anchors`，`null` 槽表示画面坐标。全是画面坐标时省略 `anchors`。模型吸附发送 `{kind:"model",reference:{preview_id,kind,entity_id}}`，API 核对快照并将 `cad_reference` 加入回执。精确剖面吸附发送 `{kind:"section",edge_ordinal,endpoint?}`，API 以原修订的冻结截线核对曲线和端点，保留剖面自身的引用。关联几何和文字内容独立，回放直接使用保存的画面点列，文字按纯文本显示。
 
-回执为 `{id,session_id,submission_id,role:"user",text,attachments}`。相同会话和 UUID 重放同一载荷返回原回执。UUID 已用于其他内容时返回 `409 submission_conflict`。错误引用返回 `422 invalid_reference`；CAD 不可用、繁忙或超时沿用实时 CAD 查询错误码。提交全部成功才落库。历史读取无需调用 CAD worker。用户消息与 Agent 的进展事件分开存放，发送消息本身不启动 Agent。
+回执为 `{id,session_id,submission_id,role:"user",text,attachments}`。相同会话和 UUID 重放同一载荷返回原回执。UUID 已用于其他内容时返回 `409 submission_conflict`。错误引用返回 `422 invalid_reference`；CAD 不可用、繁忙或超时沿用实时 CAD 查询错误码。提交全部成功才落库。历史读取无需调用 CAD worker。用户消息与 Agent 的进展事件分开存放。未传 `source_context` 的旧客户端仍只保存消息；有界的源码执行规则见下节。
+
+浏览器对结果不明的发送保留原 pending UUID、正文、附件与源码目标，明确重试仍发原载荷。历史 GET 展示已存消息不等于确认该 pending，不自动清除或重发；匹配 POST 回执才清除本次已接收且未改动的草稿项。可用 localStorage 中已保存的 pending 在刷新后仍沿此路径恢复；不承诺禁用存储、配额失败或写入前立即卸载。[对应 API 契约](api-contract.md)分别记录已提交后丢回执与未送达后的手动重试。
 
 笔迹是画面坐标上的审查记录。回放用捕获宽高比同时缩放原模型或精确剖面及笔迹。模型和剖面身份由冻结资产绑定。
 
 浏览器与 API 重启验收从公开 A/B 样件的工作台入口起步，覆盖失败后使用同一 UUID 重试、延迟回执、快照与修订回看。运行见[工作台验收](../web/README.md#验证)。
 
+### 普通消息的源码执行上下文
+
+既有 `--scripted-replay` 是管理员显式启用的本地离线决策开关，仍要求 loopback、受管 Agent 镜像及 CAD Python。未启用时默认保存行为不变。Web 只在会话返回 `scripted_replay: true` 时附加以下上下文，不新增对话入口或执行按钮：
+
+```json
+{
+  "source_context": {
+    "base_preview_id": "<用户明确选择的同会话归档预览 UUID>",
+    "source_commit_id": "<该预览返回的完整源码 commit>",
+    "expected_input_revision": 2
+  }
+}
+```
+
+`base_preview_id` 和 `source_commit_id` 可为 null，表示没有可信活动源码目标；API 不从选中附件或 `current_preview_id` 猜测。Web 按会话记住用户明确选择的 Viewer，发送时才解析其当前冻结预览和源码 commit。常规模型、归档剖面及已成功归档的参数 Viewer 均可指向自己的版本；同一参数标签从 B 完成到 C 后，发送必须解析 C，而非标签名中的 B。构建中、等待发送、输入无效或失败的参数草稿仍显示上次成功图形，但不能以该图形或旧目标执行；数值未变且没有待执行构建的输入仍属于当前归档。差异、历史笔迹/截线回放、补充材料不成为编辑目标。
+
+查看旧附件只显示原引用，保留独立选择且仍打开的编辑 Viewer；用户明确点击历史版本或其普通标签则选择该版。关闭目标会明确清除选择，初始化、刷新或关闭后的自动焦点不会静默选择另一个旧标签。没有显式选择时，待答消息只能从当前可编辑 Viewer 恢复与原冻结预览/commit 完全相同的追问目标；未完成草稿不能触发此回退。整个上下文进入提交摘要与重试快照，切版不会改写已发载荷。可选 `clarification_of` 为当前待答的消息源码尝试 ID，未提供时省略。
+
+启用后的首版接收范围是原离线源码策略的明确尺寸命令，以“开口半径改为”或“通孔半径改为”开头；“请修改标注的模型”“请调整标注处”“请把孔改一下”只进入有界追问。当前追问的裸毫米值可进入补答判断；通孔回合还接受范围答复以便明确追问，但只有本轮完整确认四孔范围和半径（如「四个都改，通孔半径改为 1.9 mm」）才可授权共享通孔参数修改。普通聊天或只有附件仍不触发执行。首条建模要求至少包含一个本轮已勾选的模型标注。API 核对目标同会话、归档 commit、输入修订；源码文字限 2 KiB，序列化目标沿用尝试的 32 KiB 上限。
+
+有上下文的成功消息回执及历史记录额外返回原 `source_context` 和不可变 `source_dispatch`：
+
+| `source_dispatch` | 含义 |
+| --- | --- |
+| `{status:"disabled"}` | 未启用受管本地回放，只保存。 |
+| `{status:"no_action"}` | 不属于上述建模或补答文字，只保存。 |
+| `{status:"accepted",attempt_id,base_preview_id,source_commit_id}` | 消息、冻结附件、一个源码尝试及关联在同一 SQLite 写事务接受，输入修订加一；随后由既有监督器执行。 |
+
+首发返回 `201`，相同 UUID 与相同内容重发返回 `200` 及原消息、原结果；不会按新的配置、焦点或当前修订重新分类，不新建尝试。原结果若指向尚未由监督器接管的 running 尝试，启用的监督器可跟随该同一尝试；完成或正在受管的尝试不重复启动。这一行为不代表任意 API 中断后的完整恢复保证。未传上下文的请求保持旧回执形状。
+
+目标缺失返回 `422 source_target_required`，没有归档源码返回 `422 source_unavailable`，目标 commit 错配返回 `422 source_target_mismatch`，首条无标注返回 `422 source_reference_required`；跨会话沿用 `422 invalid_reference`。修订过期、会话正在执行或清理、追问过期分别返回 `409 revision_conflict`、`409 agent_busy`、`409 source_clarification_stale`。这些拒绝回滚整条消息与执行，不留下只保存未执行的半次接收。
+
+受管 `SourceGoal.message` 由 API 从已冻结消息生成：`message_id`、本轮 `attachments`，每项包含完整 `attachment` 及其原 `source_commit_id` / `cad_identity`（存在时），以及可选 `clarification:{attempt_id,need,text}`。未勾选标签不在该轮输入中，补答不自动继承上轮附件；旧版标签保留旧预览和身份，不能改写目标 commit。该元数据只作为参考，当前策略用文字中明确命名的参数和真实源码工具结果定位补丁，没有通用几何到源码语句映射。
+
+尝试查询对消息来源的执行返回 `source_dialogue.message_id`，补答另带 `clarification_of`；待答时仍带 `clarification:{need,message}`。工作台把现有回复、操作日志和候选卡关联回该消息，已自动接受的消息不再显示第二个样件执行按钮。补答仍通过普通 `messages` 提交新 UUID，要求原基准/commit 与当前追问一致。中心开口的单参数缺值仍可用裸毫米值补答；通孔回合必须在同一条新消息中同时确认四孔范围和明确半径，不能继承旧消息的范围。未确认、裸 `1.9 mm` 或「只改这个」返回 `source_dialogue.clarification.need: "source_bore_scope"`，不运行源码工具或 CAD。完整确认四孔但通孔尺寸无效时返回 `source_bore_value`，其问句同样要求下次同时重述范围与数值。多目标请求不按一个裸值补全。已有 `source-dialogues`、`source-edits` 和样件孔深接口继续可用。
+
+`SourceBoreScope` 沿用既有 Ask 事件、终态检查点及 `awaiting_input`，不新增 HTTP 输入字段或 Agent 工具。问句明确共享 `hole_radius` 影响四个通孔及相连的三个锥形孔口；勾选一个孔只提供该版参考，不能据此许可改四孔。旧 `c65d317` 的值追问与裸值补答不含这份范围确认，历史记录保持原样，不能重新解释为已授权。
+
+专项复跑入口为 `tests/message_source_dialogue_browser.py`，用于核对正常消息、选中快照、追问、单参数补答、幂等、原归档及真实 CAD；运行结果应以当次记录为准。
+
 ## 工作台样件孔深命令
 
-这组入口使用 `--agent-image` 启用的受管监督器。会话 GET 在此配置下返回 `sample_recess_edit_available: true`，固定的公开 B 版预览返回 `sample_recess_wall: "fan-seat/face-0011"`。浏览器仅在同一会话中，给已发送且引用该预览孔壁的文字标注显示动作。普通对话消息端点保持单独事务。
+这组入口使用 `--agent-image` 启用的受管监督器。会话 GET 在此配置下返回 `sample_recess_edit_available: true`，固定的公开 B 版预览返回 `sample_recess_wall: "fan-seat/face-0011"`。浏览器仅在同一会话中，给已发送且引用该预览孔壁的文字标注显示动作。样件命令继续读取已保存消息；带源码上下文的普通消息另按上节原子接受源码尝试。
 
 | 请求 | 请求体与约束 |
 | --- | --- |
@@ -321,9 +501,17 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 
 ## 已归档 CAD 差异
 
+Compare 当前只读取候选已归档差异，不触发两版计算；缺报告不等于几何无变化。现存冻结 pair 不能原地追加 Diff，直接支持需另行确认派生比较结果及资产寻址合同，当前未提供该入口。[对应 API 契约](api-contract.md)
+
 工作台从候选 `snapshot.artifacts` 下载 `diff/diff.json` 与清单指向的 `diff/removed/model.glb` 或 `diff/added/model.glb`。这是原有的按预览归档下载接口。差异清单提供 `cad-geometric-diff/v1`、`before`、`after`、内核确认的区域及其体积、包围盒与资产摘要。阅读方按会话的 `base_preview_id` 解析基准，将清单的两个 CAD 身份与两份冻结预览核对。空 `changes` 表示内核没有检出区域变化；缺少清单表示未提供差异证据。 多工件清单以已归档工件 ID 标记每条变更，区域路径使用 `diff/<change_id>/<side>/model.glb`；区域 GLB 同时绑定变更与工件。每一版都必须有对应工件引用。
 
 区域 GLB 由候选的归档资产 URL 下载。浏览器核对字节数与 SHA-256，并检查区域 GLB 内的增删方向、基准和候选 CAD 身份及坐标系。剖面对两个版本使用相同的 `cad-review` 参数。容器、SQLite 和 HTTP 路由由已有契约提供。
+
+`comparison_section` 保留既有 `cad-part-comparison/v1` 多件绑定，并为受支持的根级单件 legacy 报告增加受限兼容：`comparison_id = legacy-diff:<原始 diff/diff.json 的 SHA-256>:solid-difference-1`。这个 ID 是只读查询绑定，不写回报告。before 必须匹配候选持久 `base_preview_id` 指向的完整身份，after 匹配候选本身，实际根级部件相同，且报告只有唯一受支持 change；没有多件 `parts` 不靠伪补清单解决。所选侧必须有已归档区域，API 与 CAD 解析器核对报告/manifest 的区域路径、摘要和长度，拒绝错误摘要、未知/重复 change、错部件、空侧或混装字节。
+
+区域查询只读取对应的 `diff/removed/model.brep` 或 `diff/added/model.brep`，不重算布尔差，不替换为两份完整模型。成功响应同时绑定输入区域摘要与本次切面的截线 BREP 摘要，二者不能互换。普通 `section` 仍查询完整模型；Web 保留 legacy `difference-region` GLB 校验，将它与区域查询绑定区分，不伪装成多件 GLB。接口、DTO、存储和冻结归档不变；此次是既有操作接受报告类型的受限语义扩展。[对应 API 契约](api-contract.md) · [对应 API 契约](api-contract.md)
+
+旧 legacy GLB 若省略 `part_id`，只读查询可由两版相同的唯一根部件和报告确认身份；显式空值或错误部件仍拒绝。新参数候选的严格收包校验不因此放宽。legacy 查询绑定错误统一返回 `422 bad_input`，没有修改缺报告旧候选或为其生成新差异。
 
 ## 版本化手调参数
 
@@ -340,7 +528,7 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 }
 ```
 
-声明绑定冻结的预览版本。内置 profile 注册仓库中 B 版的确切 manifest SHA-256。通过此 profile 手调成功并归档的候选继承声明，值读取该快照的参数记录。旧 STL、A 样件和未注册的历史 CAD 快照返回 `profile: null` 和空参数数组。受管 Agent 未配置时仍可读取已注册声明，`manual_rebuild_available` 为 false。未知预览返回 404。
+声明绑定冻结的预览版本。内置 profile 注册仓库中 B 版的确切 manifest SHA-256。通过此 profile 手调成功并归档的候选继承声明，值读取该快照的参数记录。旧 STL、A 样件和未注册的历史 CAD 快照返回 `profile: null` 和空参数数组。受管 Agent 未配置时仍可读取已注册声明；普通模式的 `manual_rebuild_available` 为 false，显式单 Worker 模式下公开 B profile 的例外见下文。未知预览返回 404。
 
 | 请求 | 请求体 |
 | --- | --- |
@@ -352,6 +540,24 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 手调尝试的响应及查询包含 `parameter_edit: {parameter_id,value,result_preview_id}`。运行、失败和被接替时结果 ID 为空。成功时结果和同一 `input_revision` 的 GLB/BREP 在一个事务归档。校验候选的生成参数与当前目标，拒绝不匹配结果或缺少候选的完成请求，返回 `422 parameter_snapshot_mismatch`。纠偏使用已有 `attempt_corrected` 事件、写入围栏和旧容器清理流程。Agent 的构建进度仍是会话运行事件，手调流程无须创建对话消息或标注。
 
 工作台用按预览读取的声明显示范围和步进。用户在参数草稿输入后停顿，或按 Enter 提交。客户端按尝试 ID、输入修订、基准和目标值核对回执，只采用仍属于当前输入的完成尝试。一次成功切换后，草稿模型、精确剖面和导航器均用该 `result_preview_id`。历史视图仍读取各自原有的预览 ID。查阅同一快照的 CAD 响应仍须核对查询自身的切面 ID 和修订。请求超时或 CAS 冲突时读取会话和尝试状态，避免用旧修订重提。构建失败时保留上次成功结果。模型审批、切片确认和队列仍按原快照 ID 查阅，新候选需单独审批、切片与确认。 [手调结果与测量串联验收](parameter-measurement-integration.md) · [UE-07 浏览器验收](parameter-workbench-validation.md)
+
+## 显式单 Worker 领取契约
+
+`marker-api --single-worker` 显式开启此模式，须同时提供生产 Web 和 CAD Python，不能与 review-only、受管 Docker/replay/首件决策或 Bambu 配置混用。未启用时原完整 `AgentSupervisor` 保持原行为。这里仅接受已有公开 B 声明的 `recess_depth_mm` 类型化 `POST /v1/sessions/{sid}/parameter-edits`；普通消息只保存，源码/首件/停止/替换及运行中参数纠偏未接入。它是可信 localhost 单人 HTTP，没有 Worker 凭据认证或多用户权限隔离。
+
+schema 14 保存全 Store 的不可变 owner 和任务领取状态，不新增租约、凭据或自动接替记录。参数接收继续返回 `201` 和冻结 attempt，同时在同一事务保存 `queued` job。会话已有 queued/claimed 返回 `409 worker_job_pending`；不支持的生产路径返回 `422 remote_worker_unsupported`，原参数值、预览归属和修订校验继续适用。B 的 `manual_rebuild_available` 在此模式为 true，不表示源码参数或其他 CAD producer 也可执行。
+
+| 请求 | 输入与响应 |
+| --- | --- |
+| `POST /v1/worker/jobs/claim` | `{worker_id}`，须为规范 UUID。首次调用固定整个 Store 的 owner；返回 `{job, resumed}`。无任务为 `{job:null,resumed:false}`；已有 claimed 返回同一 job 与 `resumed:true`，即使 attempt 已终态也不会自动转交下一项。 |
+| `GET /v1/worker/jobs/{id}?worker_id=<UUID>` | 返回 `{job: ...}` 包装，不是裸 job；只能读取原 owner 已领取的任务。 |
+| `POST /v1/worker/jobs/{id}/complete` | `{worker_id,input_revision}`；原 owner、原 revision 且 attempt 为 `completed`、`failed` 或 `superseded` 才可结算。返回 `{job: ...,released:true}`，重复结算保持原结果。它本身不发布候选或将 running 强制完成。 |
+
+job 含 `id`、`attempt_id`、`session_id`、`input_revision`、`base_preview_id`、`goal`、`state`、`worker_id` 和 `attempt_state`。`id == attempt_id`，领取身份还须与冻结 revision 一同核对；不是另一种可续租 token。状态为 queued/claimed/settled，Store 级至多一个 claimed。已过期但从未派发的 queued 可被围栏跳过结算，未知 claimed 不因时间、断线或重启释放。owner 不匹配为 `409 worker_owner_mismatch`，修订不匹配为 `409 revision_conflict`，尚未终态为 `409 worker_job_running`。这三个 Worker 路由仅在显式模式注册，请求体上限 1 KiB，响应 `no-store`。
+
+Worker 在独立卷以 `fsync` journal 保证每次新领取只启动一次固定 CAD。恢复只对账，丢失 journal 或无法证明原 running 进程退出时阻塞；跨 namespace 的 running 也不能猜测已退出。跨 namespace 已有终态时可以结算但不再执行，只能据此确认 API 写入围栏，不能宣称资源清理已证明。进度、候选与完成/失败仍用原 HTTP 和终态围栏，旧档不改；API 与 Worker 不共享数据卷，API 不挂 Docker socket，CAD 查询仍由 API 处理。该模式不继承旧逐尝试 Docker 的故障验收结论。
+
+通用复跑入口为 `python3 tests/compose_worker_http.py --help`：在专用空 Compose 卷运行 `--phase task --state <本机文件>`，停止 Worker、重启 API 后用同一文件运行 `--phase reopen`；脚本核对固定参数的真实结果及旧档读回，不代替其余恢复场景。
 
 ## 事务、限制与错误
 
@@ -400,6 +606,44 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 
 容器通过独立 Unix socket 读取自己的尝试和明确的基准，并在本尝试内提交检查点、完整候选、事件和候选补充材料。其他 HTTP 路径在该 socket 上返回 `403 agent_scope`。管理员仍通过普通 API 访问会话与历史。见 [rootless Docker 复现](managed-agent-validation.md)。
 
+### 用户主动停止当前受管尝试
+
+`POST /v1/sessions/{sid}/attempts/{aid}/stop` 只接收 `{"input_revision":N}`，绑定明确的会话、尝试和原修订；不按会话当前指针替换请求中的尝试。首次接受返回 `202`：
+
+```json
+{
+  "session_id": "原会话 UUID",
+  "attempt_id": "被停止的尝试 UUID",
+  "input_revision": 3,
+  "status": "accepted",
+  "cleanup": "pending",
+  "request_event_id": 42,
+  "cleanup_event_id": null
+}
+```
+
+示例 ID 仅说明形状。接受事务先将尝试标记为既有 `failed`、会话置为 `idle`，写入 `attempt_finished {outcome:"failed"}` 和单次 `attempt_stop_requested {input_revision:N,reason:"user_stop"}`。输入修订、检查点和已归档预览保持原值，失败状态立即撤销旧写入资格。之后监督器设置停止中的准入屏障，清理本尝试 Agent 与独立 CAD；数据库 idle 不等于进程已停止。
+
+没有新增 GET 端点。用相同 sid/aid/revision 重复 POST 读回原接受回执：清理未完成仍为 `202` / `cleanup:"pending"`；持久记录清理结果后为 `200` / `cleanup:"cleaned"` 或 `"blocked"`，并返回对应 `cleanup_event_id`。`status` 始终是 `accepted`，`request_event_id` 不变。`200 blocked` 表示已读到受阻结果，不代表资源已清理。清理事件为 `attempt_stop_cleanup {status:"cleaned"|"blocked"}`；同一结果不重复追加。已接受请求优先回放，即使同会话已有后继尝试，也不修改、停止或重试启动后继。
+
+只有持久写入 `cleaned` 后才释放该会话的受管准入占位。已排队但尚未启动的目标同样要等前驱清理屏障，再结算停止；不能因该目标没有容器而忽略前驱。启动结果无法确认或清理失败记为 `blocked`，继续拒绝该会话的新受管目标，包括空会话首件。
+
+API 只为已确认 Agent 启动、已关闭私有 socket、实际执行与停止目标一致且 CAD scope 已关闭并成功排空的停止，持久写入内部 `attempt_stop_recovery_ready` 事件，再按该证明的完整 CID 删除 Agent，确认移除并再次核对 daemon 后写原 `cleaned` 回执。证明阶段任何身份、daemon 或存储错误均保留 blocked，不按名称兜底为成功。事件 payload 为 `schema:"managed-stop-recovery/v1"`、原 `request_event_id` / `input_revision`、数据根 owner 摘要、Docker `daemon_id`、完整 `agent_container_id` 和 `cad_scope:"drained"`；事件信封绑定原 session/attempt。它不等于清理完成，也不能由 HTTP 客户端或 Agent 提交；不改变 stop 请求或回执形状。
+
+同目录重启持有受管锁，在原 current failed / session idle 围栏下核对唯一、完整的上述证据、同一 owner/daemon 和精确容器 ID。若该 ID 仍存在，须先核对归属并确认移除；若已不存在，须完成精确 ID 查询，且启动清理前观察到的本 owner 容器不能有同 attempt 的额外容器等反证。通过后才追加原停止的 `attempt_stop_cleanup {status:"cleaned"}` 并释放该会话，不创建后继或自动 resume。缺证据、旧版本未记录证据、排队前驱、启动/排空不明、daemon 改变或绑定矛盾时继续 `blocked`，重建准入占位；不回填证据，空容器列表本身仍不能证明完成，也没有人工强制解除的新接口。[运行与恢复边界](architecture.md)
+
+| HTTP / 错误码 | 含义 |
+| --- | --- |
+| `422 invalid_reference` | 尝试不属于路径中的会话。 |
+| `409 stale_attempt` | 修订错误、未受理停止的旧尝试已非当前，或它已 completed/failed。 |
+| `409 agent_not_managed` | 当前尝试没有对应受管占位。 |
+| `409 agent_busy` | 首次请求遇到 blocked/stopping 占位；已接受的同一停止请求仍优先回放。 |
+| `503 agents_disabled` | API 未配置受管监督器。 |
+
+最终归档与停止竞争同一写入围栏：`complete:true` 的归档先完成，停止返回 `409 stale_attempt`，不撤销已完成版本；停止先提交，旧检查点、进展和归档被拒绝。已归档中间预览但尝试仍 running 时可以停止，该预览保持可读。
+
+停止不自动 resume，也不把保留检查点变成新的执行许可。待清理完成后，用户通过既有消息或参数入口提交新要求，重新绑定明确的已归档基准、源码 commit 与本轮附件；不继承失败尝试的追问或未归档补丁。此入口属于应用控制，不在 Agent 私有 socket 中开放。本候选没有前端停止控件，也不解析普通消息中的“停止”意图。[运行与恢复边界](architecture.md)
+
 ## M3 · 模型审批、切片作业与确认
 
 在可信本机运行 `marker-api --bambu-studio PATH --bambu-profiles DIR`，两项同时配置。PATH 是已安装的 Bambu Studio CLI，DIR 是同一发行版的 `resources/profiles/BBL`。Python 3 适配器由 API 启动。未配置时提交切片返回 `503 slicer_disabled`，审批、历史读取及确认仍可用。Agent 的受限 socket 无权访问这些新入口。
@@ -408,9 +652,14 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 | --- | --- |
 | `POST /v1/previews/{id}/approve` | 传 `{"manifest_sha256":"<已查看的快照摘要>"}`，返回 `200` 和 `id`、`preview_id`、`manifest_sha256`、`model_stl_sha256`。重复同一审批返回原记录。未绑定的旧数据或摘要不符返回 `409 preview_mismatch`。 |
 | `POST /v1/model-approvals/{id}/slices` | 传下列摆放及支撑配置。审批 ID 必须已存在。返回 `202` 和 `{"job":{"slice_id":"…","approval":{…},"plan":{…}},"state":"running"}`。每次接受创建新 ID。正处理其他切片时返回 `503 slice_busy`。 |
+| `GET /v1/sessions/{sid}/slices?limit=100&after=<UUID>` | 只读该会话的 `ready` 切片目录，返回 `{"items":[{"slice_id":"…","preview_id":"…","session_id":"…"}],"next_after":"…"}`。`after` 可省略；无下一页时 `next_after` 为 null。通过审批关联到同会话预览，不返回其他会话、日志或刀路。 |
 | `GET /v1/slices/{id}` | `running` 可轮询。只有 `ready` 才返回 `receipt`、`result`、`confirm_with` 和 `confirmation`。已归档前 `confirm_with` 不出现，首次确认前 `confirmation` 为 null。失败返回 `failed` 和 `failure.code`，有诊断时附 `failure.log_url`。 |
 | `GET /v1/slices/{id}/artifacts/{name}` | 读取 API 原始归档字节和 SHA-256 ETag。成功作业的 `receipt.json` 提供文件清单。文件缺失返回 `404 not_found`，归档文件字节与摘要不符返回 `409 slice_mismatch`。 |
 | `POST /v1/slices/{id}/confirm` | 传查看该结果时保留的 `confirm_with`。成功返回 `200` 和 `id`、`slice_id`、`receipt_sha256`。相同请求可重复，返回原确认。未就绪返回 `409 slice_not_ready`，身份、排序、摘要或归档不符返回 `409 slice_mismatch`。 |
+
+切片目录 `limit` 默认 100，允许 1–1000；`after` 是排他的 slice UUID 游标，按 UUID 字符串升序分页，**不是创建或完成时间顺序**。非法范围或 UUID 为 `422 bad_input`，查询格式/未知字段为 `400 bad_input`，不存在的会话为 `404 not_found`；响应使用既有 `no-store` 边界。每次恢复或重新加载必须从第一页开始，不能把上次最后游标当作增量尾读位置：较小 UUID 的作业可能稍后才变为 ready。目录只返回身份引用，不证明完整归档或审批字节已通过核验；打开仍通过原 `readSlice`、receipt 与资产摘要校验后才显示 Canvas。没有新 schema、迁移或事件，也不返回路径、日志、刀路或凭据。
+
+Web 的 `SliceConversation` 为当前已知 session 独立加载服务器目录，仅将引用映射到该会话已知的 bound 预览，复用原切片结果卡片。相同 slice 的服务器引用优先，其余既有本机引用继续保留（包括新建、运行中或失败项）；自动目录加载不打开标签、不产生 `slice_plate_opened`。只有用户明确打开并满足原查看校验才报告动作。目录读取失败沿用原错误文本样式提示，不把错误当空历史；刷新或会话重新挂载时从头读取，不新增后台轮询。恢复范围仅限 URL 或会话清单已提供的 session，不发现全部会话；未 ready 的历史作业不由此目录恢复。此段是接线契约，不追加浏览器验收结论。
 
 切片请求示例。每个盘摆放一个同版已审批模型实例，包含归档中的全部工件，最多两盘，顺序即 3MF 盘号。中心坐标以各盘的局部毫米 XY 表示，默认 `upright`，也可绕 X 翻转 180°，实例最低点贴床。API 关闭切片器自动摆放和定向，逐盘比对导出 3MF 中的模型网格、变换及盘身份，单独校验实际首层足迹。实际模型或足迹越界、工件错配或刀路错盘时拒绝归档，诊断写入日志。机型、材料、层高及床板固定为 H2C 0.4 mm、Bambu PETG Basic、0.20 mm Standard 和 Textured PEI Plate。每次明确给出支撑开关。
 
@@ -473,7 +722,7 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 
 ## 预览源码 Git 版本
 
-完整快照通过验证、当前尝试仍具备写权限后，API 为新候选归档源码 Git commit。预览成功响应与之后的预览查询返回 `source_commit_id`。它是本地 Git 的完整对象 ID，客户端或 Agent 无需传入。顶层 `model_uid` 来自会话，仍与 producer 的 CAD 身份分开。Git 使用明确基准已有的登记 commit 作为父节点。较早的预览缺少登记时省略 `source_commit_id`。
+完整快照通过验证、当前尝试仍具备写权限后，API 为新候选归档源码 Git commit。预览成功响应与之后的预览查询返回 `source_commit_id`。它是本地 Git 的完整对象 ID，由 API 生成；普通消息的可选 `source_context` 回传已读取的值用于校验，不创建或指定任意 commit。顶层 `model_uid` 来自会话，仍与 producer 的 CAD 身份分开。Git 使用明确基准已有的登记 commit 作为父节点。较早的预览缺少登记时省略 `source_commit_id`。
 
 `GET /v1/previews/{id}/source-version` 返回 `preview_id` 和 `source`。已登记的 `source` 包含 `model_uid`、`source_commit_id`、可空的 `parent_commit_id` 及文件清单，每项给出 Git 相对路径、`sha256` 和 `byte_length`。API 核对 Git 引用、父提交及冻结字节。较早预览的 `source` 为 `null`。未知预览返回 `404 not_found`，已登记的 Git 源缺失或损坏返回 `503 source_git_unavailable`，读取不缓存。写入 Git 失败同样返回 `503 source_git_unavailable`，候选、事件、当前指针及本次提交附带的完成状态均未生效。
 
@@ -550,5 +799,9 @@ PYTHONPATH="$PWD:$PWD/web/scripts" "$MARKER_CAD_PYTHON" \
 在相同的本地回放模式，`POST /v1/sessions/{id}/source-dialogues` 接收 `{expected_input_revision,base_preview_id,text}`。文本最多 2 KiB，不带预制编辑。API 返回 `201` 和已有接收回执，并锁定基准源码 commit。已完成候选通过会话的 `preview` 事件读取。列源与读取产生 `progress`。已接受补丁产生 `checkpoint`。这些事件的 `payload.stage` 为 `source_tool`。类型化 `source_tool` 包含 `tool` 和对应的路径、范围或摘要。工具给决策器的源码片段不写入事件。
 
 文本路径的 `POST /v1/attempts/{id}/checkpoint` 使用 `{input_revision,checkpoint:{schema:"cad-source-patch/v1",expected_patches,patch:{edit,sha256},cursor:{next,turns}}}`。API 对冻结版本或上次已接受的文件快照核验补丁和摘要，再保存修改后文件、已接受补丁及恢复位置。同一修订的最后一次相同提交返回当前检查点且不重复添事件。序号或位置不符返回 `409 source_checkpoint_conflict`，过期执行返回 `409 stale_attempt`。
+
+文本补丁仅允许公开 B 样件身份（`fan-seat-sample` / `fan-seat` / `b-counterbore`）下 `model.py` 的 `fan_opening_radius` 或 `hole_radius` 完整参数行替换，且只能改变有限数值字面量，保持参数名、缩进及其余字节不变；目标范围分别为 10–15 mm 和 1.2–2.2 mm。通孔还核对当前冻结 `SourceGoal.text` 的完整四孔确认及相同目标半径，不能借前轮 `clarification` 授权；其 `model.py` 必须与 `artifacts/cad-sample/source/model.py` 的公开 producer 模板一致，仅上述两个数值字面量允许不同。非受控文件、表达式、多行代码、参数或范围不符均拒绝。
+
+每次 checkpoint 接收先从冻结基准重放所有已存补丁，按当前规则复核授权、各步 SHA-256 和最终文件，再处理幂等重发或新补丁；私有 `build-source` 在启动 CAD 前执行同一复核。不符合范围或重放结果返回 `422 source_scope_mismatch`，因此修正前留下的检查点也不能绕过本轮确认。该限制属于文本源码回合，结构化 `source-edits` 仍按原显式编辑契约执行。
 
 私有 `build-source` 仍接收 `{input_revision,files}`。文本路径的文件必须匹配 API 最后一次已接受的源码快照。直接源码入口继续使用已提交的编辑。缺少决定所需信息时，API 一次性记录追问与完成事件，`GET /v1/attempts/{id}` 返回 `state: "awaiting_input"` 及 `source_dialogue.clarification: {need,message}`。会话空闲，已归档预览和历史 Git 绑定继续有效。 [工具契约](agent-tools.md)

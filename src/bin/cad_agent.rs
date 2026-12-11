@@ -100,6 +100,7 @@ fn run() -> Result<bool> {
     let mut attempt_id = None;
     let mut python = "python3".to_owned();
     let mut pause_after = None;
+    let mut initial_project_decision = None;
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -116,6 +117,12 @@ fn run() -> Result<bool> {
             }
             "--attempt" => attempt_id = Some(args.next().ok_or("--attempt requires an ID")?),
             "--python" => python = args.next().ok_or("--python requires an interpreter")?,
+            "--initial-project-decision" => {
+                initial_project_decision = Some(PathBuf::from(
+                    args.next()
+                        .ok_or("--initial-project-decision requires an executable")?,
+                ));
+            }
             "--pause-after" => {
                 let stage = args
                     .next()
@@ -127,7 +134,7 @@ fn run() -> Result<bool> {
             }
             "--help" | "-h" => {
                 println!(
-                    "cad-agent --api URL --attempt ID [--api-socket PATH --workspace PATH] [--python PYTHON] [--pause-after planned|built|source-patch]"
+                    "cad-agent --api URL --attempt ID [--api-socket PATH --workspace PATH] [--python PYTHON] [--initial-project-decision EXEC] [--pause-after planned|built|source-patch]"
                 );
                 return Ok(true);
             }
@@ -154,6 +161,45 @@ fn run() -> Result<bool> {
     if attempt.state != "running" {
         return Err("Attempt must be running".into());
     }
+    let workspace = workspace_override.unwrap_or(attempt.workspace_path);
+    use marker_m1::project_dialogue::{ProjectDialogue, accepted_project};
+    if ProjectDialogue::read(&attempt.goal).is_some() {
+        if attempt.base_preview_id.is_some() {
+            return Err("Initial project dialogue must not have a base preview".into());
+        }
+        let project = if let Some(checkpoint) = attempt.checkpoint.as_ref() {
+            Some(accepted_project(checkpoint).ok_or("Invalid initial project checkpoint")?)
+        } else {
+            decision::initial_project(
+                &api,
+                &attempt_path,
+                attempt.input_revision,
+                &initial_project_decision.ok_or("Initial project decision is disabled")?,
+            )?
+        };
+        return match project {
+            Some(goal) => source::run_project(
+                &api,
+                &attempt_path,
+                attempt.input_revision,
+                &workspace,
+                goal,
+            ),
+            None => Ok(true),
+        };
+    }
+    if let Some(goal) = marker_m1::source_project::ProjectGoal::read(&attempt.goal) {
+        if attempt.base_preview_id.is_some() {
+            return Err("Initial source project must not have a base preview".into());
+        }
+        return source::run_project(
+            &api,
+            &attempt_path,
+            attempt.input_revision,
+            &workspace,
+            goal,
+        );
+    }
     let base_id = attempt
         .base_preview_id
         .ok_or("A versioned CAD base is required")?;
@@ -164,7 +210,7 @@ fn run() -> Result<bool> {
         base_id: &base_id,
         base_path: &base_path,
         revision: attempt.input_revision,
-        workspace: workspace_override.unwrap_or(attempt.workspace_path),
+        workspace,
         python: &python,
         pause_after: pause_after.as_deref(),
     };

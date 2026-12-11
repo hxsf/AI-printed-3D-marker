@@ -28,6 +28,41 @@ export BAMBU_PROFILES=/path/to/BambuStudio/resources/profiles/BBL
 
 样件入口会写到数据目录的 `workbench-sessions.json`，重复导入会复用已经建立的样件会话。打开 B 的「参数」草稿可实测孔深，也可从对话执行模型审批和切片。确认切片后，可分别正式发布本地 3MF 或加入本机待打印队列。已有会话可用 `/?session=<会话 UUID>` 直接打开，或加入该目录中的会话清单。导入命令会保留已有的非样件清单。 [本地发布复现](local-release-validation.md)
 
+已知会话的成功切片卡片从服务端持久目录读取；刷新或使用新的浏览器上下文时，不需要恢复 `slice-jobs-v1` 本地偏好。用户仍通过原“打开切片结果”卡片及盘按钮查看，打开时核对原归档摘要。目录仅恢复 `ready` 作业，UUID 排序不代表创建先后；没有会话清单时仍须使用已有会话 URL，不自动发现全部会话。
+
+### 复用编译物的默认无模型冷启动
+
+已有与当前源码对应的 `target/release/marker-api` 和生产 Web dist 时，可以仅运行 `run`，无需重复 `build`、安装依赖或构建镜像。启动器固定读取仓库的 `target/release/marker-api`；`MARKER_WEB_DIR` 可以指向已核对的生产 dist。运行仍需要 PATH 上的 Python 3、Git、Docker CLI，可访问的 rootless daemon、真实兼容的主 CAD/Agent release 镜像、能导入 CadQuery 的 CAD Python，以及下面的 Bambu 预检依赖。编译工具链属于 `build` 要求，不是复用编译物时的启动步骤。
+
+把以下路径替换为已存在的运行层，使用独立、较短的绝对数据路径。显式取消回放与首件决策配置，避免继承另一轮测试的 opt-in；默认启动不提供模型 provider，也不要求模型 API key。
+
+```sh
+export MARKER_DATA_DIR=/path/to/short/new-marker-data
+export MARKER_BIND=127.0.0.1:3000
+export MARKER_URL=http://127.0.0.1:3000
+export MARKER_WEB_DIR=/path/to/production-dist
+export MARKER_CAD_PYTHON=/path/to/existing/cad-python
+export MARKER_DOCKER_SOCKET=/path/to/rootless/docker.sock
+export MARKER_AGENT_IMAGE=marker-agent:release
+export BAMBU_STUDIO=/path/to/real-bambu-studio-or-runtime-wrapper
+export BAMBU_PROFILES=/path/to/same-release/resources/profiles/BBL
+unset MARKER_SCRIPTED_REPLAY MARKER_INITIAL_PROJECT_DECISION MARKER_SOURCE_AGENT_IMAGE
+./deploy/workbench run
+```
+
+`MARKER_AGENT_IMAGE` 应替换为实际可用、已核对兼容的 release 镜像标签或 ID。独立 source-agent 镜像只包含源码协调执行能力，不能把它当成主 CAD release 镜像；需要时通过下列显式选项单独配置。默认冷启动的镜像/挂载探针通过，不代表已执行建模任务。
+
+Bambu 预检必须实际运行官方 CLI 的 `--help`，并读取同一发行版的 H2C 0.4 mm、PETG Basic、0.20 mm Standard 三组预设及其继承配置。即使此次不切片，正式启动入口仍需要这些依赖。如果宿主缺少该发行版所需动态库，而复用已有独立缓存 Ubuntu 24 运行环境的 wrapper，应明确记录所用 runtime、官方 CLI 与预设来源；这种预检不等于在宿主原生安装完成，也不等于真实切片通过。无需为了这次最小启动另装宿主依赖或重建该 runtime。
+
+就绪后，在另一个终端沿用相同的连接和数据目录配置，通过正式 import 入口导入**已经生成**的公开合成根快照及源码清单：
+
+```sh
+./deploy/workbench import /path/to/public-root/snapshot \
+  --source /path/to/public-root/source --name "冷启动核对"
+```
+
+这只校验并归档既有字节，不执行 `model.py`，不能计为一次 CAD 构建。保持一份导入版本即可核对基本历史入口。随后按[停止、备份与恢复](#停止备份与恢复)正常停止，保留同一个 `MARKER_DATA_DIR` 和运行配置，再执行 `./deploy/workbench run`；从原会话清单核对同一会话、预览和资产，不重复导入来代替重启恢复。
+
 ## 配置与启动检查
 
 | 配置 | 默认值与用途 |
@@ -37,6 +72,9 @@ export BAMBU_PROFILES=/path/to/BambuStudio/resources/profiles/BBL
 | `MARKER_WEB_DIR` | `./web/dist`，已构建的 `index.html` 和 `assets/`。 |
 | `MARKER_CAD_PYTHON` | `./.venv/bin/python`，能从仓库导入 CadQuery 和 CAD 查询模块的解释器。 |
 | `MARKER_AGENT_IMAGE` | `marker-agent:local`，同一个 `build` 生成且由 `run` 使用的镜像标签。 |
+| `MARKER_SOURCE_AGENT_IMAGE` | 默认未设置，源码协调程序沿用主镜像。可选的兼容 source-agent 镜像标签或 ID，透传已有 API `--source-agent-image`；要求 `MARKER_SCRIPTED_REPLAY=1`。API 启动时在同一个 rootless Docker 中解析并固定镜像 ID，缺失会报错。此选项不替换 `MARKER_AGENT_IMAGE` 的真实 CAD runner，也不自动构建或下载镜像。 |
+| `MARKER_SCRIPTED_REPLAY` | 默认关闭；仅值为 `1` 时显式启用本机回放，API 要求 loopback 监听。已有模型的普通消息源码路径也使用此开关。 |
+| `MARKER_INITIAL_PROJECT_DECISION` | 默认未设置。可选的管理员首件决策程序路径；必须同时设置 `MARKER_SCRIPTED_REPLAY=1`。未设置或空值时不传首件决策参数，不启用空会话首件对话；已有源码消息路径仍由原配置决定。 |
 | `MARKER_DOCKER_SOCKET` | `$XDG_RUNTIME_DIR/docker.sock`，未设置运行时目录时检查 `/var/run/docker.sock`。必要时显式提供本机 rootless socket。 |
 | `BAMBU_STUDIO`、`BAMBU_PROFILES` | 必填。宿主机可执行 CLI 与同发行版的 `resources/profiles/BBL`。允许用本机包装脚本提供该 CLI 自带的动态库路径。 |
 | `MARKER_BUILD_CA` | 可选。需要代理 CA 时，把信任链作为 BuildKit secret 提供给镜像构建。 |
@@ -46,30 +84,49 @@ export BAMBU_PROFILES=/path/to/BambuStudio/resources/profiles/BBL
 
 API 面向可信单机使用，缺少内建身份验证和权限控制，请勿直接暴露到公网。工作台用 Web Crypto 核对 GLB、几何索引和切片文件的 SHA-256。本机用 loopback 的 HTTP 地址。跨设备时让可信反代在固定站点根 `/` 提供客户端信任的 HTTPS，并在反代或私人网络上限制访问。普通局域网 HTTP 会显示安全来源提示。 [Web Crypto](https://www.w3.org/TR/webcrypto/#crypto-interface) · [安全来源](https://www.w3.org/TR/secure-contexts/#is-origin-trustworthy)
 
+### 可选的本地首件决策程序
+
+首件决策默认关闭；回放开关不会自动选择决策程序。管理员可在启动时显式配置：
+
+```sh
+export MARKER_SCRIPTED_REPLAY=1
+export MARKER_INITIAL_PROJECT_DECISION=/absolute/path/to/trusted-initial-project-decision
+./deploy/workbench run
+```
+
+路径相对仓库根目录解析，允许空格。程序必须是当前启动用户可读、可执行的普通文件；API 另校验解析后的 UTF-8 路径且不含逗号。启动器透传已有 `--initial-project-decision` 参数。缺失回放开关或程序缺失、不可读、不可执行时，启动失败并显示原因。未设置或置空该变量后重启即关闭首件决策；不会将普通空会话消息当成首件执行，也不改变已显式启用的既有模型源码入口。
+
+HTTP 消息不能提供或替换程序路径。API 将管理员选择的文件只读挂载到协调 Agent；程序在无网络的容器内通过标准输入/输出交换观察与决策，所需解释器及依赖必须已包含在 Agent 镜像中。宿主文件检查通过不代表容器一定能执行；程序退出失败、超时或输出非法会使尝试报告失败，不能据此声称已生成模型。此接线不提供真实模型服务、API key 或默认 provider；本地测试替身只响应固定的合成消息。
+
+同一启动配置支持两个分支：无归档模型的会话经首件决策追问、补答并创建根快照；已有模型的消息仍须冻结明确的源码目标及本轮勾选标注，沿用原源码工具循环和四孔范围校验。首件启用后的空会话纯文字会创建规划尝试，程序返回 `no_action` 时完成该尝试而无 CAD 或候选。首件未启用时保留旧分类：开启源码执行的普通闲聊为 `no_action`，命中改模意图的空目标仍返回 `422 source_target_required`。没有公共首件结构化路由，外部原始 goal 不能绕过 opt-in。首件决策协议见 [Agent 工具](agent-tools.md#首件对话决策)。运行 `python3 tests/workbench_initial_project_config.py` 只检查默认关闭、显式配置、带空格路径和错误配置，使用临时参数记录器，不启动 API、CAD 或切片。[对应 API 契约](api-contract.md)
+
 ## 停止、备份与恢复
 
 在前台按 Ctrl+C，或向该 API 进程发送 SIGTERM，再等待进程退出。API 停止接收请求并清理自己启动的 Agent 和私有 socket。正在执行的 CAD 尝试标为失败，可从最后成功快照重新构建。若仍有切片子进程，正常关停会等待实际切片完成或超时。已确认的切片、正式发布及队列项持久化在 SQLite 中。
 
+首件接入不启用重启后自动续跑。API 强杀后仍沿用精确 owner、容器 ID 与当前尝试的匹配结算：先持久标记可证明的中断尝试为 failed，再确认清理，完成后才提供服务。检查点保留不等于 failed 尝试可直接 `/resume`；新的建模要求应明确提交新请求。无对应容器证据的接收至启动窗口仍在此保证之外。[运行与恢复边界](architecture.md)
+
 停机后备份整个 `MARKER_DATA_DIR`，包括 `state.sqlite3`、可能存在的 SQLite WAL、`model-sources/` 裸库和会话清单。恢复时复制到一个新的目录，令 `MARKER_DATA_DIR` 指向副本后再启动。SQLite 和 Git 要来自同一份停机备份。标签和草稿视图的浏览器偏好由同源浏览器存储保管。
+
+同目录重启与从备份恢复是两个范围。前者不移动数据、不重建会话清单，也不证明后者可用。备份须等 API 及其受管工作完全停止后再复制整个目录，保留实际存在的 SQLite 主文件、`-wal`/`-shm` 等配套文件、全部 `model-sources/` 和 `workbench-sessions.json`；不要将不同时间的数据库、Git 和清单拼接成一份备份。恢复副本沿用对应编译物与配置重新启动，并单独核对恢复结果。
+
+SQLite 主文件能打开不代表备份包含最新的逻辑状态；存在 WAL 时，只复制主文件可能遗漏尚未检查点写回的数据。恢复后须同时核对会话、版本、源码提交和归档资产，不以数据库文件可读代替配套备份验证。
 
 升级到 schema 8 时，先用 `deploy/workbench run` 在停机备份的独立副本上试启动，再在原数据目录启动新版本。老版本 API 会拒绝 schema 8。如需回退，使用升级前同一数据目录的完整停机备份。旧候选与发布会保留既有身份。 [源 Git 升级与恢复](cad-source-git-validation.md) · [schema 7 合流迁移历史](combined-production-validation.md)
 
-## 云端冷启动验收
+schema 9 加性新增动作环、淘汰统计和反馈归档三张表；它们及压缩包 BLOB 都在 `state.sqlite3` 中。升级前须完整停机备份，并先在独立副本核对迁移。旧 schema 8 二进制拒绝 schema 9，不能靠换回旧二进制或手改 `user_version` 回退；回退使用升级前 SQLite/WAL/SHM、Git 与清单同一时点的完整备份。
 
-本轮从没有 `target/` 和 `web/node_modules/` 的独立检出执行上述发行构建。复跑时使用同一检出的 `build` 产物，并在验收 Python 中安装 Playwright。验收脚本为每次运行新建独立 SQLite 目录。从公开 B 样件的参数草稿真实重建 2.40 mm 候选，在 Chromium 量取同一版的 Ø7.00 mm 和 Y=18 mm 剖面的 2.40 mm，再从该草稿进入 H2C 双盘切片、确认与本机入队。重启后重新回放两盘。随后停止服务，把整个测试数据目录复制到独立路径，用副本启动并核对原队列 ID、原切片凭证及 19 份归档的 SHA-256。
+schema 10 加性新增 `feedback_captures`、`feedback_capture_files` 及不可变触发器；核心文件和导出包仍随 SQLite 一起备份。升级前完整停机备份，并先在独立副本核对迁移。旧 schema 9 二进制拒绝打开 v10；回退只能使用升级前同一时点的完整目录，不改写 `user_version` 或移除新表来降级。每份 capture 限 1 MiB、每份导出限 8 MiB；后续 schema 12 增加下述总体预算，仍须给数据库和临时空间留余量。
 
-```sh
-.venv/bin/python -m pip install playwright
-.venv/bin/python tests/single_host_deployment.py --output /tmp/marker-deployment-evidence
-```
+反馈包生成使用 GNU `/usr/bin/tar` 与 gzip。缺少打包能力时反馈创建返回可读的 `503 feedback_archive_unavailable`，不影响旧归档的只读读取；部署时需单独检查这些依赖，原 launcher 预检不覆盖反馈打包。
 
-若 Docker 只能访问工作区内的绑定路径，可用 `--scratch-parent` 选一个宿主机可见且较短的目录。可额外传入 `--lan-ip` 加测验收机隔离的私有 IPv4 上的普通 HTTP。受管云测试提供了该私有地址。验收需要已安装的 Chromium，也可用 `--chromium` 指定路径。
+历史盘反馈只从既有 SQLite 切片归档读取，不要求为导出启动 Bambu、读取当前 profiles 或接触设备；沿用原备份边界。真实盘身份必须来自正式 API 切片归档，不能把独立 CLI 输出或历史摘要事后拼成 slice ID。
 
-[合流冷启动、重启和备份恢复证据](evidence/production-mvp.json) · [同版 CAD 测量](evidence/production-mvp-cad.png) · [双盘切片与队列](evidence/production-mvp-slice.png) · [#42 单机基线证据](evidence/single-host-deployment.json)
+schema 11 加性新增不可变 `feedback_images`，PNG BLOB 与 capture/导出包都在 SQLite 中，无新目录或处理服务，沿用已锁定的 image PNG/JPEG 依赖。升级前停机整体备份 SQLite/WAL/SHM、Git 与资产；旧 schema 10 程序拒绝 v11，回退用升级前配套备份，不手改版本号。每 capture 图片最多 4 张/6 MiB，未选图片也占本机存储，导出仍限 8 MiB；总体预算遵守下段 schema 12 契约。
 
-统一候选的 schema 7 迁移、受管容器补充材料与正式发布见[合流验收](combined-production-validation.md)。
+整体反馈预算候选进一步升级至 schema 12；默认 64 MiB，存于当前数据目录的 `feedback_budget_settings`，重启不传值时保留。正式 launcher 可用 `MARKER_FEEDBACK_STORAGE_BYTES=67108864 ./deploy/workbench run` 显式设置；对应原生 API 为 `marker-api --data-dir DIR --feedback-storage-bytes 67108864`。参数只接收正整数、最多 i64::MAX；不是请求字段。旧目录超出新预算仍能启动读取，但拒绝新增反馈。升级仍先停机整体备份 SQLite/WAL/SHM、Git 与资产；旧 v11 程序拒绝 v12，回退用升级前完整备份，不改版本号。
 
-本次在项目 Linux 云环境实测，尚未在用户机器、用户的 HTTPS 反代或实体设备上验证。
+预算计实际反馈列字节并留每行额度，不等于 SQLite 页/索引/WAL、临时 tar 或全盘空间上限，不涵盖模型和其他业务。没有自动删附件/旧包、VACUUM 或后台回收；原动作环的既定淘汰不变。已有 v12 预算行缺失或未知计量时守住反馈新写，不自动当作空库。
 
 ## 导入已生成的完整 CAD 快照
 
@@ -89,3 +146,7 @@ API 面向可信单机使用，缺少内建身份验证和权限控制，请勿�
 PYTHONPATH="$PWD:$PWD/web/scripts" "$MARKER_CAD_PYTHON" tests/snapshot_import_workbench.py \
   --scratch-parent "$SCRATCH_PARENT" --output "$OUTPUT"
 ```
+
+## 独立归档评审试用
+
+无需建模 Agent 或 Bambu 的单容器入口见根目录 `README-试用.md`、`Dockerfile.review` 和 `compose.review.yml`。API 的显式 `--review-only` 要求生产 Web 与真实 CAD 查询 Python，拒绝 Agent、回放、决策程序、Docker socket 与 Bambu 参数；默认完整模式的预检不变。该模式导入公开归档、保存标注并查询几何，不启用参数重建、AI 或切片。专用数据卷由评审启动器初始化，未知非空卷拒绝使用。

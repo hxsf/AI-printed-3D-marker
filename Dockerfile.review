@@ -1,0 +1,48 @@
+FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS web-build
+RUN --mount=type=bind,source=web,target=/source,ro --mount=type=secret,id=build_ca \
+    if test -f /run/secrets/build_ca; then export NODE_EXTRA_CA_CERTS=/run/secrets/build_ca; fi \
+    && mkdir /build && cp -a /source/. /build/ && cd /build \
+    && npm ci && npm run build && mv dist /web-dist \
+    && rm -rf /build /root/.npm
+
+FROM rust:1.96.0-slim-trixie@sha256:c37af730be4fd8104cbf9aedbd6ab259e51ca2d5437817a0f8680edf66ac6c28 AS rust-build
+RUN --mount=type=bind,source=src,target=/inputs/src,ro \
+    --mount=type=bind,source=artifacts,target=/inputs/artifacts,ro \
+    --mount=type=bind,source=cad_samples,target=/inputs/cad_samples,ro \
+    --mount=type=bind,source=slicer,target=/inputs/slicer,ro \
+    --mount=type=bind,source=tests,target=/inputs/tests,ro \
+    --mount=type=bind,source=Cargo.toml,target=/inputs/Cargo.toml,ro \
+    --mount=type=bind,source=Cargo.lock,target=/inputs/Cargo.lock,ro \
+    --mount=type=secret,id=build_ca \
+    if test -f /run/secrets/build_ca; then export CARGO_HTTP_CAINFO=/run/secrets/build_ca; fi \
+    && mkdir /build && cp -a /inputs/. /build/ && cd /build \
+    && cargo build --locked --release --bin marker-api --bin fake-agent \
+    && cargo test --locked --release --bin marker-api review_only \
+    && mkdir /binaries && cp target/release/marker-api target/release/fake-agent /binaries/ \
+    && cd / && rm -rf /build /usr/local/cargo/registry
+
+FROM python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS review-runtime
+WORKDIR /app
+RUN --mount=type=bind,source=.,target=/source,ro \
+    --mount=from=rust-build,source=/binaries,target=/binaries,ro \
+    --mount=from=web-build,source=/web-dist,target=/web-dist,ro \
+    --mount=type=secret,id=build_ca \
+    apt-get update \
+    && apt-get install -y --no-install-recommends git libgl1 libglib2.0-0t64 libgomp1 libxrender1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && if test -f /run/secrets/build_ca; then export PIP_CERT=/run/secrets/build_ca; fi \
+    && python -m pip install --no-cache-dir -r /source/cad_samples/requirements.txt \
+    && useradd --uid 10001 --create-home marker \
+    && mkdir /data && chown 10001:10001 /data \
+    && mkdir -p /app/bin /app/web/dist /app/web/scripts /app/deploy \
+    && cp /binaries/* /app/bin/ && cp -a /web-dist/. /app/web/dist/ \
+    && cp -a /source/cad_samples /app/cad_samples \
+    && cp /source/web/scripts/seed-review.py /app/web/scripts/ \
+    && cp /source/deploy/review-entrypoint.py /app/deploy/ \
+    && chmod -R a+rX /app
+ENV PYTHONDONTWRITEBYTECODE=1 XDG_CACHE_HOME=/tmp/cad-cache
+USER 10001:10001
+EXPOSE 3000
+HEALTHCHECK --interval=10s --timeout=5s --start-period=45s --retries=3 \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3000/health', timeout=3)"
+ENTRYPOINT ["python", "/app/deploy/review-entrypoint.py"]

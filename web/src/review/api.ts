@@ -81,7 +81,7 @@ export interface SessionEvent {
   attempt_id: string
   preview_id: string | null
   kind: string
-  payload: { input_revision?: number; message?: string; outcome?: string; stage?: "cad_build" | "scripted_reply" | "scripted_tool"; previous_attempt_id?: string; material?: PreviewMaterial }
+  payload: { input_revision?: number; message?: string; outcome?: string; stage?: "cad_build" | "scripted_reply" | "scripted_tool" | "source_tool"; previous_attempt_id?: string; material?: PreviewMaterial }
 }
 
 export interface SessionAttempt {
@@ -93,6 +93,11 @@ export interface SessionAttempt {
   state: 'running' | 'superseded' | 'completed' | 'failed' | 'awaiting_input'
   acceptance_event?: SessionEvent
   parameter_edit?: { parameter_id: string; value: number; result_preview_id: string | null }
+  source_dialogue?: {
+    message_id?: number
+    clarification_of?: string
+    clarification?: { need: 'source_targets' | 'source_opening_value' | 'source_bore_value' | 'source_layout' | 'source_unchanged'; message: string }
+  }
   sample_recess_edit?: {
     message_id: number; attachment_id: string; depth_mm: number | null; scripted_replay?: boolean; archived_preview_id?: string
     clarification?: { need: 'target' | 'depth' | 'valid_depth'; message: string }; clarification_of?: string

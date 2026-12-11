@@ -1,5 +1,9 @@
 # 会话、执行与产物状态机
 
+多工件比较的 `comparison_section` 是只读查询：冻结候选与实际基准 → 核对同一报告、部件及区域摘要 → 对 3D 资产对应的区域 BREP 求剖面 → 返回剖面及比较绑定。未配对或无区域返回 422，不计算猜测差异；不改变会话、尝试或候选状态。原模型剖面和旧差异输出继续可用。[对应 API 契约](api-contract.md)
+
+受支持的根级单件 legacy Diff 沿同一只读序列，用 `legacy-diff:<报告原字节 SHA-256>:solid-difference-1` 选择唯一已归档区域；不新增持久状态或改写归档。浏览器核对当前 pair、报告/区域摘要及切面 ID/修订后才使用结果，切版后丢弃旧响应。区域查询绑定与 legacy GLB 格式独立，普通完整模型 `section` 保持独立。[对应 API 契约](api-contract.md)
+
 以下描述 M1 预览与 M2 Agent 接替，再列后续发布约束。API 字段与请求见 [M1 API 契约](api-contract.md)，状态所有权见[架构图](architecture.md)。
 
 ## 会话与执行尝试分别持久化
@@ -22,7 +26,7 @@ stateDiagram-v2
     running --> running: 预览、检查点、消息
     running --> superseded: 同一会话接受新目标或接替请求
     running --> completed: 显式完成或原子提交最终候选
-    running --> failed: 显式失败
+    running --> failed: 显式失败或接受用户停止
     completed --> completed: 仍是当前尝试时追加文字
     superseded --> [*]
     completed --> [*]
@@ -37,6 +41,25 @@ stateDiagram-v2
 
 手动模式由操作者停止进程。旧尝试仍显示 `running`，直到接替事务创建新 ID、目录和输入修订号，将旧尝试标为 `superseded`。原目标、基准和计划检查点复制给新尝试。替代进程凭这个计划回读 API 冻结的基准、再建模型。接替前保留上次候选指针，旧进程的检查点和真实文件继续由原有写入围栏拒绝。受管模式的退出检测见下节。[手动接替复现](m2-agent-validation.md)
 
+## 显式单 Worker 的持久领取
+
+这一分支仅在 `--single-worker` 下接受公开 B 的类型化参数修改。未启用时仍走原 `AgentSupervisor`；以下逐尝试 Docker 生命周期不适用于此分支。普通消息不启动 Worker，源码/首件/停止/替换入口也未接入。
+
+```mermaid
+stateDiagram-v2
+    [*] --> Queued: 参数与归属校验后同事务入队
+    Queued --> Claimed: 固定 Worker UUID 领取
+    Queued --> Settled: 从未派发且已被写入围栏判定过期
+    Claimed --> Claimed: 重复领取或执行状态未知
+    Claimed --> Settled: 原 owner 确认原 revision 已终态
+```
+
+Store 的 owner 在首次领取时持久固定；同一 Store 仅一个 claimed，同会话的 queued/claimed 未结算时拒绝新增参数任务。job ID 等于 attempt ID，revision 仍必须精确匹配。`settled` 只表示领取已结算，业务成功或失败以 attempt 的 `completed` / `failed` / `superseded` 为准；API 终态不会自动释放 claimed。
+
+Worker journal 经原子替换及文件、目录 `fsync` 保存 `claimed → spawn_pending → running → exited → settled`。仅新领取且没有旧 journal 的任务可启动一次；恢复 journal 或收到 resumed claim 都不能再次运行 CAD。丢失本地 journal、进程身份未知，或跨 PID namespace 且 API attempt 仍 running 时保持阻塞，不从超时或空进程列表猜测可接替。同 namespace 中须核对进程身份和组退出；只有已确认退出才能把未完成尝试报 failed，再请求结算。任务执行超时会先终止并确认本地进程组，不是领取租约到期。
+
+跨 namespace 时，API 已有终态可用于结算且不再执行该任务，但只证明旧写入已被围栏拒绝，不证明旧 namespace 的资源已经退出。已有归档不因失败或结算改写；新任务必须使用正常入口的明确版本和新修订。本模式没有自动接替，旧 Docker 故障验收不能覆盖这些转换。通用入口为 `python3 tests/compose_worker_http.py --help`。
+
 ## 受管容器生命周期
 
 ```mermaid
@@ -46,13 +69,71 @@ stateDiagram-v2
     Launching --> Cleaning: 目标已取代或启动失败，等待可确认的启动结果
     Running --> Cleaning: 完成、失败、停止或容器异常退出
     Running --> Cleaning: 目标纠偏或显式接替，事务先更新写入围栏
-    Cleaning --> Launching: 确认清理，启动最新目标
+    Cleaning --> Launching: 旧协调 Agent 与该尝试独立 CAD 均确认清理，启动最新目标
     Cleaning --> Failed: 无检查点或一次自动接替后仍失败
-    Cleaning --> Blocked: 无法确认旧容器的移除
+    Cleaning --> Blocked: 无法确认旧容器或 CAD scope 清理
     Cleaning --> [*]: 完成或已由其他目标接管
 ```
 
 每个会话分别记录 API 持久接受的最新受管目标和监督器正在启动、监视或清理的容器。纠偏事务直接推进目标与写入围栏。监督器等正在执行的 Docker 启动命令有可确认结果，再关闭旧 socket、确认移除并安排最新目标。任务可在尚未启动时被下一次纠偏取代。观察到意外退出时，API 可为仍然有效的尝试复制持久检查点并自动接替一次。显式接替先更新围栏并等到旧容器移除才响应。普通尝试接管同一会话时，监督器清理已失效的受管容器。启动结果或清理无法确认时，API 使当前受管目标失败并保留该会话占位。运行范围与验证见 [rootless Docker 验收](managed-agent-validation.md) 与[冷启动纠偏验收](cold-start-cad-corrections-validation.md)。
+
+源码路径先使退出、被替换或停止的旧尝试失去写入资格；`Cleaning` 同时关闭其 CAD scope，取消并等待所有已登记的独立 runner 构建。接替记录可以先创建，进程仍须等待清理。取消不能丢弃正在进行的 Docker create；必须先取得可确认结果，再确认容器移除及任务结束。scope 关闭后拒绝新 build，清理失败沿用 `Blocked`，不能跳过清理启动接替者。此范围属于 API 进程内的运行协调，不增加持久任务平台。[运行与恢复边界](architecture.md)
+
+### CAD 阶段观察不新增执行状态
+
+```mermaid
+flowchart LR
+    Request["BuildSource 校验 / scope 登记"] --> Requested["requested 观察"]
+    Requested --> Runner["原 runner 与清理屏障"]
+    Runner --> Finished["finished 观察 · 含结果/清理状态"]
+    Finished --> Validate["原写入围栏 / 源码与快照核验"]
+    Validate -->|"实际归档成功"| Archived["archived 观察 · preview/source commit"]
+```
+
+以上是同 attempt/revision 的观察顺序，不是新的持久状态；finished 不能保证后续归档，缺少某阶段也不从邻近记录推断。观察失败不改变原构建/清理结果，旧 attempt 的收尾记录不恢复其写入资格。显式 resume 继续分配新 attempt/revision；反馈只可沿受验证的 previous-attempt 边关联根 API 准入，所选尝试的工具/CAD 仍单独冻结。新 capture 的 trace 有 64 候选事件/64 KiB 上限，整体 events 文件仍限 256 KiB，晚导出与旧包不重算。[字段、缺失和计时边界](api-contract.md#冻结所选操作的阶段关联)
+
+### 用户主动停止与清理回执
+
+停止复用 `failed` 尝试终态，不增加 cancelled 状态。API 在同一事务内写失败围栏、`attempt_finished` 和单次 `attempt_stop_requested`，保留输入修订、检查点与预览。以下 pending/cleaned/blocked 是停止回执的清理状态，不是新的持久尝试状态：
+
+```mermaid
+flowchart LR
+    Running["精确 sid / aid / revision 的当前受管目标"] --> Accepted["持久受理 · attempt failed / session idle · cleanup pending"]
+    Accepted --> Barrier["阻止新受管目标 · 关闭 CAD scope · 等待可确认的启动与清理"]
+    Barrier -->|"持久记录清理完成"| Cleaned["cleanup cleaned · 释放准入占位"]
+    Barrier -->|"启动不确定或清理失败"| Blocked["cleanup blocked · 保留准入占位"]
+    Barrier -->|"实际停止目标 · 启动已确认 · socket 已关闭 · CAD 已排空"| Proof["持久 recovery_ready · 原停止及精确 Agent CID"]
+    Proof -->|"删除 Agent 并持久记录完成"| Cleaned
+    Accepted -->|"API 重启且无 cleaned 回执"| Recover["持受管锁核对原失败围栏、证据与 daemon"]
+    Proof -->|"API 在后半清理窗口中断后重启"| Recover
+    Blocked -->|"重启重新核对原证据"| Recover
+    Recover -->|"完整证据 · 精确 CID 已移除/不存在 · 无额外容器反证"| Cleaned
+    Recover -->|"缺证据、绑定矛盾或清理未确认"| Blocked
+    Cleaned -. "用户另行提交明确新要求" .-> New["既有入口创建新尝试与修订"]
+```
+
+首次返回 202 pending；相同停止请求只读回原接受事件及最新清理事件，pending 为 202、cleaned/blocked 为 200，永不转向后继尝试。停止也覆盖尚未启动的排队目标，须先确认前驱清理。若最终归档已先完成，停止按旧尝试拒绝；中间预览仍保留。受理停止后不走意外退出的自动接替，failed 也不能通过 `/resume` 变回 running。
+
+`attempt_stop_recovery_ready` 是内部证据，不是新增尝试状态或公开操作。它仅由原实际执行在启动确认、私有 socket 关闭、CAD scope 关闭且 drain 成功后记录，绑定原停止事件/修订、数据根 owner、daemon 和唯一完整 Agent CID。记录后仅按该完整 CID 删除 Agent，确认移除并再次核对 daemon 后才用原 `attempt_stop_cleanup` 记 cleaned。证明阶段任何身份、daemon 或存储错误均保留 blocked，不按名称兜底为成功。
+
+重启只在完整证据与原 current failed/session idle 仍相符、同 daemon、精确 CID 清理确认且无额外同 attempt 容器反证时，将原 pending/blocked 结算为 cleaned。无证据的旧停止、排队目标、启动失败或排空不明继续保留阻塞，不从空容器列表推断完成，不回填证明。新要求须在清理完成后从明确归档基准进入原消息/参数流程，旧检查点只保留审查用途。当前无 UI 或自然语言停止解析。[运行与恢复边界](architecture.md)保留历史边界；[运行与恢复边界](architecture.md)说明恢复所需证据。
+
+### API SIGKILL 后的启动结算
+
+```mermaid
+flowchart LR
+    Restart["同一规范化数据根 · 受管 API 重启并持有监督器锁"] --> Inspect["精确 owner 过滤 · inspect CID 与 session/attempt 标签"]
+    Inspect -->|"匹配数据库当前 running 尝试和修订"| Settle["事务：attempt failed、session idle · 只追加一次结束事件"]
+    Inspect -->|"同 owner 但无当前 running 匹配"| Keep["不改尝试历史 · 不推断管理身份"]
+    Settle --> Remove["按本 owner 的精确 CID 移除并确认"]
+    Keep --> Remove
+    Remove -->|"全部确认"| Ready["LISTENING · 不自动 resume 或构建"]
+    Remove -->|"清理失败"| Failed["启动失败 · 不提供 HTTP 服务"]
+```
+
+结算保留原 `input_revision`、`current_attempt_id`、检查点、基准与 `current_preview_id`；`failed` 状态使旧修订写入失效。同一受管尝试由多个容器证明时只结算一次。保留检查点不使 failed 尝试重新满足 `/resume` 条件；后续明确新请求使用现有入口创建新尝试和修订，不自动恢复 CAD 半成品。非本 owner 容器不清理；同 owner 的 completed/stale 容器可以清理但不改写其终态。没有匹配容器的手动 running 行或尚未启动的新目标不能被推断为可结算对象。
+
+这一转换与正常关停、API 在线时 Agent 退出后的自动接替不同。它只处理有明确容器证据的中断，不能保证所有 running 行恢复；Docker create 晚到、启动中再次崩溃和数据目录迁移不在该有限启动恢复保证内。
 
 ## 工作台样件命令与纠偏
 
@@ -72,9 +153,11 @@ stateDiagram-v2
 
 每一次纠偏产生独立尝试，事件携带前序 ID，旧尝试保留在同一条消息下。进程恢复复制检查点，孔深纠偏按新参数建立计划。冻结的 B 版标注与候选的剖面使用各自的预览 ID。读取失败保留已打开视图并显示重试，刷新后从 API 恢复历史和当前候选。会话当前预览在完成归档前继续指向上一次成功快照。
 
+读取连接与尝试状态独立：项目 GET 失败后继续原轮询，已有 running 会话约 500 ms，否则约 1800 ms，成功空清单不安排下一轮。历史消息 GET 仅在 error 状态约 1800 ms 重试；成功停止这条错误重试，切会话或卸载时取消旧请求和定时器。已加载页面从上次成功游标续接，reload 从 API 重新读回；这些转换不创建尝试、不自动发送 POST，也不表示已覆盖消息回执丢失。[对应 API 契约](api-contract.md)
+
 「已接收 · 启动中」来自尝试写事务中的同一个会话事件。POST 回执和刷新轮询按事件 ID 合并。旧容器启动或清理期间也可接受多次纠偏。清理完成后监督器选择最新目标执行。确实开始执行的 Agent 单独提交 `cad_build` 进展，清理或启动失败沿用原有失败事件。旧修订的候选写入始终由事务围栏拦截。
 
-生产 API 正常关停时先停止接收新请求，再终止本进程管理的 Agent。已接受且仍在运行的 CAD 尝试结算为失败，保留上次成功预览。完成的切片及队列按原 ID 恢复。 [单机关停验收](single-host-deployment.md)
+生产 API 正常关停时先停止接收新请求，再终止本进程管理的 Agent；独立源码 CAD 使用相同的取消与清理屏障，等待已登记构建结束并取得清理结果。无法确认移除时记录需重启清理，不将 API 退出当成清理成功。已接受且仍在运行的 CAD 尝试结算为失败，保留上次成功预览。完成的切片及队列按原 ID 恢复。 [单机关停验收](single-host-deployment.md)
 
 ## 手调 CAD 参数
 
@@ -91,6 +174,12 @@ stateDiagram-v2
 ```
 
 手调的成功结果 ID 只从已完成尝试获得。纠偏和旧归档争用同一个事务围栏，旧提交不能覆盖已接收的新修订。确认记录、队列与历史标注继续指向各自的原快照。浏览器按草稿维护最新输入，历史标签的快照身份不参与切换。
+
+显式源码参数在接收和纠偏时，都从所选基准 commit 核验 `cad-source-parameters/v1` 声明，冻结参数 ID、数值和唯一字面量补丁。纠偏继续使用原基准，旧尝试失去归档资格；成功候选按既有事务返回 `parameter_edit.result_preview_id`。无声明的旧归档仍无可编辑参数，不迁移或猜测补齐。首件新增声明的范围见[对应 API 契约](api-contract.md)。
+
+对之后新建的 `SourceGoal.parameter` 候选，`Running → Ready` 的归档前条件还包括：API 核验冻结单件基准的 BREP、manifest 和索引，隔离 worker 在该次构建中生成旧格式 Diff，API 校验报告、区域资产与两版身份后，才沿原事务归档完整候选。比较失败、绑定不符或修订过期仍进入原失败/过期路径，不单独归档模型或改写旧快照。这是现有运行态内的校验步骤，没有新增持久状态、自动重建或现存 pair 的补档转换；首件、普通源码消息及原启动安全失败策略不变。[对应 API 契约](api-contract.md)
+
+参数写入口没有消息提交 UUID 的幂等回执协议，不能套用普通 `messages` 的“同 UUID 返回原结果”。它沿用 `expected_input_revision` / `input_revision`、当前尝试和事务围栏；修订冲突或响应不确定时先读取会话及尝试状态，不用旧修订盲目重发。该扩展不改变普通消息的冻结、四孔授权或现有 API 启动安全失败转换。
 
 ```mermaid
 stateDiagram-v2
@@ -210,7 +299,7 @@ stateDiagram-v2
     Drawing --> Editable: 取消手势或完成并添加勾选标签
     Drawing --> EnteringText: 点下原视图位置并捕获原画幅
     EnteringText --> Editable: 取消或保存纯文本并添加勾选标签
-    Editable --> Pending: 冻结文字、勾选项、版本和提交 UUID
+    Editable --> Pending: 冻结文字、勾选项、版本、可选源码目标和提交 UUID
     Pending --> Pending: 可继续编辑下一份草稿
     Pending --> Editable: 明确拒绝，保留草稿并允许修正
     Pending --> Retryable: 服务错误或回执不可用
@@ -218,9 +307,121 @@ stateDiagram-v2
     Pending --> Editable: 核对持久回执，清除已接收且未再更改的项
 ```
 
-- 会话消息在独立事务中追加，用户发送时不推进 `input_revision`，不创建或替换执行。重试相同 UUID 和载荷返回已提交记录，同 UUID 的不同载荷返回冲突。附件无效则整条拒绝。
+- 默认只追加消息。已有模型时，未配置源码执行、未传 `source_context` 或普通聊天不推进 `input_revision`，不创建或替换执行。空会话首件另由管理员显式决策程序启用，见下节。启用后的建模消息将消息、尝试和接收结果一起提交。相同 UUID 和载荷返回原记录及原结果，不重新判断意图或目标；同 UUID 的不同载荷返回冲突。附件或执行目标无效则整条拒绝。
 - 草稿归属会话。文字编辑、勾选变更和重新添加附件都更新本地版本。回执仅对当次提交的版本生效。明确拒绝后输入仍可编辑，结果未确认时可用原提交重试。
+- `Retryable` 在可用 localStorage 已保存后可跨刷新保留；读取历史不让它自动进入已确认状态，也不自动 POST。用户明确重试仍使用原 UUID、正文、附件和源码目标，只有匹配回执才清除本次未改动项；存储失败或写入前卸载不在此保证内。[对应 API 契约](api-contract.md)复用这一既有状态，不新增消息或尝试状态。
 - 历史边环取冻结的 CAD 边集合。历史剖面单独打开只读标签，用原预览、修订、截线、显示方向和观察状态回放。活跃切面调整后仍可回看旧修订，API 重启后也无需重新求交。圈选、画笔、文字及箭头用原模型相机或冻结剖面显示数据回放，在窗格尺寸变化时保持捕获画幅。
+
+### 普通消息的源码接收与补答
+
+```mermaid
+flowchart LR
+    Input["POST messages · 固定 UUID、勾选快照与可选源码目标"] --> Check["核对原附件与持久接收结果"]
+    Check -->|"同 UUID / 同载荷"| Replay["返回原消息和原结果 · 不新增尝试"]
+    Check -->|"已有模型：未启用、未请求或普通聊天"| Saved["只保存消息 · 不推进修订"]
+    Check -->|"已启用的建模要求"| Bound["核对目标 commit、修订与可选最新追问"]
+    Bound -->|"目标缺失、错配或会话忙"| Rejected["回滚消息与执行 · 可读错误"]
+    Bound --> Accepted["同事务保存消息、源码尝试与关联 · 修订加一"]
+    Accepted --> Supervisor["既有受管监督器"]
+    Supervisor --> Decision["源码离线策略"]
+    Decision -->|"缺目标、尺寸或本轮修改范围"| Asked["追问 checkpoint + 完成事件 · 会话 idle"]
+    Asked -->|"新消息 / 新 UUID / 同基准补答"| Input
+    Decision -->|"本轮范围及参数均明确"| Tools["逐步列源、读取、补丁、隔离 CAD"]
+    Tools --> Archived["唯一候选与源码 commit 原子归档"]
+```
+
+追问仍以 `scripted-cad-clarification/v1` 和 `attempt_finished(outcome=awaiting_input)` 持久化，数据库尝试为 completed，查询派生 `awaiting_input`。补答创建新尝试，不 resume 追问检查点；它必须指向当前等待的同会话、同基准、同 commit 追问。中心开口的单参数缺值追问仍可接受裸毫米值；共享通孔参数需要当前消息完整重述四孔范围及数值。`SourceBoreScope`（HTTP 为 `source_bore_scope`）用于未确认、裸值或只改单孔的回复，在第一项源码工具前结束；即使前轮出现过范围，也不继承为本轮授权。原请求含多个目标时不按一个裸值补全。每轮附件仅取本轮勾选快照，不自动继承上轮标签。
+
+进入工具循环后，API 在接受补丁（包括幂等重发）及 `BuildSource` 前，从冻结基准重放检查点并复核当前文字授权、受控参数行、通孔 producer 模板、逐步摘要与最终文件。不符返回 `422 source_scope_mismatch`，不运行 CAD 或归档候选；已有检查点不是跳过授权的状态。
+
+旧版标签一直属于原预览，可作为参考；查看附件不会替换独立选择的编辑 Viewer。参数 Viewer 的合法完成回执将其解析到新归档，后续普通消息冻结新版；等待、构建、无效或失败的草稿没有可信编辑目标，不能回退到上次成功图形。用户显式选历史 B 仍可从 B 分支，关闭目标后的自动焦点不建立新选择。缺可信目标时拒绝建模，不能从附件或会话当前预览推断。接受后重试仅跟随已关联的 running 尝试；已完成或已有监督任务的尝试不重复启动，未知提交结果也保留原发送快照。此项不承诺任意 API 崩溃恢复，现有补丁接替规则继续适用。
+
+### 空会话首件与已有源码修改共存
+
+```mermaid
+flowchart LR
+    Message["普通 messages · 固定提交 UUID"] --> Route["事务内核对会话、冻结上下文和原回执"]
+    Route -->|"已有预览"| Source["原源码目标、标注及本轮范围校验"]
+    Route -->|"空会话 + 管理员显式首件决策"| Initial["无基准尝试 · 冻结本轮文字及追问"]
+    Route -->|"首件未启用"| Legacy["沿原消息分类 · 不创建首件尝试"]
+    Legacy -->|"源码执行开启 · 普通闲聊"| Saved["保存消息 · source_dispatch no_action"]
+    Legacy -->|"源码执行开启 · 改模意图且空目标"| Rejected["422 source_target_required"]
+    Initial --> Decision["受管协调 Agent 调用本地决策程序"]
+    Decision -->|"ask"| Asked["awaiting_input · 无 CAD 或候选"]
+    Asked -->|"新消息补答 · 新尝试"| Message
+    Decision -->|"no_action"| Done["completed · 无 CAD 或候选"]
+    Decision -->|"合法 create"| Planned["initial-source-project/v1 · 冻结尺寸"]
+    Planned --> Build["CreateSourceFile · 隔离 CAD · 归档根快照"]
+    Decision -->|"非法输出、超时或程序失败"| Failed["失败 · 不据此生成几何"]
+```
+
+首件入口接受现有 Web 的空目标（`base_preview_id` 与 `source_commit_id` 为 `null`），不用旧版附件猜测新项目基准。决策只能使用冻结的当前消息和最近追问；合法尺寸确定前不创建源码或启动 CAD。首件追问完成旧尝试并释放会话，补答另建尝试；正常重发使用原 `source_dispatch` 接收结果，不重新作意图分类或产生第二个根候选。已有模型仍走前节的四孔范围及源码重放验证，不由首件分支接管。
+
+显式首件启用后，符合条件的空会话纯文字会创建规划尝试；`no_action` 是该尝试的完成结果，不是“没有启动尝试”。未启用时不改变旧分类，源码执行本身关闭仍为原 disabled；已启用源码执行的普通闲聊为 `no_action`，命中改模意图的空目标仍拒绝。公共 `source-projects` 路由不在本候选内，外部 `attempts` / `managed-attempts` 的原始首件 goal 也被拒绝；只有普通消息的内部原子接收及受管决策能形成无基准首件计划。
+
+两条路径共用现有受管生命周期与写入围栏。API 强杀后的启动仍先对精确 owner/CID 能证明的当前 running 尝试安全结算为 failed、清理后才提供服务，不恢复早期首件分支的自动 resume。检查点保留用于审查，不使 failed 尝试直接变为可续跑；无容器证据的接收至启动窗口等限制保持不变。[对应 API 契约](api-contract.md) · [运行与恢复边界](architecture.md)
+
+## 本机反馈冻结与有界动作记录
+
+反馈生命周期独立于 attempt：原一次性 `/feedback` 引用已有归档 base/result 的 running、completed 或 failed 操作，不恢复、不取消，也不生成新候选。该路径仍不覆盖无归档版本；下方 capture 可省略版本，但必须有已存 event/attempt。源消息只精确绑定所选 attempt，不从前驱或接替尝试猜回溯。动作由客户端显式 HTTP 报告，校验同 session 后加入全当前 API store 的环；超出 200 条或 65,536 字节即淘汰最旧记录。读取/导出仅按所选 session，保留该 session 的淘汰计数，不把动作报告当作已观测的浏览器手势。
+
+切片盘查看沿用这条动作环：明确打开结果、并排打开或选盘先建立内存意图，只有对应归档刀路摘要核验且 Canvas 就绪后才消费意图并发出一次 `slice_plate_opened`。新点击替换旧意图，隐藏或关闭标签取消未完成意图；刷新、自动恢复、轮询和层调整不建意图。晚到结果须仍匹配原 session/preview/slice/plate，POST 失败不阻断查看且不重试，迟到回应不改 Viewer。API 复用历史盘校验，只接受同会话、已批准预览下的 `ready` 切片及实际盘，不改 slice/approval/queue 状态。schema 仍为 12，但新动作枚举不保证旧二进制可读；[动作字段与边界](api-contract.md#本机反馈快照)与原反馈冻结状态分开。
+
+```mermaid
+flowchart LR
+    Input["选 event、已归档 base/result、期望/实际和显式证据"] --> Bind["同 session / attempt 绑定检查"]
+    Bind --> Freeze["同一事务 · 有界历史与允许字段投影 · 过滤统计"]
+    Freeze --> Pack["固定成员 · tar/gzip · 大小及摘要"]
+    Pack --> Saved["不可变 manifest 与包字节 · 201"]
+    Bind -->|"引用或内容不合法"| Reject["拒绝 · 不产生反馈"]
+    Freeze -->|"投影或容量失败"| Reject
+    Pack -->|"打包失败"| Reject
+    Saved -->|"同 UUID / 同载荷"| Replay["200 · 原反馈回执"]
+    Saved --> Download["GET · 原压缩包摘要复核"]
+```
+
+创建后，新增消息/事件或动作环淘汰都不更新原反馈。显式选中的旧版附件仍带原 preview/commit，未选证据不被补入；同 UUID 换载荷拒绝。没有上传、issue、模型或切片后续状态，schema 9 只新增三张反馈表。当前实现与实际验证范围见[对应 API 契约](api-contract.md)。
+
+### 捕获后延迟填写
+
+```mermaid
+flowchart LR
+    Input["显式 event + attempt · 可选源消息/版本"] --> Capture["同一事务 · 净化核心字节 + inclusive cutoffs"]
+    Capture --> Frozen["不可变 capture · 201"]
+    Frozen --> Read["GET · 原 manifest 摘要"]
+    Frozen --> Later["稍后填写描述 · 显式选截止前证据"]
+    Later --> Export["复用核心字节 · 生成独立不可变包"]
+    Later -->|"迟到证据 / 绑定或完整性失败"| Reject["拒绝 · 原 capture 不变"]
+    Frozen -->|"同 submission / 同载荷"| Replay["200 · 原 capture"]
+    Export -->|"同 submission / 同 capture 与载荷"| Receipt["200 · 原反馈包回执"]
+```
+
+捕获后会话可继续产生消息、事件和候选，不推进原 capture 的 cutoff；`version=null` 永不后补。export 不读取 latest history，不修改 capture；不同 submission 允许同 capture 的独立描述，换载荷复用 UUID 则拒绝。单 capture 的核心与 manifest 限 1 MiB，最终包限 8 MiB；均受总体预算约束，没有后台回收，也不新增建模/恢复状态。[对应 API 契约](api-contract.md)
+
+### 显式丢弃反馈草稿
+
+```mermaid
+flowchart LR
+    New["新 capture · 冻结显式丢弃策略"] -->|"核验未导出 · POST discard {}"| Gone["200 discarded · 保留紧凑身份"]
+    New -->|"export 先提交"| Exported["既有不可变包 · discard 409"]
+    Legacy["旧 capture · 无策略标识"] -->|"discard"| Protected["409 legacy · 原内容不变"]
+    Gone -->|"重复 discard"| Gone
+    Gone -->|"GET / image / export / 原创建重放"| Rejected["410 discarded · 不复活"]
+```
+
+discard 与 export/上传复用 IMMEDIATE 事务串行，先核验同 session 包的真实归档关联及预算，再原子保存四项身份、删除该草稿核心与图片。旧 capture 不升级为可丢弃，已导出或无法证明未导出时拒绝；原创建 UUID 换载荷仍 409。删除身份跨重启保留并计入预算，满额可回收逻辑额度，未知计量仍阻塞。关闭、刷新或其他请求失败不触发自动丢弃；显式 discard 丢失回执时可重试同一目标确认。没有文件系统删除、物理空间缩小或安全擦除承诺，也不改变 Agent/模型归档状态。[对应 API 契约](api-contract.md)
+
+### 冻结成功切片的选中盘
+
+capture 可引用明确 `ready` slice job 的盘号，经批准关联验证其 preview/session/source commit。它不使切片确认、不入队，也不把 slice job 变为 CAD attempt。选盘后的 `process.json` 随 capture 固定，晚填导出不重读切片；后到切片或新版不更新旧包。盘号不存在或归属不符拒绝；非 ready 的盘结果暂不支持，可继续使用原不选盘的操作反馈路径。schema 和建模/切片生命周期不变。[对应 API 契约](api-contract.md)
+
+### 用户晚填材料
+
+`capture frozen → explicit image upload (optional, immutable) → export with body/selected image IDs`。图片的本机上传是 capture 下的独立不可变记录，不改变原操作时间、核心文件或 cutoff；允许捕获后上传，但不能转移到其他草稿。上传重试同 UUID/内容返回原记录，换内容拒绝，事务内核对每草稿 4 张/6 MiB 预算。export 是最终正文与选择的冻结点，无可变正文草稿，也不自动选择所有上传图片；不同 export submission 仍产生独立包。无图、无正文的新字段缺省请求保留旧去重语义，旧包下载不重建。失败上传/导出不改变 capture 或已生成包；没有建模、切片、打印或外部 issue 状态转换。[对应 API 契约](api-contract.md)
+
+### 反馈整体预算
+
+反馈持久预算拒绝不新增生命周期状态。合法重复请求先返回既有对象；新写入在原事务中核算，超额 507、无法证明计量 503，都不提交新草稿/图片/包或部分关联行。动作环原有淘汰也随该事务一起回滚，不以额度不足为由额外删内容。重启读取已保存限额与实际行，不能通过新会话或重启绕过；旧内容超额仍可读，管理员显式调小上限不会修改旧状态。[对应 API 契约](api-contract.md)
 
 ## M3 · 模型审批和切片确认
 
@@ -238,8 +439,9 @@ flowchart LR
 
 审批一直指向用户选定的预览。新候选与其补充材料到达后，旧候选的审批及切片确认仍引用自己的冻结归档。作业身份包含审批、逐盘计划和实际配置。重新切片创建独立作业，失败后从原审批重试也使用新 ID。旧包或摘要只允许匹配其自身的成功作业。确认记录是单独的不可变行，作业保持 `ready`，相同确认请求重复返回原确认。客户端可在确认后分别发起正式发布或入队。 [同一生产浏览器复现](combined-production-validation.md)
 
-`running` 和 `failed` 无可确认结果。完成凭证和所有正式归档资产同时可见。失败可单独保留日志，进程被强制中断时下一次持有切片锁的 API 将旧作业记为 `slice_interrupted`，放弃其暂存输出。HTTP 转换见[切片契约](api-contract.md#m3--模型审批切片作业与确认)，实测见 [M3 复现](m3-slice-validation.md)。
+已知会话的只读切片目录仅列出经审批关联到该会话预览的 `ready` 作业，不增加状态、schema 或事件；Web 从第一页按 UUID 游标恢复原结果卡，保留本机新建/运行引用，自动加载不打开 Viewer 或记动作，明确打开后仍核对原 receipt 与资产摘要。它不发现未知会话或恢复未 ready 的历史任务，也不把 UUID 顺序当作时间顺序。[目录契约](api-contract.md#m3--模型审批切片作业与确认)
 
+`running` 和 `failed` 无可确认结果。完成凭证和所有正式归档资产同时可见。失败可单独保留日志，进程被强制中断时下一次持有切片锁的 API 将旧作业记为 `slice_interrupted`，放弃其暂存输出。HTTP 转换见[切片契约](api-contract.md#m3--模型审批切片作业与确认)，实测见 [M3 复现](m3-slice-validation.md)。
 
 ## M4 · 本机待打印队列
 
@@ -260,7 +462,6 @@ stateDiagram-v2
 持久化的是不可变队列绑定和可一次写入的取消时间。API 对未取消项按当次完整性核对派生 `pending` 或 `blocked`，不把旧的可用状态缓存成结果。取消优先显示 `cancelled`，归档状态仍独立核对。对同一次确认的重试会保留原队列项及取消时间，归档异常时返回错误。若要再次加入队列，可创建并确认新的切片作业。
 
 `printable` 只表示未取消且归档完整的本机待打印项。状态机止于等待、阻塞或取消。 [HTTP 契约](api-contract.md#m4--本机待打印队列)
-
 
 ## 本地正式发布
 
@@ -315,14 +516,18 @@ flowchart LR
 ```mermaid
 flowchart LR
     S["201 · 固定预览 ID 和源 commit"] --> E["读取并应用本轮编辑"]
-    E --> B["隔离容器完整重算"]
+    E --> Fenced["早期核对修订 · 登记到尝试 CAD scope"]
+    Fenced --> B["隔离容器完整重算"]
     B --> A["当前修订 · 源码 commit 和候选同时可见"]
     E -->|冲突| F["失败 · 现有候选保留"]
     B -->|构建或校验失败| F
-    B -->|修订失效| X["围栏拒绝归档 · stale_attempt"]
+    Fenced -->|修订失效或 scope 已关闭| X["拒绝构建或归档 · 现有候选保留"]
+    B -->|修订失效| X
 ```
 
 源码尝试保留接收回执和冻结补丁。重试时从同一版本和补丁重启计算。首版没有 CAD 中间状态检查点。正式发布仍依据已确认的明确产物。 [HTTP 契约](api-contract.md#从历史版本编辑-cad-源码)
+
+构建被取消后先确认独立 runner 清理，再从持久源码检查点重新计算；不会续跑旧内核的半成品。输入围栏与最终归档围栏仍分别生效。清理屏障只约束所属尝试，不取消其他会话的 CAD。
 
 ### 一条文本的工具循环
 
@@ -333,7 +538,10 @@ flowchart LR
     T -->|"读取结果"| D
     T -->|"补丁成功"| K["API 核验并原子保存快照及回执"]
     K --> D
-    K -->|"受管 Agent 退出"| R["新尝试、新目录和新修订 · 恢复文件与决策位置"]
+    K -->|"受管 Agent 退出"| C["关闭 CAD scope · 取消并等待旧容器清理"]
+    B -->|"受管 Agent 退出或被替换"| C
+    C -->|"确认清理完成"| R["启动接替 Agent · 从新尝试恢复文件与决策位置"]
+    C -->|"清理无法确认"| Blocked["失败并保留占位 · 不启动接替者"]
     R --> D
     D -->|"输入充分"| B["当前修订围栏下重算并归档候选"]
     B --> E["归档结果回传 · 结束"]
@@ -341,3 +549,5 @@ flowchart LR
 ```
 
 同一回合可对工作区多次补丁。每次接受的补丁与已改动文件、摘要和决策位置一起作为 API 检查点提交。接替者从新目录恢复修改后字节，已接受的补丁不再执行。未收到补丁回执的读和暂存写可重新执行。归档前原预览保持有效，旧修订无法写检查点或归档。归档与完成同事务提交，该尝试随后失去写入资格。每个会话由各自的监督任务接替。 [故障注入验收](evidence/source-dialogue-recovery-http.json)
+
+补丁检查点可恢复不等于 CAD 进程已清理。独立 runner 的接替必须在精确归属的旧 CAD 退出并清理确认后启动；一次接替不应改变另一会话的工作或已有归档。故障用例可分别从构建前和真实 CAD 运行中检查这些边界，不能相互替代。

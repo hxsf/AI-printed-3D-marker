@@ -94,7 +94,11 @@ export function Conversation({
   useEffect(() => {
     if (newest && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
   }, [newest, session?.id])
-  const turns = Object.values(session?.attempts ?? {}).filter(attempt => !attempt.sample_recess_edit && !attempt.parameter_edit)
+  const attempts = Object.values(session?.attempts ?? {})
+  const messageAttemptIds = new Set(messages.flatMap(message =>
+    message.source_dispatch?.status === 'accepted' ? [message.source_dispatch.attempt_id] : []))
+  const turns = attempts.filter(attempt => !messageAttemptIds.has(attempt.id) &&
+    !attempt.sample_recess_edit && !attempt.parameter_edit && !attempt.source_dialogue?.message_id)
   const otherCandidates = session?.previews.filter(preview => {
     const attempt = session.attempts[preview.attempt_id]
     return materials.has(preview.id) && (attempt?.parameter_edit ||
@@ -132,17 +136,31 @@ export function Conversation({
                 materials={materials.get(preview.id)} openMaterial={openMaterial}/>)}
           </article>
         })}
-        {messages.map(message => <article className="turn sent-message" key={message.id} id={anchorId(message.id)} tabIndex={-1} aria-label="已发送消息">
+        {messages.map(message => {
+          const acceptedId = message.source_dispatch?.status === 'accepted' ? message.source_dispatch.attempt_id : undefined
+          const sourceIds = new Set(attempts.filter(attempt => attempt.source_dialogue?.message_id === message.id ||
+            attempt.id === acceptedId).map(attempt => attempt.id))
+          if (acceptedId) sourceIds.add(acceptedId)
+          const sourceEvents = session?.events.filter(event => sourceIds.has(event.attempt_id)) ?? []
+          const sourcePreviews = session?.previews.filter(preview => sourceIds.has(preview.attempt_id)) ?? []
+          const outcome = sourceEvents.filter(event => event.kind === 'attempt_finished').at(-1)?.payload.outcome
+          return <article className="turn sent-message" key={message.id} id={anchorId(message.id)} tabIndex={-1} aria-label="已发送消息">
           {message.text.trim() && <div className="conversation-user">{message.text}</div>}
           {message.attachments.length > 0 && <div className="attachment-list sent-attachments" aria-label="已发送附件">
             {message.attachments.map(item => <AttachmentChip key={item.id} item={item} reveal={reveal} origin={namePreview(item.preview_id)}/>)}
           </div>}
-          {session?.status.sample_recess_edit_available && message.attachments
+          <AgentReplies events={sourceEvents}/>
+          <OperationLog events={sourceEvents} density={density}
+            summary={outcome === 'failed' ? '运行过程 · 执行失败' : '运行过程'}/>
+          {sourcePreviews.map(preview => <PreviewCard key={preview.id} preview={preview}
+            active={preview.id === previewId} onOpen={() => open(preview)}
+            materials={materials.get(preview.id)} openMaterial={openMaterial}/>)}
+          {!sourceIds.size && session?.status.sample_recess_edit_available && message.attachments
             .filter(item => isSampleWall(item, session.previews))
             .map(item => <SampleRecessEdit key={item.id} session={session} message={message} attachment={item}
               density={density} previewId={previewId} open={open} openSection={openSection} openDiff={openDiff} prepareSlice={prepareSlice} refresh={refreshProject}
               readError={readError} materials={materials} openMaterial={openMaterial} answer={() => answerWith(item)}/>)}
-        </article>)}
+        </article>})}
         {otherCandidates?.map(preview => <article className="turn" key={preview.id}>
           <PreviewCard preview={preview} active={preview.id === previewId} onOpen={() => open(preview)}
             materials={materials.get(preview.id)} openMaterial={openMaterial}/>

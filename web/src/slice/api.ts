@@ -64,6 +64,34 @@ export interface SliceReference {
   label: string
 }
 
+type ArchivedSliceReference = Omit<SliceReference, 'label'>
+
+// Discover existing ready jobs for one known session. Each refresh starts at
+// the first page: UUID order is stable pagination, not completion chronology.
+export async function readSliceHistory(sessionId: string, signal: AbortSignal): Promise<ArchivedSliceReference[]> {
+  const references: ArchivedSliceReference[] = []
+  const seen = new Set<string>()
+  let after: string | undefined
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+  do {
+    const path = `/v1/sessions/${encodeURIComponent(sessionId)}/slices?limit=100${after ? `&after=${encodeURIComponent(after)}` : ''}`
+    const page = await json<{ items: { slice_id: string; preview_id: string; session_id: string }[]; next_after: string | null }>(path, signal)
+    assertArchive(Array.isArray(page.items), '无法读取会话切片目录')
+    let last = after
+    for (const item of page.items) {
+      assertArchive(item.session_id === sessionId && uuid.test(item.slice_id) && uuid.test(item.preview_id) &&
+        !seen.has(item.slice_id) && (!last || item.slice_id > last), '切片目录与会话身份不一致')
+      seen.add(item.slice_id)
+      references.push({ sliceId: item.slice_id, previewId: item.preview_id, sessionId: item.session_id })
+      last = item.slice_id
+    }
+    assertArchive(page.next_after === null || (page.items.length > 0 &&
+      typeof page.next_after === 'string' && page.next_after === last), '切片目录分页身份不一致')
+    after = page.next_after ?? undefined
+  } while (after)
+  return references
+}
+
 export type SliceArchive = Extract<SliceRecord, { state: 'failed' }> | ReadySlice
 export interface ReadySlice {
   state: 'ready'

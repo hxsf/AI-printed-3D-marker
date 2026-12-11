@@ -12,6 +12,7 @@ export function useReviewProject() {
     const abort = new AbortController()
     let timer: number | undefined
     async function refresh() {
+      let failed = false
       try {
         const next = await loadProject(abort.signal, last.current)
         if (abort.signal.aborted) return
@@ -20,11 +21,12 @@ export function useReviewProject() {
         setError(undefined)
       } catch (error) {
         if (abort.signal.aborted) return
+        failed = true
         setError(errorMessage(error))
       }
       const live = last.current?.sessions
-      if (live?.length) {
-        timer = window.setTimeout(refresh, live.some(session => session.status.state === 'running') ? 500 : 1800)
+      if (failed || live?.length) {
+        timer = window.setTimeout(refresh, live?.some(session => session.status.state === 'running') ? 500 : 1800)
       }
     }
     void refresh()

@@ -2,6 +2,7 @@
 use super::{Result, RunContext, gate, source::SourceWorkspace};
 use marker_m1::{
     contract::ClarificationNeed,
+    operation_trace::{StageClock, ToolName, ToolStatus, ToolTiming},
     source_checkpoint::{
         AcceptedPatch, MAX_SOURCE_TURNS, SOURCE_PATCH_SCHEMA, SourceCheckpoint, SourceCursor,
         SourcePatchRequest,
@@ -71,6 +72,7 @@ pub(super) fn run(
         }
         observation = match action {
             Action::List if workspace.is_none() => {
+                let clock = StageClock::start();
                 let source = SourceWorkspace::open(ctx, commit)?;
                 let preview: Value = ctx.api.get(ctx.base_path)?.json()?;
                 let paths = source
@@ -85,6 +87,7 @@ pub(super) fn run(
                         source_commit_id: commit.to_owned(),
                         file_count: paths.len(),
                     },
+                    clock.tool(ToolName::ListSource, ToolStatus::Completed),
                 )?;
                 workspace = Some(source);
                 Observation::Listed {
@@ -101,6 +104,7 @@ pub(super) fn run(
                     return Err("ReadSource needs an inclusive range of at most 64 lines".into());
                 }
                 let source = workspace.as_ref().ok_or("ListSource must run first")?;
+                let clock = StageClock::start();
                 let file = source.read(&path)?;
                 let selected = file
                     .lines()
@@ -123,6 +127,7 @@ pub(super) fn run(
                         last_line: first_line - 1 + selected.len(),
                         sha256: format!("{:x}", Sha256::digest(file.as_bytes())),
                     },
+                    clock.tool(ToolName::ReadSource, ToolStatus::Completed),
                 )?;
                 Observation::Read { path, lines }
             }
@@ -139,6 +144,7 @@ pub(super) fn run(
                 }
                 let source = workspace.as_mut().ok_or("ListSource must run first")?;
                 let path = path.clone();
+                let clock = StageClock::start();
                 let edited = source.apply(&edit)?;
                 let sha256 = format!("{:x}", Sha256::digest(edited.as_bytes()));
                 let checkpoint = SourcePatchRequest {
@@ -152,6 +158,7 @@ pub(super) fn run(
                         next,
                         turns: turn + 1,
                     },
+                    tool_timing: Some(clock.tool(ToolName::PatchSource, ToolStatus::Completed)),
                 };
                 ctx.api
                     .post(
@@ -167,7 +174,7 @@ pub(super) fn run(
             }
             Action::Build if accepted > 0 => {
                 let source = workspace.as_ref().ok_or("ListSource must run first")?;
-                let Some(preview) = source.build(true)? else {
+                let Some(preview) = source.build("source_dialogue")? else {
                     return Ok(false);
                 };
                 Observation::Archived { preview }
@@ -190,13 +197,18 @@ pub(super) fn run(
     Err("Source dialogue exceeded its tool turn limit".into())
 }
 
-fn progress(ctx: &RunContext<'_>, message: &str, tool: SourceObservation) -> Result<()> {
+fn progress(
+    ctx: &RunContext<'_>,
+    message: &str,
+    tool: SourceObservation,
+    timing: ToolTiming,
+) -> Result<()> {
     ctx.api
         .post(
             &format!("{}/events", ctx.attempt_path),
             json!({
                 "input_revision": ctx.revision, "stage": "source_tool",
-                "message": message, "source_tool": tool,
+                "message": message, "source_tool": tool, "tool_timing": timing,
             }),
         )?
         .error_for_status()?;

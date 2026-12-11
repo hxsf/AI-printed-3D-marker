@@ -5,7 +5,7 @@ import { errorMessage } from '../review/api'
 import type { Preview, SessionReview } from '../review/api'
 import { previewName } from '../review/names'
 import { useResource } from '../review/useResource'
-import { canSlice, cancelQueued, confirmSlice, enqueueSlice, pathKey, readQueue, startSlice } from './api'
+import { canSlice, cancelQueued, confirmSlice, enqueueSlice, pathKey, readQueue, readSliceHistory, startSlice } from './api'
 import type { Metric, QueueItem, ReadySlice, SlicePlan, SliceReference } from './api'
 import type { SliceViewInfo, SliceViewState } from './SliceViewer'
 
@@ -15,6 +15,15 @@ export function SliceConversation({ session, jobs, handoff, created, open, prefe
   preferredPreviewId?: string
 }) {
   const candidates = session.previews.filter(canSlice)
+  const history = useResource(session.id, signal => readSliceHistory(session.id, signal))
+  const archived = (history.data ?? []).flatMap(reference => {
+    const preview = candidates.find(item => item.id === reference.previewId && item.session_id === reference.sessionId)
+    return preview ? [{ ...reference, label: previewName(preview) }] : []
+  })
+  // Server archives restore the old cards without opening any tab or reporting
+  // an action. Keep local newly-created/running jobs until they are archived.
+  const visibleJobs = [...archived, ...jobs.filter(job => job.sessionId === session.id &&
+    !archived.some(saved => saved.sliceId === job.sliceId))]
   const [selection, setSelection] = useState<{ id: string; source: typeof handoff }>()
   const selectedId = (selection && selection.source === handoff ? selection.id : handoff?.previewId) ?? preferredPreviewId ?? session.status.current_preview_id
   const preview = candidates.find(item => item.id === selectedId) ?? (!handoff && !preferredPreviewId ? candidates.at(-1) : undefined)
@@ -69,7 +78,8 @@ export function SliceConversation({ session, jobs, handoff, created, open, prefe
         <button type="submit" className="primary" disabled={busy}>{busy ? '正在提交…' : '审批模型并切片'}</button>
       </form>
     </details>}
-    {jobs.map((job, i) => <button type="button" key={job.sliceId} className="preview-card"
+    {history.error && <p className="error-text" role="alert">{history.error}</p>}
+    {visibleJobs.map((job, i) => <button type="button" key={job.sliceId} className="preview-card"
       onClick={() => open(job)} aria-label={`打开切片结果 ${i + 1}`}>
       <span className="preview-symbol"><Layers2 size={19}/></span>
       <span>切片结果 {i + 1}<small>{job.label}</small></span>

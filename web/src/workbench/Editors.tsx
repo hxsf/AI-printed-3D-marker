@@ -14,7 +14,7 @@ export interface TabDescriptor {
 
 export function Editors({ tree, tabs, focused, labels, versionMarks, activate, close, move, resize, render }: {
   tree: EditorTree; tabs: Record<string, TabDescriptor>; focused: string | null; labels: TabLabels; versionMarks: 'auto' | 'off'
-  activate: (tab: string) => void; close: (tab: string) => void
+  activate: (tab: string, selectTarget?: boolean) => void; close: (tab: string) => void
   move: (tab: string, group: string, placement: Placement, before?: string) => void
   resize: (splitId: string, ratio: number) => void; render: (tab: string) => ReactNode
 }) {
@@ -99,7 +99,7 @@ export function Editors({ tree, tabs, focused, labels, versionMarks, activate, c
             if (!offset || !active || tree.tabs.length < 2) return
             event.preventDefault()
             const next = tree.tabs[(tree.tabs.indexOf(active) + offset + tree.tabs.length) % tree.tabs.length]
-            activate(next)
+            activate(next, true)
             document.getElementById(`tab-${next}`)?.focus()
           }}>
           {tree.tabs.map(id => {
@@ -115,7 +115,15 @@ export function Editors({ tree, tabs, focused, labels, versionMarks, activate, c
               }} onDragEnd={() => { setDrag(null); setHover(null) }} {...target(tree.id, 'tabs', id)}>
               <button type="button" role="tab" id={`tab-${id}`} aria-controls={`viewer-${id}`}
                 title={title} aria-label={title} aria-selected={active === id}
-                tabIndex={active === id ? 0 : -1} onClick={() => activate(id)}>
+                // Let an inactive tab finish its click before the pane can scroll
+                // the previous active tab into view. Keyboard focus still enters
+                // a group's active tab via its existing tabIndex.
+                onPointerDown={event => event.stopPropagation()}
+                onFocus={event => {
+                  event.stopPropagation()
+                  if (id === active && id !== focused) activate(id, true)
+                }}
+                tabIndex={active === id ? 0 : -1} onClick={() => activate(id, true)}>
                 {labels !== 'prefix' ? <tab.icon size={15} style={{ color: tab.color }}/> :
                   tab.color && <span className="tab-color" style={{ background: tab.color }} aria-hidden="true"/>}
                 <span>{labels !== 'icon' && `${tab.typeName}：`}{tab.name}</span>

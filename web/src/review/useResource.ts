@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { errorMessage } from './api'
 
 interface Result<T> { key: string; data?: T; error?: string }
@@ -6,7 +6,7 @@ interface Result<T> { key: string; data?: T; error?: string }
 export function useResource<T>(key: string | undefined, load: (signal: AbortSignal) => Promise<T>, revision = 0) {
   const [result, setResult] = useState<Result<T>>()
   const [retryToken, setRetryToken] = useState(0)
-  const retry = () => { setResult(undefined); setRetryToken(token => token + 1) }
+  const retry = useCallback(() => { setResult(undefined); setRetryToken(token => token + 1) }, [])
 
   useEffect(() => {
     if (!key) return

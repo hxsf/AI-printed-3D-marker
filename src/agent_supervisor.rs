@@ -6,19 +6,22 @@ use crate::{
         CorrectParameterEdit, CorrectRecessEdit, FinishAttempt, Outcome, PreviewInput, RecessGoal,
         ResumeAttempt, SnapshotInput, StartAttempt,
     },
-    source_edit::{BuildJob, BuildSource, SourceGoal},
+    operation_trace::{self, StageClock},
+    project_dialogue::ProjectDialogue,
+    source_edit::{BuildJob, BuildSource, is_source_goal},
     store::{Error, Result, Store},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fs::{self, File, OpenOptions},
+    future::Future,
     os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -33,11 +36,345 @@ const DOCKER_TIMEOUT: Duration = Duration::from_secs(30);
 const DOCKER_LAUNCH_TIMEOUT: Duration = Duration::from_secs(120);
 const OWNER_LABEL: &str = "io.marker.api-owner";
 const CONTAINER_SOCKET: &str = "/run/marker-agent.sock";
+const CONTAINER_DECISION: &str = "/run/initial-project-decision";
+
+#[derive(Default)]
+pub struct SourceAgentOptions {
+    pub image: Option<String>,
+    pub initial_project_decision: Option<PathBuf>,
+}
+
+struct OwnedContainer {
+    id: String,
+    session_id: Option<String>,
+    attempt_id: Option<String>,
+}
+
+fn container_ids(output: &str) -> Result<Vec<String>> {
+    output
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(|id| {
+            if id.len() != 64 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err(cleanup_pending("Docker did not return full container IDs"));
+            }
+            Ok(id.to_owned())
+        })
+        .collect()
+}
+
+fn inspected_owned_container(
+    id: &str,
+    owner: &str,
+    inspected: &Value,
+) -> Result<Option<OwnedContainer>> {
+    if inspected["Id"].as_str() != Some(id) || !inspected["Config"].is_object() {
+        return Err(cleanup_pending(
+            "Docker container inspection was incomplete",
+        ));
+    }
+    let labels = inspected["Config"]
+        .get("Labels")
+        .ok_or_else(|| cleanup_pending("Docker container inspection omitted labels"))?;
+    if labels.is_null() {
+        return Ok(None);
+    }
+    let labels = labels
+        .as_object()
+        .ok_or_else(|| cleanup_pending("Docker container labels were invalid"))?;
+    if labels.get(OWNER_LABEL).and_then(Value::as_str) != Some(owner) {
+        return Ok(None);
+    }
+    let identity = |key| {
+        labels
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|value| uuid::Uuid::parse_str(value).is_ok())
+            .map(str::to_owned)
+    };
+    Ok(Some(OwnedContainer {
+        id: id.to_owned(),
+        session_id: identity("io.marker.session"),
+        attempt_id: identity("io.marker.attempt"),
+    }))
+}
+
+fn interrupted_attempt(store: &Store, container: &OwnedContainer) -> Result<Option<(String, i64)>> {
+    let (Some(sid), Some(aid)) = (&container.session_id, &container.attempt_id) else {
+        return Ok(None);
+    };
+    let attempt = match store.attempt(aid) {
+        Ok(attempt) => attempt,
+        Err(error) if error.status == 404 => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if attempt["session_id"].as_str() != Some(sid) || attempt["state"] != "running" {
+        return Ok(None);
+    }
+    let session = store.session(sid)?;
+    let Some(revision) = attempt["input_revision"].as_i64() else {
+        return Err(Error::internal("Stored attempt revision is missing"));
+    };
+    if session["state"] != "running"
+        || session["current_attempt_id"].as_str() != Some(aid)
+        || session["input_revision"].as_i64() != Some(revision)
+    {
+        return Ok(None);
+    }
+    Ok(Some((aid.clone(), revision)))
+}
+
+fn settle_interrupted_attempts(store: &Store, containers: &[OwnedContainer]) -> Result<usize> {
+    let mut attempts = BTreeSet::new();
+    for container in containers {
+        if let Some(attempt) = interrupted_attempt(store, container)? {
+            attempts.insert(attempt);
+        }
+    }
+    for (id, input_revision) in &attempts {
+        // Commit the write fence before deleting its container evidence. A
+        // second crash can then retry cleanup without losing the interruption.
+        // Do not use fail_target: startup must propagate persistence failures.
+        store.finish(
+            id,
+            FinishAttempt {
+                input_revision: *input_revision,
+                outcome: Outcome::Failed,
+            },
+        )?;
+    }
+    Ok(attempts.len())
+}
+
+fn confirm_cid_removed(output: &str) -> Result<()> {
+    if !container_ids(output)?.is_empty() {
+        return Err(cleanup_pending("Owned container could not be removed"));
+    }
+    Ok(())
+}
+
+fn cancelled_build() -> Error {
+    Error::new(409, "stale_attempt", "This Agent's CAD build was cancelled")
+}
+
+fn cleanup_pending(message: impl Into<String>) -> Error {
+    Error::new(503, "agent_cleanup_pending", message)
+}
+
+fn copy_error(error: &Error) -> Error {
+    Error::new(error.status, error.code, &error.message)
+}
+
+async fn cancelled(cancel: &mut watch::Receiver<bool>) {
+    loop {
+        // Cancellation is a level, including when close precedes subscribe.
+        if *cancel.borrow_and_update() {
+            return;
+        }
+        if cancel.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+struct CadRunnerObservation {
+    status: &'static str,
+    container_id: Option<String>,
+    elapsed_ms: Option<u64>,
+}
+
+impl Default for CadRunnerObservation {
+    fn default() -> Self {
+        Self {
+            status: "not_started",
+            container_id: None,
+            elapsed_ms: None,
+        }
+    }
+}
+
+impl CadRunnerObservation {
+    fn value(&self) -> Value {
+        json!({"status":self.status,"container_id":self.container_id,"elapsed_ms":self.elapsed_ms})
+    }
+
+    fn returned(&mut self, result: &Result<SnapshotInput>) {
+        self.status = match result {
+            Ok(_) => "exited_success",
+            Err(error) if error.code == "stale_attempt" => "cancelled",
+            Err(error) if error.code == "source_build_timeout" => "timeout",
+            Err(_) if self.status == "not_started" => "not_started",
+            Err(_) => "failed",
+        };
+    }
+}
+
+struct CadBuildTrace {
+    clock: StageClock,
+    tool_call_id: Option<String>,
+}
+
+impl CadBuildTrace {
+    fn record(
+        &self,
+        phase: &str,
+        runner: &CadRunnerObservation,
+        cleanup: Option<bool>,
+        error: Option<&Error>,
+        preview: Option<&Value>,
+    ) -> Value {
+        let outcome = match error {
+            Some(error) if error.code == "stale_attempt" => "cancelled",
+            Some(_) => "failed",
+            None if phase == "requested" => "running",
+            None => "succeeded",
+        };
+        json!({
+            "build_id":self.clock.id(),"tool_call_id":self.tool_call_id,"phase":phase,
+            "started_unix_ms":self.clock.started_unix_ms(),
+            "elapsed_ms":if phase == "requested" {None} else {Some(self.clock.elapsed_ms())},
+            "runner":runner.value(),"cleanup_confirmed":cleanup,"outcome":outcome,
+            "error_code":error.map(|error| error.code),
+            "preview_id":preview.and_then(|value| value["id"].as_str()),
+            "source_commit_id":preview.and_then(|value| value["source_commit_id"].as_str()),
+        })
+    }
+}
+
+async fn record_cad_trace(store: Arc<Store>, aid: &str, revision: i64, record: Value) {
+    let aid = aid.to_owned();
+    if crate::api::run(store, move |store| {
+        operation_trace::record_cad(store, &aid, revision, record)
+    })
+    .await
+    .is_err()
+    {
+        // Telemetry cannot alter the build result or release its cleanup fence.
+        eprintln!("CAD operation trace unavailable");
+    }
+}
+
+struct BuildHandle {
+    name: String,
+    task: JoinHandle<Result<()>>,
+}
+
+#[derive(Default)]
+struct BuildState {
+    closed: bool,
+    jobs: Vec<BuildHandle>,
+    cleanup_error: Option<Error>,
+}
+
+/// One actual Agent invocation, never the session's changing desired target.
+struct AttemptBuilds {
+    session_id: String,
+    attempt_id: String,
+    cancel: watch::Sender<bool>,
+    state: Mutex<BuildState>,
+}
+
+impl AttemptBuilds {
+    fn new(session_id: &str, attempt_id: &str) -> Self {
+        let (cancel, _) = watch::channel(false);
+        Self {
+            session_id: session_id.into(),
+            attempt_id: attempt_id.into(),
+            cancel,
+            state: Mutex::new(BuildState::default()),
+        }
+    }
+
+    async fn register<F>(&self, name: String, work: F) -> Result<oneshot::Receiver<Result<Value>>>
+    where
+        F: Future<Output = (Result<Value>, Result<()>)> + Send + 'static,
+    {
+        let mut state = self.state.lock().await;
+        if state.closed {
+            return Err(cancelled_build());
+        }
+        let (response, receiver) = oneshot::channel();
+        // No await between spawn and registration. Closing takes this same lock.
+        let task = tokio::spawn(async move {
+            let (result, cleanup) = work.await;
+            let result = match &cleanup {
+                Ok(()) => result,
+                Err(error) => Err(copy_error(error)),
+            };
+            let _ = response.send(result);
+            cleanup
+        });
+        state.jobs.push(BuildHandle { name, task });
+        Ok(receiver)
+    }
+
+    async fn close(&self) {
+        let mut state = self.state.lock().await;
+        state.closed = true;
+        self.cancel.send_replace(true);
+    }
+
+    // Called once by this attempt's supervisor, after close. Completed handles
+    // stay registered until here, so an earlier cleanup failure cannot be lost.
+    async fn drain(&self, docker: &Docker) -> Result<()> {
+        let jobs = {
+            let mut state = self.state.lock().await;
+            debug_assert!(state.closed);
+            std::mem::take(&mut state.jobs)
+        };
+        let mut failure = None;
+        for job in jobs {
+            let result = match job.task.await {
+                Ok(result) => result,
+                Err(error) => {
+                    // A panic is not proof of cleanup, even if removal succeeds.
+                    let _ = docker.remove(&job.name).await;
+                    Err(cleanup_pending(format!(
+                        "CAD cleanup task did not finish for {}: {error}",
+                        job.name
+                    )))
+                }
+            };
+            if let Err(error) = result {
+                eprintln!("CAD container {} cleanup: {}", job.name, error.message);
+                failure.get_or_insert(error);
+            }
+        }
+        let mut state = self.state.lock().await;
+        if state.cleanup_error.is_none() {
+            state.cleanup_error = failure;
+        }
+        match &state.cleanup_error {
+            Some(error) => Err(copy_error(error)),
+            None => Ok(()),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct SourceRunner {
+    supervisor: Arc<AgentSupervisor>,
+    builds: Arc<AttemptBuilds>,
+}
+
+impl SourceRunner {
+    pub(crate) async fn build(&self, id: String, input: BuildSource) -> Result<Value> {
+        if id != self.builds.attempt_id {
+            return Err(cancelled_build());
+        }
+        self.supervisor
+            .clone()
+            .build_source(self.builds.clone(), id, input)
+            .await
+    }
+}
 
 struct Docker {
     host: String,
+    daemon_id: String,
     image: String,
     source_agent_image: Option<String>,
+    initial_project_decision: Option<PathBuf>,
     owner: String,
     user: Option<String>,
 }
@@ -111,8 +448,203 @@ impl Docker {
         ))
     }
 
+    async fn remove_id(&self, id: &str) -> Result<()> {
+        // CID cleanup must not use remove(name)'s name-based absence fallback.
+        let _ = self.call(&["rm", "--force", id]).await;
+        let filter = format!("id={id}");
+        let remaining = self
+            .call(&[
+                "container",
+                "ls",
+                "--all",
+                "--quiet",
+                "--no-trunc",
+                "--filter",
+                &filter,
+            ])
+            .await?;
+        confirm_cid_removed(&remaining)
+    }
+
+    async fn recover_interrupted(&self, store: &Store) -> Result<Vec<OwnedContainer>> {
+        let owner_filter = format!("label={}", self.owner);
+        let listed = self
+            .call(&[
+                "container",
+                "ls",
+                "--all",
+                "--quiet",
+                "--no-trunc",
+                "--filter",
+                &owner_filter,
+            ])
+            .await?;
+        let owner = self
+            .owner
+            .strip_prefix(&format!("{OWNER_LABEL}="))
+            .ok_or_else(|| Error::internal("Managed Docker owner is invalid"))?;
+        let mut containers = Vec::new();
+        for id in container_ids(&listed)? {
+            let inspected = self
+                .call(&[
+                    "container",
+                    "inspect",
+                    "--format",
+                    r#"{"Id":{{json .Id}},"Config":{"Labels":{{json .Config.Labels}}}}"#,
+                    &id,
+                ])
+                .await?;
+            let inspected: Value = serde_json::from_str(&inspected)
+                .map_err(|_| cleanup_pending("Could not parse Docker container inspection"))?;
+            if let Some(container) = inspected_owned_container(&id, owner, &inspected)? {
+                containers.push(container);
+            }
+        }
+        let interrupted = settle_interrupted_attempts(store, &containers)?;
+        // Cleanup eligibility is broader than settlement: failed/completed/stale
+        // owned containers still need removal, including after a second crash.
+        for container in &containers {
+            self.remove_id(&container.id).await?;
+        }
+        if !containers.is_empty() {
+            eprintln!(
+                "Startup cleaned {} owned containers; settled {interrupted} interrupted attempts as failed",
+                containers.len()
+            );
+        }
+        Ok(containers)
+    }
+
+    async fn seal_stopped_agent(
+        &self,
+        store: &Store,
+        attempt: &Value,
+        name: &str,
+    ) -> Result<String> {
+        if self.call(&["info", "--format", "{{.ID}}"]).await? != self.daemon_id {
+            return Err(cleanup_pending("Docker daemon changed during stop cleanup"));
+        }
+        let inspected = self
+            .call(&[
+                "container",
+                "inspect",
+                "--format",
+                r#"{"Id":{{json .Id}},"Config":{"Labels":{{json .Config.Labels}}}}"#,
+                name,
+            ])
+            .await?;
+        let inspected: Value = serde_json::from_str(&inspected)
+            .map_err(|_| cleanup_pending("Could not inspect stopped Agent"))?;
+        let id = inspected["Id"]
+            .as_str()
+            .ok_or_else(|| cleanup_pending("Stopped Agent omitted its container ID"))?;
+        if container_ids(id)?.len() != 1 {
+            return Err(cleanup_pending(
+                "Stopped Agent omitted its full container ID",
+            ));
+        }
+        let owner = self
+            .owner
+            .strip_prefix(&format!("{OWNER_LABEL}="))
+            .ok_or_else(|| Error::internal("Managed Docker owner is invalid"))?;
+        let container = inspected_owned_container(id, owner, &inspected)?
+            .ok_or_else(|| cleanup_pending("Stopped Agent has a different owner"))?;
+        if container.session_id.as_deref() != attempt["session_id"].as_str()
+            || container.attempt_id.as_deref() != attempt["id"].as_str()
+        {
+            return Err(cleanup_pending(
+                "Stopped Agent has a different attempt binding",
+            ));
+        }
+        // Called only after confirmed launch, socket teardown and successful
+        // CAD scope close/drain. The Agent is the sole remaining resource;
+        // neither a detached create nor a new build can appear after this seal.
+        store.record_stop_recovery_ready(
+            attempt["id"].as_str().unwrap(),
+            owner,
+            id,
+            &self.daemon_id,
+        )?;
+        Ok(id.to_owned())
+    }
+
+    async fn recover_sealed_stop(
+        &self,
+        store: &Store,
+        receipt: &Value,
+        observed: &[OwnedContainer],
+    ) -> Result<bool> {
+        let aid = receipt["attempt_id"].as_str().unwrap();
+        let sid = receipt["session_id"].as_str().unwrap();
+        let Some(seal) = store.stop_recovery_ready(aid)? else {
+            return Ok(false);
+        };
+        let cid = seal["agent_container_id"].as_str().unwrap();
+        if seal["daemon_id"] != self.daemon_id
+            || self.owner != format!("{OWNER_LABEL}={}", seal["owner"].as_str().unwrap())
+            || observed.iter().any(|row| {
+                (row.id == cid
+                    && (row.session_id.as_deref() != Some(sid)
+                        || row.attempt_id.as_deref() != Some(aid)))
+                    || (row.attempt_id.as_deref() == Some(aid) && row.id != cid)
+            })
+        {
+            return Ok(false);
+        }
+        if self.call(&["info", "--format", "{{.ID}}"]).await? != self.daemon_id {
+            return Ok(false);
+        }
+        // A persisted closed/drained scope supplies the complete resource set.
+        // This exact-CID absence check is not inference from an empty owner list.
+        // If still present, revalidate ownership before deleting anything.
+        let listed = self
+            .call(&[
+                "container",
+                "ls",
+                "--all",
+                "--quiet",
+                "--no-trunc",
+                "--filter",
+                &format!("id={cid}"),
+            ])
+            .await?;
+        let ids = container_ids(&listed)?;
+        if !ids.is_empty() {
+            if ids != [cid] {
+                return Err(cleanup_pending("Stopped Agent CID lookup was ambiguous"));
+            }
+            let inspected = self
+                .call(&[
+                    "container",
+                    "inspect",
+                    "--format",
+                    r#"{"Id":{{json .Id}},"Config":{"Labels":{{json .Config.Labels}}}}"#,
+                    cid,
+                ])
+                .await?;
+            let inspected: Value = serde_json::from_str(&inspected)
+                .map_err(|_| cleanup_pending("Could not inspect recovery Agent"))?;
+            let Some(container) =
+                inspected_owned_container(cid, seal["owner"].as_str().unwrap(), &inspected)?
+            else {
+                return Ok(false);
+            };
+            if container.session_id.as_deref() != Some(sid)
+                || container.attempt_id.as_deref() != Some(aid)
+            {
+                return Ok(false);
+            }
+            self.remove_id(cid).await?;
+        }
+        if self.call(&["info", "--format", "{{.ID}}"]).await? != self.daemon_id {
+            return Ok(false);
+        }
+        store.record_stop_cleanup(aid, "cleaned")?;
+        Ok(true)
+    }
+
     async fn launch(&self, name: &str, attempt: &Value, socket: &Path) -> Result<()> {
-        let image = if SourceGoal::read(attempt["goal"].as_str().unwrap()).is_some() {
+        let image = if is_source_goal(attempt["goal"].as_str().unwrap()) {
             self.source_agent_image.as_ref().unwrap_or(&self.image)
         } else {
             &self.image
@@ -139,106 +671,165 @@ impl Docker {
         );
         let id = attempt["id"].as_str().unwrap();
         let attempt_label = format!("io.marker.attempt={id}");
-        self.bounded(
-            DOCKER_LAUNCH_TIMEOUT,
-            &[
-                "run",
-                "--detach",
-                "--pull",
-                "never",
-                "--name",
-                name,
-                "--label",
-                &self.owner,
-                "--label",
-                &session_label,
-                "--label",
-                &attempt_label,
-                "--network",
-                "none",
-                "--read-only",
-                "--tmpfs",
-                "/tmp:rw,nosuid,nodev",
-                "--cap-drop",
-                "ALL",
-                "--security-opt",
-                "no-new-privileges",
-                "--mount",
-                &workspace_mount,
-                "--mount",
-                &socket_mount,
-                "--user",
-                user,
-                "--init",
-                image,
-                "--attempt",
-                id,
-                "--api",
-                "http://localhost",
-                "--api-socket",
-                CONTAINER_SOCKET,
-                "--workspace",
-                "/work",
-            ],
-        )
-        .await?;
+        let decision_mount = if ProjectDialogue::read(attempt["goal"].as_str().unwrap()).is_some() {
+            let path = self
+                .initial_project_decision
+                .as_ref()
+                .ok_or_else(|| Error::invalid("Initial project decision is not configured"))?;
+            Some(format!(
+                "type=bind,source={},target={CONTAINER_DECISION},readonly",
+                path.display()
+            ))
+        } else {
+            None
+        };
+        let mut args = vec![
+            "run",
+            "--detach",
+            "--pull",
+            "never",
+            "--name",
+            name,
+            "--label",
+            &self.owner,
+            "--label",
+            &session_label,
+            "--label",
+            &attempt_label,
+            "--network",
+            "none",
+            "--read-only",
+            "--tmpfs",
+            "/tmp:rw,nosuid,nodev",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--mount",
+            &workspace_mount,
+            "--mount",
+            &socket_mount,
+            "--user",
+            user,
+            "--init",
+        ];
+        if let Some(mount) = &decision_mount {
+            args.extend(["--mount", mount]);
+        }
+        args.extend([
+            image,
+            "--attempt",
+            id,
+            "--api",
+            "http://localhost",
+            "--api-socket",
+            CONTAINER_SOCKET,
+            "--workspace",
+            "/work",
+        ]);
+        if decision_mount.is_some() {
+            args.extend(["--initial-project-decision", CONTAINER_DECISION]);
+        }
+        self.bounded(DOCKER_LAUNCH_TIMEOUT, &args).await?;
         Ok(())
     }
 
-    async fn build_source(&self, job: &BuildJob) -> Result<SnapshotInput> {
-        let input = serde_json::to_vec(job)?;
-        let name = format!("marker-cad-source-{}", uuid::Uuid::new_v4());
+    async fn build_source(
+        &self,
+        job: &BuildJob,
+        name: &str,
+        builds: &AttemptBuilds,
+        mut cancel: watch::Receiver<bool>,
+    ) -> (Result<SnapshotInput>, Result<()>, CadRunnerObservation) {
+        let mut observation = CadRunnerObservation::default();
+        if *cancel.borrow() {
+            observation.status = "cancelled";
+            return (Err(cancelled_build()), Ok(()), observation);
+        }
+        let input = match serde_json::to_vec(job) {
+            Ok(input) => input,
+            Err(error) => return (Err(error.into()), Ok(()), observation),
+        };
+        let mut create_uncertain = false;
+        let mut process = None;
+        let session_label = format!("io.marker.session={}", builds.session_id);
+        let attempt_label = format!("io.marker.attempt={}", builds.attempt_id);
         let result = async {
-            self.call(&[
-                "create",
-                "--name",
-                &name,
-                "--label",
-                &self.owner,
-                "--pull",
-                "never",
-                "--interactive",
-                "--network",
-                "none",
-                "--read-only",
-                "--cap-drop",
-                "ALL",
-                "--security-opt",
-                "no-new-privileges",
-                "--user",
-                "65532:65532",
-                "--ulimit",
-                "cpu=45:50",
-                "--ulimit",
-                "nproc=32:32",
-                "--ulimit",
-                "fsize=8388608:8388608",
-                "--tmpfs",
-                "/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777",
-                "--log-driver",
-                "none",
-                "--entrypoint",
-                "/usr/bin/env",
-                &self.image,
-                "-i",
-                "PATH=/usr/local/bin:/usr/bin:/bin",
-                "HOME=/tmp",
-                "XDG_CACHE_HOME=/tmp",
-                "OMP_NUM_THREADS=1",
-                "OPENBLAS_NUM_THREADS=1",
-                "python",
-                "-I",
-                "-B",
-                "/app/cad_samples/source_runner/__main__.py",
-            ])
-            .await?;
-            let outcome = timeout(Duration::from_secs(70), async {
-                let mut child = self
-                    .command(&["start", "--attach", "--interactive", &name])
+            // Do not select cancellation against create: the daemon could still
+            // create this name after the CLI is dropped. Always settle it first.
+            let created = self
+                .call(&[
+                    "create",
+                    "--name",
+                    name,
+                    "--label",
+                    &self.owner,
+                    "--label",
+                    &session_label,
+                    "--label",
+                    &attempt_label,
+                    "--pull",
+                    "never",
+                    "--interactive",
+                    "--network",
+                    "none",
+                    "--read-only",
+                    "--cap-drop",
+                    "ALL",
+                    "--security-opt",
+                    "no-new-privileges",
+                    "--user",
+                    "65532:65532",
+                    "--ulimit",
+                    "cpu=45:50",
+                    "--ulimit",
+                    "nproc=32:32",
+                    "--ulimit",
+                    "fsize=8388608:8388608",
+                    "--tmpfs",
+                    "/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777",
+                    "--log-driver",
+                    "none",
+                    "--entrypoint",
+                    "/usr/bin/env",
+                    &self.image,
+                    "-i",
+                    "PATH=/usr/local/bin:/usr/bin:/bin",
+                    "HOME=/tmp",
+                    "XDG_CACHE_HOME=/tmp",
+                    "OMP_NUM_THREADS=1",
+                    "OPENBLAS_NUM_THREADS=1",
+                    "python",
+                    "-I",
+                    "-B",
+                    "/app/cad_samples/source_runner/__main__.py",
+                ])
+                .await;
+            // A nonzero CLI result can also be a lost daemon response. Our
+            // error envelope cannot prove that create never reached Docker.
+            create_uncertain = created.is_err();
+            let created = created?;
+            // This is the exact create response, not a name lookup or a claim
+            // that the created container has started running.
+            observation.container_id = (created.len() == 64
+                && created.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .then_some(created);
+            if *cancel.borrow() {
+                return Err(cancelled_build());
+            }
+            observation.status = "start_requested";
+            process = Some(
+                self.command(&["start", "--attach", "--interactive", name])
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::null())
-                    .spawn()?;
+                    .spawn()?,
+            );
+            let runner_started = Instant::now();
+            // Keep Child outside the selected future. Cancellation drops I/O,
+            // not the Docker CLI; remove the container before reaping the CLI.
+            let child = process.as_mut().unwrap();
+            let execution = async {
                 let mut stdin = child.stdin.take().unwrap();
                 let mut stdout = child.stdout.take().unwrap().take(12 * 1024 * 1024 + 1);
                 let mut bytes = Vec::new();
@@ -264,8 +855,19 @@ impl Docker {
                         "CAD runner did not return a snapshot",
                     ))
                 }
-            })
-            .await;
+            };
+            let outcome = tokio::select! {
+                biased;
+                _ = cancelled(&mut cancel) => {
+                    observation.elapsed_ms = Some(runner_started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64);
+                    return Err(cancelled_build());
+                },
+                result = timeout(Duration::from_secs(70), execution) => result,
+            };
+            // Attach CLI spawn through response/exit observation. This includes
+            // IPC and runner work, not pure CAD-kernel time or later cleanup.
+            observation.elapsed_ms =
+                Some(runner_started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64);
             let bytes = outcome
                 .map_err(|_| {
                     Error::new(
@@ -290,8 +892,31 @@ impl Docker {
             })
         }
         .await;
-        self.remove(&name).await?;
-        result
+        observation.returned(&result);
+        if let Some(child) = &mut process {
+            drop(child.stdin.take());
+            drop(child.stdout.take());
+        }
+        let mut cleanup = self.remove(name).await;
+        if let Some(mut child) = process {
+            match timeout(DOCKER_TIMEOUT, child.wait()).await {
+                Ok(Ok(_)) => {}
+                other => {
+                    let _ = timeout(DOCKER_TIMEOUT, child.kill()).await;
+                    cleanup = Err(cleanup_pending(format!(
+                        "CAD attach process did not settle for {name}: {other:?}"
+                    )));
+                }
+            }
+        }
+        if create_uncertain {
+            // An absent name after a failed create call is not proof that the
+            // daemon will not finish creating it later. Never permit takeover.
+            cleanup = Err(cleanup_pending(format!(
+                "CAD create outcome is unknown for {name}; restart cleanup is required"
+            )));
+        }
+        (result, cleanup, observation)
     }
 
     async fn check_mounts(&self, store: &Store, socket_dir: &Path) -> Result<String> {
@@ -407,10 +1032,10 @@ impl AgentSocket {
         cad: Option<Arc<CadWorker>>,
         directory: &Path,
         attempt: &Value,
-        source_runner: Option<Arc<AgentSupervisor>>,
+        source_runner: Option<SourceRunner>,
     ) -> Result<Self> {
         let id = attempt["id"].as_str().unwrap();
-        let base = attempt["base_preview_id"].as_str().unwrap();
+        let base = attempt["base_preview_id"].as_str();
         let path = directory.join(format!("{id}.sock"));
         let listener = UnixListener::bind(&path)?;
         if let Err(error) = fs::set_permissions(&path, fs::Permissions::from_mode(0o600)) {
@@ -456,6 +1081,7 @@ struct ManagedSession {
     target: watch::Sender<Value>,
     resume: mpsc::Sender<ResumeRequest>,
     blocked: bool,
+    stopping: bool,
 }
 
 pub struct AgentSupervisor {
@@ -486,7 +1112,7 @@ impl AgentSupervisor {
         check_mounts: bool,
         cad_python: Option<PathBuf>,
         scripted_replay: bool,
-        source_agent_image: Option<String>,
+        source_options: SourceAgentOptions,
     ) -> Result<Arc<Self>> {
         let lock = OpenOptions::new()
             .read(true)
@@ -503,8 +1129,10 @@ impl AgentSupervisor {
         })?;
         let mut docker = Docker {
             host: format!("unix://{}", socket.display()),
+            daemon_id: String::new(),
             image,
             source_agent_image: None,
+            initial_project_decision: source_options.initial_project_decision,
             user: None,
             owner: format!(
                 "{OWNER_LABEL}={:x}",
@@ -522,31 +1150,21 @@ impl AgentSupervisor {
                 "Managed Agents require a rootless Docker daemon",
             ));
         }
+        docker.daemon_id = docker.call(&["info", "--format", "{{.ID}}"]).await?;
+        if docker.daemon_id.is_empty() {
+            return Err(cleanup_pending("Docker daemon identity is unavailable"));
+        }
         docker.image = docker
             .call(&["image", "inspect", "--format", "{{.Id}}", &docker.image])
             .await?;
-        if let Some(image) = source_agent_image {
+        if let Some(image) = source_options.image {
             docker.source_agent_image = Some(
                 docker
                     .call(&["image", "inspect", "--format", "{{.Id}}", &image])
                     .await?,
             );
         }
-        let owner_filter = format!("label={}", docker.owner);
-        let orphans = docker
-            .call(&[
-                "container",
-                "ls",
-                "--all",
-                "--format",
-                "{{.Names}}",
-                "--filter",
-                &owner_filter,
-            ])
-            .await?;
-        for name in orphans.lines() {
-            docker.remove(name).await?;
-        }
+        let recovered = docker.recover_interrupted(&store).await?;
         let socket_dir = store.root().join("agent-sockets");
         fs::create_dir_all(&socket_dir)?;
         fs::set_permissions(&socket_dir, fs::Permissions::from_mode(0o700))?;
@@ -563,6 +1181,38 @@ impl AgentSupervisor {
                 docker.user.as_deref().unwrap()
             );
         }
+        // Only a durable closed/drained-scope seal can complete an interrupted
+        // stop. Legacy or uncertain stops cannot rely on an empty owner list.
+        let mut sessions = HashMap::new();
+        for receipt in store.unsettled_stops()? {
+            let id = receipt["attempt_id"].as_str().unwrap();
+            let sid = receipt["session_id"].as_str().unwrap().to_owned();
+            match docker
+                .recover_sealed_stop(&store, &receipt, &recovered)
+                .await
+            {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(error) => {
+                    eprintln!(
+                        "Stop cleanup remains unconfirmed for {id}: {}",
+                        error.message
+                    );
+                }
+            }
+            store.record_stop_cleanup(id, "blocked")?;
+            let (target, _) = watch::channel(store.attempt(id)?);
+            let (resume, _) = mpsc::channel(1);
+            sessions.insert(
+                sid,
+                ManagedSession {
+                    target,
+                    resume,
+                    blocked: true,
+                    stopping: true,
+                },
+            );
+        }
         let (shutdown, _) = watch::channel(false);
         Ok(Arc::new(Self {
             store,
@@ -571,14 +1221,14 @@ impl AgentSupervisor {
             docker,
             socket_dir,
             _lock: lock,
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Mutex::new(sessions),
             shutdown,
             changed: Notify::new(),
         }))
     }
 
     pub async fn start(self: Arc<Self>, sid: String, input: StartAttempt) -> Result<Value> {
-        if (RecessGoal::scripted(&input.goal).is_some() || SourceGoal::read(&input.goal).is_some())
+        if (RecessGoal::scripted(&input.goal).is_some() || is_source_goal(&input.goal))
             && !self.scripted_replay
         {
             return Err(Error::invalid("Scripted replay is disabled"));
@@ -607,6 +1257,7 @@ impl AgentSupervisor {
                 target,
                 resume,
                 blocked: false,
+                stopping: false,
             },
         );
         drop(sessions);
@@ -614,36 +1265,202 @@ impl AgentSupervisor {
         Ok(attempt)
     }
 
-    pub(crate) async fn build_source(&self, id: String, input: BuildSource) -> Result<Value> {
+    pub(crate) async fn accept_message(
+        self: Arc<Self>,
+        input: crate::conversation::PreparedMessage,
+    ) -> Result<(bool, Value)> {
+        let mut sessions = self.sessions.lock().await;
+        let stopped = *self.shutdown.borrow();
+        let admission = crate::conversation::MessageAdmission {
+            source_enabled: self.scripted_replay,
+            initial_enabled: self.scripted_replay && self.docker.initial_project_decision.is_some(),
+            busy: stopped || sessions.contains_key(&input.sid),
+            blocked: stopped
+                || sessions
+                    .get(&input.sid)
+                    .is_some_and(|slot| slot.blocked || slot.stopping),
+        };
+        let result = crate::conversation::persist(&self.store, input, admission)?;
+        self.follow_message_locked(&mut sessions, &result.1)?;
+        Ok(result)
+    }
+
+    pub(crate) async fn follow_message(self: Arc<Self>, message: &Value) -> Result<()> {
+        let mut sessions = self.sessions.lock().await;
+        self.follow_message_locked(&mut sessions, message)
+    }
+
+    fn follow_message_locked(
+        self: &Arc<Self>,
+        sessions: &mut HashMap<String, ManagedSession>,
+        message: &Value,
+    ) -> Result<()> {
+        if !self.scripted_replay || *self.shutdown.borrow() {
+            return Ok(());
+        }
+        let Some(id) = crate::message_source::dispatched_attempt(&self.store, message)? else {
+            return Ok(());
+        };
+        let attempt = self.store.attempt(&id)?;
+        let sid = attempt["session_id"]
+            .as_str()
+            .ok_or_else(Error::missing)?
+            .to_owned();
+        if attempt["state"] != "running" {
+            return Ok(());
+        }
+        if ProjectDialogue::read(attempt["goal"].as_str().unwrap()).is_some()
+            && self.docker.initial_project_decision.is_none()
+        {
+            return Ok(());
+        }
+        if let Some(slot) = sessions.get(&sid) {
+            if !slot.blocked && !slot.stopping && slot.target.borrow()["id"] != id {
+                // Admission already durably fenced the previous attempt. The
+                // existing supervisor drains its CAD scope before replacement.
+                slot.target.send_replace(attempt);
+            }
+            return Ok(());
+        }
+        // A replay can recover acceptance interrupted before supervision started.
+        // The immutable message outcome always points to the same attempt.
+        let (resume, requests) = mpsc::channel(1);
+        let (target, latest) = watch::channel(attempt);
+        sessions.insert(
+            sid.clone(),
+            ManagedSession {
+                target,
+                resume,
+                blocked: false,
+                stopping: false,
+            },
+        );
+        let manager = self.clone();
+        tokio::spawn(async move { manager.supervise(&sid, latest, requests).await });
+        Ok(())
+    }
+
+    async fn build_source(
+        self: Arc<Self>,
+        builds: Arc<AttemptBuilds>,
+        id: String,
+        input: BuildSource,
+    ) -> Result<Value> {
         use base64::{Engine, engine::general_purpose::STANDARD};
+        let trace = CadBuildTrace {
+            clock: StageClock::start(),
+            tool_call_id: input.tool_call_id.clone(),
+        };
         let revision = input.input_revision;
         let attempt = id.clone();
         let store = self.store.clone();
         let job = crate::api::run(store, move |s| s.source_build_job(&attempt, input)).await?;
-        let snapshot = self.docker.build_source(&job).await?;
-        if snapshot.source_files.len() != job.files.len() + 1
-            || !snapshot.source_files.contains_key("inventory.json")
-            || job
-                .files
-                .iter()
-                .any(|(name, text)| snapshot.source_files.get(name) != Some(&STANDARD.encode(text)))
-        {
-            return Err(Error::invalid(
-                "CAD runner did not return the exact edited source",
-            ));
+        let name = format!("marker-cad-source-{}", uuid::Uuid::new_v4());
+        let scope = builds.clone();
+        let cancel = builds.cancel.subscribe();
+        let response = builds
+            .register(name.clone(), async move {
+                record_cad_trace(
+                    self.store.clone(),
+                    &id,
+                    revision,
+                    trace.record(
+                        "requested",
+                        &CadRunnerObservation::default(),
+                        None,
+                        None,
+                        None,
+                    ),
+                )
+                .await;
+                let (snapshot, cleanup, observation) =
+                    self.docker.build_source(&job, &name, &scope, cancel).await;
+                // Finished means the runner/cleanup phase only; validation and
+                // archive ownership still pass through the original fences.
+                record_cad_trace(
+                    self.store.clone(),
+                    &id,
+                    revision,
+                    trace.record(
+                        "finished",
+                        &observation,
+                        Some(cleanup.is_ok()),
+                        cleanup.as_ref().err().or(snapshot.as_ref().err()),
+                        None,
+                    ),
+                )
+                .await;
+                let archive_attempt = id.clone();
+                let result = async {
+                    if let Err(error) = &cleanup {
+                        return Err(copy_error(error));
+                    }
+                    let snapshot = snapshot?;
+                    if *scope.cancel.borrow() {
+                        return Err(cancelled_build());
+                    }
+                    if snapshot.source_files.len() != job.files.len() + 1
+                        || !snapshot.source_files.contains_key("inventory.json")
+                        || job.files.iter().any(|(name, text)| {
+                            snapshot.source_files.get(name) != Some(&STANDARD.encode(text))
+                        })
+                    {
+                        return Err(Error::invalid(
+                            "CAD runner did not return the exact edited source",
+                        ));
+                    }
+                    crate::api::run(self.store.clone(), move |s| {
+                        // The supervisor also installs the durable write fence
+                        // before cancellation; this check catches a closed scope
+                        // before doing the more expensive snapshot validation.
+                        if *scope.cancel.borrow() {
+                            return Err(cancelled_build());
+                        }
+                        s.archive_preview(
+                            &archive_attempt,
+                            PreviewInput {
+                                input_revision: revision,
+                                snapshot,
+                                complete: true,
+                            },
+                            true,
+                        )
+                    })
+                    .await
+                }
+                .await;
+                if let Ok(preview) = &result {
+                    record_cad_trace(
+                        self.store.clone(),
+                        &id,
+                        revision,
+                        trace.record("archived", &observation, Some(true), None, Some(preview)),
+                    )
+                    .await;
+                }
+                (result, cleanup)
+            })
+            .await?;
+        response
+            .await
+            .map_err(|_| cleanup_pending("CAD build task did not return a result"))?
+    }
+
+    pub async fn stop_attempt(&self, sid: &str, aid: &str, revision: i64) -> Result<Value> {
+        let mut sessions = self.sessions.lock().await;
+        // Replays identify the original request, never the current successor.
+        if let Some(receipt) = self.store.stop_receipt(sid, aid, revision)? {
+            return Ok(receipt);
         }
-        crate::api::run(self.store.clone(), move |s| {
-            s.archive_preview(
-                &id,
-                PreviewInput {
-                    input_revision: revision,
-                    snapshot,
-                    complete: true,
-                },
-                true,
-            )
-        })
-        .await
+        self.running_attempt(aid)?;
+        self.ready_session(&sessions, sid, aid)?;
+        let receipt = self.store.request_stop(sid, aid, revision)?;
+        let slot = sessions.get_mut(sid).unwrap();
+        slot.stopping = true;
+        // Wake the existing supervisor, including a launch already in flight.
+        // It must finish the create/cleanup barrier before releasing admission.
+        slot.target.send_replace(self.store.attempt(aid)?);
+        Ok(receipt)
     }
 
     pub async fn replace(&self, attempt_id: String, input: ResumeAttempt) -> Result<Value> {
@@ -743,7 +1560,7 @@ impl AgentSupervisor {
                 "Attempt no longer owns the Agent",
             ));
         }
-        if slot.blocked || *self.shutdown.borrow() {
+        if slot.blocked || slot.stopping || *self.shutdown.borrow() {
             return Err(Error::new(
                 409,
                 "agent_busy",
@@ -755,22 +1572,22 @@ impl AgentSupervisor {
 
     pub async fn stop(&self) {
         self.shutdown.send_replace(true);
-        if timeout(DOCKER_TIMEOUT + DOCKER_TIMEOUT, async {
-            loop {
-                let notice = self.changed.notified();
-                if self.sessions.lock().await.is_empty() {
+        // Each Docker phase remains bounded. Do not cut off a create/remove
+        // barrier with the old, shorter global 60-second timeout.
+        loop {
+            let notice = self.changed.notified();
+            {
+                let sessions = self.sessions.lock().await;
+                if sessions.values().all(|slot| slot.blocked) {
+                    if !sessions.is_empty() {
+                        eprintln!(
+                            "Some managed Agent/CAD containers require cleanup on API restart"
+                        );
+                    }
                     break;
                 }
-                notice.await;
             }
-        })
-        .await
-        .is_err()
-        {
-            for slot in self.sessions.lock().await.values() {
-                self.fail_target(&slot.target.borrow());
-            }
-            eprintln!("Some managed Agent containers require cleanup on API restart");
+            notice.await;
         }
     }
 
@@ -790,7 +1607,17 @@ impl AgentSupervisor {
                     if *shutdown.borrow() {
                         self.fail_target(&attempt);
                     }
-                    sessions.remove(sid);
+                    // No launch started for this target. Any previous scope
+                    // reached this loop only after its cleanup was confirmed.
+                    if let Err(error) = self
+                        .store
+                        .record_stop_cleanup(attempt["id"].as_str().unwrap(), "cleaned")
+                    {
+                        sessions.get_mut(sid).unwrap().blocked = true;
+                        eprintln!("Could not record stop cleanup: {}", error.message);
+                    } else {
+                        sessions.remove(sid);
+                    }
                     self.changed.notify_one();
                     return;
                 }
@@ -798,16 +1625,22 @@ impl AgentSupervisor {
             };
             let id = attempt["id"].as_str().unwrap();
             let name = format!("marker-agent-{id}");
+            let builds = Arc::new(AttemptBuilds::new(sid, id));
             let exit = self
                 .run_agent(
-                    sid,
                     &attempt,
                     &name,
+                    builds.clone(),
                     &mut latest,
                     &mut requests,
                     &mut shutdown,
                 )
                 .await;
+            if *shutdown.borrow() {
+                // Stop must fence the same revision before cancelling its CAD,
+                // just as correction/resume already fence the old attempt.
+                self.fail_target(&attempt);
+            }
             if matches!(exit, Exit::Unplanned(_) | Exit::LaunchFailed(_)) {
                 let sessions = self.sessions.lock().await;
                 let slot = &sessions[sid];
@@ -831,7 +1664,49 @@ impl AgentSupervisor {
                     }
                 }
             }
-            let cleanup = self.clean_agent(&name, &exit).await;
+            builds.close().await;
+            let seal_current_stop = {
+                let sessions = self.sessions.lock().await;
+                let slot = &sessions[sid];
+                slot.stopping
+                    && slot.target.borrow()["id"] == id
+                    && !matches!(exit, Exit::LaunchFailed(_))
+            };
+            let cleanup = if seal_current_stop {
+                // Seal only the known, fully drained actual invocation. A
+                // queued target or uncertain launch keeps the old fail-closed
+                // behavior. Agent removal follows the durable seal so restart
+                // can confirm its exact remaining resource without guessing.
+                match builds.drain(&self.docker).await {
+                    Err(error) => self.clean_agent(&name, &exit).await.and(Err(error)),
+                    Ok(()) => {
+                        // A changed daemon or ownership mismatch is not just
+                        // missing evidence. Preserve the barrier and never
+                        // fall back to deleting a possibly different name.
+                        match self
+                            .docker
+                            .seal_stopped_agent(&self.store, &attempt, &name)
+                            .await
+                        {
+                            Err(error) => Err(error),
+                            Ok(cid) => {
+                                let removed = self.docker.remove_id(&cid).await;
+                                match self.docker.call(&["info", "--format", "{{.ID}}"]).await {
+                                    Ok(daemon) if daemon == self.docker.daemon_id => removed,
+                                    _ => Err(cleanup_pending(
+                                        "Docker daemon changed during Agent cleanup",
+                                    )),
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                let (agent, cad) =
+                    tokio::join!(self.clean_agent(&name, &exit), builds.drain(&self.docker));
+                agent.and(cad)
+            };
+            let launch_unconfirmed = matches!(exit, Exit::LaunchFailed(Some(_)));
             let resume_reply = match exit {
                 Exit::Resumed(next, response) => Some((next, response)),
                 _ => None,
@@ -842,15 +1717,36 @@ impl AgentSupervisor {
             let mut sessions = self.sessions.lock().await;
             let slot = sessions.get_mut(sid).unwrap();
             let desired = slot.target.borrow().clone();
+            // A failed launch can have an uncertain daemon-side result; do
+            // not claim a user stop is cleaned merely after a name lookup.
+            let cleanup = cleanup.and_then(|()| {
+                if slot.stopping && launch_unconfirmed {
+                    Err(cleanup_pending("Stopped Agent launch was not confirmed"))
+                } else {
+                    self.store.record_stop_cleanup(id, "cleaned")?;
+                    // A stopped queued target never launched. Settle it after
+                    // the predecessor barrier, even if global shutdown would
+                    // otherwise bypass the next supervise-loop iteration.
+                    self.store
+                        .record_stop_cleanup(desired["id"].as_str().unwrap(), "cleaned")
+                }
+            });
             if let Err(error) = cleanup {
                 self.fail_target(&desired);
                 slot.blocked = true;
+                for stopped_id in [id, desired["id"].as_str().unwrap()] {
+                    if let Err(record_error) = self.store.record_stop_cleanup(stopped_id, "blocked")
+                    {
+                        eprintln!("Could not record stop cleanup: {}", record_error.message);
+                    }
+                }
                 if let Some((_, response)) = resume_reply {
                     let _ = response.send(Err(error));
                 }
                 eprintln!(
-                    "Managed container {name} needs cleanup. Blocking this session until restart."
+                    "Managed Agent/CAD for {name} needs cleanup. Blocking this session; cleanup is not confirmed."
                 );
+                self.changed.notify_one();
                 return;
             }
             if let Some((next, response)) = resume_reply {
@@ -869,21 +1765,26 @@ impl AgentSupervisor {
 
     async fn run_agent(
         self: &Arc<Self>,
-        sid: &str,
         attempt: &Value,
         name: &str,
+        builds: Arc<AttemptBuilds>,
         latest: &mut watch::Receiver<Value>,
         requests: &mut mpsc::Receiver<ResumeRequest>,
         shutdown: &mut watch::Receiver<bool>,
     ) -> Exit {
         let id = attempt["id"].as_str().unwrap();
+        let sid = attempt["session_id"].as_str().unwrap();
         let socket = match AgentSocket::bind(
             self.store.clone(),
             self.cad_worker(),
             &self.socket_dir,
             attempt,
-            (self.scripted_replay && SourceGoal::read(attempt["goal"].as_str().unwrap()).is_some())
-                .then(|| self.clone()),
+            (self.scripted_replay && is_source_goal(attempt["goal"].as_str().unwrap())).then(
+                || SourceRunner {
+                    supervisor: self.clone(),
+                    builds,
+                },
+            ),
         ) {
             Ok(socket) => socket,
             Err(error) => {
@@ -995,5 +1896,514 @@ impl AgentSupervisor {
         {
             eprintln!("Could not record Agent failure: {}", error.message);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contract::Checkpoint;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    fn unused_docker() -> Docker {
+        Docker {
+            host: String::new(),
+            daemon_id: String::new(),
+            image: String::new(),
+            source_agent_image: None,
+            initial_project_decision: None,
+            owner: String::new(),
+            user: None,
+        }
+    }
+
+    fn start_fixture(store: &Store, sid: &str, revision: i64) -> Value {
+        store
+            .start_attempt(
+                sid,
+                StartAttempt {
+                    expected_input_revision: revision,
+                    base_preview_id: None,
+                    goal: "Synthetic supervisor state fixture".into(),
+                },
+            )
+            .unwrap()
+    }
+
+    fn inspect_fixture(id: &str, owner: &str, sid: &str, aid: &str) -> Value {
+        json!({"Id": id, "Config": {"Labels": {
+            OWNER_LABEL: owner, "io.marker.session": sid, "io.marker.attempt": aid,
+        }}})
+    }
+
+    #[test]
+    fn startup_settlement_is_durable_fenced_and_idempotent() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path().into()).unwrap();
+        let sid = store.create_session().unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let attempt = start_fixture(&store, &sid, 0);
+        let aid = attempt["id"].as_str().unwrap();
+        let revision = attempt["input_revision"].as_i64().unwrap();
+        let saved = json!({"accepted_step": "synthetic-checkpoint", "value": 4});
+        store
+            .checkpoint(
+                aid,
+                Checkpoint {
+                    input_revision: revision,
+                    checkpoint: saved.clone(),
+                    progress: None,
+                },
+            )
+            .unwrap();
+        // Only a historical pointer/byte fixture; no CAD or snapshot validation
+        // is claimed by this lifecycle unit test.
+        let preview_id = uuid::Uuid::new_v4().to_string();
+        {
+            let conn = store.connection().unwrap();
+            conn.execute(
+                "INSERT INTO previews(id,session_id,attempt_id,input_revision,source_python,parameters,geometry_refs,stl,sha256) VALUES (?1,?2,?3,?4,'fixture','{}','[]',?5,'fixture')",
+                rusqlite::params![preview_id, sid, aid, revision, b"frozen historical bytes".as_slice()],
+            ).unwrap();
+            conn.execute(
+                "UPDATE sessions SET current_preview_id=?1 WHERE id=?2",
+                rusqlite::params![preview_id, sid],
+            )
+            .unwrap();
+        }
+        let events = store.events(&sid, 0).unwrap();
+        let containers: Vec<_> = ['a', 'b']
+            .into_iter()
+            .map(|ch| {
+                let id = ch.to_string().repeat(64);
+                inspected_owned_container(&id, "owner", &inspect_fixture(&id, "owner", &sid, aid))
+                    .unwrap()
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(settle_interrupted_attempts(&store, &containers).unwrap(), 1);
+        assert_eq!(settle_interrupted_attempts(&store, &containers).unwrap(), 0);
+        let after = store.events(&sid, 0).unwrap();
+        assert_eq!(&after[..events.len()], events.as_slice());
+        assert_eq!(after.len(), events.len() + 1);
+        assert_eq!(after.last().unwrap()["payload"]["outcome"], "failed");
+        drop(store);
+
+        let store = Store::open(directory.path().into()).unwrap();
+        let session = store.session(&sid).unwrap();
+        let failed = store.attempt(aid).unwrap();
+        assert_eq!(session["state"], "idle");
+        assert_eq!(session["input_revision"], revision);
+        assert_eq!(session["current_attempt_id"], aid);
+        assert_eq!(session["current_preview_id"], preview_id);
+        assert_eq!(failed["state"], "failed");
+        assert_eq!(failed["checkpoint"], saved);
+        assert_eq!(failed["workspace_path"], attempt["workspace_path"]);
+        assert_eq!(
+            store
+                .checkpoint(
+                    aid,
+                    Checkpoint {
+                        input_revision: revision,
+                        checkpoint: json!({"late": true}),
+                        progress: None,
+                    }
+                )
+                .unwrap_err()
+                .code,
+            "stale_attempt"
+        );
+        assert_eq!(settle_interrupted_attempts(&store, &containers).unwrap(), 0);
+        assert_eq!(store.events(&sid, 0).unwrap(), after);
+        let bytes: Vec<u8> = store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT stl FROM previews WHERE id=?1",
+                [&preview_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(bytes, b"frozen historical bytes");
+        let next = start_fixture(&store, &sid, revision);
+        assert_eq!(next["input_revision"], revision + 1);
+        assert_ne!(next["id"], aid);
+        assert_ne!(next["workspace_path"], failed["workspace_path"]);
+        assert_eq!(
+            store.session(&sid).unwrap()["current_preview_id"],
+            preview_id
+        );
+    }
+
+    #[test]
+    fn startup_requires_exact_owned_current_attempt_evidence() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path().into()).unwrap();
+        let sid = store.create_session().unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let other = store.create_session().unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let old = start_fixture(&store, &sid, 0);
+        let current = start_fixture(&store, &sid, 1);
+        let manual = start_fixture(&store, &other, 0);
+        let id = "c".repeat(64);
+        let aid = current["id"].as_str().unwrap();
+        assert!(
+            inspected_owned_container(&id, "owner", &inspect_fixture(&id, "foreign", &sid, aid))
+                .unwrap()
+                .is_none()
+        );
+        let mut unlabelled = inspect_fixture(&id, "owner", &sid, aid);
+        unlabelled["Config"]["Labels"]
+            .as_object_mut()
+            .unwrap()
+            .remove("io.marker.attempt");
+        let rows: Vec<_> = [
+            inspect_fixture(&id, "owner", &other, aid),
+            inspect_fixture(&id, "owner", &sid, old["id"].as_str().unwrap()),
+            inspect_fixture(&id, "owner", "not-a-session-id", aid),
+            unlabelled,
+        ]
+        .into_iter()
+        .map(|row| {
+            inspected_owned_container(&id, "owner", &row)
+                .unwrap()
+                .unwrap()
+        })
+        .collect();
+        let before = store.events(&sid, 0).unwrap();
+        assert_eq!(settle_interrupted_attempts(&store, &rows).unwrap(), 0);
+        assert_eq!(store.attempt(aid).unwrap(), current);
+        assert_eq!(
+            store.attempt(manual["id"].as_str().unwrap()).unwrap(),
+            manual
+        );
+        assert_eq!(store.events(&sid, 0).unwrap(), before);
+        store
+            .finish(
+                aid,
+                FinishAttempt {
+                    input_revision: 2,
+                    outcome: Outcome::Completed,
+                },
+            )
+            .unwrap();
+        let completed = store.attempt(aid).unwrap();
+        let completed_events = store.events(&sid, 0).unwrap();
+        let matching =
+            inspected_owned_container(&id, "owner", &inspect_fixture(&id, "owner", &sid, aid))
+                .unwrap()
+                .unwrap();
+        assert_eq!(settle_interrupted_attempts(&store, &[matching]).unwrap(), 0);
+        assert_eq!(store.attempt(aid).unwrap(), completed);
+        assert_eq!(store.events(&sid, 0).unwrap(), completed_events);
+    }
+
+    #[test]
+    fn startup_cid_confirmation_rejects_short_ids_names_and_incomplete_inspection() {
+        let id = "d".repeat(64);
+        assert_eq!(container_ids(&format!("{id}\n")).unwrap(), vec![id.clone()]);
+        assert!(container_ids(&id[..12]).is_err());
+        assert!(confirm_cid_removed("marker-agent-example").is_err());
+        assert!(confirm_cid_removed(&id).is_err());
+        assert!(confirm_cid_removed("").is_ok());
+        assert!(inspected_owned_container(&id, "owner", &json!({"Id": id, "Config": {}})).is_err());
+        assert!(
+            inspected_owned_container(
+                &id,
+                "owner",
+                &json!({"Id": "other", "Config": {"Labels": null}})
+            )
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn cancellation_before_subscribe_is_observed() {
+        let builds = AttemptBuilds::new("session", "attempt");
+        builds.close().await;
+        let mut receiver = builds.cancel.subscribe();
+        timeout(Duration::from_millis(100), cancelled(&mut receiver))
+            .await
+            .expect("a previously closed scope must not wait for another change");
+    }
+
+    #[tokio::test]
+    async fn closed_scope_rejects_registration_without_starting_work() {
+        let builds = AttemptBuilds::new("session", "attempt");
+        builds.close().await;
+        let started = Arc::new(AtomicBool::new(false));
+        let probe = started.clone();
+        let result = builds
+            .register("not-created".into(), async move {
+                probe.store(true, Ordering::SeqCst);
+                (Ok(Value::Null), Ok(()))
+            })
+            .await;
+        assert_eq!(result.unwrap_err().code, "stale_attempt");
+        assert!(!started.load(Ordering::SeqCst));
+        assert!(builds.state.lock().await.jobs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn completed_cleanup_failure_is_retained_until_and_after_drain() {
+        let builds = AttemptBuilds::new("session", "attempt");
+        let response = builds
+            .register("failed-remove".into(), async {
+                (
+                    Ok(Value::Null),
+                    Err(cleanup_pending("remove was not confirmed")),
+                )
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            response.await.unwrap().unwrap_err().code,
+            "agent_cleanup_pending"
+        );
+        builds.close().await;
+        for _ in 0..2 {
+            let error = builds.drain(&unused_docker()).await.unwrap_err();
+            assert_eq!(error.code, "agent_cleanup_pending");
+            assert_eq!(error.message, "remove was not confirmed");
+        }
+    }
+
+    #[tokio::test]
+    async fn disconnected_response_does_not_drop_work_or_bypass_drain() {
+        let builds = AttemptBuilds::new("session", "attempt");
+        let (release, gate) = oneshot::channel();
+        let finished = Arc::new(AtomicBool::new(false));
+        let probe = finished.clone();
+        let response = builds
+            .register("pending-cleanup".into(), async move {
+                gate.await.unwrap();
+                probe.store(true, Ordering::SeqCst);
+                (Ok(Value::Null), Ok(()))
+            })
+            .await
+            .unwrap();
+        drop(response);
+        builds.close().await;
+        let docker = unused_docker();
+        let drain = builds.drain(&docker);
+        tokio::pin!(drain);
+        assert!(
+            timeout(Duration::from_millis(20), &mut drain)
+                .await
+                .is_err()
+        );
+        assert!(!finished.load(Ordering::SeqCst));
+        release.send(()).unwrap();
+        timeout(Duration::from_secs(1), drain)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(finished.load(Ordering::SeqCst));
+    }
+
+    fn user_stop_manager(
+        store: Arc<Store>,
+        sid: &str,
+        attempt: Value,
+    ) -> (
+        Arc<AgentSupervisor>,
+        watch::Receiver<Value>,
+        mpsc::Receiver<ResumeRequest>,
+    ) {
+        let (target, latest) = watch::channel(attempt);
+        let (resume, requests) = mpsc::channel(1);
+        let (shutdown, _) = watch::channel(false);
+        let mut docker = unused_docker();
+        docker.initial_project_decision = Some(PathBuf::from("unused-test-decision"));
+        let manager = Arc::new(AgentSupervisor {
+            _lock: File::create(store.root().join("unit-supervisor.lock")).unwrap(),
+            socket_dir: store.root().join("unused-sockets"),
+            store,
+            cad: None,
+            scripted_replay: true,
+            docker,
+            sessions: Mutex::new(HashMap::from([(
+                sid.to_owned(),
+                ManagedSession {
+                    target,
+                    resume,
+                    blocked: false,
+                    stopping: false,
+                },
+            )])),
+            shutdown,
+            changed: Notify::new(),
+        });
+        (manager, latest, requests)
+    }
+
+    #[tokio::test]
+    async fn user_stop_blocks_even_initial_messages_until_cleanup_and_replay_leaves_successor() {
+        let data = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(data.path().into()).unwrap());
+        let sid = store.create_session().unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let other = store.create_session().unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let active = start_fixture(&store, &sid, 0);
+        let other_attempt = start_fixture(&store, &other, 0);
+        let aid = active["id"].as_str().unwrap();
+        let (manager, latest, requests) = user_stop_manager(store.clone(), &sid, active.clone());
+        let stopped = manager.stop_attempt(&sid, aid, 1).await.unwrap();
+        assert_eq!(stopped["cleanup"], "pending");
+        let input = serde_json::from_value(json!({
+            "submission_id": uuid::Uuid::new_v4().to_string(),
+            "text": "Make a synthetic washer", "attachments": [],
+            "source_context": {"base_preview_id":null,"source_commit_id":null,"expected_input_revision":1}
+        })).unwrap();
+        let error = crate::conversation::send(
+            store.clone(),
+            None,
+            sid.clone(),
+            input,
+            Some(manager.clone()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "agent_busy");
+        assert!(
+            crate::conversation::list(&store, &sid, 0)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(store.session(&sid).unwrap()["current_attempt_id"], aid);
+        assert_eq!(
+            store
+                .attempt(other_attempt["id"].as_str().unwrap())
+                .unwrap(),
+            other_attempt
+        );
+        // This target was stopped before launch: the supervisor must settle its
+        // receipt without invoking Docker, rather than leaving it pending.
+        manager.supervise(&sid, latest, requests).await;
+        let cleaned = manager.stop_attempt(&sid, aid, 1).await.unwrap();
+        assert_eq!(cleaned["cleanup"], "cleaned");
+        let next = start_fixture(&store, &sid, 1);
+        let (target, _) = watch::channel(next.clone());
+        let (resume, _) = mpsc::channel(1);
+        manager.sessions.lock().await.insert(
+            sid.clone(),
+            ManagedSession {
+                target,
+                resume,
+                blocked: false,
+                stopping: false,
+            },
+        );
+        assert_eq!(manager.stop_attempt(&sid, aid, 1).await.unwrap(), cleaned);
+        assert!(!manager.sessions.lock().await[&sid].stopping);
+        assert_eq!(store.attempt(next["id"].as_str().unwrap()).unwrap(), next);
+    }
+
+    #[tokio::test]
+    async fn user_stop_without_session_ownership_never_fences_another_attempt() {
+        let data = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(data.path().into()).unwrap());
+        let sid = store.create_session().unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let other = store.create_session().unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let active = start_fixture(&store, &sid, 0);
+        let aid = active["id"].as_str().unwrap();
+        let (manager, _, _) = user_stop_manager(store.clone(), &sid, active.clone());
+        assert_eq!(
+            manager.stop_attempt(&other, aid, 1).await.unwrap_err().code,
+            "invalid_reference"
+        );
+        assert_eq!(
+            manager.stop_attempt(&sid, aid, 2).await.unwrap_err().code,
+            "stale_attempt"
+        );
+        manager.sessions.lock().await.clear();
+        assert_eq!(
+            manager.stop_attempt(&sid, aid, 1).await.unwrap_err().code,
+            "agent_not_managed"
+        );
+        assert_eq!(store.attempt(aid).unwrap(), active);
+    }
+
+    #[tokio::test]
+    async fn stop_recovery_rejects_unknown_daemon_or_scope_evidence() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path().into()).unwrap();
+        let sid = store.create_session().unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let attempt = start_fixture(&store, &sid, 0);
+        let aid = attempt["id"].as_str().unwrap();
+        let receipt = store.request_stop(&sid, aid, 1).unwrap();
+        let mut docker = unused_docker();
+        // No seal means no Docker lookup and no inference from an empty list.
+        assert!(
+            !docker
+                .recover_sealed_stop(&store, &receipt, &[])
+                .await
+                .unwrap()
+        );
+        let owner = format!(
+            "{:x}",
+            Sha256::digest(store.root().as_os_str().as_encoded_bytes())
+        );
+        let cid = "a".repeat(64);
+        store
+            .record_stop_recovery_ready(aid, &owner, &cid, "original-daemon")
+            .unwrap();
+        docker.owner = format!("{OWNER_LABEL}={owner}");
+        docker.daemon_id = "different-daemon".into();
+        assert!(
+            !docker
+                .recover_sealed_stop(&store, &receipt, &[])
+                .await
+                .unwrap()
+        );
+        docker.daemon_id = "original-daemon".into();
+        for observed in [
+            OwnedContainer {
+                id: cid.clone(),
+                session_id: Some("wrong-session".into()),
+                attempt_id: Some(aid.into()),
+            },
+            OwnedContainer {
+                id: cid.clone(),
+                session_id: Some(sid.clone()),
+                attempt_id: None,
+            },
+            OwnedContainer {
+                id: "b".repeat(64),
+                session_id: Some(sid.clone()),
+                attempt_id: Some(aid.into()),
+            },
+        ] {
+            assert!(
+                !docker
+                    .recover_sealed_stop(&store, &receipt, &[observed])
+                    .await
+                    .unwrap()
+            );
+        }
+        assert_eq!(store.stop_receipt(&sid, aid, 1).unwrap(), Some(receipt));
+        assert_eq!(store.session(&sid).unwrap()["current_attempt_id"], aid);
     }
 }

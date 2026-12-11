@@ -1,12 +1,14 @@
-//! Version-bound parameter declarations for the installed public CAD producer.
+//! Version-bound parameter declarations for fixed and Python source producers.
 use crate::{
     contract::*,
     snapshot::{ValidatedSnapshot, hash},
+    source_edit::SourceGoal,
+    source_parameters,
     store::{Error, Result, parse},
 };
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
-use std::sync::LazyLock;
+use std::{path::Path, sync::LazyLock};
 
 static BUNDLED_B_MANIFEST: LazyLock<String> = LazyLock::new(|| {
     hash(include_bytes!(
@@ -55,7 +57,7 @@ pub(crate) fn declared_value(conn: &Connection, preview: &str) -> Result<Option<
         .filter(|value| parameters["edited_recess_depth_mm"].as_f64() == Some(*value)))
 }
 
-pub(crate) fn declaration(conn: &Connection, preview: &str) -> Result<Value> {
+pub(crate) fn declaration(root: &Path, conn: &Connection, preview: &str) -> Result<Value> {
     let exists = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM previews WHERE id=?1)",
         [preview],
@@ -72,19 +74,20 @@ pub(crate) fn declaration(conn: &Connection, preview: &str) -> Result<Value> {
         })
     });
     let profile = entries.as_ref().map(|_| RECESS_PARAMETER_PROFILE);
+    if profile.is_none()
+        && let Some(source) = source_parameters::read(root, conn, preview)?
+    {
+        return Ok(
+            json!({"preview_id": preview, "profile": source_parameters::PROFILE,
+            "parameters": source.entries()}),
+        );
+    }
     Ok(
         json!({"preview_id": preview, "profile": profile, "parameters": entries.into_iter().collect::<Vec<_>>() }),
     )
 }
 
-pub(crate) fn value_for_edit(conn: &Connection, base: &str, edit: ParameterEdit) -> Result<f64> {
-    let current = declared_value(conn, base)?.ok_or_else(|| {
-        Error::new(
-            422,
-            "parameters_unsupported",
-            "The base preview does not declare an editable parameter profile",
-        )
-    })?;
+fn fixed_value(current: f64, edit: ParameterEdit) -> Result<f64> {
     let value = manual_recess_value(edit.value)
         .filter(|_| edit.parameter_id == RECESS_PARAMETER_ID)
         .ok_or_else(|| {
@@ -102,6 +105,64 @@ pub(crate) fn value_for_edit(conn: &Connection, base: &str, edit: ParameterEdit)
         ));
     }
     Ok(value)
+}
+
+pub(crate) fn attempt(
+    root: &Path,
+    conn: &Connection,
+    revision: i64,
+    base: &str,
+    edit: ParameterEdit,
+) -> Result<StartAttempt> {
+    let goal = if let Some(current) = declared_value(conn, base)? {
+        serde_json::to_string(&ManualRecessGoal {
+            command: MANUAL_RECESS_COMMAND.into(),
+            depth_mm: fixed_value(current, edit)?,
+        })?
+    } else if let Some(profile) = source_parameters::read(root, conn, base)? {
+        serde_json::to_string(&profile.edit(edit)?)?
+    } else {
+        return Err(unsupported());
+    };
+    Ok(StartAttempt {
+        expected_input_revision: revision,
+        base_preview_id: Some(base.into()),
+        goal,
+    })
+}
+
+fn unsupported() -> Error {
+    Error::new(
+        422,
+        "parameters_unsupported",
+        "The base preview does not declare an editable parameter profile",
+    )
+}
+
+pub(crate) fn verify_source_goal(
+    root: &Path,
+    conn: &Connection,
+    base: &str,
+    goal: &SourceGoal,
+    parameter: &ParameterEdit,
+) -> Result<()> {
+    let profile = source_parameters::read(root, conn, base)?.ok_or_else(unsupported)?;
+    if goal.edits != profile.edit(parameter.clone())?.edits {
+        return Err(Error::invalid(
+            "Source parameter patch does not match the declared binding",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn target(goal: &str) -> Option<ParameterEdit> {
+    if let Some(goal) = ManualRecessGoal::read(goal) {
+        return Some(ParameterEdit {
+            parameter_id: RECESS_PARAMETER_ID.into(),
+            value: goal.depth_mm,
+        });
+    }
+    SourceGoal::read(goal)?.parameter
 }
 
 pub(crate) fn validate_result(

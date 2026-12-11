@@ -1,11 +1,12 @@
 use crate::{
     contract::{CadReviewInput, EntityKind},
-    snapshot::{hash, safe_name},
+    snapshot::{Artifact, hash, safe_name},
     store::{Error, Result, Store},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     ffi::OsString,
     fs::{self, File},
     io::Read,
@@ -83,11 +84,369 @@ struct Job {
     input: CadReviewInput,
     args: Vec<OsString>,
     native_references: Vec<Value>,
+    comparison: Option<Value>,
 }
 
 fn push_vector(args: &mut Vec<OsString>, name: &str, vector: &[f64; 3]) {
     args.push(name.into());
     args.extend(vector.iter().map(|value| OsString::from(value.to_string())));
+}
+
+fn section_args(
+    args: &mut Vec<OsString>,
+    scratch: &Path,
+    section_id: &str,
+    revision: u64,
+    origin_mm: &[f64; 3],
+    normal: &[f64; 3],
+) -> Result<()> {
+    if section_id.trim().is_empty()
+        || section_id.len() > 128
+        || section_id.contains('\0')
+        || revision > 9_007_199_254_740_991
+    {
+        return Err(Error::invalid(
+            "Section needs a nonblank ID up to 128 bytes and a safe integer revision",
+        ));
+    }
+    if normal.iter().all(|value| *value == 0.0) {
+        return Err(Error::invalid("Section normal must be nonzero"));
+    }
+    args.extend([
+        format!("--section-id={section_id}").into(),
+        "--revision".into(),
+        revision.to_string().into(),
+        "--output".into(),
+        scratch.join("result").into_os_string(),
+    ]);
+    push_vector(args, "--origin", origin_mm);
+    push_vector(args, "--normal", normal);
+    Ok(())
+}
+
+fn archived_file<'a>(files: &'a [(String, Vec<u8>)], name: &str) -> Result<&'a [u8]> {
+    files
+        .iter()
+        .find(|(path, _)| path == name)
+        .map(|(_, bytes)| bytes.as_slice())
+        .ok_or_else(|| Error::invalid("Comparison references an unavailable archived artifact"))
+}
+
+fn comparison_binding(
+    store: &Store,
+    preview_id: &str,
+    identity: &Value,
+    files: &[(String, Vec<u8>)],
+    comparison_id: &str,
+    part_id: &str,
+    side: &str,
+) -> Result<Value> {
+    if comparison_id.trim().is_empty()
+        || comparison_id.len() > 256
+        || comparison_id.contains('\0')
+        || part_id.trim().is_empty()
+        || part_id.len() > 100
+        || part_id.contains('\0')
+        || !matches!(side, "removed" | "added")
+    {
+        return Err(Error::invalid(
+            "Comparison section needs valid comparison and part IDs and side removed or added",
+        ));
+    }
+    if comparison_id.starts_with("legacy-diff:") {
+        let candidate = store.preview(preview_id)?;
+        if candidate["cad_identity"] != *identity {
+            return Err(Error::invalid(
+                "Legacy comparison candidate binding mismatch",
+            ));
+        }
+        let base_id = candidate["base_preview_id"].as_str().ok_or_else(|| {
+            Error::invalid("Comparison section requires a candidate with a base preview")
+        })?;
+        let base = store.preview(base_id)?;
+        let base_archive = store.cad_snapshot(base_id)?;
+        return legacy_comparison_binding(
+            &candidate,
+            &base,
+            files,
+            &base_archive.files,
+            comparison_id,
+            part_id,
+            side,
+        );
+    }
+    let candidate = store.preview(preview_id)?;
+    let base_id = candidate["base_preview_id"].as_str().ok_or_else(|| {
+        Error::invalid("Comparison section requires a candidate with a base preview")
+    })?;
+    let base = store.preview(base_id)?;
+    part_comparison_binding(
+        &candidate,
+        &base,
+        identity,
+        files,
+        comparison_id,
+        part_id,
+        side,
+    )
+}
+
+fn part_comparison_binding(
+    candidate: &Value,
+    base: &Value,
+    identity: &Value,
+    files: &[(String, Vec<u8>)],
+    comparison_id: &str,
+    part_id: &str,
+    side: &str,
+) -> Result<Value> {
+    let bytes = archived_file(files, "comparison/parts.json")?;
+    let report: Value = serde_json::from_slice(bytes)
+        .map_err(|_| Error::invalid("Archived part comparison is not valid JSON"))?;
+    if report["schema"] != "cad-part-comparison/v1"
+        || report["comparison_id"] != comparison_id
+        || report["after"] != *identity
+        || base["cad_identity"].is_null()
+        || report["before"] != base["cad_identity"]
+    {
+        return Err(Error::invalid(
+            "Archived part comparison does not match this candidate and its frozen base",
+        ));
+    }
+    let contains_part = |preview: &Value| {
+        preview["geometry_refs"].as_array().is_some_and(|refs| {
+            refs.iter()
+                .any(|reference| reference["kind"] == "part" && reference["entity_id"] == part_id)
+        })
+    };
+    if !contains_part(candidate) || !contains_part(base) {
+        return Err(Error::invalid(
+            "Compared part must exist in both frozen previews",
+        ));
+    }
+    let parts = report["parts"]
+        .as_array()
+        .ok_or_else(|| Error::invalid("Archived part comparison has no part inventory"))?;
+    let mut ids = BTreeSet::new();
+    for part in parts {
+        let id = part["part_id"]
+            .as_str()
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| Error::invalid("Archived comparison has an invalid part ID"))?;
+        if !ids.insert(id) {
+            return Err(Error::invalid("Archived comparison has duplicate part IDs"));
+        }
+    }
+    let part = parts
+        .iter()
+        .find(|part| part["part_id"] == part_id)
+        .filter(|part| part["pairing_status"] == "paired")
+        .ok_or_else(|| Error::invalid("Comparison section requires an explicitly paired part"))?;
+    let region = &part["regions"][side];
+    let mut region_sha256 = None;
+    for format in ["brep", "glb"] {
+        let name = region[format]
+            .as_str()
+            .ok_or_else(|| Error::invalid("Selected comparison side has no archived region"))?;
+        safe_name(name)?;
+        let data = archived_file(files, &format!("comparison/{name}"))?;
+        let digest = hash(data);
+        let declared = &report["artifacts"][name];
+        if declared["sha256"] != digest || declared["bytes"].as_u64() != Some(data.len() as u64) {
+            return Err(Error::invalid(
+                "Comparison region digest does not match its frozen artifact",
+            ));
+        }
+        if format == "brep" {
+            region_sha256 = Some(digest);
+        }
+    }
+    Ok(json!({
+        "comparison_id": comparison_id, "part_id": part_id, "side": side,
+        "report_sha256": hash(bytes), "region_sha256": region_sha256,
+        "before": report["before"], "after": report["after"],
+    }))
+}
+
+// Unlike cad_snapshot(), this verifies the bytes again on read, against both the
+// persisted binding and manifest. Source files are not part of a CAD query archive.
+fn verified_root_archive(
+    preview: &Value,
+    files: &[(String, Vec<u8>)],
+) -> Result<(Value, Vec<Artifact>)> {
+    let invalid = || Error::invalid("Legacy comparison requires a bound single-root CAD archive");
+    let identity = &preview["cad_identity"];
+    let fields = [
+        "preview_id",
+        "model_uid",
+        "part_id",
+        "version",
+        "geometry_sha256",
+    ];
+    if identity.as_object().is_none_or(|object| {
+        object.keys().map(String::as_str).collect::<BTreeSet<_>>() != BTreeSet::from(fields)
+    }) || fields
+        .iter()
+        .any(|field| identity[field].as_str().is_none_or(str::is_empty))
+    {
+        return Err(invalid());
+    }
+    let manifest_bytes = archived_file(files, "manifest.json")?;
+    if preview["snapshot"]["manifest_sha256"] != hash(manifest_bytes) {
+        return Err(Error::invalid(
+            "Legacy comparison manifest binding mismatch",
+        ));
+    }
+    let manifest: Value = serde_json::from_slice(manifest_bytes).map_err(|_| invalid())?;
+    if manifest["schema"] != "cad-sample-snapshot/v1"
+        || manifest["identity"] != *identity
+        || manifest["units"]["CAD"] != "mm"
+        || manifest["units"]["GLB"] != "m"
+        || manifest["units"]["STL"] != "mm"
+    {
+        return Err(invalid());
+    }
+    let inventory = manifest["artifacts"].as_object().ok_or_else(invalid)?;
+    let descriptors = preview["snapshot"]["artifacts"]
+        .as_array()
+        .ok_or_else(invalid)?;
+    let mut names = BTreeSet::new();
+    let mut artifacts = Vec::new();
+    for (name, bytes) in files {
+        safe_name(name)?;
+        if !names.insert(name.as_str())
+            || bytes.is_empty()
+            || name.starts_with("source/")
+            || name.starts_with("comparison/")
+        {
+            return Err(invalid());
+        }
+        let digest = hash(bytes);
+        let matching: Vec<_> = descriptors
+            .iter()
+            .filter(|entry| entry["name"] == *name)
+            .collect();
+        let declared = inventory.get(name).unwrap_or(&Value::Null);
+        if matching.len() != 1
+            || matching[0]["sha256"] != digest
+            || matching[0]["byte_length"].as_u64() != Some(bytes.len() as u64)
+            || (name != "manifest.json"
+                && (declared["sha256"] != digest
+                    || declared["bytes"].as_u64() != Some(bytes.len() as u64)))
+        {
+            return Err(Error::invalid(
+                "Legacy comparison archive digest or length mismatch",
+            ));
+        }
+        artifacts.push(Artifact {
+            name: name.clone(),
+            bytes: bytes.clone(),
+            sha256: digest,
+            media_type: "application/octet-stream",
+        });
+    }
+    let expected: BTreeSet<_> = inventory
+        .keys()
+        .map(String::as_str)
+        .chain(["manifest.json"])
+        .collect();
+    if names != expected || inventory.contains_key("manifest.json") {
+        return Err(invalid());
+    }
+    for required in [
+        "model.brep",
+        "model.stl",
+        "model.glb",
+        "geometry-index.json",
+    ] {
+        archived_file(files, required)?;
+    }
+    if hash(archived_file(files, "model.brep")?) != identity["geometry_sha256"] {
+        return Err(Error::invalid(
+            "Legacy comparison root BREP identity mismatch",
+        ));
+    }
+    let index: Value = serde_json::from_slice(archived_file(files, "geometry-index.json")?)
+        .map_err(|_| invalid())?;
+    if index["schema"] != "cad-geometry-index/v1"
+        || index["units"] != "mm"
+        || index["identity"] != *identity
+        || index.get("parts").is_some()
+    {
+        return Err(invalid());
+    }
+    let parts: Vec<_> = preview["geometry_refs"]
+        .as_array()
+        .ok_or_else(invalid)?
+        .iter()
+        .filter(|entry| entry["kind"] == "part")
+        .collect();
+    if parts.len() != 1 || parts[0]["entity_id"] != identity["part_id"] {
+        return Err(invalid());
+    }
+    Ok((manifest, artifacts))
+}
+
+fn legacy_comparison_binding(
+    candidate: &Value,
+    base: &Value,
+    files: &[(String, Vec<u8>)],
+    base_files: &[(String, Vec<u8>)],
+    comparison_id: &str,
+    part_id: &str,
+    side: &str,
+) -> Result<Value> {
+    if candidate["session_id"].as_str().is_none_or(str::is_empty)
+        || candidate["session_id"] != base["session_id"]
+        || candidate["base_preview_id"] != base["id"]
+        || base["id"].as_str().is_none_or(str::is_empty)
+        || !matches!(side, "removed" | "added")
+    {
+        return Err(Error::invalid(
+            "Legacy comparison must use this candidate's same-session frozen base",
+        ));
+    }
+    let (manifest, artifacts) = verified_root_archive(candidate, files)?;
+    verified_root_archive(base, base_files)?;
+    if candidate["cad_identity"]["part_id"] != part_id || base["cad_identity"]["part_id"] != part_id
+    {
+        return Err(Error::invalid(
+            "Legacy comparison must select the root part in both previews",
+        ));
+    }
+    let bytes = archived_file(files, "diff/diff.json")?;
+    let digest = hash(bytes);
+    if comparison_id != format!("legacy-diff:{digest}:solid-difference-1") {
+        return Err(Error::invalid(
+            "Legacy comparison ID does not match the archived report",
+        ));
+    }
+    let report = crate::parameter_diff::validate_legacy_archive(
+        &manifest,
+        &candidate["cad_identity"],
+        &artifacts,
+        &base["cad_identity"],
+    )
+    .map_err(|error| Error::invalid(error.message))?;
+    let change = report["changes"]
+        .as_array()
+        .filter(|changes| changes.len() == 1)
+        .and_then(|changes| changes.first())
+        .ok_or_else(|| {
+            Error::invalid("Legacy comparison requires one supported changed root part")
+        })?;
+    let region = &change["regions"][side];
+    if region.is_null() {
+        return Err(Error::invalid(
+            "Selected legacy comparison side has no archived region",
+        ));
+    }
+    let region_sha256 = hash(archived_file(files, &format!("diff/{side}/model.brep"))?);
+    Ok(json!({
+        "comparison_id": comparison_id, "part_id": part_id, "side": side,
+        "report_sha256": digest, "region_sha256": region_sha256,
+        "before": report["before"], "after": report["after"],
+    }))
 }
 
 impl Job {
@@ -97,6 +456,7 @@ impl Job {
         let scratch = tempfile::Builder::new().prefix("marker-cad-").tempdir()?;
         let mut args = Vec::new();
         let mut native_references = Vec::new();
+        let mut comparison = None;
         match &input {
             Section {
                 section_id,
@@ -104,28 +464,48 @@ impl Job {
                 origin_mm,
                 normal,
             } => {
-                if section_id.trim().is_empty()
-                    || section_id.len() > 128
-                    || section_id.contains('\0')
-                    || *revision > 9_007_199_254_740_991
-                {
-                    return Err(Error::invalid(
-                        "Section needs a nonblank ID up to 128 bytes and a safe integer revision",
-                    ));
-                }
-                if normal.iter().all(|value| *value == 0.0) {
-                    return Err(Error::invalid("Section normal must be nonzero"));
-                }
+                args.push("section".into());
+                section_args(
+                    &mut args,
+                    scratch.path(),
+                    section_id,
+                    *revision,
+                    origin_mm,
+                    normal,
+                )?;
+            }
+            ComparisonSection {
+                comparison_id,
+                part_id,
+                side,
+                section_id,
+                revision,
+                origin_mm,
+                normal,
+            } => {
+                comparison = Some(comparison_binding(
+                    store,
+                    &preview_id,
+                    &archive.identity,
+                    &archive.files,
+                    comparison_id,
+                    part_id,
+                    side,
+                )?);
                 args.extend([
-                    "section".into(),
-                    format!("--section-id={section_id}").into(),
-                    "--revision".into(),
-                    revision.to_string().into(),
-                    "--output".into(),
-                    scratch.path().join("result").into_os_string(),
+                    "comparison-section".into(),
+                    format!("--comparison-id={comparison_id}").into(),
+                    format!("--part-id={part_id}").into(),
+                    format!("--side={side}").into(),
                 ]);
-                push_vector(&mut args, "--origin", origin_mm);
-                push_vector(&mut args, "--normal", normal);
+                section_args(
+                    &mut args,
+                    scratch.path(),
+                    section_id,
+                    *revision,
+                    origin_mm,
+                    normal,
+                )?;
             }
             PickDirection {
                 reference,
@@ -226,6 +606,7 @@ impl Job {
             input,
             args,
             native_references,
+            comparison,
         })
     }
 
@@ -267,12 +648,21 @@ impl Job {
                 section_id,
                 revision,
                 ..
+            }
+            | CadReviewInput::ComparisonSection {
+                section_id,
+                revision,
+                ..
             } => {
                 if result["schema"] != "cad-plane-section/v1"
                     || result["identity"] != self.identity
                     || result["section_id"] != *section_id
                     || result["revision"] != *revision
                     || !matches!(status, "intersected" | "coincident" | "empty" | "contact")
+                    || self
+                        .comparison
+                        .as_ref()
+                        .is_some_and(|binding| result.get("comparison") != Some(binding))
                 {
                     return Err(worker_error());
                 }
@@ -383,3 +773,7 @@ fn worker_error() -> Error {
         "CAD worker could not produce a valid query result",
     )
 }
+
+#[cfg(test)]
+#[path = "cad_review_tests.rs"]
+mod tests;

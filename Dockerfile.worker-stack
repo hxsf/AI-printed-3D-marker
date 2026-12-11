@@ -1,0 +1,75 @@
+FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS web-build
+RUN --mount=type=bind,source=web,target=/source,ro --mount=type=secret,id=build_ca \
+    if test -f /run/secrets/build_ca; then export NODE_EXTRA_CA_CERTS=/run/secrets/build_ca; fi \
+    && mkdir /build && cp -a /source/. /build/ && cd /build \
+    && npm ci && npm run build && mv dist /web-dist \
+    && rm -rf /build /root/.npm
+
+FROM rust:1.96.0-slim-trixie@sha256:c37af730be4fd8104cbf9aedbd6ab259e51ca2d5437817a0f8680edf66ac6c28 AS rust-toolchain
+
+# Bind the pinned compiler read-only; do not duplicate its full filesystem in
+# the build layer (also keeps rootless VFS builders within a modest disk budget).
+FROM python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS rust-build
+RUN --mount=from=rust-toolchain,source=/usr/local/rustup,target=/usr/local/rustup,ro \
+    --mount=type=bind,source=src,target=/inputs/src,ro \
+    --mount=type=bind,source=artifacts,target=/inputs/artifacts,ro \
+    --mount=type=bind,source=cad_samples,target=/inputs/cad_samples,ro \
+    --mount=type=bind,source=slicer,target=/inputs/slicer,ro \
+    --mount=type=bind,source=tests/fixtures,target=/inputs/tests/fixtures,ro \
+    --mount=type=bind,source=Cargo.toml,target=/inputs/Cargo.toml,ro \
+    --mount=type=bind,source=Cargo.lock,target=/inputs/Cargo.lock,ro \
+    --mount=type=secret,id=build_ca \
+    apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/* \
+    && set -- /usr/local/rustup/toolchains/*/bin \
+    && export PATH="$1:$PATH" CARGO_HOME=/build/cargo-home \
+    && if test -f /run/secrets/build_ca; then export CARGO_HTTP_CAINFO=/run/secrets/build_ca; fi \
+    && mkdir /build && cp -a /inputs/. /build/ && cd /build \
+    && cargo build --locked --release --bin marker-api --bin fake-agent --bin cad-agent \
+    && cargo test --locked --release --lib remote_worker \
+    && cargo test --locked --release --bin marker-api \
+    && mkdir /binaries \
+    && cp target/release/marker-api target/release/fake-agent target/release/cad-agent /binaries/ \
+    && cd / && rm -rf /build /usr/local/cargo/registry
+
+# Both final images share this layer, including the fixed CAD runtime. Build
+# inputs and compiler outputs do not remain in an intermediate COPY layer.
+FROM python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS stack-runtime
+WORKDIR /app
+RUN --mount=type=bind,source=cad_samples,target=/source/cad_samples,ro \
+    --mount=type=bind,source=web/scripts/seed-review.py,target=/source/seed-review.py,ro \
+    --mount=type=bind,source=deploy/compose-api-entrypoint.py,target=/source/compose-api-entrypoint.py,ro \
+    --mount=type=bind,source=deploy/worker-entrypoint.py,target=/source/worker-entrypoint.py,ro \
+    --mount=from=rust-build,source=/binaries,target=/binaries,ro \
+    --mount=from=web-build,source=/web-dist,target=/web-dist,ro \
+    --mount=type=secret,id=build_ca \
+    apt-get update \
+    && apt-get install -y --no-install-recommends git libgl1 libglib2.0-0t64 libgomp1 libxrender1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && if test -f /run/secrets/build_ca; then export PIP_CERT=/run/secrets/build_ca; fi \
+    && python -m pip install --no-cache-dir -r /source/cad_samples/requirements.txt \
+    && useradd --uid 10001 --create-home marker \
+    && mkdir /data /work && chown 10001:10001 /data /work \
+    && mkdir -p /app/bin /app/deploy /app/web/dist /app/web/scripts \
+    && cp /binaries/* /app/bin/ && cp -a /web-dist/. /app/web/dist/ \
+    && cp -a /source/cad_samples /app/cad_samples \
+    && cp /source/seed-review.py /app/web/scripts/ \
+    && cp /source/compose-api-entrypoint.py /source/worker-entrypoint.py /app/deploy/ \
+    && chmod -R a+rX /app
+ENV PYTHONDONTWRITEBYTECODE=1 XDG_CACHE_HOME=/tmp/cad-cache
+USER 10001:10001
+
+FROM stack-runtime AS api
+ARG SOURCE_REVISION
+LABEL org.opencontainers.image.source="https://github.com/hxsf/AI-printed-3D-marker" \
+      org.opencontainers.image.revision="${SOURCE_REVISION}"
+EXPOSE 3000
+HEALTHCHECK --interval=5s --timeout=5s --start-period=90s --retries=6 \
+  CMD python -c "from pathlib import Path; import urllib.request; assert Path('/tmp/marker-stack-ready').is_file(); urllib.request.urlopen('http://127.0.0.1:3000/health', timeout=3)"
+ENTRYPOINT ["python", "/app/deploy/compose-api-entrypoint.py"]
+
+FROM stack-runtime AS worker
+ARG SOURCE_REVISION
+LABEL org.opencontainers.image.source="https://github.com/hxsf/AI-printed-3D-marker" \
+      org.opencontainers.image.revision="${SOURCE_REVISION}"
+ENTRYPOINT ["python", "/app/deploy/worker-entrypoint.py", "--api", "http://api:3000", "--work-dir", "/work", "--cad-agent", "/app/bin/cad-agent", "--python", "/usr/local/bin/python3"]

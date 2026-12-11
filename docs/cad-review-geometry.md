@@ -1,5 +1,9 @@
 # CAD 剖面与边环查询
 
+新增 `comparison_section` 使用同一 CAD worker 截取已归档的多工件差异区域，绑定同一报告和区域摘要以供 3D/剖面共用。原整模型 `section` 不变。请求、配对条件和区域身份见 [API 契约](api-contract.md)。
+
+当前候选另兼容受支持的根级单件 legacy Diff，使用 `legacy-diff:<原始报告 SHA-256>:solid-difference-1` 绑定同一归档区域。解析器核对两版身份、唯一区域、清单与区域字节后，只对该 BREP 求交；不重建模型、求差或虚构原模型面引用。区域输入摘要位于 `comparison.region_sha256`，返回的 `brep.sha256` 则属于本次截线。区域截线与两份完整模型的剖面是不同结果；现有 Compare 切面控件不因此增加 Z2 编辑能力。
+
 从仓库根目录运行，沿用 [CAD 样件的 Python 依赖](cad-samples.md#生成与验收入口)。查询读取 [PR #6 的固定 A/B 样件](../artifacts/cad-sample/pair.json)，校验快照清单、产物摘要和版本身份，以 `model.brep` 为几何来源。参数和结果均使用模型的右手 XYZ 坐标，长度单位为毫米。GLB 的点转换为 CAD 坐标时用 `(x,y,z) → (1000x,-1000z,1000y)`，方向只换轴。
 
 ## 精确剖面
@@ -127,7 +131,6 @@ cargo test --locked --all-targets
 | 修订与重启 | 先查询更新的切面修订，再查较旧修订，各自返回原参数与身份。重启后重算 A/B 的剖面、方向和边环，共 6 次结果与重启前一致。会话、归档、标注及事件的读回内容一致。 |
 
 [机器实测记录](evidence/m1-cad-review-http.json)来自 `tests/cad_review_http.py`。此验收覆盖可信本机、单零件和已导入快照。正式 Web 接线、浏览器对晚到响应的调度、参照对齐、结果持久化及大模型负载仍待验证。
-
 
 ## 只读 CAD 测量
 

@@ -183,7 +183,7 @@ def verify(client, owned, docker=None):
                               "candidate": independent_candidate["id"], "completed_during_recovery": True},
         }
 
-    request_text = "开口半径改为 12 mm，通孔半径改为 1.9 mm"
+    request_text = "四个都改，开口半径改为 12 mm，通孔半径改为 1.9 mm"
     started = begin(request_text)
     recovery_result = None
     if docker:

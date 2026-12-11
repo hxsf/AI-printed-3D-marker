@@ -106,6 +106,13 @@ def section(snapshot: Path, output: Path, *, section_id: str, revision: int, ori
     frame["coordinate_system"] = index["coordinate_system"]
     identity = manifest["identity"]
     coincident = coincident_faces(plane, shape, index, identity)
+    return intersect_shape(shape, output, plane=plane, frame=frame, identity=identity,
+                           section_id=section_id, revision=revision, coincident=coincident)
+
+
+def intersect_shape(shape, output, *, plane, frame, identity, section_id, revision,
+                    coincident, comparison=None):
+    """One kernel section path for a frozen model or an archived comparison region."""
 
     operation = BRepAlgoAPI_Section(shape.wrapped, plane, False)
     operation.Approximation(False)
@@ -163,6 +170,9 @@ def section(snapshot: Path, output: Path, *, section_id: str, revision: int, ori
         "isolated_points_mm": contacts,
         "display_deflection_mm": DISPLAY_DEFLECTION_MM,
     }
+    if comparison is not None:
+        response["comparison"] = comparison
+        response["method"] = "OpenCascade BRepAlgoAPI_Section on archived comparison region BREP"
     pending = output / "section.json.tmp"
     write_json(pending, response)
     pending.replace(output / "section.json")

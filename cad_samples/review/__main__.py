@@ -8,6 +8,7 @@ import sys
 from OCP.Standard import Standard_Failure
 
 from .direction import PickUnresolved, pick_direction
+from .comparison import comparison_section
 from .loops import edge_loops
 from .measurement import measure_circle, measure_distance
 from .section import section
@@ -31,6 +32,17 @@ def main():
     cut.add_argument("--origin", type=float, nargs=3, metavar=("X", "Y", "Z"), required=True)
     cut.add_argument("--normal", type=float, nargs=3, metavar=("X", "Y", "Z"), required=True)
     cut.add_argument("--output", type=Path, required=True)
+
+    compared = subcommands.add_parser("comparison-section", help="Section an archived part-comparison region")
+    compared.add_argument("--snapshot", type=Path, required=True)
+    compared.add_argument("--comparison-id", required=True)
+    compared.add_argument("--part-id", required=True)
+    compared.add_argument("--side", choices=("removed", "added"), required=True)
+    compared.add_argument("--section-id", required=True)
+    compared.add_argument("--revision", type=int, required=True)
+    compared.add_argument("--origin", type=float, nargs=3, required=True)
+    compared.add_argument("--normal", type=float, nargs=3, required=True)
+    compared.add_argument("--output", type=Path, required=True)
 
     loops = subcommands.add_parser("edge-loops", help="List closed CAD boundaries for an edge or face")
     loops.add_argument("--snapshot", type=Path, required=True)
@@ -56,6 +68,11 @@ def main():
         if args.command == "section":
             result = section(args.snapshot, args.output, section_id=args.section_id,
                              revision=args.revision, origin=args.origin, normal=args.normal)
+        elif args.command == "comparison-section":
+            result = comparison_section(args.snapshot, args.output, comparison_id=args.comparison_id,
+                                        part_id=args.part_id, side=args.side,
+                                        section_id=args.section_id, revision=args.revision,
+                                        origin=args.origin, normal=args.normal)
         elif args.command == "edge-loops":
             result = edge_loops(args.snapshot, read_reference(args.edge) if args.edge else None,
                                 read_reference(args.face) if args.face else None)
@@ -70,7 +87,7 @@ def main():
         failure = {"status": "error", "message": str(error)}
         if isinstance(error, PickUnresolved):
             failure["code"] = "pick_unresolved"
-        if args.command == "section":
+        if args.command in ("section", "comparison-section"):
             failure.update(section_id=args.section_id, revision=args.revision)
         print(json.dumps(failure, ensure_ascii=False), file=sys.stderr)
         return 2

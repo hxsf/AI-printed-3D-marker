@@ -185,4 +185,209 @@ CREATE TRIGGER IF NOT EXISTS immutable_preview_source_commit_update BEFORE UPDAT
 BEGIN SELECT RAISE(ABORT,'Preview source commits are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS immutable_preview_source_commit_delete BEFORE DELETE ON preview_source_commits
 BEGIN SELECT RAISE(ABORT,'Preview source commits are immutable'); END;
-PRAGMA user_version=8;
+PRAGMA user_version=14;
+
+-- A message and its source dispatch are committed with the accepted attempt.
+-- The immutable outcome makes retries independent of later focus/configuration.
+CREATE TABLE IF NOT EXISTS conversation_source_inputs (
+    message_id INTEGER PRIMARY KEY REFERENCES conversation_messages(id),
+    context TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    attempt_id TEXT UNIQUE REFERENCES attempts(id)
+);
+CREATE TRIGGER IF NOT EXISTS immutable_conversation_source_update BEFORE UPDATE ON conversation_source_inputs
+BEGIN SELECT RAISE(ABORT,'Message source outcomes are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_conversation_source_delete BEFORE DELETE ON conversation_source_inputs
+BEGIN SELECT RAISE(ABORT,'Message source outcomes are immutable'); END;
+
+-- Explicit HTTP user-operation records, bounded independently of Agent events.
+CREATE TABLE IF NOT EXISTS feedback_actions (
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    submission_id TEXT NOT NULL,
+    request_sha256 TEXT NOT NULL,
+    record TEXT NOT NULL,
+    byte_length INTEGER NOT NULL,
+    UNIQUE(session_id,submission_id)
+);
+CREATE INDEX IF NOT EXISTS feedback_actions_session ON feedback_actions(session_id,sequence);
+CREATE TABLE IF NOT EXISTS feedback_action_stats (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id),
+    evicted_count INTEGER NOT NULL DEFAULT 0,
+    evicted_bytes INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS feedback_snapshots (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    submission_id TEXT NOT NULL,
+    request_sha256 TEXT NOT NULL,
+    manifest TEXT NOT NULL,
+    archive BLOB NOT NULL,
+    archive_sha256 TEXT NOT NULL,
+    UNIQUE(session_id,submission_id)
+);
+CREATE TRIGGER IF NOT EXISTS immutable_feedback_update BEFORE UPDATE ON feedback_snapshots
+BEGIN SELECT RAISE(ABORT,'Feedback snapshots are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_feedback_delete BEFORE DELETE ON feedback_snapshots
+BEGIN SELECT RAISE(ABORT,'Feedback snapshots are immutable'); END;
+
+-- Capture-time bytes survive action eviction and later history/version changes.
+CREATE TABLE IF NOT EXISTS feedback_captures (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    submission_id TEXT NOT NULL,
+    request_sha256 TEXT NOT NULL,
+    manifest TEXT NOT NULL,
+    manifest_sha256 TEXT NOT NULL,
+    UNIQUE(session_id,submission_id)
+);
+-- Compact, charged identities prevent discarded creation requests from reviving.
+-- No FK to feedback_captures: the live capture is removed in the same transaction.
+CREATE TABLE IF NOT EXISTS feedback_capture_discards (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    submission_id TEXT NOT NULL,
+    request_sha256 TEXT NOT NULL,
+    UNIQUE(session_id,submission_id)
+);
+CREATE TRIGGER IF NOT EXISTS immutable_feedback_capture_discard_update BEFORE UPDATE ON feedback_capture_discards
+BEGIN SELECT RAISE(ABORT,'Feedback discard identities are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_feedback_capture_discard_delete BEFORE DELETE ON feedback_capture_discards
+BEGIN SELECT RAISE(ABORT,'Feedback discard identities are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS discarded_feedback_capture_insert BEFORE INSERT ON feedback_captures
+WHEN EXISTS (SELECT 1 FROM feedback_capture_discards d
+    WHERE d.id=NEW.id OR (d.session_id=NEW.session_id AND d.submission_id=NEW.submission_id))
+BEGIN SELECT RAISE(ABORT,'Discarded feedback captures cannot be recreated'); END;
+CREATE TABLE IF NOT EXISTS feedback_capture_files (
+    capture_id TEXT NOT NULL REFERENCES feedback_captures(id),
+    name TEXT NOT NULL,
+    content BLOB NOT NULL,
+    sha256 TEXT NOT NULL,
+    media_type TEXT NOT NULL,
+    PRIMARY KEY(capture_id,name)
+);
+-- The API additionally verifies each same-session archive against its manifest.
+CREATE TRIGGER IF NOT EXISTS guarded_feedback_capture_discard_insert BEFORE INSERT ON feedback_capture_discards
+WHEN NOT EXISTS (SELECT 1 FROM feedback_captures c
+    WHERE c.id=NEW.id AND c.session_id=NEW.session_id
+        AND c.submission_id=NEW.submission_id AND c.request_sha256=NEW.request_sha256
+      AND CASE WHEN json_valid(c.manifest)
+          THEN json_extract(c.manifest,'$.discard_policy')='explicit_unexported/v1' ELSE 0 END
+      AND NOT EXISTS (SELECT 1 FROM feedback_snapshots s WHERE s.session_id=c.session_id
+          AND CASE
+              WHEN NOT json_valid(s.manifest) THEN 1
+              WHEN json_type(s.manifest) IS NOT 'object' THEN 1
+              WHEN json_extract(s.manifest,'$.schema') IS NOT 'workbench-feedback/v1' THEN 1
+              WHEN json_extract(s.manifest,'$.id') IS NOT s.id THEN 1
+              WHEN json_extract(s.manifest,'$.scope.session_id') IS NOT s.session_id THEN 1
+              WHEN json_type(s.manifest,'$.capture') IS NULL THEN 0
+              WHEN json_type(s.manifest,'$.capture') IS NOT 'object' THEN 1
+              WHEN json_type(s.manifest,'$.capture.id') IS NOT 'text' THEN 1
+              ELSE json_extract(s.manifest,'$.capture.id')=c.id
+          END))
+BEGIN SELECT RAISE(ABORT,'Only an explicitly discardable unexported capture can be discarded'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_feedback_capture_update BEFORE UPDATE ON feedback_captures
+BEGIN SELECT RAISE(ABORT,'Feedback captures are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_feedback_capture_delete BEFORE DELETE ON feedback_captures
+WHEN NOT EXISTS (SELECT 1 FROM feedback_captures c JOIN feedback_capture_discards d ON d.id=c.id AND d.session_id=c.session_id
+        AND d.submission_id=c.submission_id AND d.request_sha256=c.request_sha256
+    WHERE c.id=OLD.id
+      AND CASE WHEN json_valid(c.manifest)
+          THEN json_extract(c.manifest,'$.discard_policy')='explicit_unexported/v1' ELSE 0 END
+      AND NOT EXISTS (SELECT 1 FROM feedback_snapshots s WHERE s.session_id=c.session_id
+          AND CASE
+              WHEN NOT json_valid(s.manifest) THEN 1
+              WHEN json_type(s.manifest) IS NOT 'object' THEN 1
+              WHEN json_extract(s.manifest,'$.schema') IS NOT 'workbench-feedback/v1' THEN 1
+              WHEN json_extract(s.manifest,'$.id') IS NOT s.id THEN 1
+              WHEN json_extract(s.manifest,'$.scope.session_id') IS NOT s.session_id THEN 1
+              WHEN json_type(s.manifest,'$.capture') IS NULL THEN 0
+              WHEN json_type(s.manifest,'$.capture') IS NOT 'object' THEN 1
+              WHEN json_type(s.manifest,'$.capture.id') IS NOT 'text' THEN 1
+              ELSE json_extract(s.manifest,'$.capture.id')=c.id
+          END))
+BEGIN SELECT RAISE(ABORT,'Feedback captures are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_feedback_capture_file_update BEFORE UPDATE ON feedback_capture_files
+BEGIN SELECT RAISE(ABORT,'Feedback capture files are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_feedback_capture_file_delete BEFORE DELETE ON feedback_capture_files
+WHEN NOT EXISTS (SELECT 1 FROM feedback_captures c JOIN feedback_capture_discards d ON d.id=c.id AND d.session_id=c.session_id
+        AND d.submission_id=c.submission_id AND d.request_sha256=c.request_sha256
+    WHERE c.id=OLD.capture_id
+      AND CASE WHEN json_valid(c.manifest)
+          THEN json_extract(c.manifest,'$.discard_policy')='explicit_unexported/v1' ELSE 0 END
+      AND NOT EXISTS (SELECT 1 FROM feedback_snapshots s WHERE s.session_id=c.session_id
+          AND CASE
+              WHEN NOT json_valid(s.manifest) THEN 1
+              WHEN json_type(s.manifest) IS NOT 'object' THEN 1
+              WHEN json_extract(s.manifest,'$.schema') IS NOT 'workbench-feedback/v1' THEN 1
+              WHEN json_extract(s.manifest,'$.id') IS NOT s.id THEN 1
+              WHEN json_extract(s.manifest,'$.scope.session_id') IS NOT s.session_id THEN 1
+              WHEN json_type(s.manifest,'$.capture') IS NULL THEN 0
+              WHEN json_type(s.manifest,'$.capture') IS NOT 'object' THEN 1
+              WHEN json_type(s.manifest,'$.capture.id') IS NOT 'text' THEN 1
+              ELSE json_extract(s.manifest,'$.capture.id')=c.id
+          END))
+BEGIN SELECT RAISE(ABORT,'Feedback capture files are immutable'); END;
+
+-- Explicit user rasters are local to one frozen capture, never implicit export members.
+CREATE TABLE IF NOT EXISTS feedback_images (
+    id TEXT PRIMARY KEY,
+    capture_id TEXT NOT NULL REFERENCES feedback_captures(id),
+    submission_id TEXT NOT NULL,
+    request_sha256 TEXT NOT NULL,
+    alt TEXT NOT NULL,
+    content BLOB NOT NULL,
+    sha256 TEXT NOT NULL,
+    media_type TEXT NOT NULL CHECK(media_type='image/png'),
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    UNIQUE(capture_id,submission_id)
+);
+CREATE TRIGGER IF NOT EXISTS immutable_feedback_image_update BEFORE UPDATE ON feedback_images
+BEGIN SELECT RAISE(ABORT,'Feedback images are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_feedback_image_delete BEFORE DELETE ON feedback_images
+WHEN NOT EXISTS (SELECT 1 FROM feedback_captures c JOIN feedback_capture_discards d ON d.id=c.id AND d.session_id=c.session_id
+        AND d.submission_id=c.submission_id AND d.request_sha256=c.request_sha256
+    WHERE c.id=OLD.capture_id
+      AND CASE WHEN json_valid(c.manifest)
+          THEN json_extract(c.manifest,'$.discard_policy')='explicit_unexported/v1' ELSE 0 END
+      AND NOT EXISTS (SELECT 1 FROM feedback_snapshots s WHERE s.session_id=c.session_id
+          AND CASE
+              WHEN NOT json_valid(s.manifest) THEN 1
+              WHEN json_type(s.manifest) IS NOT 'object' THEN 1
+              WHEN json_extract(s.manifest,'$.schema') IS NOT 'workbench-feedback/v1' THEN 1
+              WHEN json_extract(s.manifest,'$.id') IS NOT s.id THEN 1
+              WHEN json_extract(s.manifest,'$.scope.session_id') IS NOT s.session_id THEN 1
+              WHEN json_type(s.manifest,'$.capture') IS NULL THEN 0
+              WHEN json_type(s.manifest,'$.capture') IS NOT 'object' THEN 1
+              WHEN json_type(s.manifest,'$.capture.id') IS NOT 'text' THEN 1
+              ELSE json_extract(s.manifest,'$.capture.id')=c.id
+          END))
+BEGIN SELECT RAISE(ABORT,'Feedback images are immutable'); END;
+
+-- One administrator-set budget per local data directory; usage is measured from rows.
+CREATE TABLE IF NOT EXISTS feedback_budget_settings (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    max_bytes INTEGER NOT NULL CHECK(max_bytes>0),
+    accounting_version INTEGER NOT NULL CHECK(accounting_version=1)
+);
+
+-- Explicit socketless fixture worker. Claims never expire or silently transfer.
+CREATE TABLE IF NOT EXISTS remote_worker_owner (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    worker_id TEXT NOT NULL UNIQUE
+);
+CREATE TRIGGER IF NOT EXISTS immutable_remote_worker_owner_update BEFORE UPDATE ON remote_worker_owner
+BEGIN SELECT RAISE(ABORT,'Worker ownership is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_remote_worker_owner_delete BEFORE DELETE ON remote_worker_owner
+BEGIN SELECT RAISE(ABORT,'Worker ownership is immutable'); END;
+CREATE TABLE IF NOT EXISTS remote_worker_jobs (
+    attempt_id TEXT PRIMARY KEY REFERENCES attempts(id),
+    kind TEXT NOT NULL CHECK(kind='manual_recess'),
+    state TEXT NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','claimed','settled')),
+    worker_id TEXT,
+    CHECK((state='queued' AND worker_id IS NULL) OR state='settled' OR
+          (state='claimed' AND worker_id IS NOT NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_claimed_remote_worker_job
+    ON remote_worker_jobs(state) WHERE state='claimed';

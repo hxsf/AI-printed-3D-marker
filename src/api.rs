@@ -1,11 +1,19 @@
 use crate::{
-    agent_supervisor::AgentSupervisor,
+    agent_supervisor::{AgentSupervisor, SourceRunner},
     cad_review::CadWorker,
     contract::*,
     conversation::{self, MessageInput},
+    feedback::{self, FeedbackInput},
+    feedback_actions::{self, ActionInput},
+    feedback_capture::{self, CaptureInput, ExportInput},
+    feedback_discard::{self, DiscardInput},
+    feedback_issue::{self, DraftInput},
+    feedback_materials::{self, UploadInput},
     print_queue::{QueuePage, QueueSelection},
+    project_dialogue::ProjectDecisionInput,
     releases::{ReleasePage, ReleaseSelection},
-    slicing::{ConfirmationInput, SlicePlan, Slicer},
+    remote_worker::{self, CompleteInput, RemoteMode, WorkerInput},
+    slicing::{ConfirmationInput, SlicePage, SlicePlan, Slicer},
     source_edit::{BuildSource, StartSourceDialogue, StartSourceEdit},
     store::{Error, Result, Store},
     supplements::{self, SupplementInput},
@@ -92,6 +100,52 @@ pub fn router_with_services(
     router_with_worker(store, cad, supervisor, slicer)
 }
 
+/// Explicit trusted-local socketless fixture mode. No managed/source/initial Agent is enabled.
+pub fn router_with_remote_worker(store: Arc<Store>, python: Option<PathBuf>) -> Router {
+    let worker_routes = Router::new()
+        .route("/v1/worker/jobs/claim", post(claim_worker_job))
+        .route("/v1/worker/jobs/{id}", get(read_worker_job))
+        .route("/v1/worker/jobs/{id}/complete", post(complete_worker_job))
+        .layer(DefaultBodyLimit::max(1024))
+        .layer(middleware::from_fn(no_store))
+        .with_state(store.clone());
+    router_with_services(store, python, None, None)
+        .merge(worker_routes)
+        .layer(Extension(RemoteMode))
+}
+
+async fn claim_worker_job(
+    State(store): State<Arc<Store>>,
+    Body(input): Body<WorkerInput>,
+) -> Result<Json<Value>> {
+    Ok(Json(
+        run(store, move |s| remote_worker::claim(s, &input.worker_id)).await?,
+    ))
+}
+
+async fn read_worker_job(
+    State(store): State<Arc<Store>>,
+    Path(id): Path<String>,
+    Query(input): Query<WorkerInput>,
+) -> Result<Json<Value>> {
+    Ok(Json(
+        run(store, move |s| {
+            remote_worker::read(s, &id, &input.worker_id)
+        })
+        .await?,
+    ))
+}
+
+async fn complete_worker_job(
+    State(store): State<Arc<Store>>,
+    Path(id): Path<String>,
+    Body(input): Body<CompleteInput>,
+) -> Result<Json<Value>> {
+    Ok(Json(
+        run(store, move |s| remote_worker::complete(s, &id, input)).await?,
+    ))
+}
+
 fn router_with_worker(
     store: Arc<Store>,
     cad: Option<Arc<CadWorker>>,
@@ -101,8 +155,13 @@ fn router_with_worker(
     Router::new()
         .merge(print_queue_routes())
         .merge(release_routes())
+        .merge(feedback_routes())
         .route("/v1/previews/{id}/approve", post(approve_model))
         .route("/v1/model-approvals/{id}/slices", post(start_slice))
+        .route(
+            "/v1/sessions/{id}/slices",
+            get(list_session_slices).layer(middleware::from_fn(no_store)),
+        )
         .route("/v1/slices/{id}", get(read_slice))
         .route("/v1/slices/{id}/confirm", post(confirm_slice))
         .route(
@@ -150,6 +209,10 @@ fn router_with_worker(
         .route("/v1/attempts/{id}/resume", post(resume_attempt))
         .route("/v1/attempts/{id}/replace-agent", post(replace_managed))
         .route("/v1/attempts/{id}/finish", post(finish))
+        .route(
+            "/v1/sessions/{sid}/attempts/{aid}/stop",
+            post(stop_managed_attempt),
+        )
         .route("/v1/attempts/{id}/previews", post(add_preview))
         .route("/v1/attempts/{id}/events", post(append_event))
         .route(
@@ -195,48 +258,64 @@ pub(crate) fn agent_socket_router(
     store: Arc<Store>,
     cad: Option<Arc<CadWorker>>,
     attempt_id: &str,
-    base_id: &str,
-    source_runner: Option<Arc<AgentSupervisor>>,
+    base_id: Option<&str>,
+    source_runner: Option<SourceRunner>,
 ) -> Router {
     let attempt = format!("/v1/attempts/{attempt_id}");
-    let base = format!("/v1/previews/{base_id}");
-    let artifacts = format!("{base}/artifacts/");
-    let annotations = format!("{base}/annotations");
-    let resolve = format!("{base}/resolve");
+    let base = base_id.map(|id| format!("/v1/previews/{id}"));
     let checkpoint = format!("{attempt}/checkpoint");
     let events = format!("{attempt}/events");
     let previews = format!("{attempt}/previews");
     let supplement_prefix = format!("{previews}/");
     let build_source = format!("{attempt}/build-source");
-    let source_version = format!("{base}/source-version");
+    let project_decision = format!("{attempt}/initial-project-decision");
     let source_enabled = source_runner.is_some();
-    let mut router = router_with_worker(store, cad, None, None);
+    let mut router = router_with_worker(store.clone(), cad, None, None);
     if let Some(runner) = source_runner {
-        router = router.merge(
-            Router::new()
-                .route(
-                    "/v1/attempts/{id}/build-source",
-                    post(build_source_candidate),
-                )
-                .layer(DefaultBodyLimit::max(1024 * 1024))
-                .layer(Extension(runner)),
-        );
+        router = router
+            .merge(
+                Router::new()
+                    .route(
+                        "/v1/attempts/{id}/build-source",
+                        post(build_source_candidate),
+                    )
+                    .layer(DefaultBodyLimit::max(1024 * 1024))
+                    .layer(Extension(runner)),
+            )
+            .merge(
+                Router::new()
+                    .route(
+                        "/v1/attempts/{id}/initial-project-decision",
+                        get(project_observation).post(accept_project_decision),
+                    )
+                    .layer(DefaultBodyLimit::max(8 * 1024))
+                    .with_state(store),
+            );
     }
     router.layer(middleware::from_fn(move |request: Request, next: Next| {
         let path = request.uri().path();
         let allowed = match *request.method() {
             Method::GET => {
                 path == attempt
-                    || path == base
-                    || path == annotations
-                    || (source_enabled && path == source_version)
-                    || path.starts_with(&artifacts)
+                    || (source_enabled && base.is_none() && path == project_decision)
+                    || base
+                        .as_ref()
+                        .and_then(|base| path.strip_prefix(base))
+                        .is_some_and(|tail| {
+                            matches!(tail, "" | "/annotations")
+                                || (source_enabled && tail == "/source-version")
+                                || tail.starts_with("/artifacts/")
+                        })
+            }
+            Method::POST if base.is_none() => {
+                source_enabled
+                    && (path == build_source || path == events || path == project_decision)
             }
             Method::POST => {
                 (source_enabled && path == build_source)
                     || path == checkpoint
                     || path == previews
-                    || path == resolve
+                    || path.strip_suffix("/resolve") == base.as_deref()
                     || path == events
                     || path
                         .strip_prefix(&supplement_prefix)
@@ -339,10 +418,27 @@ fn with_edit_details(mut attempt: Value) -> Value {
             }
         }
     }
-    if let Some(need) = pending_clarification(&attempt).filter(|need| need.is_source()) {
+    if let Some(source) = attempt["goal"]
+        .as_str()
+        .and_then(crate::source_edit::SourceGoal::read)
+        .and_then(|goal| goal.message)
+    {
+        attempt["source_dialogue"] = json!({"message_id":source.message_id});
+        if let Some(prior) = source.clarification {
+            attempt["source_dialogue"]["clarification_of"] = json!(prior.attempt_id);
+        }
+    }
+    if let Some(need) = pending_clarification(&attempt).filter(|need| need.is_initial_project()) {
         attempt["state"] = json!("awaiting_input");
-        attempt["source_dialogue"] =
+        attempt["initial_project"] =
             json!({"clarification": {"need": need, "message": need.question()}});
+    } else if let Some(need) = pending_clarification(&attempt).filter(|need| need.is_source()) {
+        attempt["state"] = json!("awaiting_input");
+        if attempt["source_dialogue"].is_null() {
+            attempt["source_dialogue"] = json!({});
+        }
+        attempt["source_dialogue"]["clarification"] =
+            json!({"need":need, "message":need.question()});
     }
     attempt
 }
@@ -410,11 +506,11 @@ async fn start_source_dialogue(
 }
 
 async fn build_source_candidate(
-    Extension(supervisor): Extension<Arc<AgentSupervisor>>,
+    Extension(runner): Extension<SourceRunner>,
     Path(id): Path<String>,
     Body(input): Body<BuildSource>,
 ) -> Result<impl IntoResponse> {
-    let preview = tokio::spawn(async move { supervisor.build_source(id, input).await })
+    let preview = tokio::spawn(async move { runner.build(id, input).await })
         .await
         .map_err(|error| Error::internal(error.to_string()))??;
     Ok((StatusCode::CREATED, Json(preview)))
@@ -423,24 +519,46 @@ async fn build_source_candidate(
 async fn read_editable_parameters(
     State(store): State<Arc<Store>>,
     Extension(supervisor): Extension<Option<Arc<AgentSupervisor>>>,
+    remote: Option<Extension<RemoteMode>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>> {
     let mut result = run(store, move |s| s.editable_parameters(&id)).await?;
-    result["manual_rebuild_available"] =
-        json!(supervisor.is_some() && !result["profile"].is_null());
+    result["manual_rebuild_available"] = json!(if remote.is_some() {
+        result["profile"] == RECESS_PARAMETER_PROFILE
+    } else {
+        supervisor.is_some_and(|manager| {
+            !result["profile"].is_null()
+                && (result["profile"] != crate::source_parameters::PROFILE
+                    || manager.scripted_replay())
+        })
+    });
     Ok(Json(result))
 }
 
 async fn start_parameter_edit(
     State(store): State<Arc<Store>>,
     Extension(supervisor): Extension<Option<Arc<AgentSupervisor>>>,
+    remote: Option<Extension<RemoteMode>>,
     Path(id): Path<String>,
     Body(input): Body<StartParameterEdit>,
 ) -> Result<impl IntoResponse> {
+    if remote.is_some() {
+        return Ok((
+            StatusCode::CREATED,
+            Json(run(store, move |s| remote_worker::enqueue(s, &id, input)).await?),
+        ));
+    }
     let supervisor = supervisor
         .ok_or_else(|| Error::new(503, "agents_disabled", "Managed Agents are not configured"))?;
     let sid = id.clone();
     let goal = run(store, move |s| s.parameter_edit_goal(&sid, input)).await?;
+    if !supervisor.scripted_replay() && crate::source_edit::SourceGoal::read(&goal.goal).is_some() {
+        return Err(Error::new(
+            503,
+            "source_edit_disabled",
+            "Enable managed local scripted replay",
+        ));
+    }
     Ok((StatusCode::CREATED, Json(supervisor.start(id, goal).await?)))
 }
 
@@ -516,6 +634,24 @@ async fn resume_attempt(
         Json(run(s, move |s| s.resume_attempt(&id, input)).await?),
     ))
 }
+async fn stop_managed_attempt(
+    Extension(supervisor): Extension<Option<Arc<AgentSupervisor>>>,
+    Path((sid, aid)): Path<(String, String)>,
+    Body(input): Body<StopAttempt>,
+) -> Result<impl IntoResponse> {
+    let supervisor = supervisor
+        .ok_or_else(|| Error::new(503, "agents_disabled", "Managed Agents are not configured"))?;
+    let receipt = supervisor
+        .stop_attempt(&sid, &aid, input.input_revision)
+        .await?;
+    let status = if receipt["cleanup"] == "pending" {
+        StatusCode::ACCEPTED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(receipt)))
+}
+
 async fn finish(
     State(s): State<Arc<Store>>,
     Path(id): Path<String>,
@@ -580,6 +716,277 @@ fn artifact_response((bytes, digest, media_type): (Vec<u8>, String, String)) -> 
     )
         .into_response()
 }
+
+fn private_json(status: StatusCode, value: Value) -> Response {
+    (
+        status,
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        Json(value),
+    )
+        .into_response()
+}
+
+fn feedback_routes() -> Router<Arc<Store>> {
+    Router::new()
+        .route(
+            "/v1/sessions/{sid}/feedback-captures",
+            post(create_feedback_capture).layer(DefaultBodyLimit::max(2048)),
+        )
+        .route(
+            "/v1/sessions/{sid}/feedback-captures/{id}",
+            get(read_feedback_capture),
+        )
+        .route(
+            "/v1/sessions/{sid}/feedback-captures/{id}/export",
+            post(export_feedback_capture).layer(DefaultBodyLimit::max(feedback::REQUEST_LIMIT)),
+        )
+        .route(
+            "/v1/sessions/{sid}/feedback-captures/{id}/discard",
+            post(discard_feedback_capture).layer(DefaultBodyLimit::max(128)),
+        )
+        .route(
+            "/v1/sessions/{sid}/feedback-captures/{id}/images",
+            post(upload_feedback_image)
+                .layer(DefaultBodyLimit::max(feedback_materials::REQUEST_LIMIT)),
+        )
+        .route(
+            "/v1/sessions/{sid}/feedback-captures/{id}/images/{image_id}/asset",
+            get(download_feedback_image),
+        )
+        .route(
+            "/v1/sessions/{id}/feedback-actions",
+            get(read_feedback_actions)
+                .post(record_feedback_action)
+                .layer(DefaultBodyLimit::max(2048)),
+        )
+        .route(
+            "/v1/sessions/{id}/feedback",
+            post(create_feedback).layer(DefaultBodyLimit::max(feedback::REQUEST_LIMIT)),
+        )
+        .route("/v1/sessions/{sid}/feedback/{id}", get(read_feedback))
+        .route(
+            "/v1/sessions/{sid}/feedback/{id}/issue-draft",
+            post(preview_feedback_issue)
+                .layer(DefaultBodyLimit::max(feedback_issue::REQUEST_LIMIT)),
+        )
+        .route(
+            "/v1/sessions/{sid}/feedback/{id}/bundle",
+            get(download_feedback),
+        )
+        .route_layer(middleware::from_fn(feedback_headers))
+}
+
+async fn feedback_headers(request: Request, next: Next) -> Response {
+    let mut response = no_store(request, next).await;
+    response.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        header::HeaderValue::from_static("nosniff"),
+    );
+    response
+}
+
+async fn create_feedback_capture(
+    State(store): State<Arc<Store>>,
+    Path(sid): Path<String>,
+    Body(input): Body<CaptureInput>,
+) -> Result<Response> {
+    let (created, value) = run(store, move |store| {
+        feedback_capture::create(store, &sid, input)
+    })
+    .await?;
+    Ok(private_json(
+        if created {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
+        value,
+    ))
+}
+
+async fn read_feedback_capture(
+    State(store): State<Arc<Store>>,
+    Path((sid, id)): Path<(String, String)>,
+) -> Result<Response> {
+    Ok(private_json(
+        StatusCode::OK,
+        run(store, move |store| feedback_capture::read(store, &sid, &id)).await?,
+    ))
+}
+
+async fn export_feedback_capture(
+    State(store): State<Arc<Store>>,
+    Path((sid, id)): Path<(String, String)>,
+    Body(input): Body<ExportInput>,
+) -> Result<Response> {
+    let (created, value) = run(store, move |store| {
+        feedback_capture::export(store, &sid, &id, input)
+    })
+    .await?;
+    Ok(private_json(
+        if created {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
+        value,
+    ))
+}
+
+async fn discard_feedback_capture(
+    State(store): State<Arc<Store>>,
+    Path((sid, id)): Path<(String, String)>,
+    Body(_input): Body<DiscardInput>,
+) -> Result<Response> {
+    Ok(private_json(
+        StatusCode::OK,
+        run(store, move |store| {
+            feedback_discard::discard(store, &sid, &id)
+        })
+        .await?,
+    ))
+}
+
+async fn upload_feedback_image(
+    State(store): State<Arc<Store>>,
+    Path((sid, id)): Path<(String, String)>,
+    Body(input): Body<UploadInput>,
+) -> Result<Response> {
+    let (created, value) = run(store, move |store| {
+        feedback_materials::upload(store, &sid, &id, input)
+    })
+    .await?;
+    Ok(private_json(
+        if created {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
+        value,
+    ))
+}
+
+async fn download_feedback_image(
+    State(store): State<Arc<Store>>,
+    Path((sid, id, image_id)): Path<(String, String, String)>,
+) -> Result<Response> {
+    let asset = run(store, move |store| {
+        feedback_materials::asset(store, &sid, &id, &image_id)
+    })
+    .await?;
+    Ok(artifact_response(asset))
+}
+
+async fn record_feedback_action(
+    State(store): State<Arc<Store>>,
+    Path(sid): Path<String>,
+    Body(input): Body<ActionInput>,
+) -> Result<Response> {
+    let (created, value) = run(store, move |store| {
+        feedback_actions::append(store, &sid, input)
+    })
+    .await?;
+    Ok(private_json(
+        if created {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
+        value,
+    ))
+}
+
+async fn read_feedback_actions(
+    State(store): State<Arc<Store>>,
+    Path(sid): Path<String>,
+) -> Result<Response> {
+    Ok(private_json(
+        StatusCode::OK,
+        run(store, move |store| feedback_actions::list(store, &sid)).await?,
+    ))
+}
+
+async fn create_feedback(
+    State(store): State<Arc<Store>>,
+    Path(sid): Path<String>,
+    Body(input): Body<FeedbackInput>,
+) -> Result<Response> {
+    let (created, value) = run(store, move |store| feedback::create(store, &sid, input)).await?;
+    Ok(private_json(
+        if created {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
+        value,
+    ))
+}
+
+async fn read_feedback(
+    State(store): State<Arc<Store>>,
+    Path((sid, id)): Path<(String, String)>,
+) -> Result<Response> {
+    Ok(private_json(
+        StatusCode::OK,
+        run(store, move |store| feedback::read(store, &sid, &id)).await?,
+    ))
+}
+
+async fn download_feedback(
+    State(store): State<Arc<Store>>,
+    Path((sid, id)): Path<(String, String)>,
+) -> Result<Response> {
+    let (bytes, digest) = run(store, move |store| feedback::download(store, &sid, &id)).await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/gzip".to_owned()),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"feedback.tar.gz\"".to_owned(),
+            ),
+            (header::CACHE_CONTROL, "no-store".to_owned()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+            (header::ETAG, format!("\"{digest}\"")),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+async fn preview_feedback_issue(
+    State(store): State<Arc<Store>>,
+    Path((sid, id)): Path<(String, String)>,
+    Body(input): Body<DraftInput>,
+) -> Result<Response> {
+    let disposition = if input.download {
+        "attachment"
+    } else {
+        "inline"
+    };
+    let bytes = run(store, move |store| {
+        feedback_issue::preview(store, &sid, &id, input)
+    })
+    .await?;
+    Ok((
+        [
+            (
+                header::CONTENT_TYPE,
+                "text/markdown; charset=utf-8".to_owned(),
+            ),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("{disposition}; filename=\"issue-draft.md\""),
+            ),
+            (header::CACHE_CONTROL, "no-store".to_owned()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+        ],
+        bytes,
+    )
+        .into_response())
+}
 async fn download_glb(State(s): State<Arc<Store>>, Path(id): Path<String>) -> Result<Response> {
     Ok(artifact_response(
         run(s, move |s| s.artifact(&id, "model.glb")).await?,
@@ -615,6 +1022,11 @@ async fn cad_review(
 ) -> Response {
     let mut context = json!({"status":"error","preview_id":id});
     if let CadReviewInput::Section {
+        section_id,
+        revision,
+        ..
+    }
+    | CadReviewInput::ComparisonSection {
         section_id,
         revision,
         ..
@@ -752,6 +1164,17 @@ async fn read_slice(
     Path(id): Path<String>,
 ) -> Result<Json<Value>> {
     Ok(Json(run(store, move |s| s.get_slice(&id)).await?))
+}
+
+async fn list_session_slices(
+    State(store): State<Arc<Store>>,
+    Path(id): Path<String>,
+    query: std::result::Result<Query<SlicePage>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<Value>> {
+    let Query(page) = query.map_err(|error| Error::new(400, "bad_input", error.body_text()))?;
+    Ok(Json(
+        run(store, move |s| s.list_session_slices(&id, page)).await?,
+    ))
 }
 
 async fn confirm_slice(
@@ -901,15 +1324,37 @@ async fn send_message(
     State(store): State<Arc<Store>>,
     Extension(worker): Extension<Option<Arc<CadWorker>>>,
     Path(id): Path<String>,
+    Extension(supervisor): Extension<Option<Arc<AgentSupervisor>>>,
     Body(input): Body<MessageInput>,
 ) -> Result<impl IntoResponse> {
-    let (created, message) = conversation::send(store, worker, id, input).await?;
+    let (created, message) = conversation::send(store, worker, id, input, supervisor).await?;
     let status = if created {
         StatusCode::CREATED
     } else {
         StatusCode::OK
     };
     Ok((status, Json(message)))
+}
+
+async fn project_observation(
+    State(store): State<Arc<Store>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    run(store, move |store| store.project_observation(&id))
+        .await
+        .map(Json)
+}
+
+async fn accept_project_decision(
+    State(store): State<Arc<Store>>,
+    Path(id): Path<String>,
+    Body(input): Body<ProjectDecisionInput>,
+) -> Result<Json<Option<crate::source_project::ProjectGoal>>> {
+    run(store, move |store| {
+        store.accept_project_decision(&id, input)
+    })
+    .await
+    .map(Json)
 }
 
 async fn list_messages(

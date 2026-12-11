@@ -39,17 +39,24 @@ pub enum ClarificationNeed {
     SourceTargets,
     SourceOpeningValue,
     SourceBoreValue,
+    SourceBoreScope,
     SourceLayout,
     SourceUnchanged,
+    InitialProjectDimensions,
 }
 
 impl ClarificationNeed {
+    pub(crate) fn is_initial_project(self) -> bool {
+        self == Self::InitialProjectDimensions
+    }
+
     pub(crate) fn is_source(self) -> bool {
         matches!(
             self,
             Self::SourceTargets
                 | Self::SourceOpeningValue
                 | Self::SourceBoreValue
+                | Self::SourceBoreScope
                 | Self::SourceLayout
                 | Self::SourceUnchanged
         )
@@ -71,10 +78,16 @@ impl ClarificationNeed {
                 "开口半径要改到多少？请给出 10–15 mm 的绝对值，例如「开口半径改为 12 mm」。"
             }
             Self::SourceBoreValue => {
-                "通孔半径要改到多少？请给出 1.2–2.2 mm 的绝对值，例如「通孔半径改为 1.9 mm」。"
+                "公开 B 样件的通孔半径是四孔共享参数。请同时确认四孔范围和 1.2–2.2 mm 的绝对值，例如「四个都改，通孔半径改为 1.9 mm」。"
+            }
+            Self::SourceBoreScope => {
+                "现有公开 B 样件的 hole_radius 会同时改变四个通孔及相连的三个锥形孔口。只勾选一个孔不代表同意改四个；当前离线流程不能可靠地只改这个孔。若确认全部修改，请在同一条消息中回复「四个都改，通孔半径改为 1.9 mm」（半径范围 1.2–2.2 mm）。"
             }
             Self::SourceLayout => {
                 "选定版本没有可唯一识别的样件参数。请选带开口和通孔参数的公开 B 样件预览，或补充要修改的位置。"
+            }
+            Self::InitialProjectDimensions => {
+                "孔是仅供螺丝穿过，还是要与螺纹配合？请确认用途，并给出方垫片边长、厚度或中心通孔直径中尚未明确的尺寸（mm）。"
             }
             Self::SourceUnchanged => {
                 "选定版本已经是这些尺寸。请给出不同的目标值，或选择另一个基准版本。"
@@ -207,7 +220,7 @@ impl ManualRecessGoal {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ParameterEdit {
     pub parameter_id: String,
@@ -247,6 +260,12 @@ pub struct CheckpointProgress {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResumeAttempt {
+    pub input_revision: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StopAttempt {
     pub input_revision: i64,
 }
 
@@ -321,6 +340,15 @@ pub enum CadReviewInput {
         origin_mm: [f64; 3],
         normal: [f64; 3],
     },
+    ComparisonSection {
+        comparison_id: String,
+        part_id: String,
+        side: String,
+        section_id: String,
+        revision: u64,
+        origin_mm: [f64; 3],
+        normal: [f64; 3],
+    },
     PickDirection {
         reference: GeometryReference,
         point_mm: [f64; 3],
@@ -355,6 +383,8 @@ pub struct EventInput {
     pub stage: Option<ProgressStage>,
     pub clarification: Option<ClarificationNeed>,
     pub source_tool: Option<crate::source_edit::SourceObservation>,
+    #[serde(default)]
+    pub tool_timing: Option<crate::operation_trace::ToolTiming>,
 }
 
 #[derive(Deserialize, Serialize)]

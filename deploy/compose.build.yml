@@ -1,0 +1,20 @@
+# Explicit local verification override; the default file only pulls images.
+services:
+  api:
+    image: "marker-stack-api:${IMAGE_TAG:?Set IMAGE_TAG to the complete commit SHA}"
+    pull_policy: never
+    build:
+      context: ..
+      dockerfile: Dockerfile.worker-stack
+      target: api
+      args:
+        SOURCE_REVISION: "${IMAGE_TAG:?Set IMAGE_TAG to the complete commit SHA}"
+  worker:
+    image: "marker-stack-worker:${IMAGE_TAG:?Set IMAGE_TAG to the complete commit SHA}"
+    pull_policy: never
+    build:
+      context: ..
+      dockerfile: Dockerfile.worker-stack
+      target: worker
+      args:
+        SOURCE_REVISION: "${IMAGE_TAG:?Set IMAGE_TAG to the complete commit SHA}"

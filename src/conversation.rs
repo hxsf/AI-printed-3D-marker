@@ -1,7 +1,9 @@
 use crate::{
+    agent_supervisor::AgentSupervisor,
     api::run,
     cad_review::CadWorker,
     contract::{CadReviewInput, EntityKind, GeometryReference},
+    message_source::{self, SourceContext},
     snapshot::hash,
     store::{Error, Result, Store, parse},
 };
@@ -21,6 +23,8 @@ pub(crate) struct MessageInput {
     submission_id: String,
     text: String,
     attachments: Vec<AttachmentInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_context: Option<SourceContext>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -270,7 +274,7 @@ fn existing(conn: &Connection, sid: &str, submission: &str, digest: &str) -> Res
             "submission_conflict",
             "Submission ID already belongs to different content",
         )),
-        Some((record, _)) => Ok(Some(record)),
+        Some((record, _)) => Ok(Some(message_source::decorate(conn, record)?)),
         None => Ok(None),
     }
 }
@@ -285,9 +289,11 @@ pub(crate) fn list(store: &Store, sid: &str, after: i64) -> Result<Vec<Value>> {
         "SELECT id,submission_id,text,attachments FROM conversation_messages
          WHERE session_id=?1 AND id>?2 ORDER BY id LIMIT ?3",
     )?;
-    Ok(stmt
-        .query_map(params![sid, after, PAGE_SIZE], |row| message(row, sid))?
-        .collect::<std::result::Result<Vec<_>, _>>()?)
+    stmt.query_map(params![sid, after, PAGE_SIZE], |row| message(row, sid))?
+        .collect::<std::result::Result<Vec<_>, _>>()?
+        .into_iter()
+        .map(|record| message_source::decorate(&conn, record))
+        .collect()
 }
 
 pub(crate) fn saved_attachment(
@@ -664,7 +670,9 @@ pub(crate) async fn send(
     cad: Option<Arc<CadWorker>>,
     sid: String,
     input: MessageInput,
+    supervisor: Option<Arc<AgentSupervisor>>,
 ) -> Result<(bool, Value)> {
+    let received = crate::operation_trace::StageClock::start();
     validate_input(&input)?;
     let digest = hash(&serde_json::to_vec(&input)?);
     let submission = input.submission_id.clone();
@@ -685,6 +693,9 @@ pub(crate) async fn send(
         .await?
     };
     if let Some(record) = replay {
+        if let Some(supervisor) = supervisor {
+            supervisor.follow_message(&record).await?;
+        }
         return Ok((false, record));
     }
 
@@ -698,22 +709,523 @@ pub(crate) async fn send(
         }
         attachments.push(frozen);
     }
+    let prepared = PreparedMessage {
+        sid,
+        input,
+        digest,
+        attachments,
+        received: Some(received),
+    };
+    if let Some(supervisor) = supervisor {
+        supervisor.accept_message(prepared).await
+    } else {
+        run(store, move |store| {
+            persist(store, prepared, MessageAdmission::default())
+        })
+        .await
+    }
+}
+
+pub(crate) struct PreparedMessage {
+    pub sid: String,
+    input: Arc<MessageInput>,
+    digest: String,
+    attachments: Vec<Value>,
+    received: Option<crate::operation_trace::StageClock>,
+}
+
+#[derive(Default, Clone, Copy)]
+pub(crate) struct MessageAdmission {
+    pub source_enabled: bool,
+    pub initial_enabled: bool,
+    pub busy: bool,
+    pub blocked: bool,
+}
+
+pub(crate) fn persist(
+    store: &Store,
+    prepared: PreparedMessage,
+    admission: MessageAdmission,
+) -> Result<(bool, Value)> {
+    let PreparedMessage {
+        sid,
+        input,
+        digest,
+        attachments,
+        received,
+    } = prepared;
+    let submission = &input.submission_id;
     let frozen = serde_json::to_string(&attachments)?;
-    run(store, move |store| {
-        let mut conn = store.connection()?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(record) = existing(&tx, &sid, &submission, &digest)? {
-            return Ok((false, record));
-        }
-        ensure_previews(&tx, &sid, &input)?;
-        tx.execute(
-            "INSERT INTO conversation_messages(session_id,submission_id,request_sha256,text,attachments)
-             VALUES (?1,?2,?3,?4,?5)",
-            params![sid, submission, digest, input.text, frozen],
+    let mut conn = store.connection()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some(record) = existing(&tx, &sid, submission, &digest)? {
+        return Ok((false, record));
+    }
+    ensure_previews(&tx, &sid, &input)?;
+    tx.execute(
+        "INSERT INTO conversation_messages(session_id,submission_id,request_sha256,text,attachments)
+         VALUES (?1,?2,?3,?4,?5)",
+        params![sid, submission, digest, input.text, frozen],
+    )?;
+    let record = json!({"id":tx.last_insert_rowid(), "session_id":sid,
+        "submission_id":submission, "role":"user", "text":input.text, "attachments":attachments});
+    if let Some(context) = &input.source_context {
+        message_source::accept(store, &tx, &sid, &record, context, admission)?;
+    } else if admission.initial_enabled {
+        message_source::accept_legacy_initial(store, &tx, &sid, &record, admission.blocked)?;
+    }
+    let record = message_source::decorate(&tx, record)?;
+    if let Some(clock) = received {
+        crate::operation_trace::admit(
+            &tx,
+            &sid,
+            record["id"].as_i64().ok_or_else(Error::missing)?,
+            &clock,
         )?;
-        let record = json!({"id":tx.last_insert_rowid(), "session_id":sid,
-            "submission_id":submission, "role":"user", "text":input.text, "attachments":attachments});
-        tx.commit()?;
-        Ok((true, record))
-    }).await
+    }
+    tx.commit()?;
+    Ok((true, record))
+}
+
+#[cfg(test)]
+mod initial_message_tests {
+    use super::*;
+    use crate::{
+        contract::{ClarificationNeed, FinishAttempt, Outcome},
+        project_dialogue::{ProjectAction, ProjectDecisionInput, ProjectDialogue},
+        source_edit::BuildSource,
+    };
+
+    fn enabled() -> MessageAdmission {
+        MessageAdmission {
+            source_enabled: true,
+            initial_enabled: true,
+            ..Default::default()
+        }
+    }
+    fn body(revision: i64, text: &str) -> Value {
+        json!({"submission_id":Uuid::new_v4().to_string(), "text":text, "attachments":[],
+            "source_context":{"base_preview_id":null,"source_commit_id":null,"expected_input_revision":revision}})
+    }
+    fn save(
+        store: &Store,
+        sid: &str,
+        body: Value,
+        admission: MessageAdmission,
+    ) -> Result<(bool, Value)> {
+        let input: MessageInput = serde_json::from_value(body)?;
+        validate_input(&input)?;
+        persist(
+            store,
+            PreparedMessage {
+                received: None,
+                sid: sid.into(),
+                digest: hash(&serde_json::to_vec(&input)?),
+                input: Arc::new(input),
+                attachments: vec![],
+            },
+            admission,
+        )
+    }
+    fn setup() -> (tempfile::TempDir, Store, String) {
+        let data = tempfile::tempdir().unwrap();
+        let store = Store::open(data.path().into()).unwrap();
+        let sid = store.create_session().unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        (data, store, sid)
+    }
+    fn aid(record: &Value) -> &str {
+        record["source_dispatch"]["attempt_id"].as_str().unwrap()
+    }
+    fn create(revision: i64, diameter: &str) -> ProjectDecisionInput {
+        serde_json::from_str(&format!(r#"{{"input_revision":{revision},"decision":{{"create":{{"dimensions":{{"side_mm":40.50,"thickness_mm":4,"hole_diameter_mm":{diameter}}}}}}}}}"#)).unwrap()
+    }
+
+    #[test]
+    fn web_null_target_receipt_is_atomic_and_immutable() {
+        let (_data, store, sid) = setup();
+        let input = body(0, "做个方垫片");
+        let first = save(&store, &sid, input.clone(), enabled()).unwrap();
+        assert!(first.0);
+        assert_eq!(first.1["source_context"], input["source_context"]);
+        assert_eq!(
+            first.1["source_dispatch"],
+            json!({"status":"accepted","attempt_id":aid(&first.1),"base_preview_id":null,"source_commit_id":null})
+        );
+        let repeat = save(&store, &sid, input, MessageAdmission::default()).unwrap();
+        assert!(!repeat.0);
+        assert_eq!(first.1, repeat.1);
+        assert_eq!(store.session(&sid).unwrap()["input_revision"], 1);
+        let stale = save(&store, &sid, body(0, "别的尺寸"), enabled()).unwrap_err();
+        assert_eq!(stale.code, "revision_conflict");
+        assert_eq!(list(&store, &sid, 0).unwrap().len(), 1);
+        let goal = store.attempt(aid(&first.1)).unwrap();
+        assert!(ProjectDialogue::read(goal["goal"].as_str().unwrap()).is_some());
+        assert!(goal["base_preview_id"].is_null());
+    }
+
+    #[test]
+    fn initial_ask_answer_is_bound_and_only_accepted_plan_can_build() {
+        let (_data, store, sid) = setup();
+        let first = save(&store, &sid, body(0, "给 M3 螺丝用"), enabled())
+            .unwrap()
+            .1;
+        let id = aid(&first);
+        assert!(
+            store
+                .source_build_job(
+                    id,
+                    BuildSource {
+                        tool_call_id: None,
+                        input_revision: 1,
+                        files: Default::default()
+                    }
+                )
+                .is_err()
+        );
+        store
+            .accept_project_decision(
+                id,
+                ProjectDecisionInput {
+                    input_revision: 1,
+                    decision: ProjectAction::Ask {
+                        need: ClarificationNeed::InitialProjectDimensions,
+                    },
+                },
+            )
+            .unwrap();
+        assert!(store.previews(&sid).unwrap().is_empty());
+        let answer = save(
+            &store,
+            &sid,
+            body(1, "只穿过，中心开 4 毫米通孔"),
+            enabled(),
+        )
+        .unwrap()
+        .1;
+        let id2 = aid(&answer);
+        let observation = store.project_observation(id2).unwrap();
+        assert_eq!(observation["clarification"]["attempt_id"], id);
+        assert_eq!(observation["clarification"]["message_id"], first["id"]);
+        assert_eq!(observation["clarification"]["text"], first["text"]);
+        assert_eq!(
+            store
+                .accept_project_decision(id, create(1, "4"))
+                .err()
+                .unwrap()
+                .code,
+            "stale_attempt"
+        );
+        for invalid in ["4.201", "4e0", "1.99"] {
+            assert!(
+                store
+                    .accept_project_decision(id2, create(2, invalid))
+                    .is_err()
+            );
+            assert!(store.attempt(id2).unwrap()["checkpoint"].is_null());
+        }
+        let project = store
+            .accept_project_decision(id2, create(2, "4.20"))
+            .unwrap()
+            .unwrap();
+        assert!(store.accept_project_decision(id2, create(2, "8")).is_err());
+        let files = project.files();
+        for (path, text) in &files {
+            store
+                .append_event(
+                    id2,
+                    crate::contract::EventInput {
+                        tool_timing: None,
+                        input_revision: 2,
+                        preview_id: None,
+                        message: format!("Created {path}"),
+                        stage: Some(crate::contract::ProgressStage::SourceTool),
+                        clarification: None,
+                        source_tool: Some(
+                            crate::source_edit::SourceObservation::CreateSourceFile {
+                                path: path.clone(),
+                                sha256: hash(text.as_bytes()),
+                                byte_length: text.len(),
+                            },
+                        ),
+                    },
+                )
+                .unwrap();
+        }
+        assert!(
+            store
+                .append_event(
+                    id2,
+                    crate::contract::EventInput {
+                        tool_timing: None,
+                        input_revision: 2,
+                        preview_id: None,
+                        message: "Wrong file".into(),
+                        stage: Some(crate::contract::ProgressStage::SourceTool),
+                        clarification: None,
+                        source_tool: Some(
+                            crate::source_edit::SourceObservation::CreateSourceFile {
+                                path: "extra.py".into(),
+                                sha256: hash(b"extra"),
+                                byte_length: 5,
+                            }
+                        ),
+                    }
+                )
+                .is_err()
+        );
+        assert!(files["dimensions.py"].contains("40.5") && files["dimensions.py"].contains("4.2"));
+        // The runner accepts all and only the files in the frozen project plan.
+        let mut missing = files.clone();
+        missing.remove("editable_parameters.py");
+        assert!(
+            store
+                .source_build_job(
+                    id2,
+                    BuildSource {
+                        tool_call_id: None,
+                        input_revision: 2,
+                        files: missing
+                    }
+                )
+                .is_err()
+        );
+        let mut changed = files.clone();
+        changed
+            .get_mut("dimensions.py")
+            .unwrap()
+            .push_str("EXTRA = 1\n");
+        assert!(
+            store
+                .source_build_job(
+                    id2,
+                    BuildSource {
+                        tool_call_id: None,
+                        input_revision: 2,
+                        files: changed
+                    }
+                )
+                .is_err()
+        );
+        let job = store
+            .source_build_job(
+                id2,
+                BuildSource {
+                    tool_call_id: None,
+                    input_revision: 2,
+                    files,
+                },
+            )
+            .unwrap();
+        let job = serde_json::to_value(job).unwrap();
+        assert!(job.get("base_identity").is_none());
+        assert_eq!(
+            job["root_identity"]["model_uid"],
+            store.session(&sid).unwrap()["model_uid"]
+        );
+        assert!(store.previews(&sid).unwrap().is_empty());
+    }
+
+    #[test]
+    fn defaults_legacy_receipts_and_initial_no_action_do_not_change_source_contract() {
+        let (_data, store, sid) = setup();
+        let first = save(&store, &sid, body(0, "你好"), MessageAdmission::default())
+            .unwrap()
+            .1;
+        assert_eq!(first["source_dispatch"]["status"], "disabled");
+        let second = save(
+            &store,
+            &sid,
+            {
+                let mut chat = body(0, "你好");
+                chat["source_context"]["base_preview_id"] = json!("a-selected-target");
+                chat
+            },
+            MessageAdmission {
+                source_enabled: true,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .1;
+        assert_eq!(second["source_dispatch"]["status"], "no_action");
+        assert_eq!(store.session(&sid).unwrap()["input_revision"], 0);
+        let error = save(
+            &store,
+            &sid,
+            body(0, "请把孔改一下"),
+            MessageAdmission {
+                source_enabled: true,
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "source_target_required");
+        assert_eq!(list(&store, &sid, 0).unwrap().len(), 2);
+        let mut input = body(0, "普通旧 HTTP 文本");
+        input.as_object_mut().unwrap().remove("source_context");
+        let old = save(&store, &sid, input.clone(), enabled()).unwrap().1;
+        assert!(old.get("source_context").is_none() && old.get("source_dispatch").is_none());
+        let id = message_source::dispatched_attempt(&store, &old)
+            .unwrap()
+            .unwrap();
+        store
+            .accept_project_decision(
+                &id,
+                ProjectDecisionInput {
+                    input_revision: 1,
+                    decision: ProjectAction::NoAction,
+                },
+            )
+            .unwrap();
+        assert_eq!(store.session(&sid).unwrap()["state"], "idle");
+        assert_eq!(save(&store, &sid, input, enabled()).unwrap().1, old);
+        assert_eq!(store.session(&sid).unwrap()["input_revision"], 1);
+    }
+
+    #[test]
+    fn initial_never_takes_explicit_source_target_or_frozen_evidence() {
+        let (_data, store, sid) = setup();
+        let mut input = body(0, "通孔半径改为 1.9 mm");
+        input["source_context"]["base_preview_id"] = json!("missing-preview");
+        input["source_context"]["source_commit_id"] = json!("missing-commit");
+        assert!(save(&store, &sid, input, enabled()).is_err());
+        assert_eq!(store.session(&sid).unwrap()["input_revision"], 0);
+        let input: MessageInput = serde_json::from_value(body(0, "做个方垫片")).unwrap();
+        let prepared = PreparedMessage {
+            received: None,
+            sid: sid.clone(),
+            digest: hash(&serde_json::to_vec(&input).unwrap()),
+            input: Arc::new(input),
+            attachments: vec![
+                json!({"id":"evidence","preview_id":"old","source":{"kind":"annotation"}}),
+            ],
+        };
+        let record = persist(&store, prepared, enabled()).unwrap().1;
+        assert_eq!(record["source_dispatch"]["status"], "no_action");
+        assert_eq!(record["attachments"][0]["preview_id"], "old");
+        assert!(store.session(&sid).unwrap()["current_attempt_id"].is_null());
+    }
+
+    #[test]
+    fn running_initial_correction_fences_old_revision_and_blocked_rolls_back() {
+        let (_data, store, sid) = setup();
+        let first = save(&store, &sid, body(0, "first"), enabled()).unwrap().1;
+        let blocked = MessageAdmission {
+            blocked: true,
+            ..enabled()
+        };
+        assert_eq!(
+            save(&store, &sid, body(1, "blocked"), blocked)
+                .unwrap_err()
+                .code,
+            "agent_busy"
+        );
+        assert_eq!(list(&store, &sid, 0).unwrap().len(), 1);
+        let second = save(&store, &sid, body(1, "corrected"), enabled())
+            .unwrap()
+            .1;
+        assert_eq!(store.attempt(aid(&first)).unwrap()["state"], "superseded");
+        assert_eq!(
+            store
+                .accept_project_decision(aid(&first), create(1, "4"))
+                .err()
+                .unwrap()
+                .code,
+            "stale_attempt"
+        );
+        store
+            .finish(
+                aid(&second),
+                FinishAttempt {
+                    input_revision: 2,
+                    outcome: Outcome::Failed,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            save(&store, &sid, first_to_input(&first), enabled())
+                .unwrap()
+                .1,
+            first
+        );
+        assert_eq!(store.session(&sid).unwrap()["input_revision"], 2);
+    }
+    #[test]
+    fn archived_session_and_other_workflow_never_become_initial_dialogues() {
+        let (_data, store, sid) = setup();
+        let old = store
+            .start_attempt(
+                &sid,
+                crate::contract::StartAttempt {
+                    expected_input_revision: 0,
+                    base_preview_id: None,
+                    goal: "public import".into(),
+                },
+            )
+            .unwrap();
+        let id = old["id"].as_str().unwrap();
+        let record = save(&store, &sid, body(1, "做个方垫片"), enabled())
+            .unwrap()
+            .1;
+        assert_eq!(record["source_dispatch"]["status"], "no_action");
+        assert_eq!(store.session(&sid).unwrap()["current_attempt_id"], id);
+        store
+            .finish(
+                id,
+                FinishAttempt {
+                    input_revision: 1,
+                    outcome: Outcome::Completed,
+                },
+            )
+            .unwrap();
+        // A minimal historical row is sufficient to exercise routing, with no
+        // geometry import or CAD execution required by this storage test.
+        store.connection().unwrap().execute("INSERT INTO previews(id,session_id,attempt_id,input_revision,source_python,parameters,geometry_refs,stl,sha256) VALUES ('old-preview',?1,?2,1,'','{}','[]',x'00','test')",params![sid,id]).unwrap();
+        let record = save(&store, &sid, body(1, "做个方垫片"), enabled())
+            .unwrap()
+            .1;
+        assert_eq!(record["source_dispatch"]["status"], "no_action");
+        assert_eq!(store.session(&sid).unwrap()["input_revision"], 1);
+        assert_eq!(store.previews(&sid).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn raw_initial_goals_cannot_bypass_message_opt_in() {
+        let (_data, store, sid) = setup();
+        for goal in [
+            json!({"command":"create_cad_source_project","side_mm":40,"hole_diameter_mm":4,"thickness_mm":4}),
+            json!({"command":"create_cad_source_project","extra":"malformed"}),
+            json!({"command":"plan_initial_source_project","message_id":1,"clarification_of":null}),
+        ] {
+            assert!(
+                store
+                    .start_attempt(
+                        &sid,
+                        crate::contract::StartAttempt {
+                            expected_input_revision: 0,
+                            base_preview_id: None,
+                            goal: goal.to_string()
+                        }
+                    )
+                    .is_err()
+            );
+        }
+        assert_eq!(store.session(&sid).unwrap()["input_revision"], 0);
+        let accepted = save(&store, &sid, body(0, "做个方垫片"), enabled())
+            .unwrap()
+            .1;
+        assert!(
+            store
+                .accept_project_decision(aid(&accepted), create(1, "4"))
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    fn first_to_input(record: &Value) -> Value {
+        json!({"submission_id":record["submission_id"],"text":record["text"],"attachments":[],"source_context":record["source_context"]})
+    }
 }

@@ -17,6 +17,17 @@
 
 ## 单机启动工作台
 
+新的 [API + Worker Compose 入口](docs/compose-deployment.md)将生产 Web/状态与 CAD 执行分成两个容器；当前支持公开 B 样件的参数修改、真实 CAD 候选及原归档读回。默认仅映射 localhost，两份独立数据卷，无 Docker socket、Bambu 或模型密钥。普通消息只保存，首件、任意源码建模、LLM 和切片未接入此模式。
+
+发布后使用同一完整 commit SHA 的两份镜像启动；本地源码构建使用文档中的显式 override。新增配置不表示镜像已经上传 GHCR。
+
+```sh
+export IMAGE_TAG=完整40位提交SHA
+docker compose -f deploy/compose.yml up -d --no-build --pull always --wait
+```
+
+### 原完整工具链入口
+
 在 Linux 上准备项目 CAD 依赖、Git CLI、rootless Docker 和本机安装的 Bambu Studio，再运行以下命令。
 
 ```sh

@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
-import { cadQuery, RequestError } from './api'
+import { cadQuery, RequestError, sameIdentity } from './api'
 import type { CadIdentity, CadReference, Point, Preview, Reference } from './api'
 import { planeBasis } from './cutPlanes'
 import type { CutPlane, PlaneBasis } from './cutPlanes'
+import type { ComparisonBinding, DiffHighlight } from './geometricDiff'
 
 export interface ExactSection {
   schema: 'cad-plane-section/v1'
@@ -17,6 +18,7 @@ export interface ExactSection {
     closed: boolean; centre_mm?: Point; radius_mm?: number }[]
   isolated_points_mm: Point[]
   coincident_faces: CadReference[]
+  comparison?: ComparisonBinding
 }
 
 export interface EdgeLoop {
@@ -53,16 +55,22 @@ type QueryState =
   | { phase: 'ready'; result: ExactSection }
   | { phase: 'timeout' | 'error'; detail: string }
 
-export function useExactSection(preview: Preview, cut: CutPlane) {
-  return useSectionQuery(preview, cut.id, cut.revision, planeBasis(cut))
+export function useExactSection(preview: Preview, cut: CutPlane, enabled = true) {
+  return useSectionQuery(preview, cut.id, cut.revision, planeBasis(cut), undefined, enabled)
+}
+
+export function useComparisonSection(highlight: DiffHighlight, cut: CutPlane) {
+  return useSectionQuery(highlight.pair.candidate, cut.id, cut.revision, planeBasis(cut),
+    undefined, Boolean(highlight.comparison), highlight.comparison)
 }
 
 export function useSectionQuery(preview: Preview, id: string, revision: number, plane: PlaneBasis,
-  expectedHash?: string, enabled = true) {
+  expectedHash?: string, enabled = true, comparison?: ComparisonBinding) {
   const [retryCount, setRetryCount] = useState(0)
-  const key = `${preview.id}/${id}/${revision}/${retryCount}`
-  const [answer, setAnswer] = useState<{ key: string; state: QueryState }>()
   const { origin, normal } = plane
+  const key = JSON.stringify([preview.id, id, revision, retryCount, expectedHash, enabled,
+    origin, normal, comparison])
+  const [answer, setAnswer] = useState<{ key: string; state: QueryState }>()
 
   useEffect(() => {
     if (!enabled) return
@@ -70,7 +78,9 @@ export function useSectionQuery(preview: Preview, id: string, revision: number, 
     const query = async () => {
       try {
         const result = await cadQuery<ExactSection>(preview, 'cad-plane-section/v1', {
-          operation: 'section', section_id: id, revision, origin_mm: origin, normal,
+          operation: comparison ? 'comparison_section' : 'section',
+          ...(comparison && { comparison_id: comparison.comparison_id, part_id: comparison.part_id, side: comparison.side }),
+          section_id: id, revision, origin_mm: origin, normal,
         }, controller.signal)
         if (controller.signal.aborted) return
         if (result.section_id !== id || result.revision !== revision ||
@@ -78,6 +88,9 @@ export function useSectionQuery(preview: Preview, id: string, revision: number, 
             result.plane.origin.some((value, index) => Math.abs(value - origin[index]) > 1e-8) ||
             result.plane.normal.some((value, index) => Math.abs(value - normal[index]) > 1e-8)) {
           throw new RequestError('invalid_reference', '返回的剖面与当前切面或修订不一致')
+        }
+        if (comparison && !sameComparison(comparison, result.comparison)) {
+          throw new RequestError('invalid_reference', '返回的差异剖面与当前归档区域不一致')
         }
         setAnswer({ key, state: { phase: 'ready', result } })
       } catch (error) {
@@ -89,8 +102,15 @@ export function useSectionQuery(preview: Preview, id: string, revision: number, 
     }
     const timer = window.setTimeout(query, 270)
     return () => { clearTimeout(timer); controller.abort() }
-  }, [key, preview, id, revision, expectedHash, enabled, ...origin, ...normal])
+  }, [key, preview, id, revision, expectedHash, enabled, comparison, ...origin, ...normal])
 
   const state: QueryState = answer?.key === key ? answer.state : { phase: 'pending' }
   return { state, retry: () => setRetryCount(value => value + 1) }
+}
+
+function sameComparison(expected: ComparisonBinding, actual?: ComparisonBinding) {
+  return actual && actual.comparison_id === expected.comparison_id &&
+    actual.report_sha256 === expected.report_sha256 && actual.region_sha256 === expected.region_sha256 &&
+    actual.part_id === expected.part_id && actual.side === expected.side &&
+    actual.before && actual.after && sameIdentity(expected.before, actual.before) && sameIdentity(expected.after, actual.after)
 }

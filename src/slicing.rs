@@ -82,6 +82,22 @@ pub(crate) struct ConfirmationInput {
     plate_gcode_sha256: Vec<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct SlicePage {
+    after: Option<String>,
+    limit: usize,
+}
+
+impl Default for SlicePage {
+    fn default() -> Self {
+        Self {
+            after: None,
+            limit: 100,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) struct ArtifactRecord {
     pub(crate) byte_length: usize,
@@ -198,6 +214,59 @@ fn slice_job(conn: &Connection, id: &str) -> Result<(SliceJob, String, Option<St
         state,
         failure,
     ))
+}
+
+fn session_slices(conn: &Connection, sid: &str, page: SlicePage) -> Result<Value> {
+    if !(1..=1000).contains(&page.limit) {
+        return Err(Error::new(
+            422,
+            "bad_input",
+            "Slice limit must be 1 to 1000",
+        ));
+    }
+    let after = page
+        .after
+        .as_deref()
+        .map(|id| {
+            Uuid::parse_str(id)
+                .map(|id| id.to_string())
+                .map_err(|_| Error::new(422, "bad_input", "Slice cursor must be a UUID"))
+        })
+        .transpose()?;
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1)",
+        [sid],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        return Err(missing());
+    }
+    // This is discovery metadata, not an archive-integrity or approval result.
+    // Detail/artifact reads keep their existing receipt and byte verification.
+    // UUID ordering is not chronology. Refresh from the first page, since a
+    // running job with an earlier UUID may settle after the previous scan.
+    let mut statement = conn.prepare(
+        "SELECT j.id,p.id FROM slice_jobs j
+         JOIN model_approvals a ON a.id=j.approval_id
+         JOIN previews p ON p.id=a.preview_id
+         WHERE p.session_id=?1 AND j.state='ready' AND (?2 IS NULL OR j.id>?2)
+         ORDER BY j.id ASC LIMIT ?3",
+    )?;
+    let mut records = statement
+        .query_map(params![sid, after, page.limit + 1], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let has_more = records.len() > page.limit;
+    records.truncate(page.limit);
+    let next_after = records
+        .last()
+        .filter(|_| has_more)
+        .map(|record| record.0.clone());
+    let items = records.into_iter().map(|(slice_id, preview_id)| {
+        json!({"slice_id":slice_id,"preview_id":preview_id,"session_id":sid})
+    }).collect::<Vec<_>>();
+    Ok(json!({"items":items,"next_after":next_after}))
 }
 
 fn confirmation_record(conn: &Connection, slice_id: &str) -> Result<Option<Value>> {
@@ -394,7 +463,307 @@ pub(crate) fn confirmed_archive(
     })
 }
 
+#[derive(Default)]
+struct FeedbackProjection {
+    redactions: u64,
+    truncations: u64,
+}
+
+impl FeedbackProjection {
+    fn text(&mut self, value: &Value, limit: usize) -> Value {
+        let Some(text) = value.as_str() else {
+            return Value::Null;
+        };
+        let (text, stats) = crate::feedback_content::clean_text(text, limit);
+        self.redactions += stats["redactions"].as_u64().unwrap_or(0);
+        self.truncations += stats["truncations"].as_u64().unwrap_or(0);
+        json!(text)
+    }
+
+    fn setting(&mut self, value: &Value) -> Value {
+        match value {
+            Value::String(_) => self.text(value, 256),
+            Value::Bool(_) | Value::Number(_) => value.clone(),
+            Value::Array(values)
+                if values.len() <= 16
+                    && values
+                        .iter()
+                        .all(|v| v.is_string() || v.is_number() || v.is_boolean()) =>
+            {
+                json!(values.iter().map(|v| self.setting(v)).collect::<Vec<_>>())
+            }
+            _ => Value::Null,
+        }
+    }
+
+    fn metric(&mut self, value: &Value) -> Value {
+        let valid = value["status"] == "reported"
+            && value["value"]
+                .as_f64()
+                .is_some_and(|v| v.is_finite() && v >= 0.0);
+        json!({"value":if valid {value["value"].clone()} else {Value::Null},
+            "status":if valid {"reported"} else {"unavailable"},"source":self.text(&value["source"],512)})
+    }
+}
+
+fn feedback_vector(value: &Value, length: usize) -> Value {
+    if value.as_array().is_some_and(|values| {
+        values.len() == length
+            && values
+                .iter()
+                .all(|v| v.as_f64().is_some_and(f64::is_finite))
+    }) {
+        value.clone()
+    } else {
+        Value::Null
+    }
+}
+
+/// Read a specifically selected archived slice plate. This is an existing slice
+/// job, independent of CAD attempts/events; it does not slice, confirm or enqueue.
+pub(crate) fn feedback_plate(
+    conn: &Connection,
+    sid: &str,
+    preview_id: &str,
+    slice_id: &str,
+    plate_number: u32,
+) -> Result<Value> {
+    if [sid, preview_id, slice_id]
+        .iter()
+        .any(|id| Uuid::parse_str(id).is_err())
+    {
+        return Err(Error::invalid("Feedback slice references must be UUIDs"));
+    }
+    let owned: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM previews WHERE id=?1 AND session_id=?2)",
+        params![preview_id, sid],
+        |r| r.get(0),
+    )?;
+    if !owned {
+        return Err(Error::reference(
+            "Feedback slice preview must belong to this session",
+        ));
+    }
+    let (job, state, _) = slice_job(conn, slice_id)?;
+    if job.approval.preview_id != preview_id {
+        return Err(Error::reference(
+            "Feedback slice must belong to the selected approved preview",
+        ));
+    }
+    if state != "ready" {
+        return Err(Error::new(
+            409,
+            "slice_not_ready",
+            "Plate feedback requires an archived ready slice",
+        ));
+    }
+    job.plan.validate().map_err(|_| slice_mismatch())?;
+    if plate_number == 0 || plate_number as usize > job.plan.plates.len() {
+        return Err(Error::reference(
+            "Selected plate is absent from this slice plan",
+        ));
+    }
+    let approved = verified_approved_preview(conn, &job.approval)?;
+    if approved.session_id != sid {
+        return Err(Error::reference(
+            "Approved slice belongs to another session",
+        ));
+    }
+    let (receipt, receipt_sha256) = verified_receipt(conn, &job)?;
+    verify_artifacts(conn, &receipt)?;
+    let confirmation = confirmation_record(conn, slice_id)?;
+    if confirmation
+        .as_ref()
+        .is_some_and(|value| value["receipt_sha256"] != receipt_sha256)
+    {
+        return Err(slice_mismatch());
+    }
+    let observations = &receipt.slicer_observations;
+    let plates = observations["plates"]
+        .as_array()
+        .ok_or_else(slice_mismatch)?;
+    // The existing adapter assigns one unique observation and G-code to every
+    // planned plate. No geometry is recomputed or inferred from current state.
+    if plates.len() != job.plan.plates.len()
+        || (1..=plates.len())
+            .any(|number| plates.iter().filter(|p| p["plate"] == number).count() != 1)
+    {
+        return Err(slice_mismatch());
+    }
+    let plate = plates
+        .iter()
+        .find(|p| p["plate"] == plate_number)
+        .ok_or_else(slice_mismatch)?;
+    let gcode_name = format!("plate_{plate_number}.gcode");
+    let input_name = format!("plate_{plate_number}-input.json");
+    let placement_name = format!("plate_{plate_number}.json");
+    if plate["gcode_artifact"] != gcode_name
+        || plate["input_artifact"] != input_name
+        || plate["placement_artifact"] != placement_name
+    {
+        return Err(slice_mismatch());
+    }
+    let descriptor = |name: &str| -> Result<Value> {
+        let record = receipt.artifacts.get(name).ok_or_else(slice_mismatch)?;
+        Ok(json!({"name":name,"sha256":record.sha256,"byte_length":record.byte_length}))
+    };
+    let read_json = |name: &str| -> Result<Value> {
+        descriptor(name)?;
+        serde_json::from_slice(&get_artifact(conn, slice_id, name)?.0).map_err(|_| slice_mismatch())
+    };
+    let input = read_json(&input_name)?;
+    let planned = &job.plan.plates[plate_number as usize - 1];
+    if input["slice_id"] != slice_id
+        || input["approval"] != serde_json::to_value(&job.approval)?
+        || input["placement"]["plate"] != plate_number
+        || input["placement"]["center_mm"] != json!(planned.center_mm)
+        || input["placement"]["orientation"] != json!(planned.orientation)
+    {
+        return Err(slice_mismatch());
+    }
+    for name in [
+        "machine.json",
+        "process.json",
+        "filament.json",
+        "input.3mf",
+        "preset-sources.json",
+    ] {
+        if input["input_sha256"][name] != descriptor(name)?["sha256"] {
+            return Err(slice_mismatch());
+        }
+    }
+    let effective = read_json("effective-config.json")?;
+    let preset_sources = read_json("preset-sources.json")?;
+    let mut projection = FeedbackProjection::default();
+    let mut effective_config = json!({});
+    for key in [
+        "printer_settings_id",
+        "print_settings_id",
+        "filament_settings_id",
+        "filament_type",
+        "nozzle_diameter",
+        "layer_height",
+        "curr_bed_type",
+        "enable_support",
+        "support_type",
+        "support_threshold_angle",
+        "support_remove_small_overhang",
+        "support_on_build_plate_only",
+        "support_top_z_distance",
+        "support_bottom_z_distance",
+        "support_object_xy_distance",
+        "version",
+    ] {
+        effective_config[key] = projection.setting(&effective[key]);
+    }
+    let mut presets = json!({"source":"archived preset-sources.json","resolved_presets":{}});
+    for key in ["machine", "process", "filament"] {
+        presets["resolved_presets"][key] =
+            projection.text(&preset_sources["resolved_presets"][key], 256);
+    }
+    // Source paths and preset bodies are not feedback content. Preserve only
+    // already-recorded SHA-256 values; missing legacy provenance stays unavailable.
+    if let Some(sources) = preset_sources["source_file_sha256"].as_object() {
+        let hashes = sources
+            .values()
+            .map(|v| {
+                v.as_str()
+                    .filter(|v| {
+                        v.len() == 64
+                            && v.bytes()
+                                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    })
+                    .ok_or_else(slice_mismatch)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        presets["source_file_count"] = json!(hashes.len());
+        presets["source_sha256"] = if hashes.len() <= 128 {
+            json!(hashes)
+        } else {
+            Value::Null
+        };
+        presets["source_digests_omitted"] = json!(hashes.len() > 128);
+    } else {
+        presets["source_file_count"] = Value::Null;
+        presets["source_sha256"] = Value::Null;
+    }
+    let mut selected = json!({"plate":plate_number,"center_mm":planned.center_mm,"orientation":planned.orientation});
+    for (key, length) in [
+        ("bbox_mm", 4),
+        ("observed_bbox_mm", 4),
+        ("observed_model_bbox_mm", 4),
+        ("transform", 12),
+        ("observed_build_transform", 12),
+    ] {
+        selected[key] = feedback_vector(&plate[key], length);
+    }
+    selected["object_name"] = projection.text(&plate["object_name"], 256);
+    selected["triangle_count"] = json!(plate["triangle_count"].as_u64());
+    selected["height_mm"] = plate["height_mm"]
+        .as_f64()
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .map_or(Value::Null, |v| json!(v));
+    for key in [
+        "estimated_seconds",
+        "total_filament_g",
+        "support_filament_g",
+    ] {
+        selected[key] = projection.metric(&plate[key]);
+    }
+    selected["support_used"] = json!(plate["support_used"].as_bool());
+    selected["support_location"] = json!("not_determined_by_plate_summary");
+    selected["support_used_source"] = projection.text(&plate["support_used_source"], 512);
+    selected["warning"] = projection.text(&plate["warning"], 2048);
+    let slicer = json!({"name":projection.text(&observations["slicer"]["name"],256),
+        "version":projection.text(&observations["slicer"]["version"],256),"source":"archived receipt.json"});
+    let mut artifacts = json!({});
+    for (key, name) in [
+        ("gcode", gcode_name.as_str()),
+        ("plate_input", input_name.as_str()),
+        ("placement", placement_name.as_str()),
+        ("input_project", "input.3mf"),
+        ("sliced_project", "sliced.3mf"),
+        ("effective_config", "effective-config.json"),
+        ("preset_sources", "preset-sources.json"),
+        ("machine_preset", "machine.json"),
+        ("process_preset", "process.json"),
+        ("filament_preset", "filament.json"),
+    ] {
+        artifacts[key] = descriptor(name)?;
+    }
+    artifacts["receipt"] = json!({"name":"receipt.json","sha256":receipt_sha256,"byte_length":get_artifact(conn,slice_id,"receipt.json")?.0.len()});
+    let source_commit: Option<String> = conn
+        .query_row(
+            "SELECT commit_id FROM preview_source_commits WHERE preview_id=?1",
+            [preview_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if source_commit.as_ref().is_some_and(|v| {
+        v.len() != 40
+            || !v
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }) {
+        return Err(slice_mismatch());
+    }
+    Ok(
+        json!({"schema":"feedback-slice-plate/v1","execution_kind":"slice_job","state":"ready",
+        "session_id":sid,"preview_id":preview_id,"source_commit_id":source_commit,"slice_id":slice_id,"plate_number":plate_number,
+        "approval":job.approval,"receipt_sha256":receipt_sha256,"confirmation":confirmation,
+        "selected_plan":{"plate":plate_number,"center_mm":planned.center_mm,"orientation":planned.orientation,"enable_support":job.plan.enable_support},
+        "selected_plate":selected,"slicer":slicer,"effective_config":effective_config,"effective_config_scope":"whole_slice_job","presets":presets,"artifacts":artifacts,
+        "filtering":{"redactions":projection.redactions,"truncations":projection.truncations,
+            "unknown_fields":"omitted","missing_optional_fields":"null or unavailable"},
+        "included_binary_or_log_bytes":false,"measurements_are_slicer_estimates":true}),
+    )
+}
+
 impl Store {
+    pub(crate) fn list_session_slices(&self, sid: &str, page: SlicePage) -> Result<Value> {
+        session_slices(&*self.connection()?, sid, page)
+    }
+
     pub(crate) fn approve_model(&self, preview_id: &str, manifest: &str) -> Result<Value> {
         let preview = self.preview(preview_id)?;
         if preview["snapshot"]["manifest_sha256"].as_str() != Some(manifest) {
@@ -715,4 +1084,414 @@ fn read_file(path: &Path) -> std::io::Result<Vec<u8>> {
         return Err(std::io::Error::other("Invalid slice artifact type or size"));
     }
     fs::read(path)
+}
+
+#[cfg(test)]
+mod feedback_tests {
+    use super::*;
+    const SID: &str = "11111111-1111-4111-8111-111111111111";
+    const OTHER: &str = "22222222-2222-4222-8222-222222222222";
+    const PID: &str = "33333333-3333-4333-8333-333333333333";
+    const AID: &str = "44444444-4444-4444-8444-444444444444";
+    const SLICE: &str = "55555555-5555-4555-8555-555555555555";
+    const LATER: &str = "66666666-6666-4666-8666-666666666666";
+    const APPROVAL: &str = "77777777-7777-4777-8777-777777777777";
+
+    // Storage-only synthetic archives test bindings/projections; these bytes do
+    // not claim to be newly sliced 3MF, executable G-code or a CAD result.
+    fn fixture(state: &str, defect: &str, optional: bool) -> (Connection, SliceJob) {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        for sid in [SID, OTHER] {
+            conn.execute("INSERT INTO sessions(id,model_uid) VALUES (?1,?1)", [sid])
+                .unwrap();
+        }
+        conn.execute("INSERT INTO attempts(id,session_id,input_revision,goal,workspace_path) VALUES (?1,?2,1,'private goal','/private')",params![AID,SID]).unwrap();
+        let stl = b"synthetic original STL";
+        let identity = json!({"model_uid":SID,"preview_id":PID,"part_id":"part-1","version":"v1","geometry_sha256":sha(b"synthetic BREP")});
+        let manifest = serde_json::to_vec(&json!({"identity":identity})).unwrap();
+        conn.execute("INSERT INTO previews(id,session_id,attempt_id,input_revision,source_python,parameters,geometry_refs,stl,sha256) VALUES (?1,?2,?3,1,'private source','{}','[]',?4,?5)",params![PID,SID,AID,if defect=="stl" {b"changed STL".as_slice()} else {stl.as_slice()},sha(stl)]).unwrap();
+        conn.execute("INSERT INTO preview_snapshots(preview_id,cad_identity,manifest_sha256) VALUES (?1,?2,?3)",params![PID,identity.to_string(),sha(&manifest)]).unwrap();
+        conn.execute("INSERT INTO snapshot_artifacts(preview_id,name,content,sha256,media_type) VALUES (?1,'manifest.json',?2,?3,'application/json')",params![PID,manifest,sha(&manifest)]).unwrap();
+        conn.execute(
+            "INSERT INTO preview_source_commits(preview_id,commit_id) VALUES (?1,?2)",
+            params![PID, "a".repeat(40)],
+        )
+        .unwrap();
+        let approval = Approval {
+            id: APPROVAL.into(),
+            preview_id: PID.into(),
+            manifest_sha256: sha(&manifest),
+            model_stl_sha256: sha(stl),
+        };
+        conn.execute("INSERT INTO model_approvals(id,preview_id,manifest_sha256,model_stl_sha256) VALUES (?1,?2,?3,?4)",params![approval.id,PID,approval.manifest_sha256,approval.model_stl_sha256]).unwrap();
+        let plan = SlicePlan {
+            plates: vec![
+                Plate {
+                    center_mm: [100.0, 110.0],
+                    orientation: Orientation::Upright,
+                },
+                Plate {
+                    center_mm: [104.0, 130.0],
+                    orientation: Orientation::FlippedX,
+                },
+            ],
+            enable_support: true,
+        };
+        let job = SliceJob {
+            slice_id: SLICE.into(),
+            approval,
+            plan,
+        };
+        for id in [SLICE, LATER] {
+            conn.execute(
+                "INSERT INTO slice_jobs(id,approval_id,plan) VALUES (?1,?2,?3)",
+                params![id, APPROVAL, serde_json::to_string(&job.plan).unwrap()],
+            )
+            .unwrap();
+        }
+        let mut files = BTreeMap::new();
+        for name in ["machine.json", "process.json", "filament.json"] {
+            files.insert(
+                name.to_owned(),
+                serde_json::to_vec(
+                    &json!({"name":name,"machine_start_gcode":"PRIVATE CONFIG CODE"}),
+                )
+                .unwrap(),
+            );
+        }
+        files.insert("job.json".into(), serde_json::to_vec(&job).unwrap());
+        files.insert("input.3mf".into(), b"synthetic input project".to_vec());
+        files.insert("sliced.3mf".into(), b"synthetic sliced project".to_vec());
+        files.insert("slice.log".into(), b"PRIVATE RAW LOG".to_vec());
+        files.insert("effective-config.json".into(),serde_json::to_vec(&if optional {json!({"printer_settings_id":"archived H2C","print_settings_id":"archived standard","filament_settings_id":["archived PETG"],"filament_type":["PETG"],"nozzle_diameter":["0.4","0.4"],"layer_height":"0.2","curr_bed_type":"Textured PEI Plate","enable_support":"1","version":"archived-config-1","machine_start_gcode":"PRIVATE CONFIG CODE","api_key":"PRIVATE KEY"})} else {json!({"unknown_optional":"PRIVATE OPTIONAL"})}).unwrap());
+        files.insert("preset-sources.json".into(),serde_json::to_vec(&json!({"resolved_presets":{"machine":"archived machine","process":"archived process","filament":"archived filament"},"source_file_sha256":{"/PRIVATE/SOURCE/PATH":sha(b"synthetic preset")}})).unwrap());
+        let input_hashes: Value = json!(
+            [
+                "machine.json",
+                "process.json",
+                "filament.json",
+                "input.3mf",
+                "preset-sources.json"
+            ]
+            .iter()
+            .map(|name| (name.to_string(), json!(sha(&files[*name]))))
+            .collect::<serde_json::Map<_, _>>()
+        );
+        let mut plates = Vec::new();
+        for (index, planned) in job.plan.plates.iter().enumerate() {
+            let number = index + 1;
+            let placement = json!({"plate":number,"center_mm":planned.center_mm,"orientation":planned.orientation,"object_name":format!("synthetic-plate-{number}")});
+            let mut input = json!({"slice_id":SLICE,"approval":job.approval,"input_sha256":input_hashes,"placement":placement});
+            if defect == "input" && number == 2 {
+                input["slice_id"] = json!(LATER);
+            }
+            files.insert(
+                format!("plate_{number}-input.json"),
+                serde_json::to_vec(&input).unwrap(),
+            );
+            files.insert(
+                format!("plate_{number}.json"),
+                serde_json::to_vec(&placement).unwrap(),
+            );
+            files.insert(
+                format!("plate_{number}.gcode"),
+                format!("PRIVATE SYNTHETIC GCODE {number}").into_bytes(),
+            );
+            let mut observation = placement;
+            observation["gcode_artifact"] = json!(format!("plate_{number}.gcode"));
+            observation["input_artifact"] = json!(format!("plate_{number}-input.json"));
+            observation["placement_artifact"] = json!(format!("plate_{number}.json"));
+            if defect == "plate" && number == 2 {
+                observation["gcode_artifact"] = json!("plate_1.gcode");
+            }
+            if optional {
+                observation["estimated_seconds"] =
+                    json!({"value":100*number,"status":"reported","source":"archived result.json"});
+                observation["support_used"] = json!(true);
+                observation["warning"] = json!("Authorization: Bearer SYNTHETIC CREDENTIAL");
+                observation["raw_tool"] = json!("PRIVATE TOOL");
+            }
+            plates.push(observation);
+        }
+        let receipt = Receipt {
+            schema_version: 1,
+            job: job.clone(),
+            slicer_observations: json!({"slicer":{"name":"Bambu Studio","version":"archived-02.09.02.62","raw":"PRIVATE"},"plates":plates,"raw":"PRIVATE"}),
+            artifacts: files
+                .iter()
+                .map(|(name, bytes)| {
+                    (
+                        name.clone(),
+                        ArtifactRecord {
+                            byte_length: bytes.len(),
+                            sha256: sha(bytes),
+                        },
+                    )
+                })
+                .collect(),
+        };
+        let receipt_bytes = serde_json::to_vec(&receipt).unwrap();
+        files.insert("receipt.json".into(), receipt_bytes.clone());
+        for (name, bytes) in files {
+            let stored = if defect == "gcode" && name == "plate_2.gcode" {
+                b"changed G-code".to_vec()
+            } else {
+                bytes.clone()
+            };
+            conn.execute(
+                "INSERT INTO slice_artifacts(slice_id,name,content,sha256) VALUES (?1,?2,?3,?4)",
+                params![SLICE, name, stored, sha(&bytes)],
+            )
+            .unwrap();
+        }
+        if state == "ready" {
+            conn.execute(
+                "UPDATE slice_jobs SET state='ready',receipt_sha256=?2 WHERE id=?1",
+                params![SLICE, sha(&receipt_bytes)],
+            )
+            .unwrap();
+        } else if state == "failed" {
+            conn.execute(
+                "UPDATE slice_jobs SET state='failed',failure='synthetic' WHERE id=?1",
+                [SLICE],
+            )
+            .unwrap();
+        }
+        (conn, job)
+    }
+
+    #[test]
+    fn session_slice_history_pages_ready_ids_without_loading_archives() {
+        let (conn, job) = fixture("ready", "", false);
+        let first = "00000000-0000-4000-8000-000000000001";
+        let last = "99999999-9999-4999-8999-999999999999";
+        // Directory-only metadata fixtures intentionally have no artifact body:
+        // discovery must not load G-code, confirm, queue or validate an archive.
+        for id in [last, first] {
+            conn.execute(
+                "INSERT INTO slice_jobs(id,approval_id,plan,state,receipt_sha256) VALUES (?1,?2,?3,'ready','synthetic-directory-receipt')",
+                params![id, APPROVAL, serde_json::to_string(&job.plan).unwrap()],
+            ).unwrap();
+        }
+        conn.execute(
+            "INSERT INTO slice_jobs(id,approval_id,plan,state,failure) VALUES (?1,?2,?3,'failed','synthetic')",
+            params![Uuid::new_v4().to_string(), APPROVAL, serde_json::to_string(&job.plan).unwrap()],
+        ).unwrap();
+        let mut after = None;
+        for (expected, next) in [(first, Some(first)), (SLICE, Some(SLICE)), (last, None)] {
+            let page = session_slices(&conn, SID, SlicePage { after, limit: 1 }).unwrap();
+            assert_eq!(
+                page,
+                json!({"items":[{"slice_id":expected,"preview_id":PID,"session_id":SID}],"next_after":next})
+            );
+            after = page["next_after"].as_str().map(str::to_owned);
+        }
+        assert_eq!(
+            session_slices(
+                &conn,
+                SID,
+                SlicePage {
+                    after: Some(last.into()),
+                    limit: 100
+                }
+            )
+            .unwrap(),
+            json!({"items":[],"next_after":null})
+        );
+        let page = session_slices(&conn, SID, SlicePage::default()).unwrap();
+        assert_eq!(
+            page["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["slice_id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            [first, SLICE, last]
+        );
+        assert!(page["next_after"].is_null());
+        assert_eq!(SlicePage::default().limit, 100);
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM slice_confirmations", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn session_slice_history_scopes_ownership_and_rejects_unknown_or_invalid_page() {
+        let (conn, job) = fixture("ready", "", false);
+        let other_attempt = Uuid::new_v4().to_string();
+        let other_preview = Uuid::new_v4().to_string();
+        let other_approval = Uuid::new_v4().to_string();
+        let other_slice = Uuid::new_v4().to_string();
+        conn.execute("INSERT INTO attempts(id,session_id,input_revision,goal,workspace_path) VALUES (?1,?2,1,'synthetic directory fixture','/synthetic-directory-other')", params![other_attempt, OTHER]).unwrap();
+        conn.execute("INSERT INTO previews(id,session_id,attempt_id,input_revision,source_python,parameters,geometry_refs,stl,sha256) VALUES (?1,?2,?3,1,'synthetic directory fixture','{}','[]',X'00','synthetic')", params![other_preview, OTHER, other_attempt]).unwrap();
+        conn.execute("INSERT INTO preview_snapshots(preview_id,cad_identity,manifest_sha256) VALUES (?1,'{}','synthetic')", [&other_preview]).unwrap();
+        conn.execute("INSERT INTO model_approvals(id,preview_id,manifest_sha256,model_stl_sha256) VALUES (?1,?2,'synthetic','synthetic')", params![other_approval, other_preview]).unwrap();
+        conn.execute("INSERT INTO slice_jobs(id,approval_id,plan,state,receipt_sha256) VALUES (?1,?2,?3,'ready','synthetic-directory-receipt')", params![other_slice, other_approval, serde_json::to_string(&job.plan).unwrap()]).unwrap();
+        for (sid, preview, slice) in [
+            (SID, PID, SLICE),
+            (OTHER, other_preview.as_str(), other_slice.as_str()),
+        ] {
+            assert_eq!(
+                session_slices(&conn, sid, SlicePage::default()).unwrap(),
+                json!({"items":[{"session_id":sid,"preview_id":preview,"slice_id":slice}],"next_after":null})
+            );
+        }
+        let missing =
+            session_slices(&conn, &Uuid::new_v4().to_string(), SlicePage::default()).unwrap_err();
+        assert_eq!((missing.status, missing.code), (404, "not_found"));
+        for page in [
+            SlicePage {
+                after: None,
+                limit: 0,
+            },
+            SlicePage {
+                after: None,
+                limit: 1001,
+            },
+            SlicePage {
+                after: Some("not-an-id".into()),
+                limit: 1,
+            },
+            SlicePage {
+                after: Some("".into()),
+                limit: 1,
+            },
+        ] {
+            let error = session_slices(&conn, SID, page).unwrap_err();
+            assert_eq!((error.status, error.code), (422, "bad_input"));
+        }
+        assert!(
+            session_slices(
+                &conn,
+                SID,
+                SlicePage {
+                    after: None,
+                    limit: 1000
+                }
+            )
+            .is_ok()
+        );
+        assert!(serde_json::from_value::<SlicePage>(json!({"latest":true})).is_err());
+    }
+
+    #[test]
+    fn historical_second_plate_uses_exact_archive_and_redacts_only_projected_strings() {
+        let (conn, job) = fixture("ready", "", true);
+        let value = feedback_plate(&conn, SID, PID, SLICE, 2).unwrap();
+        assert_eq!(value["slice_id"], SLICE);
+        assert_eq!(value["execution_kind"], "slice_job");
+        assert_eq!(value["plate_number"], 2);
+        assert_eq!(value["selected_plate"]["orientation"], "flipped_x");
+        assert_eq!(value["selected_plate"]["estimated_seconds"]["value"], 200);
+        assert_eq!(value["selected_plate"]["warning"], "[REDACTED]");
+        assert_eq!(
+            value["effective_config"]["nozzle_diameter"],
+            json!(["0.4", "0.4"])
+        );
+        assert_eq!(value["slicer"]["version"], "archived-02.09.02.62");
+        assert_eq!(value["source_commit_id"], "a".repeat(40));
+        assert_eq!(
+            value["approval"]["model_stl_sha256"],
+            job.approval.model_stl_sha256
+        );
+        assert_eq!(
+            value["artifacts"]["gcode"]["sha256"],
+            sha(b"PRIVATE SYNTHETIC GCODE 2")
+        );
+        assert!(value["confirmation"].is_null());
+        for private in [
+            "PRIVATE",
+            "SYNTHETIC CREDENTIAL",
+            "machine_start_gcode",
+            "raw_tool",
+        ] {
+            assert!(!value.to_string().contains(private));
+        }
+        assert_eq!(
+            conn.query_row("SELECT state FROM slice_jobs WHERE id=?1", [LATER], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap(),
+            "running"
+        );
+        let confirmation_id = "88888888-8888-4888-8888-888888888888";
+        conn.execute(
+            "INSERT INTO slice_confirmations(id,slice_id,receipt_sha256) VALUES (?1,?2,?3)",
+            params![confirmation_id, SLICE, value["receipt_sha256"].as_str()],
+        )
+        .unwrap();
+        assert_eq!(
+            feedback_plate(&conn, SID, PID, SLICE, 2).unwrap()["confirmation"]["id"],
+            confirmation_id
+        );
+    }
+
+    #[test]
+    fn wrong_plate_other_session_and_other_preview_are_rejected() {
+        let (conn, _) = fixture("ready", "", true);
+        for plate in [0, 3] {
+            assert_eq!(
+                feedback_plate(&conn, SID, PID, SLICE, plate)
+                    .unwrap_err()
+                    .status,
+                422
+            );
+        }
+        assert_eq!(
+            feedback_plate(&conn, OTHER, PID, SLICE, 2)
+                .unwrap_err()
+                .status,
+            422
+        );
+        let other_preview = "99999999-9999-4999-8999-999999999999";
+        conn.execute("INSERT INTO previews(id,session_id,attempt_id,input_revision,source_python,parameters,geometry_refs,stl,sha256) VALUES (?1,?2,?3,1,'private','{}','[]',x'01','synthetic')",params![other_preview,SID,AID]).unwrap();
+        assert_eq!(
+            feedback_plate(&conn, SID, other_preview, SLICE, 2)
+                .unwrap_err()
+                .status,
+            422
+        );
+    }
+
+    #[test]
+    fn mandatory_plate_input_and_real_archive_byte_bindings_are_checked() {
+        for defect in ["plate", "input", "gcode", "stl"] {
+            let (conn, _) = fixture("ready", defect, true);
+            assert_eq!(
+                feedback_plate(&conn, SID, PID, SLICE, 2)
+                    .unwrap_err()
+                    .status,
+                409,
+                "{defect}"
+            );
+        }
+    }
+
+    #[test]
+    fn optional_old_summary_fields_are_unavailable_without_installation_fallback() {
+        let (conn, _) = fixture("ready", "", false);
+        let value = feedback_plate(&conn, SID, PID, SLICE, 2).unwrap();
+        assert!(value["effective_config"]["nozzle_diameter"].is_null());
+        assert!(value["selected_plate"]["observed_model_bbox_mm"].is_null());
+        assert_eq!(
+            value["selected_plate"]["estimated_seconds"]["status"],
+            "unavailable"
+        );
+        assert!(value["selected_plate"]["warning"].is_null());
+        assert!(!value.to_string().contains("PRIVATE OPTIONAL"));
+    }
+
+    #[test]
+    fn running_and_failed_jobs_do_not_claim_a_successful_plate() {
+        for state in ["running", "failed"] {
+            let (conn, _) = fixture(state, "", true);
+            let error = feedback_plate(&conn, SID, PID, SLICE, 2).unwrap_err();
+            assert_eq!(error.status, 409);
+            assert_eq!(error.code, "slice_not_ready");
+        }
+    }
 }

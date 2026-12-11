@@ -1,0 +1,8 @@
+# Test-only, COPY-only layer over an already-present CAD release image.
+# Build from repository root with --pull=false --network=none and verify the
+# local CAD_IMAGE digest first. The formal Dockerfile.agent is unchanged.
+ARG CAD_IMAGE=marker-agent:release
+FROM ${CAD_IMAGE}
+COPY --chmod=0755 cad_samples/ /app/cad_samples/
+COPY --chmod=0644 cad_samples/source_runner/__main__.py /app/cad_samples/source_runner/__production_main__.py
+COPY --chmod=0644 tests/source_inflight_cad_gate.py /app/cad_samples/source_runner/__main__.py

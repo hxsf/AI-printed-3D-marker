@@ -6,6 +6,7 @@ import { loadMaterialSection, materialTabId, sectionPlacement } from './previewM
 import type { SectionMaterial } from './previewMaterials'
 import { useResource } from './useResource'
 import type { ExactSection } from './cadReview'
+import type { ComparisonBinding } from './geometricDiff'
 import { planeBasis } from './cutPlanes'
 import type { CutPlane, PlaneBasis } from './cutPlanes'
 import { CutFineControls } from './CutControls'
@@ -93,7 +94,8 @@ function verticalMeasure(section?: ExactSection, cut?: CutPlane) {
 
 export function SectionViewport({ id, section, cut, adjust, error, timedOut, retry, view, change, motion,
   tool = sectionDefault, interaction, onInteraction, cancelToken, source, onViewport, onFrame, replay, selectContour,
-  selectedContour, drawingWindow, hideControls, placement, ink, inkReplay }: ViewProps & {
+  selectedContour, drawingWindow, hideControls, placement, ink, inkReplay, comparison }: ViewProps & {
+  comparison?: ComparisonBinding
   hideControls?: boolean; drawingWindow?: ReturnType<typeof sectionWindow>; cut?: CutPlane; adjust?: (patch: CutPatch) => void; section?: Section | ExactSection; timedOut?: boolean; replay?: Pick<SectionCapture, 'name' | 'plane' | 'revision'>; placement?: string
 }) {
   const { axis = 1, step = 0.01 } = view
@@ -188,6 +190,8 @@ export function SectionViewport({ id, section, cut, adjust, error, timedOut, ret
       aria-label={replay ? '只读剖面回放' : cut ? '精确 CAD 剖面图' : '已归档 CAD 剖面图'} tabIndex={0}
       data-section-revision={revision} data-observation-flipped={view.flipped}
       data-section-digest={exact?.brep?.sha256} data-hover-reference={hovering?.edge?.brep_edge_ordinal}
+      data-comparison-id={comparison?.comparison_id} data-comparison-report-digest={comparison?.report_sha256}
+      data-comparison-region-digest={comparison?.region_sha256}
       data-hover-anchor={hovering?.point.join(',')} data-hover-kind={hovering?.kind}
       data-pick-reference={confirmed?.edge?.brep_edge_ordinal} data-pick-anchor={confirmed?.point.join(',')}
       data-pick-kind={confirmed?.kind} data-picking={Boolean(kind && onInteraction)}

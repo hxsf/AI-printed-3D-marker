@@ -7,7 +7,8 @@ import type { Motion } from '../review/picking'
 import type { CameraPose } from '../review/modelData'
 import type { Theme } from '../theme/ThemeSwitch'
 import { pathKey, readSlice, readToolpath } from './api'
-import type { Plate, SliceArchive, SliceReference } from './api'
+import type { Plate, ReadySlice, SliceArchive, SliceReference } from './api'
+import type { SliceOpenIntent } from './useSliceWorkspace'
 import { createSliceScene } from './sliceScene'
 import { roles } from './gcode'
 import type { Toolpath } from './gcode'
@@ -84,11 +85,13 @@ function ToolpathCanvas({ path, plate, state, motion, theme, cancelToken, change
   </>
 }
 
-export function SliceViewer({ id, reference, theme, state, cancelToken, change, report, openResult }: {
+export function SliceViewer({ id, reference, theme, state, cancelToken, change, report, openResult, openIntent, viewed }: {
   id: string; reference: SliceReference; theme: Theme; state?: SliceViewState; cancelToken?: number
   change: (plate: number, state: PlateView) => void
   report: (id: string, info: SliceViewInfo) => void
   openResult: () => void
+  openIntent?: SliceOpenIntent
+  viewed: (id: string, intent: SliceOpenIntent, reference: SliceReference, archive: ReadySlice, plate: Plate, verifiedKey: string) => void
 }) {
   const job = useResource(reference.sliceId, signal => readSlice(reference, signal))
   const ready = job.data?.state === 'ready' ? job.data : undefined
@@ -102,6 +105,10 @@ export function SliceViewer({ id, reference, theme, state, cancelToken, change, 
   useEffect(() => {
     report(id, { archive: job.data, verifiedKey, error: job.error ?? path.error })
   }, [id, job.data, job.error, path.error, report, verifiedKey])
+
+  useEffect(() => {
+    if (openIntent && ready && plate && verifiedKey) viewed(id, openIntent, reference, ready, plate, verifiedKey)
+  }, [id, openIntent, reference, ready, plate, verifiedKey, viewed])
 
   return <Viewer status={<>
     <span>{plate ? `盘 ${plate.plate} · 归档 G-code` : '切片归档'}</span>

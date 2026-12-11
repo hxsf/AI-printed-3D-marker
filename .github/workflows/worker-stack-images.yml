@@ -1,0 +1,134 @@
+name: Single-worker images
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish both tested-commit images to GHCR (explicit opt-in)
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worker-stack-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      IMAGE_TAG: ${{ github.sha }}
+      COMPOSE_PROJECT_NAME: worker-stack-ci
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build both targets from the same commit
+        run: |
+          [[ "$IMAGE_TAG" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$IMAGE_TAG"
+          docker buildx create --name worker-stack --use
+          docker buildx build --load -f Dockerfile.worker-stack --target api --build-arg SOURCE_REVISION="$IMAGE_TAG" -t "marker-stack-api:$IMAGE_TAG" .
+          docker buildx build --load -f Dockerfile.worker-stack --target worker --build-arg SOURCE_REVISION="$IMAGE_TAG" -t "marker-stack-worker:$IMAGE_TAG" .
+      - name: Start the actual API and Worker
+        run: docker compose -f deploy/compose.yml -f deploy/compose.build.yml up -d --no-build --pull never --wait --wait-timeout 180
+      - name: Build one public synthetic revision through HTTP
+        run: python3 tests/compose_worker_http.py --api http://127.0.0.1:3000 --state /tmp/compose-worker-state.json --phase task
+      - name: Reopen the same archive after API restart with Worker stopped
+        run: |
+          docker compose -f deploy/compose.yml -f deploy/compose.build.yml stop worker
+          docker compose -f deploy/compose.yml -f deploy/compose.build.yml restart api
+          docker compose -f deploy/compose.yml -f deploy/compose.build.yml up -d --no-build --pull never --wait --wait-timeout 180 api
+          python3 tests/compose_worker_http.py --api http://127.0.0.1:3000 --state /tmp/compose-worker-state.json --phase reopen
+      - name: Stop this CI stack and remove only its disposable volumes
+        if: always()
+        run: docker compose -f deploy/compose.yml -f deploy/compose.build.yml down --volumes
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish == true && github.repository == 'hxsf/AI-printed-3D-marker'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE_TAG: ${{ github.sha }}
+      API_REPOSITORY: ghcr.io/hxsf/ai-printed-3d-marker-api
+      WORKER_REPOSITORY: ghcr.io/hxsf/ai-printed-3d-marker-worker
+      COMPOSE_PROJECT_NAME: worker-stack-publish-check
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the exact local images to be published
+        run: |
+          [[ "$IMAGE_TAG" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$IMAGE_TAG"
+          docker buildx create --name worker-stack-publish --use
+          docker buildx build --load -f Dockerfile.worker-stack --target api --build-arg SOURCE_REVISION="$IMAGE_TAG" -t "marker-stack-api:$IMAGE_TAG" .
+          docker buildx build --load -f Dockerfile.worker-stack --target worker --build-arg SOURCE_REVISION="$IMAGE_TAG" -t "marker-stack-worker:$IMAGE_TAG" .
+      - name: Verify this exact image pair through Compose
+        run: |
+          docker compose -f deploy/compose.yml -f deploy/compose.build.yml up -d --no-build --pull never --wait --wait-timeout 180
+          python3 tests/compose_worker_http.py --api http://127.0.0.1:3000 --state /tmp/compose-worker-state.json --phase task
+          docker compose -f deploy/compose.yml -f deploy/compose.build.yml stop worker
+          docker compose -f deploy/compose.yml -f deploy/compose.build.yml restart api
+          docker compose -f deploy/compose.yml -f deploy/compose.build.yml up -d --no-build --pull never --wait --wait-timeout 180 api
+          python3 tests/compose_worker_http.py --api http://127.0.0.1:3000 --state /tmp/compose-worker-state.json --phase reopen
+      - name: Log in only for this explicitly requested publication
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Refuse to overwrite either full-SHA tag
+        shell: bash
+        run: |
+          [[ "$IMAGE_TAG" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$IMAGE_TAG"
+          for repository in "$API_REPOSITORY" "$WORKER_REPOSITORY"; do
+            if docker buildx imagetools inspect "$repository:$IMAGE_TAG" > /tmp/manifest-check.txt 2>&1; then
+              echo "Refusing to overwrite existing image: $repository:$IMAGE_TAG" >&2
+              exit 1
+            fi
+            if ! grep -Eqi 'manifest unknown|not found' /tmp/manifest-check.txt; then
+              cat /tmp/manifest-check.txt >&2
+              echo 'Registry lookup failed; no publication attempted.' >&2
+              exit 1
+            fi
+          done
+      - name: Push the verified image pair without rebuilding
+        run: |
+          docker tag "marker-stack-api:$IMAGE_TAG" "$API_REPOSITORY:$IMAGE_TAG"
+          docker tag "marker-stack-worker:$IMAGE_TAG" "$WORKER_REPOSITORY:$IMAGE_TAG"
+          docker push "$API_REPOSITORY:$IMAGE_TAG"
+          docker push "$WORKER_REPOSITORY:$IMAGE_TAG"
+      - name: Record the immutable digest pair
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          lines = [f"Source commit: `{os.environ['IMAGE_TAG']}`", ""]
+          for name in ('api', 'worker'):
+              repository = os.environ[name.upper() + '_REPOSITORY']
+              result = subprocess.run(['docker', 'image', 'inspect', repository + ':' + os.environ['IMAGE_TAG'],
+                                       '--format', '{{json .RepoDigests}}'], check=True, capture_output=True, text=True)
+              matches = [value for value in json.loads(result.stdout)
+                         if re.fullmatch(re.escape(repository) + r'@sha256:[0-9a-f]{64}', value)]
+              if len(matches) != 1:
+                  raise SystemExit('Cannot identify the published digest for ' + repository)
+              lines.append(f"{name.upper()}_IMAGE={matches[0]}")
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as output:
+              output.write('\n'.join(lines) + '\n')
+          PY
+      - name: Remove the local registry session
+        if: always()
+        run: docker logout ghcr.io
+      - name: Remove only this publication check's disposable stack
+        if: always()
+        run: docker compose -f deploy/compose.yml -f deploy/compose.build.yml down --volumes
