@@ -8,7 +8,9 @@
 
 ## 显式单 Worker 的范围
 
-`--single-worker` 是与原 `AgentSupervisor` 分开的可选运行方式，未启用时原完整模式不变。它只把已有公开 B 参数声明下的 `parameter-edits` 交给可信固定 producer；普通消息只保存，不执行本节之后的源码对话、首件、用户停止或替换 Agent。Worker 不接受任意代码或模型输出，不使用模型凭据。
+`--single-worker` 是与原 `AgentSupervisor` 分开的可选运行方式，未启用时原完整模式不变。它处理已有公开 B 参数声明下的 `parameter-edits` 和独立的[旧 STEP 会话转换实验](project-sessions.md#从单实体-step-开始只读会话)。普通消息只保存，不执行本节之后的源码对话、首件、用户停止或替换 Agent。Worker 不接受任意代码或模型输出，不使用模型凭据。
+
+[对话文件](api-contract.md#对话文件回执)只由 API 暂存并绑定消息。上传输入为同会话字节与摘要，输出为不可变版本回执。发送输入仅包含选中回执和普通消息内容，输出为持久消息。Agent 不接收文件字节、路径或执行指令，所有模式均不从该消息自动建立尝试。文件回执不能代替 CAD 标注、源码或 Worker 领取凭据。
 
 领取、读取和结算是应用调度 HTTP，不新增 Agent 建模工具。Worker 使用原进度、候选和 finish 接口回报结果，沿用 attempt/revision 围栏与归档校验。它有独立容器和工作卷，API 无 Docker socket，API 的只读 CAD 查询不迁到 Worker。Worker UUID 在整个 Store 固定，不是身份认证；仅适用于可信 localhost 单人环境。
 

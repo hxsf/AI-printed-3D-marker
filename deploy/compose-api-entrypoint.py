@@ -66,10 +66,10 @@ def main():
         subprocess.run([
             sys.executable, '/app/web/scripts/seed-review.py',
             '--api', 'http://127.0.0.1:3000', '--bin-dir', '/app/bin',
-            '--registry', str(DATA / 'workbench-sessions.json'),
+            '--registry', str(DATA / 'workbench-sessions.json'), '--create-project',
         ], check=True, timeout=90)
         READY.write_text('public-samples-ready\n')
-        print('Single-worker ready: public B parameter edits; no LLM, source/first-project modeling or slicing.', flush=True)
+        print('Single-worker ready: public B edits and read-only STEP sessions; no LLM, source/first-project modeling or slicing.', flush=True)
         return child.wait()
     finally:
         stop()

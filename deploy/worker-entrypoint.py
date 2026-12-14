@@ -5,14 +5,18 @@ An unresolved claim is durable and blocks further work. Restart reconciles it;
 it never starts CAD again. This is deliberately not a source/model executor.
 """
 import argparse
+import base64
+import hashlib
 import fcntl
 import json
 import math
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from urllib.error import HTTPError, URLError
@@ -111,12 +115,12 @@ class API:
         self.timeout = timeout
         self.opener = build_opener(ProxyHandler({}))
 
-    def request(self, method, path, body=None):
+    def request(self, method, path, body=None, *, timeout=None):
         data = None if body is None else json.dumps(body, separators=(",", ":")).encode()
         request = Request(self.url + path, data=data, method=method,
                           headers={"Content-Type": "application/json"} if data is not None else {})
         try:
-            response = self.opener.open(request, timeout=self.timeout)
+            response = self.opener.open(request, timeout=timeout or self.timeout)
         except HTTPError as error:
             response = error
         except (URLError, TimeoutError, OSError):
@@ -143,7 +147,7 @@ class API:
 def validate_job(job, worker_id):
     if not isinstance(job, dict):
         raise Blocked("invalid_job")
-    for key in ("id", "attempt_id", "session_id", "base_preview_id", "worker_id"):
+    for key in ("id", "attempt_id", "session_id", "worker_id"):
         canonical_uuid(job.get(key))
     if job["id"] != job["attempt_id"] or job["worker_id"] != worker_id:
         raise Blocked("job_owner_mismatch")
@@ -152,6 +156,20 @@ def validate_job(job, worker_id):
         raise Blocked("invalid_job_revision")
     if job.get("state") not in {"claimed", "settled"}:
         raise Blocked("invalid_job_state")
+    if "step" in job:
+        step = job["step"]
+        if (not isinstance(step, dict)
+                or set(step) != {"attempt_id", "session_id", "project_id", "sha256", "byte_length"}
+                or step["attempt_id"] != job["id"] or step["session_id"] != job["session_id"]
+                or type(step["byte_length"]) is not int or not 0 < step["byte_length"] <= 512 * 1024
+                or not isinstance(step["sha256"], str) or len(step["sha256"]) != 64
+                or any(c not in "0123456789abcdef" for c in step["sha256"])
+                or revision != 1 or job.get("base_preview_id", "") is not None
+                or job.get("goal") != "导入只读 STEP 几何"):
+            raise Blocked("invalid_step_binding")
+        canonical_uuid(step["project_id"])
+        return job
+    canonical_uuid(job.get("base_preview_id"))
     try:
         goal = json.loads(job["goal"])
     except (KeyError, TypeError, ValueError):
@@ -164,6 +182,10 @@ def validate_job(job, worker_id):
             or abs(value * 100 - round(value * 100)) > 1e-7):
         raise Blocked("invalid_fixed_goal")
     return job
+
+
+def step_claim(job):
+    return {k: job[k] for k in ("worker_id", "input_revision", "step")}
 
 
 class Worker:
@@ -243,16 +265,22 @@ class Worker:
         job = journal["job"]
         response = self.api.request("GET", f"/v1/worker/jobs/{job['id']}?" + urlencode({"worker_id": self.worker_id}))
         current = validate_job(response.get("job"), self.worker_id)
-        for key in ("id", "attempt_id", "session_id", "input_revision", "base_preview_id", "goal", "worker_id"):
-            if current.get(key) != job[key]:
+        for key in ("id", "attempt_id", "session_id", "input_revision", "base_preview_id", "goal", "worker_id", "step"):
+            if current.get(key) != job.get(key):
                 raise Blocked("job_binding_mismatch")
 
     def acknowledge(self, journal):
         job = journal["job"]
+        if "step" in job and journal.get("child_group_exited") is True:
+            # Only after reconcile proves group exit. Derive the directory
+            # from the validated UUID, never from paths supplied over HTTP.
+            scratch = self.workspaces / job["id"] / "scratch"
+            if scratch.exists():
+                shutil.rmtree(scratch)
         response = self.api.request("POST", f"/v1/worker/jobs/{job['id']}/complete",
                                     {"worker_id": self.worker_id, "input_revision": job["input_revision"]})
         done = validate_job(response.get("job"), self.worker_id)
-        if (response.get("released") is not True
+        if (response.get("released") is not True or done.get("step") != job.get("step")
                 or any(done[key] != job[key] for key in ("id", "attempt_id", "session_id",
                        "input_revision", "base_preview_id", "goal", "worker_id"))
                 or done["state"] != "settled" or done.get("attempt_state") not in TERMINAL):
@@ -314,8 +342,13 @@ class Worker:
         if not self.prove_exited(journal):
             raise Blocked("child_exit_unconfirmed")
         try:
-            self.api.request("POST", f"/v1/attempts/{journal['job']['attempt_id']}/finish",
-                             {"input_revision": journal["job"]["input_revision"], "outcome": "failed"})
+            job = journal["job"]
+            if "step" in job:
+                self.api.request("POST", f"/v1/worker/jobs/{job['id']}/step-result",
+                                 {"outcome": "failed", "claim": step_claim(job)})
+            else:
+                self.api.request("POST", f"/v1/attempts/{job['attempt_id']}/finish",
+                                 {"input_revision": job["input_revision"], "outcome": "failed"})
         except APIError as error:
             if error.status != 409 or error.code != "stale_attempt":
                 raise
@@ -347,26 +380,70 @@ class Worker:
             return self.reconcile(journal)
         workspace = self.workspaces / job["attempt_id"]
         workspace.mkdir(mode=0o700)  # Existing scratch is never reused for a new CAD execution.
+        if "step" in job:
+            self.convert_step(journal, workspace)
+        else:
+            self.spawn(journal, workspace)
+        self.reconcile(journal)
+
+    def convert_step(self, journal, workspace):
+        job = journal["job"]
+        path = f"/v1/worker/jobs/{job['id']}"
+        reply = self.api.request("POST", path + "/step-input", step_claim(job))
+        try:
+            raw = base64.b64decode(reply["data_base64"], validate=True)
+        except (KeyError, TypeError, ValueError):
+            return
+        if len(raw) != job["step"]["byte_length"] or hashlib.sha256(raw).hexdigest() != job["step"]["sha256"]:
+            return
+        scratch = workspace / "scratch"
+        scratch.mkdir(mode=0o700)
+        with tempfile.TemporaryFile(dir=scratch) as source, tempfile.TemporaryFile(dir=scratch) as output:
+            source.write(raw)
+            source.seek(0)
+            self.spawn(journal, workspace, source, output)
+            if journal.get("exit_reason") != "exited" or journal.get("exit_code") != 0 or self.stopping.is_set():
+                return
+            output.seek(0)
+            data = output.read(12 * 1024 * 1024 + 1)
+            if len(data) > 12 * 1024 * 1024:
+                return
+            try:
+                snapshot = json.loads(data)
+            except (ValueError, UnicodeError):
+                return
+            self.api.request("POST", path + "/step-result",
+                             {"claim": step_claim(job), "outcome": "ready", "snapshot": snapshot})
+
+    def spawn(self, journal, workspace, source=subprocess.DEVNULL, output=subprocess.DEVNULL):
+        job = journal["job"]
         journal.update(phase="spawn_pending", workspace=str(workspace), child_group_exited=False)
         self.save(journal)
         if self.stopping.is_set():
             journal.update(phase="exited", child_group_exited=True, exit_reason="not_spawned")
             self.save(journal)
-            return self.reconcile(journal)
+            return
         command = [self.cad_agent, "--api", self.api.url, "--attempt", job["attempt_id"],
                    "--workspace", str(workspace), "--python", self.python]
         environment = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/tmp",
                        "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
                        "XDG_CACHE_HOME": str(workspace / "cache")}
+        cwd = self.producer_dir
+        if "step" in job:
+            script = Path(self.producer_dir).resolve() / "cad_samples" / "step_origin.py"
+            command = [self.python, "-I", "-B", str(script)]
+            cwd = workspace / "scratch"
+            environment.update(HOME=str(cwd), TMPDIR=str(cwd), XDG_CACHE_HOME=str(cwd / "cache"),
+                               OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")
         try:
-            self.child = subprocess.Popen(command, cwd=self.producer_dir, env=environment,
-                                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            self.child = subprocess.Popen(command, cwd=cwd, env=environment,
+                                          stdin=source, stdout=output,
                                           stderr=subprocess.DEVNULL, start_new_session=True,
                                           pass_fds=(self.lock_fd,))
         except OSError:
             journal.update(phase="exited", child_group_exited=True, exit_reason="spawn_failed")
             self.save(journal)
-            return self.reconcile(journal)
+            return
         child = self.child
         try:
             info = process_stat(child.pid)
@@ -375,12 +452,23 @@ class Worker:
                            "pid_namespace": pid_namespace()})
             self.save(journal)
             self.log("cad_started", attempt_id=job["attempt_id"])
-            deadline = time.monotonic() + self.task_timeout
-            while child.poll() is None and not self.stopping.is_set() and time.monotonic() < deadline:
-                self.stopping.wait(0.1)
+            deadline = time.monotonic() + (min(self.task_timeout, 30) if "step" in job else self.task_timeout)
+            check_at = time.monotonic() + 0.4
             reason = "exited"
+            while child.poll() is None and not self.stopping.is_set() and time.monotonic() < deadline:
+                if "step" in job and time.monotonic() >= check_at:
+                    try:
+                        row = self.api.request("GET", f"/v1/attempts/{job['id']}", timeout=0.5)
+                        if row.get("state") in TERMINAL:
+                            reason = "cancelled"
+                            break
+                    except APIError:
+                        pass  # The atomic result fence remains authoritative.
+                    check_at = time.monotonic() + 0.4
+                self.stopping.wait(0.1)
             if self.stopping.is_set() or child.poll() is None:
-                reason = "stopped" if self.stopping.is_set() else "timeout"
+                if reason != "cancelled":
+                    reason = "stopped" if self.stopping.is_set() else "timeout"
                 self.terminate_group(child)
             else:
                 child.wait()
@@ -394,7 +482,6 @@ class Worker:
             if child.poll() is None or group_live(child.pid):
                 self.terminate_group(child)
             self.child = None
-        self.reconcile(journal)
 
     def step(self):
         if self.active.exists():

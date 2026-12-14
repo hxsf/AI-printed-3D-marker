@@ -33,6 +33,16 @@ const colors = ['--section-accent', '--section-secondary', '--section-tertiary',
 const vector = (point: Point) => new Vector3(...point)
 const radians = Math.PI / 180
 
+// CAD lengths are in mm. With v normalized the cross product measures q's
+// perpendicular distance from the picked line, independent of v's magnitude.
+export function normalThroughLine(p: Point, v: Point, q: Point): Point | undefined {
+  if (![...p, ...v, ...q].every(Number.isFinite)) return
+  const delta = vector(q).sub(vector(p))
+  const normal = vector(v).normalize().cross(delta)
+  if (normal.length() <= Math.max(1e-6, delta.length() * 1e-10)) return
+  return normal.normalize().toArray()
+}
+
 export function cutNormal(cut: CutPlane): Point {
   const [x, y, z] = cut.angles
   return vector(cut.baseNormal).applyEuler(new Euler(x * radians, y * radians, z * radians)).normalize().toArray()

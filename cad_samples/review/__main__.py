@@ -21,7 +21,7 @@ def read_reference(path):
     return reference
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     subcommands = parser.add_subparsers(dest="command", required=True)
 
@@ -63,7 +63,7 @@ def main():
     circle.add_argument("--snapshot", type=Path, required=True)
     circle.add_argument("--edge", type=Path, required=True, help="Versioned CAD edge reference JSON")
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         if args.command == "section":
             result = section(args.snapshot, args.output, section_id=args.section_id,

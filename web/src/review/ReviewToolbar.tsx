@@ -79,7 +79,9 @@ export function ReviewToolbar({ active, density, setTool, sectionReady, openSect
   })
   const section = (mode: CutMode, label: string, icon: Icon, relation?: CutCommand['relation'],
     kind?: CutCommand['kind'], key?: string): Command => ({
-    id: ['cut', mode, relation, kind].filter(Boolean).join('-'), label, icon, key, available: Boolean(isModel && cad),
+    id: ['cut', mode, relation, kind].filter(Boolean).join('-'), label, icon, key,
+    available: Boolean(isModel && cad && (sectionReady || !['drag', 'coordinates', 'align'].includes(mode))),
+    unavailable: isModel && cad ? '请先完成拾取并选择切面' : undefined,
     current: cut?.mode === mode && cut.relation === relation && cut.kind === kind,
     run: () => setCutMode(mode, relation, kind),
   })

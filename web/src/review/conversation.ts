@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { usePreference } from '../workbench/preferences'
-import { errorMessage, json, RequestError } from './api'
+import { writeError, json, RequestError } from './api'
 import type { Annotation, Point } from './api'
 import type { EdgeLoop, ExactSection } from './cadReview'
 import type { PlaneBasis } from './cutPlanes'
 import type { CameraPose } from './modelData'
 import type { SectionViewState } from './sectionDrawing'
+import { discardUpload, fileProblem, sameFiles, uploadFile, validFile } from './messageFiles'
+import type { FileReceipt } from './messageFiles'
 import { useResource } from './useResource'
 import type { InkCapture, InkSource } from './ReviewInk'
 
@@ -58,6 +60,7 @@ export interface Message {
   role: 'user'
   text: string
   attachments: Attachment[]
+  files?: FileReceipt[]
   source_context?: SourceContext
   source_dispatch?: SourceDispatch
 }
@@ -66,6 +69,7 @@ interface Submission {
   submission_id: string
   text: string
   attachments: AttachmentOf<SourceInput>[]
+  files?: FileReceipt[]
   source_context?: SourceContext
 }
 
@@ -86,6 +90,8 @@ export interface Draft {
   message: string
   attachments: DraftAttachment[]
   textVersion?: string
+  // Opaque selection marker only. Never persist the File, bytes, path or local name.
+  file?: { id: string; checked: boolean }
   pending?: Pending
 }
 
@@ -134,12 +140,18 @@ function freezeInput(attachment: Attachment): AttachmentOf<SourceInput> {
   }
 }
 
+export function canSend(draft: Draft, problem?: string) {
+  if (draft.pending) return true
+  if (draft.file?.checked) return !problem
+  return Boolean(draft.message.trim() || draft.attachments.some(item => item.checked))
+}
+
 function prepare(draft: Draft, sourceContext?: SourceContext): Pending {
   const selected = draft.attachments.filter(item => item.checked)
   const attachments = selected.map(item => freezeInput(draftAttachment(item)))
   const versions = Object.fromEntries(attachments.map((item, index) => [item.id, selected[index].version ?? null]))
   return { payload: { submission_id: crypto.randomUUID(), text: draft.message, attachments,
-    ...(sourceContext ? { source_context: { ...sourceContext } } : {}) },
+    ...(sourceContext && !draft.file?.checked ? { source_context: { ...sourceContext } } : {}) },
     textVersion: draft.textVersion, versions }
 }
 
@@ -147,6 +159,7 @@ function checkedReceipt(receipt: Message, sessionId: string, payload: Submission
   const expected = payload.source_context
   const actual = receipt.source_context
   if (receipt.session_id !== sessionId || receipt.submission_id !== payload.submission_id ||
+      !sameFiles(sessionId, payload.files, receipt.files) || (payload.files && receipt.source_dispatch) ||
       receipt.text !== payload.text || receipt.attachments.length !== payload.attachments.length ||
       receipt.attachments.some((item, i) => item.id !== payload.attachments[i].id ||
         item.preview_id !== payload.attachments[i].preview_id || item.source.kind !== payload.attachments[i].source.kind) ||
@@ -169,17 +182,22 @@ async function readHistory(sessionId: string, signal: AbortSignal) {
   while (true) {
     const batch = await json<Message[]>(`${messagesPath(sessionId)}?after=${after}`, signal)
     if (!batch.length) return records
+    if (batch.some(item => item.session_id !== sessionId || item.files?.some(file => !validFile(file, sessionId)))) {
+      throw new Error('历史消息或附件与会话不符')
+    }
     records.push(...batch)
     after = batch[batch.length - 1].id
   }
 }
 
-export function useConversation(sessionId?: string) {
+export function useConversation(sessionId?: string, projectId?: string) {
   // Retain browser drafts created before message submission was implemented.
   const [drafts, setDrafts] = usePreference<Record<string, Draft>>('drafts-v1', {})
   const [received, setReceived] = useState<Record<string, Message[]>>({})
   const [activity, setActivity] = useState<Record<string, { sending?: boolean; error?: string }>>({})
   const inFlight = useRef(new Set<string>())
+  const [pickerErrors, setPickerErrors] = useState<Record<string, string | undefined>>({})
+  const local = useRef(new Map<string, { id: string; file: File; started?: boolean }>())
   const history = useResource(sessionId, signal => readHistory(sessionId!, signal))
   useEffect(() => {
     if (!sessionId || history.error === undefined) return
@@ -187,6 +205,11 @@ export function useConversation(sessionId?: string) {
     return () => window.clearTimeout(timer)
   }, [sessionId, history.error, history.retry])
   const draft = sessionId ? drafts[sessionId] ?? emptyDraft : emptyDraft
+  const selection = sessionId ? local.current.get(sessionId) : undefined
+  const file = selection && selection.id === draft.file?.id ? selection.file : undefined
+  const pendingFile = draft.pending?.payload.files?.[0]
+  const problem = (sessionId && pickerErrors[sessionId]) ||
+    (draft.file && pendingFile?.file_id !== draft.file.id ? fileProblem(file) : undefined)
   const messages = [...new Map([
     ...(history.data ?? []), ...(sessionId ? received[sessionId] ?? [] : []),
   ].map(item => [item.id, item])).values()].sort((a, b) => a.id - b.id)
@@ -199,22 +222,55 @@ export function useConversation(sessionId?: string) {
     return drafts[session]?.attachments.some(item => draftAttachment(item).id === id) ?? false
   }
 
+  function selectFile(next?: File, checked = true) {
+    if (!sessionId) return
+    const rejected = next && file && !fileProblem(file) && fileProblem(next)
+    setPickerErrors(previous => ({ ...previous, [sessionId]: rejected ? '未替换原附件。' + rejected : undefined }))
+    if (rejected) return
+    // Each replacement, including A → B → A, has a fresh identity. A pending
+    // message already owns its exact receipt and must remain retryable.
+    if (selection?.started && draft.pending?.payload.files?.[0]?.file_id !== selection.id) {
+      discardUpload(sessionId, selection.id)
+    }
+    const id = crypto.randomUUID()
+    if (next) local.current.set(sessionId, { id, file: next })
+    else local.current.delete(sessionId)
+    updateDraft(sessionId, value => ({ ...value, file: next ? { id, checked } : undefined }))
+    if (!draft.pending && !inFlight.current.has(sessionId)) {
+      setActivity(previous => ({ ...previous, [sessionId]: {} }))
+    }
+  }
+
   async function send(sourceContext?: SourceContext) {
-    if (!sessionId || inFlight.current.has(sessionId)) return
+    if (!sessionId || inFlight.current.has(sessionId) || !canSend(draft, problem)) return
     const id = sessionId
     const pending = draft.pending ?? prepare(draft, sourceContext)
     const { payload, textVersion, versions } = pending
-    if (!payload.text.trim() && !payload.attachments.length) return
     inFlight.current.add(id)
     setActivity(previous => ({ ...previous, [id]: { sending: true } }))
-    updateDraft(id, value => ({ ...value, pending }))
     try {
+      if (!draft.pending && draft.file?.checked) {
+        if (!selection || !file) throw new Error('请重新选择文件。')
+        selection.started = true
+        const uploaded = await uploadFile(id, selection.id, file)
+        if (local.current.get(id) !== selection) {
+          setActivity(previous => ({ ...previous, [id]: {} }))
+          return
+        }
+        selection.started = false
+        payload.files = [uploaded]
+      }
+      // Only a complete, immutable submission may become an uncertain POST.
+      updateDraft(id, value => ({ ...value, pending }))
       const receipt = await json<Message>(messagesPath(id), AbortSignal.timeout(10 * 60_000), payload)
       checkedReceipt(receipt, id, payload)
+      const sent = payload.files?.[0]
+      if (sent && local.current.get(id)?.id === sent.file_id) local.current.delete(id)
       const accepted = new Set(receipt.attachments.map(item => item.id))
       setReceived(previous => ({ ...previous, [id]: [...(previous[id] ?? []), receipt] }))
       updateDraft(id, value => ({
         ...value,
+        file: sent && value.file?.id === sent.file_id ? undefined : value.file,
         message: value.textVersion === textVersion ? '' : value.message,
         attachments: value.attachments.filter(item => {
           const attachment = draftAttachment(item)
@@ -225,16 +281,24 @@ export function useConversation(sessionId?: string) {
       setActivity(previous => ({ ...previous, [id]: {} }))
       return receipt
     } catch (error) {
+      if (!draft.pending && draft.file?.checked && !payload.files && local.current.get(id) !== selection) {
+        setActivity(previous => ({ ...previous, [id]: {} }))
+        return
+      }
       // A rejected payload may be corrected. An unknown outcome keeps the same submission ID.
       if (error instanceof RequestError && error.status && error.status >= 400 && error.status < 500) {
+        if (selection && payload.files?.[0]?.file_id === selection.id) selection.started = true
         updateDraft(id, value => ({ ...value, pending: undefined }))
       }
-      setActivity(previous => ({ ...previous, [id]: { error: errorMessage(error) } }))
+      const detail = payload.files && error instanceof RequestError && error.code === 'invalid_reference'
+        ? '附件已失效或引用不匹配，请核对标注并重新选择文件。'
+        : await writeError(error, projectId)
+      setActivity(previous => ({ ...previous, [id]: { error: detail } }))
     } finally {
       inFlight.current.delete(id)
     }
   }
 
-  return { draft, updateDraft, hasDraftAttachment, messages, send, status: sessionId ? activity[sessionId] : undefined,
+  return { draft, file, problem, selectFile, updateDraft, hasDraftAttachment, messages, send, status: sessionId ? activity[sessionId] : undefined,
     historyError: history.error, retryHistory: history.retry }
 }

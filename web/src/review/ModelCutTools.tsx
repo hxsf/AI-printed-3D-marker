@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import type { PointerEvent } from 'react'
-import { ArrowUp, Eye, EyeOff, RotateCw } from 'lucide-react'
+import { ArrowUp, Eye, EyeOff, Move, RotateCw, Trash2 } from 'lucide-react'
 import { IconButton } from '../workbench/controls'
 import type { Point } from './api'
 import type { CutMode, CutPlane } from './cutPlanes'
@@ -12,13 +12,17 @@ export interface ModelCutTools {
   selected?: CutPlane
   mode?: CutMode
   prompt?: string
+  normalLine?: { point: Point; normal: Point }
+  remove: (id: string) => void
   select: (id: string) => void
   toggle: (id: string) => void
   adjust: (patch: CutPatch) => void
+  beginDrag: (pointer: number) => void
+  dragging: boolean
   dismiss: () => void
 }
 
-export function CutSelector({ cuts, selected, select, toggle }: ModelCutTools) {
+export function CutSelector({ cuts, selected, select, toggle, remove }: ModelCutTools) {
   if (!cuts.length) return null
   return <div className="cut-selector">
     <select aria-label="当前切面" value={selected?.id ?? ''} onChange={event => select(event.target.value)}>
@@ -28,6 +32,10 @@ export function CutSelector({ cuts, selected, select, toggle }: ModelCutTools) {
     {selected && <span className="section-color" style={{ background: `var(${selected.color})` }}/>}
     {selected && <IconButton label={selected.visible ? '隐藏选中切面' : '显示选中切面'} onClick={() => toggle(selected.id)}>
       {selected.visible ? <Eye size={16}/> : <EyeOff size={16}/>}</IconButton>}
+    {selected && <>
+      <IconButton label="移动选中切面" onClick={() => select(selected.id)}><Move size={16}/></IconButton>
+      <IconButton label={`删除${selected.name}`} onClick={() => remove(selected.id)}><Trash2 size={16}/></IconButton>
+    </>}
   </div>
 }
 
@@ -43,6 +51,7 @@ export function CutHandles({ tools, position }: { tools: ModelCutTools; position
     if (!cut || event.button !== 0) return
     gesture.current = { x: event.clientX, y: event.clientY, offset: cut.offset, angles: cut.angles, position, mode }
     event.currentTarget.setPointerCapture(event.pointerId)
+    tools.beginDrag(event.pointerId)
   }
 
   function rotate(angles: Point, delta: number) {

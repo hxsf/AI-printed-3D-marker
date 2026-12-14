@@ -11,6 +11,7 @@ an unused evidence directory. All subprocess environments are allowlisted.
 """
 import argparse
 import base64
+from contextlib import closing
 import gzip
 from hashlib import sha256
 import io
@@ -82,7 +83,7 @@ def schema_version(root, *, stopped=False):
         wal = root / 'state.sqlite3-wal'
         assert not wal.exists() or wal.stat().st_size == 0
         suffix += '&immutable=1'
-    with sqlite3.connect((root / 'state.sqlite3').as_uri() + suffix, uri=True) as db:
+    with closing(sqlite3.connect((root / 'state.sqlite3').as_uri() + suffix, uri=True)) as db:
         return db.execute('PRAGMA user_version').fetchone()[0]
 
 

@@ -34,16 +34,20 @@ use std::{path::PathBuf, sync::Arc};
 
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
+        let mut error = json!({"code":self.code,"message":self.message});
+        if let Some(sid) = self.active_session_id {
+            error["active_session_id"] = json!(sid);
+        }
         (
             StatusCode::from_u16(self.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-            Json(json!({"error":{"code":self.code,"message":self.message}})),
+            Json(json!({"error":error})),
         )
             .into_response()
     }
 }
 
 // Keep malformed JSON/type errors in the same documented envelope as domain errors.
-pub struct Body<T>(T);
+pub struct Body<T>(pub(crate) T);
 impl<S, T> FromRequest<S> for Body<T>
 where
     S: Send + Sync,
@@ -107,6 +111,7 @@ pub fn router_with_remote_worker(store: Arc<Store>, python: Option<PathBuf>) -> 
         .route("/v1/worker/jobs/{id}", get(read_worker_job))
         .route("/v1/worker/jobs/{id}/complete", post(complete_worker_job))
         .layer(DefaultBodyLimit::max(1024))
+        .merge(crate::step_import::routes())
         .layer(middleware::from_fn(no_store))
         .with_state(store.clone());
     router_with_services(store, python, None, None)
@@ -155,6 +160,8 @@ fn router_with_worker(
     Router::new()
         .merge(print_queue_routes())
         .merge(release_routes())
+        .merge(crate::projects::routes())
+        .merge(crate::message_files::routes())
         .merge(feedback_routes())
         .route("/v1/previews/{id}/approve", post(approve_model))
         .route("/v1/model-approvals/{id}/slices", post(start_slice))
@@ -1116,11 +1123,7 @@ async fn list_events(
     Path(id): Path<String>,
     query: std::result::Result<Query<Cursor>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Json<Vec<Value>>> {
-    let Query(cursor) = query.map_err(|e| Error {
-        status: 400,
-        code: "bad_input",
-        message: e.body_text(),
-    })?;
+    let Query(cursor) = query.map_err(|e| Error::new(400, "bad_input", e.body_text()))?;
     Ok(Json(run(s, move |s| s.events(&id, cursor.after)).await?))
 }
 
@@ -1208,7 +1211,7 @@ fn print_queue_routes() -> Router<Arc<Store>> {
         .route_layer(middleware::from_fn(no_store))
 }
 
-async fn no_store(request: Request, next: Next) -> Response {
+pub(crate) async fn no_store(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     response.headers_mut().insert(
         header::CACHE_CONTROL,

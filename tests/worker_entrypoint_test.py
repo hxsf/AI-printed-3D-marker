@@ -88,7 +88,6 @@ class WorkerTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.completed = self.root / "completed"
         self.api = FakeAPI(self.completed)
-        self.instance = None
         self.output = io.StringIO()
         self.capture = contextlib.redirect_stdout(self.output)
         self.capture.__enter__()
@@ -116,7 +115,6 @@ if mode=='wait':
         executable.chmod(0o700)
         instance = worker.Worker(self.api, self.root / "work", str(executable), sys.executable,
                                  self.root, poll_seconds=.01, task_timeout=3, stop_timeout=1)
-        self.instance = instance
         self.addCleanup(instance.close)
         if self.api.job is None:
             self.api.setup(instance.worker_id)
@@ -133,6 +131,13 @@ if mode=='wait':
 
     def assert_no_spawn(self):
         self.assertFalse(list((self.root / "work" / "attempts").glob("*/called")))
+
+    def check_group_on_finish(self, instance):
+        def before_finish():
+            journal = worker.read_json(instance.active)
+            self.assertTrue(journal["child_group_exited"])
+            self.assertFalse(worker.group_live(journal["child"]["group"]))
+        self.api.on_finish = before_finish
 
     def test_success_runs_once_acknowledges_and_uses_clean_environment(self):
         instance = self.new_worker()
@@ -153,11 +158,7 @@ if mode=='wait':
 
     def test_failed_child_is_confirmed_dead_before_failure_and_ack(self):
         instance = self.new_worker("fail")
-        def before_finish():
-            journal = worker.read_json(instance.active)
-            self.assertTrue(journal["child_group_exited"])
-            self.assertFalse(worker.group_live(journal["child"]["group"]))
-        self.api.on_finish = before_finish
+        self.check_group_on_finish(instance)
         instance.step()
         saved = worker.read_json(instance.history / f"{self.api.job['id']}.json")
         self.assertEqual(saved["exit_code"], 7)
@@ -260,11 +261,7 @@ if mode=='wait':
                     break
                 time.sleep(.01)
             self.assertTrue(files, "synthetic child did not start")
-            def before_finish():
-                journal = worker.read_json(instance.active)
-                self.assertTrue(journal["child_group_exited"])
-                self.assertFalse(worker.group_live(journal["child"]["group"]))
-            self.api.on_finish = before_finish
+            self.check_group_on_finish(instance)
             instance.stop()
             thread.join(5)
             self.assertFalse(thread.is_alive())

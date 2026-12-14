@@ -1,14 +1,17 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeftRight, Scan } from 'lucide-react'
 import type { Point, Preview, Section } from './api'
 import { useExactSection, useSectionQuery } from './cadReview'
 import { loadMaterialSection, materialTabId, sectionPlacement } from './previewMaterials'
 import type { SectionMaterial } from './previewMaterials'
 import { useResource } from './useResource'
+import { loadSectionMesh } from './modelData'
+import { meshSection } from './meshSection'
+import type { SectionMesh } from './meshSection'
 import type { ExactSection } from './cadReview'
 import type { ComparisonBinding } from './geometricDiff'
 import { planeBasis } from './cutPlanes'
-import type { CutPlane, PlaneBasis } from './cutPlanes'
+import type { CutPlane } from './cutPlanes'
 import { CutFineControls } from './CutControls'
 import type { CutPatch } from './CutControls'
 import type { SectionCapture, SectionFrameCapture } from './conversation'
@@ -44,11 +47,15 @@ interface ViewProps {
   selectedContour?: SectionCapture
   ink?: InkInput; inkReplay?: InkSource
 }
-export function ExactSectionViewport({ cut, preview, adjust, ...props }: Omit<ViewProps, 'retry' | 'error'> & {
+export function ExactSectionViewport({ cut, preview, adjust, dragging, ...props }: Omit<ViewProps, 'retry' | 'error'> & {
   cut: CutPlane; preview: Preview; adjust: (patch: CutPatch) => void
+  dragging: boolean; beginDrag: (pointer: number) => void
 }) {
-  const { state, retry } = useExactSection(preview, cut)
-  return <SectionViewport {...props} cut={cut} adjust={adjust} retry={retry}
+  const key = JSON.stringify([preview.session_id, preview.id, preview.cad_identity, preview.snapshot?.manifest_sha256])
+  const mesh = useResource(key, signal => loadSectionMesh(preview, signal))
+  const { state, retry } = useExactSection(preview, cut, !dragging || !mesh.data)
+  return <SectionViewport {...props} cut={cut} adjust={adjust} mesh={mesh.data} previewId={preview.id}
+    retry={() => { if (mesh.error) mesh.retry(); retry() }}
     error={state.phase === 'error' || state.phase === 'timeout' ? state.detail : undefined}
     timedOut={state.phase === 'timeout'} section={state.phase === 'ready' ? state.result : undefined}/>
 }
@@ -92,22 +99,31 @@ function verticalMeasure(section?: ExactSection, cut?: CutPlane) {
   if (matches.length === 1) return { label: target.label, edge: matches[0] }
 }
 
-export function SectionViewport({ id, section, cut, adjust, error, timedOut, retry, view, change, motion,
+export function SectionViewport({ id, section, mesh, previewId, cut, adjust, beginDrag, error, timedOut, retry, view, change, motion,
   tool = sectionDefault, interaction, onInteraction, cancelToken, source, onViewport, onFrame, replay, selectContour,
   selectedContour, drawingWindow, hideControls, placement, ink, inkReplay, comparison }: ViewProps & {
   comparison?: ComparisonBinding
+  mesh?: SectionMesh; previewId?: string; beginDrag?: (pointer: number) => void
   hideControls?: boolean; drawingWindow?: ReturnType<typeof sectionWindow>; cut?: CutPlane; adjust?: (patch: CutPatch) => void; section?: Section | ExactSection; timedOut?: boolean; replay?: Pick<SectionCapture, 'name' | 'plane' | 'revision'>; placement?: string
 }) {
   const { axis = 1, step = 0.01 } = view
   const [aspect, setAspect] = useState(1)
-  const display = useMemo<PlaneBasis | undefined>(() => replay?.plane ?? (cut ? planeBasis(cut) : section?.plane), [cut, replay, section?.plane])
+  // A parameter draft can strip stale references without changing its pose.
+  const basis = useMemo(() => cut && planeBasis(cut),
+    [cut?.anchor, cut?.baseNormal, cut?.angles, cut?.horizontal, cut?.offset])
+  const display = replay?.plane ?? basis ?? section?.plane
+  // Display only the current render's cut. Exact results wholly replace it,
+  // including empty, coincident and contact-only CAD answers.
+  const rough = useMemo(() => mesh && basis && !section ? meshSection(mesh, basis) : undefined,
+    [mesh, basis, section])
   const drawing = useMemo(() => section ? sectionDrawing(section, display) : null, [section, display])
+  const bounds = drawing ?? rough
   const latest = useRef({ onFrame, onViewport })
   latest.current = { onFrame, onViewport }
   const revision = cut?.revision ?? replay?.revision ?? (section?.schema === 'cad-plane-section/v1' ? section.revision : undefined)
   useEffect(() => {
-    latest.current.onFrame(drawing && display ? sectionFrame(drawing, display, view, aspect) : null, cut?.revision ?? replay?.revision)
-  }, [drawing, display, view, aspect, cut?.revision, replay?.revision])
+    latest.current.onFrame(bounds && display ? sectionFrame(bounds, display, view, aspect) : null, cut?.revision ?? replay?.revision)
+  }, [bounds, display, view, aspect, previewId, cut?.revision, replay?.revision])
   const exact = section?.schema === 'cad-plane-section/v1' ? section : undefined
   const status = exact?.status
   const depth = verticalMeasure(exact, cut)
@@ -125,7 +141,9 @@ export function SectionViewport({ id, section, cut, adjust, error, timedOut, ret
   const drag = useRef<{ x: number; y: number; id: number; view: SectionViewState; moved: boolean } | null>(null)
   const latestChange = useRef(change)
   latestChange.current = change
-  useEffect(() => {
+  useLayoutEffect(() => {
+    // A gesture belongs to the tool and exact section that received pointerdown.
+    drag.current = null
     setHover(undefined)
   }, [tool, geometryKey])
   useEffect(() => {
@@ -144,7 +162,7 @@ export function SectionViewport({ id, section, cut, adjust, error, timedOut, ret
     })
     resize.observe(node)
     return () => resize.disconnect()
-  }, [drawing])
+  }, [Boolean(bounds)])
   const controls = <>
     <span className="section-color" style={cut && { background: `var(${cut.color})` }}/>
     <span className="section-equation">{replay ? `${replay.name} · 修订 ${replay.revision}` : cut?.name ?? (section?.schema === 'cad-section/v1' ? section.plane.equation : '孔位')}</span>
@@ -152,21 +170,24 @@ export function SectionViewport({ id, section, cut, adjust, error, timedOut, ret
     <IconButton label="翻转剖面观察方向" disabled={Boolean(inkReplay)} aria-pressed={view.flipped}
       onClick={() => change({ ...view, flipped: !view.flipped })}><ArrowLeftRight size={16}/></IconButton>
     {placement && <span className="viewer-help" title={placement}>{placement}</span>}
-    {tool.mode === 'ink' && <span className="viewer-help">{{ lasso: '拖动圈出区域', brush: '拖动画线', text: '点选文字位置', arrow: '拖动确定箭头方向' }[tool.drawing]}</span>}
-    {tool.mode === 'measure' && <span className="viewer-help">{tool.method === 'diameter' ? '点选剖面圆边' : '依次点选两个位置'}</span>}
+    {selectContour && drawing && <span className="viewer-help section-mark-help">点选剖面几何以添加到对话草稿</span>}
+    {drawing && tool.mode === 'ink' && <span className="viewer-help">{{ lasso: '拖动圈出区域', brush: '拖动画线', text: '点选文字位置', arrow: '拖动确定箭头方向' }[tool.drawing]}</span>}
+    {drawing && tool.mode === 'measure' && <span className="viewer-help">{tool.method === 'diameter' ? '点选剖面圆边' : '依次点选两个位置'}</span>}
   </>
   let content
-  if (error) content = <ViewportMessage title={timedOut ? 'CAD 剖切超时' : cut || replay ? '无法读取精确剖面' : '无法加载归档剖面'} detail={error} action={retry}/>
-  else if (!section) content = <ViewportMessage title={cut || replay ? '正在读取精确剖面…' : '正在加载归档剖面…'}/>
-  else if (!drawing) content = <ViewportMessage title={status === 'coincident' ? '切面与 CAD 表面重合' : '剖面没有交线'}/>
+  if (error && !rough) content = <ViewportMessage title={timedOut ? 'CAD 剖切超时' : cut || replay ? '无法读取精确剖面' : '无法加载归档剖面'} detail={error} action={retry}/>
+  else if (rough === null) content = <ViewportMessage title="网格未见交线，等待精确剖面…"/>
+  else if (!section && !rough) content = <ViewportMessage title={cut || replay ? '正在读取精确剖面…' : '正在加载归档剖面…'}/>
+  else if (!bounds) content = <ViewportMessage title={status === 'coincident' ? '切面与 CAD 表面重合' : '剖面没有交线'}/>
   else {
-    const { paths, contacts, loops, minX, maxX, minY, maxY } = drawing
-    const { x, y, w, h, width, middle } = drawingWindow ?? sectionWindow(drawing)
+    const { paths = [], contacts = [], loops = [] } = drawing ?? {}
+    const { minX, maxX, minY, maxY } = bounds
+    const { x, y, w, h, width, middle } = drawingWindow ?? sectionWindow(bounds)
     const patternId = `hatch-${id}`
-    const kind = pickKind(tool)
+    const kind = rough ? undefined : pickKind(tool)
     const resolve = (event: { clientX: number; clientY: number }) => {
       const matrix = geometry.current?.getScreenCTM()
-      if (!matrix || !exact || !display || !kind || !onInteraction) return
+      if (!matrix || !exact || !drawing || !display || !kind || !onInteraction) return
       return pickSection({ section: exact, drawing, display, matrix, cursor: [event.clientX, event.clientY], kind,
         measuring: tool.mode === 'measure' && tool.method !== 'diameter', marking: tool.mode === 'mark' })
     }
@@ -179,15 +200,17 @@ export function SectionViewport({ id, section, cut, adjust, error, timedOut, ret
       })
     }
     const mark = (point: Point, className: string, key: string | number) => {
+      if (!drawing) return null
       const [cx, cy] = drawing.project(point)
       // The marker radius stays constant in screen pixels at any pan, zoom, or split width.
       const scale = geometry.current?.getScreenCTM()
       return <circle key={key} className={className} cx={cx} cy={cy} r={5 / Math.max(0.01, Math.abs(scale?.a ?? 5))}/>
     }
-    const points = measurement && measurement.phase !== 'error' ? measurement.points.map(drawing.project) : []
+    const points = drawing && measurement && measurement.phase !== 'error' ? measurement.points.map(drawing.project) : []
     const [first, second] = points
     content = <svg className="section-canvas" ref={svg} viewBox={`${x} ${y} ${w} ${h}`} data-motion={motion}
-      aria-label={replay ? '只读剖面回放' : cut ? '精确 CAD 剖面图' : '已归档 CAD 剖面图'} tabIndex={0}
+      data-preview-id={previewId} data-section-id={cut?.id} data-mesh-segments={rough?.count}
+      aria-label={rough ? 'GLB 网格粗剖预览' : replay ? '只读剖面回放' : cut ? '精确 CAD 剖面图' : '已归档 CAD 剖面图'} tabIndex={0}
       data-section-revision={revision} data-observation-flipped={view.flipped}
       data-section-digest={exact?.brep?.sha256} data-hover-reference={hovering?.edge?.brep_edge_ordinal}
       data-comparison-id={comparison?.comparison_id} data-comparison-report-digest={comparison?.report_sha256}
@@ -252,13 +275,13 @@ export function SectionViewport({ id, section, cut, adjust, error, timedOut, ret
         } else onInteraction?.({ ...current, key: geometryKey, selection: hit })
       }}
       onWheel={event => change({ ...view, zoom: Math.max(0.4, Math.min(8, view.zoom * Math.exp(-event.deltaY * 0.0015))) })}>
-      <defs>
+      {!rough && <defs>
         <pattern id={patternId} patternUnits="userSpaceOnUse" width="1.5" height="1.5" patternTransform="rotate(45)">
           <line className="section-hatch" x1="0" y1="0" x2="0" y2="1.5"/>
         </pattern>
-      </defs>
+      </defs>}
       <g ref={geometry} transform={`translate(${view.x + middle} ${view.y}) scale(${(view.flipped ? -1 : 1) * view.zoom} ${view.zoom}) translate(${-middle} 0)`}>
-        <path fill={`url(#${patternId})`} fillRule="evenodd" d={loops.join(' ')}/>
+        {rough ? <path className="section-edge" pointerEvents="none" d={rough.path}/> : <path fill={`url(#${patternId})`} fillRule="evenodd" d={loops.join(' ')}/>}
         {paths.map((points, index) => {
           const ordinal = exact?.edges[index].brep_edge_ordinal
           const coordinates = points.map(point => point.join(',')).join(' ')
@@ -278,7 +301,12 @@ export function SectionViewport({ id, section, cut, adjust, error, timedOut, ret
               if (event.key !== 'Enter' && event.key !== ' ') return
               event.preventDefault()
               const edge = exact.edges[index]
-              if (kind !== 'point' || !edge.closed) confirmContour(ordinal, kind === 'point' ? 'start' : undefined)
+              if (!geometryKey || (kind === 'point' && edge.closed)) return
+              const endpoint = kind === 'point' ? 'start' : undefined
+              onInteraction?.({ ...current, key: geometryKey, selection: {
+                edge, point: edge.start_mm, kind: endpoint ? 'vertex' : 'edge', exactPoint: true, endpoint,
+              } })
+              confirmContour(ordinal, endpoint)
             }}/>
         })}
         {first && second && <line className="measurement-line" x1={first[0]} y1={first[1]} x2={second[0]} y2={second[1]}/>}
@@ -290,9 +318,9 @@ export function SectionViewport({ id, section, cut, adjust, error, timedOut, ret
         {hovering && mark(hovering.point, 'snap-point snap-hover', 'hover')}
         {contacts.map(([cx, cy], index) => <circle className="section-contact" key={index} {...{ cx, cy }} r={0.45}/>)}
       </g>
-      <text className="section-caption" x={middle} y={maxY + width * 0.08} textAnchor="middle">
+      {!rough && <text className="section-caption" x={middle} y={maxY + width * 0.08} textAnchor="middle">
         {Number((maxX - minX).toFixed(2))} × {Number((maxY - minY).toFixed(2))} mm
-      </text>
+      </text>}
     </svg>
   }
 
@@ -308,15 +336,18 @@ export function SectionViewport({ id, section, cut, adjust, error, timedOut, ret
       anchor: { kind: 'section' as const, edge_ordinal: hit.edge.brep_edge_ordinal, endpoint: hit.endpoint } }
   }
 
-  const statusText = inkReplay ? '原视图笔迹回放' : replay ? '只读剖面回放' : status === 'coincident' ? '切面与 CAD 表面重合' : status === 'contact' ? '仅有点接触'
+  const statusText = rough ? (error ? '网格预览' : '网格预览 · 等待精确剖面')
+    : cut && !section ? '精确剖面未就绪' : inkReplay ? '原视图笔迹回放' : replay ? '只读剖面回放' : status === 'coincident' ? '切面与 CAD 表面重合' : status === 'contact' ? '仅有点接触'
     : status === 'empty' ? '空剖面' : cut ? '精确 CAD 剖面' : '归档 CAD 剖面'
   return <Viewer controls={hideControls ? undefined : controls} status={<><span>{statusText}</span>
+    {rough && error && <><span title={error}>{timedOut ? 'CAD 剖切超时' : '无法读取精确剖面'}</span>
+      <button type="button" onClick={retry}>重试</button></>}
+    {!cut && <span>{replay || inkReplay ? '回放' : '归档'} · 切面只读</span>}
     {depth && <strong>{depth.label} {depth.edge.length_mm.toFixed(2)} mm</strong>}
     {picked && <span>{picked.kind === 'vertex' ? '剖面端点' : '剖面曲线'} {picked.edge?.brep_edge_ordinal}</span>}
     <span className="status-source">{source}</span></>}>
     <div className="section-stage">
-      {selectContour && <div className="section-mark-help">点选剖面几何以添加到对话草稿</div>}
-      {cut && adjust && <CutFineControls cut={cut} change={adjust} axis={axis}
+      {cut && adjust && <CutFineControls cut={cut} change={adjust} axis={axis} beginDrag={beginDrag}
         setAxis={axis => change({ ...view, axis })} step={step} setStep={step => change({ ...view, step })}/>}
       <div className="section-picture"><InkFrame input={drawing && exact?.brep && display ? ink : undefined}
         replay={inkReplay} replayReady={Boolean(drawing && exact?.brep)} snap={snapInk} frameKey={`${geometryKey}/${view.x}/${view.y}/${view.zoom}/${view.flipped}`}

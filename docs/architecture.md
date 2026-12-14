@@ -18,8 +18,10 @@ flowchart LR
     Store --> Snapshots["不可变资产字节 + 原始 CAD 身份 + API 预览关联"]
     Client["HTTP 客户端 · Web 与验收脚本"] <-->|"下载、标注、resolve、CAD 查询与对话提交"| API
     Snapshots -->|"按固定预览 ID 读取归档"| ReviewScratch["API 私有 · 单次 CAD 查询暂存"]
-    ReviewScratch --> Review["可信 cad_samples.review · 独立 Python / OCP 进程"]
-    Review -->|"剖面、方向或边环"| API
+    ReviewScratch -->|"普通 section，空闲时复用"| Warm["API 私有 Python 子进程 · 逐次验档并重读 BREP"]
+    ReviewScratch -->|"并发溢出或其他查询"| Review["单次 cad_samples.review 进程"]
+    Warm -->|"一次性回执与原剖面结果"| API
+    Review -->|"剖面、方向、测量或边环"| API
     API -->|"按会话核验视图、冻结几何附件和笔迹"| Messages["事务追加用户消息与附件"]
     Messages --> Store
     Messages -->|"显式本地回放 + 冻结源码目标 + 有界建模意图"| Admission["消息、源码尝试与接收结果同事务"]
@@ -49,13 +51,52 @@ flowchart LR
     Queue -.->|"会话、模型和已审批预览"| Snapshots
 ```
 
-## 可选的单 Worker 参数模式
+## 项目目录和写入归属
 
-`--single-worker` 是显式启用的独立模式，不替换原有 `AgentSupervisor`。上图及逐尝试 Docker 的监督、停止和接替规则仍属于原完整模式。单 Worker 只接受已有公开 B 样件声明的类型化 `parameter-edits`，执行仓库内可信的固定 producer；它不是通用源码执行器。普通消息只保存，源码对话、首件、用户停止和替换 Agent 尚未接入该模式。
+```mermaid
+flowchart LR
+    P["项目和固定默认会话"] --> M["成员表 · 一对多"]
+    M --> S["会话 · 独立模型标识和历史"]
+    S --> C["已提交的消息、可见事件与活动时间"]
+    S --> Upload["API 暂存会话文件 · 不启动任务"]
+    Upload -->|显式选中并与消息原子绑定| C
+    P -.-> F["可选的只读起点 · 来源预览和源提交"]
+    W["运行请求"] --> T{"同一事务检查项目占用"}
+    I["仅离线验证 · 已核对的 STEP 与原生快照"] -.-> T
+    T -->|空闲且为离线导入| D["同一事务新增只读会话、完成尝试并冻结资产"]
+    D --> M
+    T -->|空闲且为运行请求| A["会话的尝试目录与输入修订"]
+    T -->|忙| R["409 和活动会话 ID"]
+```
+
+[项目与会话 API](project-sessions.md)将目录归属与模型写权限分开。单个 API 以已有运行、未结算 Worker、受管停止回执及监督进程持有的会话为准。目录读取不启动任务，也不切换全局指针。schema 16 加性创建目录、成员及活动时间表。旧会话保留原 ID，不回填归属或虚构时间。本分支支持从 v14 及更早版本、v16 至 v19 升级到 v20，不打开另一开发分支的 v15。升级前保留原数据和匹配的旧程序，旧程序不能直接打开新库。
+
+schema 18 加性创建 `conversation_files`。API 在同一 SQLite 库中持有文件字节，按会话和文件 UUID 暂存，按会话和消息提交 UUID 外键绑定。写消息、核对完整回执及存储摘要、绑定文件、更新活动时间同事务成功或回滚。已发正文和绑定不可改写。原消息、标注、快照、STEP 实验会话和队列原样保留，不猜测旧会话对应哪条消息。回退需恢复配套旧备份。[对话文件回执](api-contract.md#对话文件回执)复用 STEP 字节接收逻辑，文件不会进入下图的 Worker 转换流程。
+
+schema 19 仅将对话文件上限放宽至 1 MiB。API 在启动的同一 SQLite 写事务内重建 v18 的 `conversation_files`，保留 rowid、文件及会话标识、版本、摘要、长度、正文、原到期时刻和消息绑定。取消和过期记录随表复制，不重新计时。核对表定义、索引、触发器、文件字节与摘要、待发限额和外键。发现未识别的依赖、结构差异或坏数据则回滚，保持 v18。迁移不改项目、消息、源码 Git 或 CAD 归档。
+
+schema 20 在同一启动事务内向 `conversation_files` 追加可空的 `display_name` 和禁止改名的触发器。v18 先按原规则校验并迁移，v19 直接加列。旧行保持 NULL，序列化省略该字段，原消息请求摘要仍可重放。新名称只供 Web 展示及下载，不决定存储位置、内容摘要或 CAD 输入。
+
+## 可选的单 Worker 模式
+
+`--single-worker` 显式启用固定任务。单 Worker 接受已有公开 B 声明的类型化参数编辑，以及[单实体 STEP 只读会话](project-sessions.md#从单实体-step-开始只读会话)。普通消息只保存，源码对话、首件和替换 Agent 尚未接入。STEP 有单独的取消入口。上图及逐尝试 Docker 的监督、停止和接替规则仍属于原完整模式。
+
+```mermaid
+flowchart LR
+    Bytes["独立的旧 step-sessions 实验入口"] --> Limit["API 限长、限时、计算摘要"]
+    Limit --> Admit["事务内检查项目写入许可、新建成员和尝试"]
+    Admit --> Queue["API 库内暂存 · 绑定项目、会话、尝试和摘要"]
+    Queue -->|原 Worker 领取后复核| Child["Worker 私有暂存 · 有限时的原生 OCCT 子进程"]
+    Child -->|原文件、BREP、索引、GLB、STL| Check["API 校验绑定与字节，再核对当前领取"]
+    Check -->|同事务| Archive["冻结只读预览、结束尝试、清除暂存输入"]
+    Queue -->|取消或失败| Fail["清除输入、保留终态回执、无预览"]
+```
+
+[STEP 转换器](../cad_samples/step_origin.py)由既有 Worker 直接启动。程序路径来自固定安装目录，输入通过标准输入提供。子进程在专用目录运行，环境不带 API 地址或密钥。墙钟限时取 Worker 原超时与 30 秒的较小值，CPU 20 秒，虚拟地址空间 2 GiB，单文件 12 MiB。上限不放宽宿主已有约束。进程组退出后清理临时转换目录。任务日志只保存领取元数据和执行状态，不保存文件内容。此边界依赖可信本机和可信 Worker，资源限制不提供多租户隔离。
 
 API 与 Worker 分属两个容器和两个持久卷：API 持有 SQLite、源码 Git 和归档，Worker 持有固定 UUID、执行日志及每尝试工作目录。API 不挂 Docker socket，也不创建逐尝试容器；Worker 通过原 HTTP 读取目标和提交进度、候选、完成或失败，CAD 只读查询仍由 API 的 CAD worker 处理。它们不共享 API 数据卷，不配置模型或设备凭据。这是可信 localhost 单人边界，Worker UUID 是归属标识，不是认证秘密或多用户授权。
 
-schema 14 加性保存 `remote_worker_owner` 与 `remote_worker_jobs`；owner 有不可变触发器，单个 claimed 由唯一索引约束。升级不改写已有模型归档，旧二进制不能读取该新 schema，回退须用升级前的配套备份。
+schema 17 在一次事务内扩展 `remote_worker_jobs` 的类型约束和 STEP 暂存列。旧表按原 rowid、尝试、状态与领取者复制，保留不可变 owner 和单个 claimed 的唯一索引。原模型归档不改写。配对升级 API 和 Worker，旧程序不能回读 v17。回退须恢复升级前的配套备份。`cargo test --locked --lib v16_worker_queue` 验证原领取与队列顺序。
 
 API 将任务持久化为 `queued → claimed → settled`。整个 Store 只绑定一个不可变 Worker UUID，最多一个 `claimed`；任务身份是 attempt ID 和冻结的 input revision。领取没有租约或超时转移，状态未知时不会自动释放、换 Worker 或重跑。Worker 在启动前以文件和目录 `fsync` 保存 journal，只为一次新领取启动一次 CAD；重启只对账。API 的终态围栏保护既有归档，不能代替对旧进程是否退出的证明。
 
@@ -69,6 +110,7 @@ API 将任务持久化为 `queued → claimed → settled`。整个 Store 只绑
 - **CAD 编辑** 从绑定到基础预览的面标注起步。Agent 暂存 API 归档的模型，修改可信本地 CAD 源的孔深参数并构建。归档中的代码用于回放和审计。构建通过内核对比后，把新源、模型、版本化引用和差异资产一起冻结。
 - **执行目录** 由 API 按会话/尝试分配。请求传入原始文件字节和包内相对名称，不接受宿主机文件路径。目录内容是可变暂存；接受后重写暂存模型、索引或源码不会改变已归档结果。
 - **CAD 查询** 由 API 从 SQLite 读取指定预览的归档清单和模型资产，单独暂存后调用仓库内 `cad_samples.review`。进程只接收 API 暂存的输入和本次查询参数，归档中的 Python 源不执行。查询结束后清理暂存文件，结果随 HTTP 返回。查询计算期间不持有 SQLite 锁，结果不写入候选或事件。3D 测量复用同一进程完成已选 CAD 几何的吸附和解析圆读数。剖面测量可直接消费当次截线的端点、解析类型与半径。运行环境仍为可信本机进程。
+- **普通剖面** 由 API 按需启动一个只读 Python 子进程，复用已加载的 CadQuery 和 OCP。每次仍走同一 CLI 解析、快照校验、BREP 读入和输出核验。相交可能改变内存形体的顶点容差，跨请求复用形体会使相同剖面的摘要依赖操作顺序。进程间只用私有管道传递 API 构造的参数与单次回执，不开放新端口，不连接建模队列。并发、超时和回收见[只读剖面进程](state-machines.md#只读剖面进程)。
 - **浏览器** 从某个 API 预览读取 GLB/STL 和索引。面/边标注显式绑定预览 UUID 与 `part_id/element_id`；`resolve` 从同一快照取出完整 CAD reference 和索引定位信息。无需外部 sidecar，也不猜测跨版本面/边映射。工作台用 Three.js + WebGL 2 显示模型并拾取原版几何。 零件树与只读导航器都读取正在聚焦的 Viewer，显隐与独看是该 Viewer 的显示状态。分屏标签先完成自身点击再激活对应 Viewer，父窗格不能在手势中抢先激活旧标签并滚动目标；活动标签的键盘焦点仍同步当前分组。[Viewer 状态边界](state-machines.md)。拾取只接受可见零件中的原生几何，精确剖面与审批仍读取完整归档。停靠、工具栏、主题、分屏和通用查看器不持有会话或附件数据。审查模块管理会话草稿，草稿与历史共用附件标签及定位动作，历史剖面复用剖面查看器的只读模式。
 - **对话提交** 由 API 按会话和提交 UUID 幂等落库。API 核对原预览归属，读取已有标注或调用相同 CAD worker 验证边环和截线。计算期间不持有 SQLite 事务。通过验证后原子写入文字和附件，回执仅在提交成功后返回。剖面历史保存验证过的截线显示数据、原切面修订、显示基与观察状态。圈选、画笔、文字及箭头在同一消息记录中冻结原画幅、归一化点列和模型相机或精确剖面，回放使用这些记录。模型笔迹也会冻结捕获时的零件显隐。文字和箭头的可选吸附引用按原模型索引或原截线校验。默认仍只追加审查记录。显式启用本地回放时，已有模型的可信 `source_context` 与有界建模要求可在同一消息事务中接受源码尝试；空会话首件另需管理员配置决策程序。样件孔深操作仍可通过原独立命令解析已保存的附件。[对话提交契约](api-contract.md#对话消息与附件)
 - **Docker 与工具** 在受管模式下，API 拥有 rootless Docker 接口。每个活动尝试只有自己的可写 hostpath、只读镜像、独立 PID 命名空间和本地临时目录。Agent 通过尝试专属的 Unix socket 下载冻结输入，API 为它限制可读的基准和可写的尝试。Docker socket、SQLite 和其他会话目录在容器之外。专用云的 cgroup driver 为 `none`，CPU 和内存配额未启用。

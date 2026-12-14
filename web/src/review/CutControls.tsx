@@ -52,15 +52,21 @@ export function CutCoordinates({ cut, change, dismiss }: Controls & { dismiss: (
   </div>
 }
 
-export function CutFineControls({ cut, change, axis, setAxis, step, setStep }: Controls & {
+export function CutFineControls({ cut, change, axis, setAxis, step, setStep, beginDrag }: Controls & {
+  beginDrag?: (pointer: number) => void
   axis: number; setAxis: (axis: number) => void; step: number; setStep: (step: number) => void
 }) {
   const changeAngle = (value: number) => change({ angles: replace(cut.angles, axis, value) })
-  return <div className="cut-fine" data-avoid-floating-tools>
+  return <div className="cut-fine" data-avoid-floating-tools onPointerDownCapture={event => {
+    if (event.button === 0 && event.target instanceof HTMLInputElement && event.target.type === 'range') {
+      beginDrag?.(event.pointerId)
+    }
+  }}>
+    <strong>{cut.name} · 实时精调</strong>
     <label>偏移 <NumberField label="法向偏移（mm）" value={cut.offset} change={offset => change({ offset })} step={step}/><small>mm</small></label>
     <input type="range" aria-label="法向偏移滑块" min={Math.min(-100, cut.offset)} max={Math.max(100, cut.offset)} step={step}
       value={cut.offset} onChange={event => change({ offset: event.currentTarget.valueAsNumber })}/>
-    <label><select aria-label="精调旋转轴" value={axis} onChange={event => setAxis(Number(event.currentTarget.value))}>
+    <label>倾角 <select aria-label="精调旋转轴" value={axis} onChange={event => setAxis(Number(event.currentTarget.value))}>
       {axes.map((name, index) => <option key={name} value={index}>绕 {name}</option>)}</select>
     <NumberField label="倾角（°）" disabled={cut.aligned} value={cut.angles[axis]} change={changeAngle} step={step}/><small>°</small></label>
     <input type="range" aria-label="倾角滑块" disabled={cut.aligned} min={Math.min(-180, cut.angles[axis])} max={Math.max(180, cut.angles[axis])}

@@ -57,9 +57,15 @@
 .attachment-chip input { accent-color: var(--accent); flex: 0 0 auto; }
 .attachment-chip button:not(.icon-button) { border: 0; background: transparent; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 150px; padding: 3px 2px; font-size: 12px; }
 .attachment-chip .icon-button { width: 23px; height: 23px; }
-.compose { display: flex; align-items: end; padding: 3px; gap: 3px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
-.compose textarea { flex: 1; padding: 6px 4px; border: 0; min-height: 40px; background: transparent; font-size: 13px; }
-.compose .icon-button { margin: 1px 2px 3px; color: var(--section-accent); }
+.compose { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: 4px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+.compose textarea { grid-column: 1 / -1; width: 100%; min-width: 0; padding: 6px 4px; border: 0; min-height: 40px; background: transparent; font-size: 13px; }
+.compose > .icon-button { width: 26px; height: 26px; justify-self: start; }
+.compose > .icon-button[type="submit"] { color: var(--section-accent); }
+.compose-file { grid-column: 1 / -1; justify-self: start; gap: 3px; }
+.compose-file span, .sent-file span { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.compose-file .icon-button, .sent-file svg { flex: none; }
+.sent-file { min-width: 0; justify-self: end; }
+.sent-file .attachment-chip { gap: 5px; padding: 5px 7px; color: var(--text); background: var(--accent-surface); }
 .compose-status { display: block; margin: 4px 0 0 3px; color: var(--muted); font-size: 10px; }
 
 .history { padding: 0 12px 12px; }
@@ -75,6 +81,16 @@
 .saved-list button[aria-pressed="true"] { border-color: var(--accent-outline); background: var(--accent-surface); }
 .saved-list button > span { flex: 1; min-width: 0; }
 .navigator-content { padding: 6px; }
+/* Let the section receive picks through the read-only overview. Keep the
+   draggable header, retry state and constrained stack's scrolling intact. */
+.dock-center:has(.editor-pane[data-focused] .section-canvas[data-picking="true"])
+  .floating-stack:not([data-scrollable]) > .tool-floating[data-tool="navigator"]:has(.model-mini[data-state="ready"]) {
+  pointer-events: none;
+  background: transparent;
+  > .tool-window-header { pointer-events: auto; background: var(--raised); border-radius: 9px 9px 0 0; }
+  > .tool-window-content { background: var(--raised); opacity: var(--overview-opacity, 1); }
+}
+.dock-center:has(.section-canvas[data-picking="true"]:hover) { --overview-opacity: 0.12; }
 .navigator-caption { padding: 6px 6px 2px; display: grid; gap: 2px; font-size: 12px; }
 .navigator-caption small { color: var(--muted); }
 .explosion-panel { display: grid; gap: 8px; padding: 4px 13px 12px; font-size: 12px; }
@@ -136,6 +152,7 @@
 .section-stage { height: 100%; min-height: 0; display: flex; flex-direction: column; }
 .section-picture { position: relative; flex: 1; min-height: 0; }
 .section-contact { fill: var(--section-ink); }
+.viewer-controls:has(.cut-selector) { flex-wrap: wrap; }
 .cut-selector { display: flex; gap: 6px; align-items: center; margin-left: auto; min-width: 0; }
 .cut-selector select, .cut-fine select, .cut-rotation-axis { font-size: 11px; padding: 3px; }
 .cut-coordinates {
@@ -176,8 +193,13 @@
 .conversation-user { white-space: pre-wrap; }
 .section-edge[data-selected] { stroke: var(--selection-edge); stroke-width: 3px; }
 .section-edge-hit { fill: none; stroke: transparent; stroke-width: 12px; vector-effect: non-scaling-stroke; pointer-events: stroke; cursor: crosshair; }
-.section-edge-hit:focus-visible { stroke: var(--selection-edge); stroke-width: 3px; }
-.section-mark-help { padding: 4px 8px; color: var(--muted); font-size: 11px; background: var(--surface); }
+/* Browser outlines scale with the SVG and can cover adjacent edges. Keep a non-scaling keyboard cue. */
+@media (forced-colors: none) {
+  .section-edge-hit:focus { outline: none; }
+}
+.section-edge-hit:focus-visible { stroke: var(--section-accent); stroke-width: 3px; stroke-dasharray: 5 2; }
+/* Switching from selection to marking must leave the same CAD point under the cursor. */
+.section-mark-help { white-space: nowrap; overflow: hidden; }
 .attachment-chip button:not(.icon-button) { display: flex; align-items: baseline; gap: 5px; }
 .attachment-chip button > span { overflow: hidden; text-overflow: ellipsis; }
 .attachment-origin { flex: none; font-size: 10px; color: var(--muted); }

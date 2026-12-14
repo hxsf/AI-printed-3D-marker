@@ -19,7 +19,7 @@ from uuid import uuid4
 
 from feedback_snapshot_http import (
     HTTP, SENSITIVE, action, digest, encoded, finish, ordinary_message, png,
-    progress, publish, start_attempt, supplement, tree_hashes, write,
+    progress, publish, schema_version, start_attempt, supplement, tree_hashes, write,
 )
 
 
@@ -37,16 +37,6 @@ class CaptureHTTP(HTTP):
             assert self.requests[-1]['headers'].get('cache-control') == 'no-store'
             assert self.requests[-1]['headers'].get('x-content-type-options') == 'nosniff'
         return result
-
-
-def schema(root, *, stopped=False):
-    suffix = '?mode=ro'
-    if stopped:
-        wal = root / 'state.sqlite3-wal'
-        assert not wal.exists() or wal.stat().st_size == 0
-        suffix += '&immutable=1'
-    with sqlite3.connect((root / 'state.sqlite3').as_uri() + suffix, uri=True) as db:
-        return db.execute('PRAGMA user_version').fetchone()[0]
 
 
 def saved_counts(root):
@@ -388,7 +378,7 @@ def main():
     seed = json.loads(seed_raw)
     assert seed['status'] == 'passed' and seed['cleanup']['API_processes_absent']
     assert all(not Path('/proc/' + str(row['pid'])).exists() for row in seed['cleanup']['starts'])
-    assert schema(args.source_data, stopped=True) == 9
+    assert schema_version(args.source_data, stopped=True) == 9
     before = tree_hashes(args.source_data)
     args.output.mkdir(parents=True, mode=0o700)
     shutil.copytree(args.source_data, args.data)
@@ -405,7 +395,7 @@ def main():
     failure = None
     try:
         http.start('capture')
-        assert schema(args.data) == args.expected_schema
+        assert schema_version(args.data) == args.expected_schema
         report['copied_schema'] = args.expected_schema
         report['verification'] = verify(http, args, seed)
         http.stop()
@@ -431,7 +421,7 @@ def main():
         except BaseException:
             errors.append(traceback.format_exc())
         try:
-            assert schema(args.source_data, stopped=True) == 9
+            assert schema_version(args.source_data, stopped=True) == 9
             assert tree_hashes(args.source_data) == before
             report['original_synthetic_store_bytes_unchanged'] = True
         except BaseException:

@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import { errorMessage, matchesAcceptance, RequestError } from '../review/api'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { writeError, matchesAcceptance, RequestError } from '../review/api'
 import type { Preview, SessionAttempt, SessionReview, SessionState } from '../review/api'
 import { usePreference } from '../workbench/preferences'
 import { parseParameter, readParameterAttempt, readParameterSession, submitParameter } from './api'
@@ -56,7 +56,12 @@ function resumeBinding(session: SessionReview, draft: ParameterDraft, initial: T
 
 export function useParameterWorkspace(sessions: SessionReview[], refresh: () => void) {
   const [drafts, setDrafts] = usePreference<Record<string, ParameterDraft>>('parameter-drafts-v1', {})
-  const [inputs, setInputs] = useState<Record<string, ParameterInput>>({})
+  // Only rejected/unsent text is restorable. Never persist a timer or restart
+  // a submission on reload. A build with a receipt is tracked in drafts.
+  const [rejected, saveRejected] = usePreference<Record<string, Pick<ParameterInput, 'parameterId' | 'text'>>>('parameter-rejected-v1', {})
+  const [inputs, setInputs] = useState<Record<string, ParameterInput>>(() => Object.fromEntries(
+    Object.entries(rejected).map(([id, input]) => [id, { ...input, phase: 'error', due: 0, token: crypto.randomUUID(),
+      error: '上次输入尚未应用。请核对版本后重试。' }])))
   const draftsRef = useRef(drafts)
   const inputsRef = useRef(inputs)
   const timers = useRef(new Map<string, number>())
@@ -77,6 +82,13 @@ export function useParameterWorkspace(sessions: SessionReview[], refresh: () => 
     else delete next[id]
     inputsRef.current = next
     setInputs(next)
+    saveRejected(saved => {
+      if (input?.phase === 'error') return { ...saved, [id]: { text: input.text, parameterId: input.parameterId } }
+      if (!saved[id]) return saved
+      const copy = { ...saved }
+      delete copy[id]
+      return copy
+    })
   }
 
   useEffect(() => {
@@ -122,6 +134,17 @@ export function useParameterWorkspace(sessions: SessionReview[], refresh: () => 
     }
   }, [sessions, drafts])
 
+  // A debounced edit is a UI action, not a server job. Leaving a session
+  // cancels only unsent input, never an already accepted build.
+  useLayoutEffect(() => {
+    for (const [id, input] of Object.entries(inputsRef.current)) {
+      if (input.phase !== 'waiting' || sessions.some(s => s.id === draftsRef.current[id]?.sessionId)) continue
+      clearTimeout(timers.current.get(id))
+      timers.current.delete(id)
+      mark(id, input, 'error', '已切换会话，输入未提交。请核对版本后重试。')
+    }
+  }, [sessions])
+
   useEffect(() => () => { for (const timer of timers.current.values()) clearTimeout(timer) }, [])
 
   function open(preview: Preview, parameters: Parameter[]) {
@@ -143,6 +166,8 @@ export function useParameterWorkspace(sessions: SessionReview[], refresh: () => 
     const original = draftsRef.current[id]
     if (!input || input.phase !== 'waiting' || input.value === undefined || input.due > Date.now() ||
         !original || writes.current.has(original.sessionId)) return
+    const owner = project.current.find(item => item.id === original.sessionId)
+    if (!owner) return
     writes.current.add(original.sessionId)
     mark(id, input, 'sending')
     try {
@@ -150,6 +175,7 @@ export function useParameterWorkspace(sessions: SessionReview[], refresh: () => 
       if (inputsRef.current[id]?.token !== input.token) return
       const draft = draftsRef.current[id]
       const session = project.current.find(session => session.id === draft.sessionId)
+      if (!session) throw new Error('已切换会话，输入未提交。请核对版本后重试。')
       const tracked = draft.build && session ? resumeBinding(session, draft, draft.build) : draft.build
       const running = state.state === 'running'
       if (running && (!tracked || tracked.id !== state.current_attempt_id || tracked.revision !== state.input_revision)) {
@@ -174,6 +200,7 @@ export function useParameterWorkspace(sessions: SessionReview[], refresh: () => 
         if (inputsRef.current[id]?.token !== input.token) return
         if (settled.state !== 'idle' || settled.input_revision !== state.input_revision ||
             settled.current_attempt_id !== state.current_attempt_id) throw error
+        if (!project.current.some(item => item.id === draft.sessionId)) throw error
         base = draftsRef.current[id].previewId
         expected = settled.input_revision + 1
         result = await sendChecked(draft.sessionId, settled, base, parameter)
@@ -187,7 +214,7 @@ export function useParameterWorkspace(sessions: SessionReview[], refresh: () => 
       writeDraft({ ...draftsRef.current[id], build, held: inputsRef.current[id]?.token !== input.token })
       mark(id, input, 'accepted')
     } catch (error) {
-      mark(id, input, 'error', errorMessage(error))
+      mark(id, input, 'error', await writeError(error, owner.projectId))
     } finally {
       writes.current.delete(original.sessionId)
       reload.current()

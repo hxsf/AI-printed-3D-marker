@@ -29,7 +29,8 @@ export interface DockLayout {
   panelSplit?: number
 }
 
-export function Dock({ windows, layout, change, children }: {
+export function Dock({ windows, layout, change, leading, children }: {
+  leading?: ReactNode
   windows: ToolWindow[]; layout: DockLayout; change: (change: (value: DockLayout) => DockLayout) => void
   children: (lift: (event: DragEvent, id: string) => void, end: () => void) => ReactNode
 }) {
@@ -226,6 +227,7 @@ export function Dock({ windows, layout, change, children }: {
   return <div className="dock-root">
     <div className="dock-row">
       {rail('left')}
+      {leading}
       {dock('left')}
       <main className="dock-center" ref={center}>
         {children(start, end)}

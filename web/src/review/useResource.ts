@@ -3,7 +3,7 @@ import { errorMessage } from './api'
 
 interface Result<T> { key: string; data?: T; error?: string }
 
-export function useResource<T>(key: string | undefined, load: (signal: AbortSignal) => Promise<T>, revision = 0) {
+export function useResource<T>(key: string | undefined, load: (signal: AbortSignal) => Promise<T>, revision: number | string = 0) {
   const [result, setResult] = useState<Result<T>>()
   const [retryToken, setRetryToken] = useState(0)
   const retry = useCallback(() => { setResult(undefined); setRetryToken(token => token + 1) }, [])

@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { Check, FileText, GitCommitHorizontal, MessageSquare, Send, X } from 'lucide-react'
+import { Check, Download, FileText, GitCommitHorizontal, MessageSquare, Paperclip, Send, X } from 'lucide-react'
 import type { Annotation, Preview, SessionReview } from './api'
 import { previewSourcePath } from './api'
 import { elementName, previewName } from './names'
 import { IconButton } from '../workbench/controls'
-import { attachmentLabel, draftAttachment } from './conversation'
+import { downloadFile, downloadName } from './messageFiles'
+import type { FileReceipt } from './messageFiles'
+import { attachmentLabel, canSend, draftAttachment } from './conversation'
 import type { Attachment, Draft, Message } from './conversation'
 import { AgentReplies, OperationLog, PreviewCard } from './ConversationCards'
 import type { Density } from './ConversationCards'
@@ -42,20 +44,35 @@ export function ConversationDensity({ density, setDensity }: {
   </div>
 }
 
+function SentFile({ message, file }: { message: Message; file: FileReceipt }) {
+  const [error, setError] = useState('')
+  const name = downloadName(file)
+  return <div className="sent-file">
+    <button type="button" className="attachment-chip" title={name} aria-label={`下载附件 ${name}`}
+      onClick={async () => {
+        setError('')
+        try { await downloadFile(message.session_id, message.id, file) }
+        catch (e) { setError(e instanceof Error ? e.message : '下载失败，请重试。') }
+      }}><FileText size={14}/><span>{name}</span><Download size={14}/></button>
+    {error && <small role="alert" className="compose-status error-text">{error}</small>}
+  </div>
+}
+
 function messageCaption(message: Message) {
   const text = message.text.trim()
   const lead = text.match(/^[^\r\n。！？!?]+[。！？!?]?/)?.[0]
-  return lead || text || (message.attachments[0] ? attachmentLabel(message.attachments[0].source) : '已发送消息')
+  return lead || text || (message.attachments[0] ? attachmentLabel(message.attachments[0].source) : message.files?.[0] ? downloadName(message.files[0]) : '已发送消息')
 }
 
 export function Conversation({
-  session, sessions, switchSession, previewId, density, open, reveal, draft, changeDraft, messages, send, status, historyError, retryHistory, namePreview, openSection, openDiff, prepareSlice, refreshProject, readError, sliceControls, materials, openMaterial,
+  session, sessions, switchSession, previewId, density, open, reveal, draft, changeDraft, file, fileError, selectFile, messages, send, status, historyError, retryHistory, namePreview, openSection, openDiff, prepareSlice, refreshProject, readError, sliceControls, materials, openMaterial,
 }: {
   session?: SessionReview; sessions: SessionReview[]; switchSession: (id: string) => void
   materials: Materials; openMaterial: OpenMaterialSection
   previewId?: string; density: Density
   open: (preview: Preview) => void; reveal: (item: Attachment) => void
   draft: Draft; changeDraft: (update: (draft: Draft) => Draft) => void
+  file?: File; fileError?: string; selectFile: (file?: File, checked?: boolean) => void
   messages: Message[]; send: () => void; status?: { sending?: boolean; error?: string }
   historyError?: string; retryHistory: () => void
   namePreview: (id: string) => string
@@ -63,6 +80,8 @@ export function Conversation({
 }) {
   const scroll = useRef<HTMLDivElement>(null)
   const composer = useRef<HTMLTextAreaElement>(null)
+  const picker = useRef<HTMLInputElement>(null)
+  const fileName = file?.name ?? 'STEP 文件'
   const [jumped, setJumped] = useState<{ session?: string; id: number }>()
   const [hint, setHint] = useState<{ session?: string; text: string }>()
   const newest = messages.at(-1)?.id
@@ -149,6 +168,7 @@ export function Conversation({
           {message.attachments.length > 0 && <div className="attachment-list sent-attachments" aria-label="已发送附件">
             {message.attachments.map(item => <AttachmentChip key={item.id} item={item} reveal={reveal} origin={namePreview(item.preview_id)}/>)}
           </div>}
+          {message.files?.map(item => <SentFile key={item.version} message={message} file={item}/>)}
           <AgentReplies events={sourceEvents}/>
           <OperationLog events={sourceEvents} density={density}
             summary={outcome === 'failed' ? '运行过程 · 执行失败' : '运行过程'}/>
@@ -201,16 +221,31 @@ export function Conversation({
         })}
       </div>}
       <form className="compose" onSubmit={event => { event.preventDefault(); send() }}>
+        {draft.file && <div className="attachment-chip compose-file">
+          <input type="checkbox" checked={draft.file.checked} aria-label={`附带文件 ${fileName}`}
+            disabled={!file} onChange={event => selectFile(file, event.target.checked)}/>
+          <span title={fileName}>{fileName}</span>
+          <IconButton type="button" label={`移除文件 ${fileName}`} onClick={() => selectFile()}><X size={13}/></IconButton>
+        </div>}
         <textarea ref={composer} rows={2} value={draft.message} placeholder="描述你想改什么…" aria-label="对话草稿" disabled={!session}
           onChange={event => {
             const message = event.target.value
             const textVersion = crypto.randomUUID()
             changeDraft(draft => ({ ...draft, message, textVersion }))
           }}/>
+        <input key={session?.id} hidden ref={picker} type="file" accept=".step,.stp" aria-label="选择 STEP 文件"
+          onChange={event => {
+            const picked = event.currentTarget.files?.[0]
+            event.currentTarget.value = ''
+            if (picked) selectFile(picked)
+          }}/>
+        <IconButton type="button" label="添加文件" disabled={!session} onClick={() => picker.current?.click()}>
+          <Paperclip size={17}/></IconButton>
         <IconButton type="submit" label={draft.pending && !status?.sending ? '重试上次发送' : '发送消息'}
-          disabled={!session || status?.sending || (!draft.pending && !draft.message.trim() && !draft.attachments.some(item => item.checked))}>
+          disabled={!session || status?.sending || !canSend(draft, fileError)}>
           <Send size={18}/></IconButton>
       </form>
+      {fileError && <small className="compose-status error-text" role="alert">{fileError}</small>}
       {status?.sending && <small className="compose-status" role="status">正在发送…</small>}
       {status?.error && <small className="compose-status error-text" role="alert">发送失败。{status.error}</small>}
       {draft.pending && !status?.sending && <small className="compose-status">可重试上次提交，之后的编辑仍保留在草稿。</small>}

@@ -56,7 +56,9 @@ export function sectionDrawing(section: Section | ExactSection, display: PlaneBa
 
 export type SectionDrawing = NonNullable<ReturnType<typeof sectionDrawing>>
 
-export function sectionWindow(drawing: Pick<SectionDrawing, 'minX' | 'maxX' | 'minY' | 'maxY'>) {
+type SectionBounds = Pick<SectionDrawing, 'minX' | 'maxX' | 'minY' | 'maxY'>
+
+export function sectionWindow(drawing: SectionBounds) {
   const { minX, maxX, minY, maxY } = drawing
   const width = Math.max(maxX - minX, 10)
   const middle = (maxX + minX) / 2
@@ -64,7 +66,7 @@ export function sectionWindow(drawing: Pick<SectionDrawing, 'minX' | 'maxX' | 'm
   return { width, middle, x: middle - width * 0.63, y: (minY + maxY - h) / 2, w: width * 1.26, h }
 }
 
-export function sectionFrame(drawing: SectionDrawing, plane: PlaneBasis, view: SectionViewState, aspect: number): Point[] {
+export function sectionFrame(drawing: SectionBounds, plane: PlaneBasis, view: SectionViewState, aspect: number): Point[] {
   const { x, y, w, h, middle } = sectionWindow(drawing)
   const width = Math.max(w, h * aspect)
   const height = Math.max(h, w / aspect)

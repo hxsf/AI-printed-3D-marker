@@ -1076,6 +1076,7 @@ enum Exit {
 }
 
 struct ManagedSession {
+    _writer: crate::projects::ManagedSlot,
     // The receipt is already committed when it is published here. Docker only
     // reconciles the latest target, which may change during launch or cleanup.
     target: watch::Sender<Value>,
@@ -1204,8 +1205,9 @@ impl AgentSupervisor {
             let (target, _) = watch::channel(store.attempt(id)?);
             let (resume, _) = mpsc::channel(1);
             sessions.insert(
-                sid,
+                sid.clone(),
                 ManagedSession {
+                    _writer: store.managed_writers.hold(&sid),
                     target,
                     resume,
                     blocked: true,
@@ -1254,6 +1256,7 @@ impl AgentSupervisor {
         sessions.insert(
             sid.clone(),
             ManagedSession {
+                _writer: self.store.managed_writers.hold(&sid),
                 target,
                 resume,
                 blocked: false,
@@ -1329,6 +1332,7 @@ impl AgentSupervisor {
         sessions.insert(
             sid.clone(),
             ManagedSession {
+                _writer: self.store.managed_writers.hold(&sid),
                 target,
                 resume,
                 blocked: false,
@@ -2226,13 +2230,14 @@ mod tests {
         let manager = Arc::new(AgentSupervisor {
             _lock: File::create(store.root().join("unit-supervisor.lock")).unwrap(),
             socket_dir: store.root().join("unused-sockets"),
-            store,
+            store: store.clone(),
             cad: None,
             scripted_replay: true,
             docker,
             sessions: Mutex::new(HashMap::from([(
                 sid.to_owned(),
                 ManagedSession {
+                    _writer: store.managed_writers.hold(sid),
                     target,
                     resume,
                     blocked: false,
@@ -2301,6 +2306,7 @@ mod tests {
         manager.sessions.lock().await.insert(
             sid.clone(),
             ManagedSession {
+                _writer: store.managed_writers.hold(&sid),
                 target,
                 resume,
                 blocked: false,

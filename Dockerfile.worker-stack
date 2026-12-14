@@ -32,25 +32,26 @@ RUN --mount=from=rust-toolchain,source=/usr/local/rustup,target=/usr/local/rustu
     && cp target/release/marker-api target/release/fake-agent target/release/cad-agent /binaries/ \
     && cd / && rm -rf /build /usr/local/cargo/registry
 
-# Both final images share this layer, including the fixed CAD runtime. Build
-# inputs and compiler outputs do not remain in an intermediate COPY layer.
+# Both final images share CAD dependencies independently of application changes.
 FROM python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS stack-runtime
 WORKDIR /app
+RUN --mount=type=bind,source=cad_samples/requirements.txt,target=/requirements.txt,ro \
+    --mount=type=secret,id=build_ca \
+    apt-get update \
+    && apt-get install -y --no-install-recommends git libgl1 libglib2.0-0t64 libgomp1 libxrender1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && if test -f /run/secrets/build_ca; then export PIP_CERT=/run/secrets/build_ca; fi \
+    && python -m pip install --no-cache-dir -r /requirements.txt \
+    && useradd --uid 10001 --create-home marker \
+    && mkdir /data /work && chown 10001:10001 /data /work
+
 RUN --mount=type=bind,source=cad_samples,target=/source/cad_samples,ro \
     --mount=type=bind,source=web/scripts/seed-review.py,target=/source/seed-review.py,ro \
     --mount=type=bind,source=deploy/compose-api-entrypoint.py,target=/source/compose-api-entrypoint.py,ro \
     --mount=type=bind,source=deploy/worker-entrypoint.py,target=/source/worker-entrypoint.py,ro \
     --mount=from=rust-build,source=/binaries,target=/binaries,ro \
     --mount=from=web-build,source=/web-dist,target=/web-dist,ro \
-    --mount=type=secret,id=build_ca \
-    apt-get update \
-    && apt-get install -y --no-install-recommends git libgl1 libglib2.0-0t64 libgomp1 libxrender1 \
-    && rm -rf /var/lib/apt/lists/* \
-    && if test -f /run/secrets/build_ca; then export PIP_CERT=/run/secrets/build_ca; fi \
-    && python -m pip install --no-cache-dir -r /source/cad_samples/requirements.txt \
-    && useradd --uid 10001 --create-home marker \
-    && mkdir /data /work && chown 10001:10001 /data /work \
-    && mkdir -p /app/bin /app/deploy /app/web/dist /app/web/scripts \
+    mkdir -p /app/bin /app/deploy /app/web/dist /app/web/scripts \
     && cp /binaries/* /app/bin/ && cp -a /web-dist/. /app/web/dist/ \
     && cp -a /source/cad_samples /app/cad_samples \
     && cp /source/seed-review.py /app/web/scripts/ \
