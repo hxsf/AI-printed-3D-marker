@@ -1,0 +1,12 @@
+# CI only: supply the public offline decision fixture to the supported external
+# decision slot. Neither image's application files are replaced.
+services:
+  api:
+    environment:
+      MARKER_WORKER_INITIAL_PROJECT_DECISION: /washer-decision
+    configs:
+      - source: washer-decision
+        target: /washer-decision
+configs:
+  washer-decision:
+    file: ../tests/fixtures/initial_project_decision.py

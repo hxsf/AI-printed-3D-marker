@@ -27,6 +27,8 @@ docker compose -p "$PROJECT" -f deploy/compose.yml -f deploy/compose.bambu.yml l
 
 两服务仅共享专用 `slice-exchange` 临时卷，不共享数据库和 CAD 工作卷。Worker 串行处理 CAD 与切片。API 先通过卷中的 Unix socket 预约空闲 Worker，4 秒内未就绪返回 503，不建切片记录。审批仍绑定预览、manifest 和 STL，按任务 UUID 交换文件，API 验收归档后清理临时目录。异常掉电可能残留临时文件，不自动重放。需手动确认并加入本机队列，不提交打印机。
 
+手动验收用 Single-worker images 的 `verify_h2c=true` 和 `publish=false`。仅此选项在临时 runner 校验并解包官方 AppImage，复用本次已加载的两镜像。通过外部决策配置提供仓库的离线测试程序，生成 Ø8 公开方垫片，审批后切一盘，核对回执、时间、克重及唯一待打印项。无需提供模型密钥。默认 CI 不下载 Bambu。
+
 离线改孔测试 `tests/worker_hole_message.py` 可在原有三个参数后追加一个不存在的目标目录。成功停止测试服务后复制合成 API 数据，供后续按原提交核验审批与切片。
 
 ## 拉取已发布的同版镜像
