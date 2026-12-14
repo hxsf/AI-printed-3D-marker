@@ -751,7 +751,7 @@ mod tests {
             "INSERT INTO remote_worker_jobs(attempt_id,kind,state,worker_id) VALUES (?1,'manual_recess','claimed','fixture')",
             [aid],
         ).unwrap();
-        assert!(admit_writer(&store, &*store.connection().unwrap(), &owner, true).is_err());
+        assert!(admit_writer(&store, &store.connection().unwrap(), &owner, true).is_err());
         store
             .finish(
                 aid,
