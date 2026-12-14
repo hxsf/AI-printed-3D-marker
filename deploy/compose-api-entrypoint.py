@@ -45,12 +45,6 @@ def main():
     decision = os.environ.get('MARKER_WORKER_INITIAL_PROJECT_DECISION', '').strip()
     if decision:
         command.extend(['--worker-initial-project-decision', decision])
-    studio = os.environ.get('MARKER_BAMBU_STUDIO', '').strip()
-    profiles = os.environ.get('MARKER_BAMBU_PROFILES', '').strip()
-    if studio or profiles:
-        if not (studio and profiles):
-            raise RuntimeError('Set both MARKER_BAMBU_STUDIO and MARKER_BAMBU_PROFILES.')
-        command.extend(['--bambu-studio', studio, '--bambu-profiles', profiles])
     child = subprocess.Popen(command, cwd='/app')
 
     def stop(_signum=None, _frame=None):

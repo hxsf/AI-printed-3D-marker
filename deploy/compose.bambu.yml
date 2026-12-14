@@ -1,0 +1,20 @@
+# Merge with compose.yml. Only the Worker sees the extracted release.
+services:
+  api:
+    environment:
+      MARKER_SLICE_SCRATCH: /slice
+    volumes:
+      - slice-exchange:/slice
+  worker:
+    environment:
+      MARKER_SLICE_SCRATCH: /slice
+    volumes:
+      - slice-exchange:/slice
+      - type: bind
+        source: "${BAMBU_ROOT:?Set BAMBU_ROOT to the absolute extracted Bambu Studio 02.09.02.62 directory}"
+        target: /opt/bambu
+        read_only: true
+        bind:
+          create_host_path: false
+volumes:
+  slice-exchange:

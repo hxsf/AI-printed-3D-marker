@@ -272,6 +272,7 @@ class Worker:
         self.workspaces.mkdir(mode=0o700, exist_ok=True)
         self.cad_agent, self.python, self.producer_dir = cad_agent, python, str(producer_dir)
         self.poll_seconds, self.task_timeout, self.stop_timeout = poll_seconds, task_timeout, stop_timeout
+        self.slice_lane = None
         self.stopping = threading.Event()
         self.child = None
 
@@ -568,9 +569,22 @@ class Worker:
 
     def run(self):
         last_error = None
+        if os.environ.get("MARKER_SLICE_SCRATCH"):
+            from worker_slice import SliceLane
+            try:
+                self.slice_lane = SliceLane(Path(os.environ["MARKER_SLICE_SCRATCH"]),
+                                            Path(os.environ.get("MARKER_BAMBU_ROOT", "/opt/bambu")))
+            except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+                print(f"Check read-only /opt/bambu, H2C presets and slice volume: {exc}",
+                      file=sys.stderr, flush=True)
+                raise Blocked("bambu_preflight_failed") from exc
         self.log("worker_ready")
         while not self.stopping.is_set():
             try:
+                if self.slice_lane and not self.active.exists():
+                    self.slice_lane.poll(self)
+                    if self.stopping.is_set():
+                        break
                 self.step()
                 last_error = None
             except (APIError, Blocked) as error:
@@ -583,6 +597,8 @@ class Worker:
         self.log("worker_stopped", unresolved=self.active.exists())
 
     def close(self):
+        if self.slice_lane:
+            self.slice_lane.close()
         if self.child is not None:
             self.terminate_group(self.child)
             self.child = None

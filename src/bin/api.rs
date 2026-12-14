@@ -299,10 +299,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Store::open_with_feedback_budget(root.clone(), feedback_limit)
             .map_err(|e| format!("Data directory {}: {}", root.display(), e.message))?,
     );
+    let scratch = std::env::var_os("MARKER_SLICE_SCRATCH").filter(|_| single_worker);
+    if scratch.is_some() && (bambu_studio.is_some() || bambu_profiles.is_some()) {
+        return Err("Choose either Worker or local Bambu slicing".into());
+    }
     let slicer = match (bambu_studio, bambu_profiles) {
         (Some(studio), Some(profiles)) => Some(Arc::new(
             Slicer::open(&store, studio, profiles).map_err(|e| e.message)?,
         )),
+        (None, None) if scratch.is_some() => {
+            let root = scratch.unwrap();
+            if root.is_empty() {
+                return Err("Empty MARKER_SLICE_SCRATCH".into());
+            }
+            Some(Arc::new(
+                Slicer::worker(&store, root.into()).map_err(|e| e.message)?,
+            ))
+        }
         (None, None) => None,
         _ => return Err("Pass both --bambu-studio and --bambu-profiles to enable slicing".into()),
     };

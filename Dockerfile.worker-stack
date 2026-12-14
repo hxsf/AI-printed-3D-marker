@@ -43,7 +43,7 @@ RUN --mount=type=bind,source=cad_samples/requirements.txt,target=/requirements.t
     && if test -f /run/secrets/build_ca; then export PIP_CERT=/run/secrets/build_ca; fi \
     && python -m pip install --no-cache-dir -r /requirements.txt \
     && useradd --uid 10001 --create-home marker \
-    && mkdir /data /work && chown 10001:10001 /data /work
+    && mkdir /data /work /slice && chown 10001:10001 /data /work /slice
 
 RUN --mount=type=bind,source=cad_samples,target=/source/cad_samples,ro \
     --mount=type=bind,source=web/scripts/seed-review.py,target=/source/seed-review.py,ro \
@@ -70,6 +70,13 @@ HEALTHCHECK --interval=5s --timeout=5s --start-period=90s --retries=6 \
 ENTRYPOINT ["python", "/app/deploy/compose-api-entrypoint.py"]
 
 FROM stack-runtime AS worker
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libwebkit2gtk-4.1-0 libgtk-3-0t64 libgstreamer-plugins-base1.0-0 libwayland-server0 fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/*
+COPY --chmod=644 deploy/worker_slice.py /app/deploy/
+COPY --chmod=644 slicer/bambu_job.py /app/slicer/
+USER 10001:10001
 ARG SOURCE_REVISION
 LABEL org.opencontainers.image.source="https://github.com/hxsf/AI-printed-3D-marker" \
       org.opencontainers.image.revision="${SOURCE_REVISION}"

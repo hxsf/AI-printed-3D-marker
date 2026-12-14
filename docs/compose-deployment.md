@@ -2,7 +2,30 @@
 
 该入口运行两个独立容器：API 提供生产 Web、持久状态和 CAD 查询；Worker 运行受限 `cad-agent` 与真实 CadQuery。已交付的试用镜像仅支持仓库公开 B 样件的参数修改，归档和版本检查仍在 API。普通消息仅保存，不会自动建模；首件、任意源码编辑、LLM、Bambu 切片和打印尚未接入这个执行模式。原完整 launcher 与 review-only 入口保持独立。
 
-本地源码候选可在 API 端为 `--single-worker` 同时传入 `--bambu-studio` 和 `--bambu-profiles`，复用现有切片器。容器入口对应 `MARKER_BAMBU_STUDIO` 和 `MARKER_BAMBU_PROFILES`，须由管理员提供容器内可执行的可信 CLI、动态库及 BBL 配置目录。默认镜像未包含这些依赖，默认关闭切片。缺一项或启动探测失败时拒绝启动。审批绑定预览、manifest 和 STL，切片后仍需确认归档并手动加入本地队列，不提交到打印机。
+## 可选的 Worker 切片（本地候选，待 Actions 构建）
+
+默认只用 `deploy/compose.yml`，无需 Bambu。启用须使用包含本改动的同版 API 和 Worker。原生 API 的本地切片参数不用于容器。现有 Actions 的 `worker` 目标单独安装 Debian 13 动态库，仓库及镜像均不分发 Bambu 程序和预设。
+
+Linux amd64 管理员自行取得有权使用的官方 `BambuStudio_ubu24-v02.09.02.62-20261124164959.AppImage`，在空目录校验并解包。保留整个目录及执行权限，确保 UID 10001 能读取和执行。请勿将用户配置或密钥放入该目录。
+
+```sh
+asset=BambuStudio_ubu24-v02.09.02.62-20261124164959.AppImage
+echo "01a9d25179df6495ecb3d402628232b31a10cff1f8991f052988383adf680eea  $asset" | sha256sum -c - &&
+chmod +x "$asset" && "./$asset" --appimage-extract
+export BAMBU_ROOT="$PWD/squashfs-root"
+```
+
+回到仓库根目录，按下节设置已发布的 `IMAGE_TAG`，沿用原项目名和数据卷。以下两个文件合并成一个 Compose 项目。
+
+```sh
+docker compose -p "$PROJECT" -f deploy/compose.yml -f deploy/compose.bambu.yml config -q &&
+docker compose -p "$PROJECT" -f deploy/compose.yml -f deploy/compose.bambu.yml up -d
+docker compose -p "$PROJECT" -f deploy/compose.yml -f deploy/compose.bambu.yml logs --tail 20 worker
+```
+
+只有 Worker 挂载只读 `/opt/bambu`，启动核对 CLI 摘要、11 个继承预设文件的组合摘要和真实 CLI 能力，成功后输出 `worker_ready`。预设固定为 H2C 0.4、0.20mm Standard、PETG Basic。API 健康不代表 Worker 已就绪。缺文件或校验失败时检查挂载、权限和 Worker 日志。要恢复纯 CAD，移除覆盖文件后用同一项目名重新启动。
+
+两服务仅共享专用 `slice-exchange` 临时卷，不共享数据库和 CAD 工作卷。Worker 串行处理 CAD 与切片。API 先通过卷中的 Unix socket 预约空闲 Worker，4 秒内未就绪返回 503，不建切片记录。审批仍绑定预览、manifest 和 STL，按任务 UUID 交换文件，API 验收归档后清理临时目录。异常掉电可能残留临时文件，不自动重放。需手动确认并加入本机队列，不提交打印机。
 
 离线改孔测试 `tests/worker_hole_message.py` 可在原有三个参数后追加一个不存在的目标目录。成功停止测试服务后复制合成 API 数据，供后续按原提交核验审批与切片。
 

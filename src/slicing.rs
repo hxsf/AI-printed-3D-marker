@@ -6,10 +6,12 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    os::unix::fs::DirBuilderExt,
+    io::{Read, Write},
+    os::unix::{fs::DirBuilderExt, net::UnixStream},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::Arc,
+    time::Duration,
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
@@ -887,9 +889,13 @@ impl Store {
     }
 }
 
+enum Runtime {
+    Local(PathBuf, PathBuf),
+    Worker(PathBuf),
+}
+
 pub struct Slicer {
-    studio: PathBuf,
-    profiles: PathBuf,
+    runtime: Runtime,
     _writer_lock: File,
     slot: Arc<Semaphore>,
 }
@@ -915,6 +921,14 @@ impl Slicer {
                 "Configure a Bambu Studio executable and BBL profiles directory",
             ));
         }
+        Self::with_runtime(store, Runtime::Local(studio, profiles))
+    }
+
+    pub fn worker(store: &Store, scratch: PathBuf) -> Result<Self> {
+        Self::with_runtime(store, Runtime::Worker(scratch.canonicalize()?))
+    }
+
+    fn with_runtime(store: &Store, runtime: Runtime) -> Result<Self> {
         let lock = File::options()
             .create(true)
             .truncate(false)
@@ -932,8 +946,7 @@ impl Slicer {
             [],
         )?;
         Ok(Self {
-            studio,
-            profiles,
+            runtime,
             _writer_lock: lock,
             slot: Arc::new(Semaphore::new(1)),
         })
@@ -951,21 +964,59 @@ impl Slicer {
             .clone()
             .try_acquire_owned()
             .map_err(|_| Error::new(503, "slice_busy", "The local slice worker is busy"))?;
+        // No running row until the Worker has accepted a reservation. Never retry a lost dispatch.
+        let lane = if let Runtime::Worker(root) = &self.runtime {
+            let reserve = async {
+                use tokio::io::AsyncReadExt;
+                let mut socket = tokio::net::UnixStream::connect(root.join("bambu.sock")).await?;
+                let mut ready = [0; 4];
+                socket.read_exact(&mut ready).await?;
+                if &ready != b"H2C1" {
+                    return Err(std::io::Error::other("Worker not ready"));
+                }
+                let socket = socket.into_std()?;
+                socket.set_nonblocking(false)?;
+                socket.set_write_timeout(Some(Duration::from_secs(4)))?;
+                socket.set_read_timeout(Some(Duration::from_secs(190)))?;
+                Ok(socket)
+            };
+            let unavailable = || {
+                Error::new(
+                    503,
+                    "slicer_unavailable",
+                    "切片 Worker 忙或未就绪，请检查 Worker 日志、Bambu 02.09.02.62 只读挂载和 H2C 预设后重试",
+                )
+            };
+            Some(
+                tokio::time::timeout(Duration::from_secs(4), reserve)
+                    .await
+                    .map_err(|_| unavailable())?
+                    .map_err(|_| unavailable())?,
+            )
+        } else {
+            None
+        };
         // Creating the running row and spawning its worker share the same
         // detached task, including when the client hangs up during POST.
         tokio::task::spawn_blocking(move || {
             let job = store.create_slice(&approval_id, plan)?;
             let accepted = json!({"job":job,"state":"running"});
-            tokio::task::spawn_blocking(move || self.execute_job(&store, job, permit));
+            tokio::task::spawn_blocking(move || self.execute_job(&store, job, permit, lane));
             Ok(accepted)
         })
         .await
         .map_err(|error| Error::internal(error.to_string()))?
     }
 
-    fn execute_job(&self, store: &Store, job: SliceJob, _permit: OwnedSemaphorePermit) {
+    fn execute_job(
+        &self,
+        store: &Store,
+        job: SliceJob,
+        _permit: OwnedSemaphorePermit,
+        lane: Option<UnixStream>,
+    ) {
         let mut files = BTreeMap::new();
-        let outcome = self.capture(store, &job, &mut files);
+        let outcome = self.capture(store, &job, &mut files, lane);
         let ready = outcome.is_ok();
         if let Err(error) = outcome {
             eprintln!("Slice {} failed: {error}", job.slice_id);
@@ -984,8 +1035,13 @@ impl Slicer {
         store: &Store,
         job: &SliceJob,
         files: &mut BTreeMap<String, Vec<u8>>,
+        lane: Option<UnixStream>,
     ) -> std::result::Result<(), Box<dyn std::error::Error>> {
-        let path = store.root().join(format!("slice-work-{}", job.slice_id));
+        let root = match &self.runtime {
+            Runtime::Local(..) => store.root(),
+            Runtime::Worker(path) => path.as_path(),
+        };
+        let path = root.join(format!("slice-work-{}", job.slice_id));
         fs::DirBuilder::new().mode(0o700).create(&path)?;
         let dir = WorkDir(path);
         let (stl, digest) = store
@@ -1005,18 +1061,30 @@ impl Slicer {
         fs::write(dir.0.join("job.json"), &frozen_job)?;
         fs::write(dir.0.join("model.stl"), &stl)?;
         let log_path = dir.0.join(LOG);
-        let log = File::create_new(&log_path)?;
-        let status = Command::new("python3")
-            .args(["-I", "-c", include_str!("../slicer/bambu_job.py")])
-            .arg(&self.studio)
-            .arg(&self.profiles)
-            .current_dir(&dir.0)
-            .stdin(Stdio::null())
-            .stdout(log.try_clone()?)
-            .stderr(log)
-            .status();
+        let success = match (&self.runtime, lane) {
+            (Runtime::Worker(_), Some(mut socket)) => {
+                socket.write_all(job.slice_id.as_bytes())?;
+                let mut status = [0];
+                socket.read_exact(&mut status)?;
+                status == [1]
+            }
+            (Runtime::Local(studio, profiles), None) => {
+                let log = File::create_new(&log_path)?;
+                let status = Command::new("python3")
+                    .args(["-I", "-c", include_str!("../slicer/bambu_job.py")])
+                    .arg(studio)
+                    .arg(profiles)
+                    .current_dir(&dir.0)
+                    .stdin(Stdio::null())
+                    .stdout(log.try_clone()?)
+                    .stderr(log)
+                    .status();
+                status?.success()
+            }
+            _ => return Err("Missing slice reservation".into()),
+        };
         files.insert(LOG.to_owned(), read_file(&log_path)?);
-        if !status?.success() {
+        if !success {
             return Err("Local Bambu Studio adapter failed; see archived slice.log".into());
         }
         for (name, expected) in [("job.json", frozen_job), ("model.stl", stl)] {
