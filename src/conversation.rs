@@ -815,7 +815,15 @@ fn persist_with_remote(
         // Data only, including on managed instances with legacy initial modelling enabled.
         message_files::bind(&tx, &sid, submission, file)?;
     } else if let Some(context) = &input.source_context {
-        message_source::accept(store, &tx, &sid, &record, context, admission)?;
+        message_source::accept(
+            store,
+            &tx,
+            &sid,
+            &record,
+            context,
+            admission,
+            initial_decision,
+        )?;
     } else if admission.initial_enabled {
         message_source::accept_legacy_initial(store, &tx, &sid, &record, admission.blocked)?;
     }

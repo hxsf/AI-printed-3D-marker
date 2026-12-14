@@ -80,3 +80,5 @@ Agent 向同一路径 `POST {input_revision, decision}`。合法 `create` 先写
 已有模型仍走前节的 `SourceGoal`、真实读取和参数补丁校验，首件分支不放宽共享四孔修改授权。接收使用同一普通消息冻结事务与 `source_dispatch` 幂等回执。未配置首件程序时保持原分类：在已有源码执行开关启用的情况下，普通闲聊返回 `source_dispatch.status = no_action`；空目标文字若命中原源码改模分类，仍返回 `422 source_target_required`，不会改为宽松的 disabled。API 重启保留当前精确 owner/CID 安全失败策略，不导入早期首件的自动续跑。该协议没有真实模型 provider；公开测试程序只提供可控本地决策。[启动配置](single-host-deployment.md#可选的本地首件决策程序) · [对应 API 契约](api-contract.md)
 
 单 Worker 首件复用 `plan_initial_source_project` 的决策结果。仅根据已接受的检查点构建固定方垫片。Worker 不接收决策可执行文件、用户源码或宿主机路径。输出包括三份源码、清单和几何资产，使用既有预览与完成回执。
+
+单 Worker 的显式离线决策程序收到带一条冻结标注的 `edit_cad_source` 时，返回现有 `ParameterEdit` 对象，限 `hole_diameter_mm`。Worker 任务带父配方、类型化补丁与经校验的 `parameter_diff_base`，不接收任意执行代码。此路径只覆盖内置单孔方垫片。

@@ -44,6 +44,7 @@ struct Job {
     kind: String,
     model_uid: String,
     frozen_project: Value,
+    parameter_diff_base: Option<Value>,
 }
 
 fn canonical_uuid(value: &str) -> Result<()> {
@@ -65,23 +66,41 @@ fn validated_project(job: &Job, attempt: &Value, aid: &str, worker: &str) -> Res
     ] {
         canonical_uuid(id)?;
     }
+    let editing = job.kind == "washer_hole";
     if job.id != aid
         || job.attempt_id != aid
         || job.worker_id != worker
-        || job.kind != "initial_square_washer"
+        || (!editing && job.kind != "initial_square_washer")
         || job.state != "claimed"
         || job.attempt_state != "running"
         || job.input_revision <= 0
-        || !job.base_preview_id.is_null()
+        || editing != job.base_preview_id.is_string()
         || attempt["id"] != aid
         || attempt["session_id"] != job.session_id
         || attempt["model_uid"] != job.model_uid
         || attempt["input_revision"] != job.input_revision
         || attempt["goal"] != job.goal
-        || !attempt.get("base_preview_id").is_some_and(Value::is_null)
+        || attempt.get("base_preview_id") != Some(&job.base_preview_id)
         || attempt["state"] != "running"
     {
         return Err("Frozen Worker initial project does not match the claimed attempt".into());
+    }
+    if editing {
+        let parent = job.parameter_diff_base.as_ref().ok_or("No frozen parent")?;
+        if parent["identity"]["model_uid"] != job.model_uid
+            || parent["identity"]["part_id"] != "square-washer"
+        {
+            return Err("Different parent".into());
+        }
+        let project =
+            ProjectGoal::read(&job.frozen_project.to_string()).ok_or("Missing fixed recipe")?;
+        project.validate().map_err(|e| e.message)?;
+        let goal =
+            marker_m1::source_edit::SourceGoal::read(&job.goal).ok_or("Missing typed patch")?;
+        return project.patched_hole(&goal).map_err(|e| e.message.into());
+    }
+    if job.parameter_diff_base.is_some() {
+        return Err("Unexpected parent".into());
     }
     if ProjectDialogue::read(&job.goal).is_none() {
         return Err("Worker initial project requires the accepted message dialogue".into());
@@ -111,6 +130,9 @@ fn validated_project(job: &Job, attempt: &Value, aid: &str, worker: &str) -> Res
 }
 
 fn runner_input(job: &Job, project: &ProjectGoal) -> Value {
+    if let Some(parent) = &job.parameter_diff_base {
+        return json!({"base_identity":parent["identity"],"parameter_diff_base":parent,"files":project.files()});
+    }
     json!({
         "root_identity": {"model_uid": job.model_uid, "part_id": "square-washer", "version": "v1"},
         "files": project.files(),

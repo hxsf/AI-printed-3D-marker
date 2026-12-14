@@ -9,6 +9,9 @@ FOLLOWUP = "只穿过，中心开 4 毫米通孔"
 
 
 def decide(request):
+    if request.get("command") == "edit_cad_source":
+        assert request["text"] == "只改这个孔，直径改为 8.8 mm"
+        return {"parameter_id": "hole_diameter_mm", "value": 8.8}
     assert request["schema"] == "initial-source-project-observation/v1"
     assert request["message_id"] > 0 and request["input_revision"] > 0
     text, prior = request["text"], request["clarification"]

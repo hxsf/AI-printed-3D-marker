@@ -53,6 +53,13 @@ pub enum ProjectAction {
 /// protocol used by the managed Agent. No provider credentials or tool output are
 /// inherited or included in errors.
 pub async fn decide_local(executable: &Path, observation: &[u8]) -> io::Result<ProjectAction> {
+    decide_typed(executable, observation).await
+}
+
+pub(crate) async fn decide_typed<T: serde::de::DeserializeOwned>(
+    executable: &Path,
+    observation: &[u8],
+) -> io::Result<T> {
     let output = tokio::time::timeout(Duration::from_secs(15), async {
         let mut child = tokio::process::Command::new(executable)
             .env_clear()

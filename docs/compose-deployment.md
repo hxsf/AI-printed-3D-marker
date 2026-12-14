@@ -76,6 +76,6 @@ docker compose -f deploy/compose.yml -f deploy/compose.build.yml down
 
 ### 本地候选 · 空会话首件
 
-默认仍只保存对话。管理员可在 API 服务中将可信离线决策程序只读挂载到固定位置，并设置 `MARKER_WORKER_INITIAL_PROJECT_DECISION` 为容器内可执行文件的绝对路径。Worker 无需该程序。当前仅有固定方垫片首件，不提供通用自然语言模型或后续源码修改。请用同版本 API 和 Worker。首次启动升级到 schema 21，升级前停机备份两卷。
+默认仍只保存对话。管理员可在 API 服务中将可信离线决策程序只读挂载到固定位置，并设置 `MARKER_WORKER_INITIAL_PROJECT_DECISION` 为容器内可执行文件的绝对路径。Worker 无需该程序。支持固定方垫片首件及其单孔标注改径，需决策程序分别支持两种输入。不提供通用自然语言模型。请用同版本 API 和 Worker。首次启动升级到 schema 22，升级前停机备份两卷。
 
 本机验证可在构建 API、cad-agent 和 Web 后执行 `python3 tests/worker_first_message.py target/debug web/dist`。脚本使用临时目录和回环端口，分别验证默认保存和显式启用仓库离线测试决策。它实际运行 Worker、CAD 和归档下载，不验证容器或前端。

@@ -132,6 +132,29 @@ impl ProjectGoal {
         Ok(())
     }
 
+    // The socketless producer only executes installed code. The typed patch
+    // must yield exactly the source of another valid fixed washer.
+    pub fn patched_hole(&self, goal: &crate::source_edit::SourceGoal) -> Result<Self> {
+        goal.validate()?;
+        let parameter = goal
+            .parameter
+            .as_ref()
+            .filter(|p| p.parameter_id == "hole_diameter_mm")
+            .ok_or_else(Self::invalid_dimensions)?;
+        let mut target = serde_json::to_value(self)?;
+        target["hole_diameter_mm"] = json!(parameter.value);
+        let next = Self::read(&target.to_string()).ok_or_else(Self::invalid_dimensions)?;
+        next.validate()?;
+        let mut files = self.files();
+        let edit = &goal.edits[0];
+        let changed = edit.apply(files.get(edit.path()).map(String::as_str))?;
+        files.insert(edit.path().into(), changed);
+        if files != next.files() {
+            return Err(Self::invalid_dimensions());
+        }
+        Ok(next)
+    }
+
     pub fn files(&self) -> BTreeMap<String, String> {
         let declaration = json!({
             "schema": crate::source_parameters::PROFILE,

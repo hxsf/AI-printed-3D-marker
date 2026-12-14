@@ -838,3 +838,5 @@ PYTHONPATH="$PWD:$PWD/web/scripts" "$MARKER_CAD_PYTHON" \
 ### 单 Worker 的可选首件
 
 `--single-worker --worker-initial-project-decision EXEC` 复用普通会话消息及已有首件决策契约，默认关闭。领取结果中 `kind=initial_square_washer` 带 `model_uid` 与 `frozen_project`。Worker 通过现有预览 POST 带 `X-Marker-Worker-Id` 完成归档，须与已领取任务及冻结配方一致。身份检查沿用单人可信边界。
+
+标注改孔沿用同一消息 POST、`source_context` 和勾选的 `attachments`，无需新增 Web 字段。单 Worker 的 `washer_hole` 仅接受当前源码方垫片，父 BREP 的 Base64 最多 512 KiB。已有公开 Ø8 方垫片归档（含 manifest.json 和 source 目录）可用 `python3 tests/worker_hole_message.py target/debug web/dist /path/to/root-archive` 复验离线 Ø8.8 回放。

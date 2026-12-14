@@ -465,14 +465,14 @@ CREATE TRIGGER IF NOT EXISTS immutable_remote_worker_owner_delete BEFORE DELETE 
 BEGIN SELECT RAISE(ABORT,'Worker ownership is immutable'); END;
 CREATE TABLE IF NOT EXISTS remote_worker_jobs (
     attempt_id TEXT PRIMARY KEY REFERENCES attempts(id),
-    kind TEXT NOT NULL CHECK(kind IN ('manual_recess','frozen_step','initial_square_washer')),
+    kind TEXT NOT NULL CHECK(kind IN ('manual_recess','frozen_step','initial_square_washer','washer_hole')),
     state TEXT NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','claimed','settled')),
     worker_id TEXT,
     step_sha256 TEXT,
     step_size INTEGER,
     step_bytes BLOB,
     cancelled INTEGER NOT NULL DEFAULT 0 CHECK(cancelled IN (0,1)),
-    CHECK((kind IN ('manual_recess','initial_square_washer') AND step_sha256 IS NULL AND step_size IS NULL
+    CHECK((kind IN ('manual_recess','initial_square_washer','washer_hole') AND step_sha256 IS NULL AND step_size IS NULL
            AND step_bytes IS NULL AND cancelled=0)
        OR (kind='frozen_step' AND step_sha256 IS NOT NULL AND length(step_sha256)=64
            AND step_size IS NOT NULL AND step_size BETWEEN 1 AND 524288

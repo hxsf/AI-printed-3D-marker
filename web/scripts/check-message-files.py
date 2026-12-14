@@ -54,10 +54,10 @@ def check_names(c, page, binaries, previous):
     c.data_dir = shutil.copytree(backup, backup.parent / "copy")
     http.BIN_DIR = binaries
     c.start_api()
-    assert check_state(c.data_dir, 21, migrated=True) == before
+    assert check_state(c.data_dir, 22, migrated=True) == before
     assert c.request("POST", messages, legacy) == history[0]
     assert put(pending["file_id"], "not-retroactive.step", 200) == pending
-    print("PASS copied v%d -> v21, original history, replay and pending receipt" % previous)
+    print("PASS copied v%d -> v22, original history, replay and pending receipt" % previous)
 
     page.set_default_timeout(12000)
     path = f"/?project={pid}&session={sid}"

@@ -117,7 +117,7 @@ impl Store {
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         // v15 belongs to a separate worker schema, which this branch cannot open.
-        if version > 14 && !matches!(version, 16..=21) {
+        if version > 14 && !matches!(version, 16..=22) {
             return Err(Error::internal("Unsupported database schema for this API"));
         }
         if version < 13 {
@@ -132,7 +132,7 @@ impl Store {
         // Both v6 branches used the same version for different tables. Run all additive DDL.
         // The old CHECK allowed only manual_recess. Preserve the durable
         // claim, owner and rowid (FIFO) while extending the fixed job types.
-        let upgrade_jobs = version < 21 && tx.query_row(
+        let upgrade_jobs = version < 22 && tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='remote_worker_jobs')",
             [], |r| r.get::<_,bool>(0),
         )?;
@@ -171,7 +171,7 @@ impl Store {
                  DROP TABLE previous_worker_jobs;"
             ))?;
         }
-        tx.pragma_update(None, "user_version", 21)?;
+        tx.pragma_update(None, "user_version", 22)?;
         crate::feedback_budget::init(&tx, feedback_limit, version < 12)?;
         tx.commit()?;
         Ok(Self {

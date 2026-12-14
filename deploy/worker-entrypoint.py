@@ -176,6 +176,14 @@ def validate_job(job, worker_id):
     except (KeyError, TypeError, ValueError):
         raise Blocked("invalid_fixed_goal") from None
     kind = job.get("kind", "manual_recess")
+    if kind == "washer_hole":
+        canonical_uuid(job.get("base_preview_id"))
+        canonical_uuid(job.get("model_uid"))
+        if (not isinstance(goal, dict) or goal.get("command") != "edit_cad_source"
+                or not isinstance(job.get("parameter_diff_base"), dict)
+                or not isinstance(job.get("frozen_project"), dict)):
+            raise Blocked("invalid_washer_patch")
+        return job
     if kind == "initial_square_washer":
         expected = {"id", "attempt_id", "session_id", "input_revision", "base_preview_id",
                     "goal", "state", "worker_id", "attempt_state", "kind", "model_uid", "frozen_project"}
@@ -229,7 +237,9 @@ def job_binding(job):
     binding = {key: job[key] for key in ("id", "attempt_id", "session_id", "input_revision",
                                        "base_preview_id", "goal", "worker_id")}
     binding["kind"] = job.get("kind", "manual_recess")
-    if binding["kind"] == "initial_square_washer":
+    if binding["kind"] == "washer_hole":
+        binding["parameter_diff_base"] = job["parameter_diff_base"]
+    if binding["kind"] in ("initial_square_washer", "washer_hole"):
         binding.update(model_uid=job["model_uid"], frozen_project=job["frozen_project"])
     if "step" in job:
         binding["step"] = job["step"]
@@ -478,7 +488,7 @@ class Worker:
             return
         command = [self.cad_agent, "--api", self.api.url, "--attempt", job["attempt_id"],
                    "--workspace", str(workspace), "--python", self.python]
-        if job.get("kind") == "initial_square_washer":
+        if job.get("kind") in ("initial_square_washer", "washer_hole"):
             command.extend(["--worker-initial-project", "--worker-id", self.worker_id])
         environment = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/tmp",
                        "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",

@@ -356,7 +356,11 @@ pub(crate) struct ParameterDiffBase {
 }
 
 impl ParameterDiffBase {
-    fn read(conn: &rusqlite::Connection, preview: &str, identity: &Value) -> Result<Self> {
+    pub(crate) fn read(
+        conn: &rusqlite::Connection,
+        preview: &str,
+        identity: &Value,
+    ) -> Result<Self> {
         let invalid = || {
             Error::new(
                 422,

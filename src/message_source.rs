@@ -198,6 +198,7 @@ pub(crate) fn accept(
     record: &Value,
     context: &SourceContext,
     admission: crate::conversation::MessageAdmission,
+    remote: Option<&std::path::Path>,
 ) -> Result<()> {
     let request = modelling_request(
         record["text"].as_str().unwrap_or(""),
@@ -216,6 +217,27 @@ pub(crate) fn accept(
         (
             json!({"status":"accepted", "attempt_id":id,
             "base_preview_id":null, "source_commit_id":null}),
+            Some(id),
+        )
+    } else if let Some(executable) = remote.filter(|_| {
+        request
+            && context.base_preview_id.is_some()
+            && !record["attachments"].as_array().is_none_or(Vec::is_empty)
+    }) {
+        let input = goal(conn, sid, record, context)?;
+        let source = SourceGoal::read(&input.goal).ok_or_else(Error::missing)?;
+        let base = input.base_preview_id.ok_or_else(Error::missing)?;
+        let id = crate::remote_worker::enqueue_hole(
+            store,
+            conn,
+            sid,
+            &base,
+            input.expected_input_revision,
+            source,
+            executable,
+        )?;
+        (
+            json!({"status":"accepted","attempt_id":id,"base_preview_id":base,"source_commit_id":context.source_commit_id}),
             Some(id),
         )
     } else if !admission.source_enabled {

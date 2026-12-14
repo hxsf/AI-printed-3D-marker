@@ -348,6 +348,10 @@ mod tests {
                 ),
             );
             assert_eq!(candidate["model.py"], files["model.py"]);
+            assert_eq!(project.patched_hole(&goal).unwrap().files(), candidate);
+            let mut wrong = profile().edit(parameter(5.2)).unwrap();
+            wrong.edits = goal.edits;
+            assert!(project.patched_hole(&wrong).is_err());
             assert_eq!(
                 candidate["editable_parameters.py"],
                 files["editable_parameters.py"]

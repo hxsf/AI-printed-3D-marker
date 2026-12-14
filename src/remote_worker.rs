@@ -62,6 +62,17 @@ pub(crate) fn owner(conn: &Connection, worker: &str, initialize: bool) -> Result
 }
 
 fn supported(conn: &Connection, row: &Value) -> Result<()> {
+    if let Some(goal) = row["goal"]
+        .as_str()
+        .and_then(crate::source_edit::SourceGoal::read)
+    {
+        return washer(
+            conn,
+            row["base_preview_id"].as_str().ok_or_else(Error::missing)?,
+        )?
+        .patched_hole(&goal)
+        .map(|_| ());
+    }
     if row["base_preview_id"].is_null()
         && row["goal"]
             .as_str()
@@ -102,7 +113,13 @@ fn receipt(conn: &Connection, id: &str) -> Result<Value> {
     let mut result = json!({"id":id,"attempt_id":id,"session_id":row["session_id"],
         "input_revision":row["input_revision"],"base_preview_id":row["base_preview_id"],
         "goal":row["goal"],"state":state,"worker_id":worker,"attempt_state":row["state"]});
-    if kind == "initial_square_washer" {
+    if kind == "washer_hole" {
+        let base = row["base_preview_id"].as_str().ok_or_else(Error::missing)?;
+        result["kind"] = json!(kind);
+        result["model_uid"] = row["model_uid"].clone();
+        result["frozen_project"] = serde_json::to_value(washer(conn, base)?)?;
+        result["parameter_diff_base"] = serde_json::to_value(diff_base(conn, base)?)?;
+    } else if kind == "initial_square_washer" {
         supported(conn, &row)?;
         let project = crate::project_dialogue::accepted_project(&row["checkpoint"])
             .ok_or_else(|| Error::invalid("Initial job has no frozen plan"))?;
@@ -115,6 +132,123 @@ fn receipt(conn: &Connection, id: &str) -> Result<Value> {
         return Err(Error::invalid("Unknown Worker job kind"));
     }
     Ok(result)
+}
+
+fn washer(conn: &Connection, base: &str) -> Result<crate::source_project::ProjectGoal> {
+    let mut dimensions: Value =
+        conn.query_row("SELECT parameters FROM previews WHERE id=?1", [base], |r| {
+            crate::store::parse(r.get(0)?)
+        })?;
+    dimensions
+        .as_object_mut()
+        .ok_or_else(Error::missing)?
+        .remove("units");
+    dimensions["command"] = json!("create_cad_source_project");
+    crate::source_project::ProjectGoal::read(&dimensions.to_string())
+        .ok_or_else(|| Error::invalid("Expected a fixed square washer"))
+}
+
+fn diff_base(conn: &Connection, base: &str) -> Result<crate::source_edit::ParameterDiffBase> {
+    let identity: Value = conn.query_row(
+        "SELECT cad_identity FROM preview_snapshots WHERE preview_id=?1",
+        [base],
+        |r| crate::store::parse(r.get(0)?),
+    )?;
+    crate::source_edit::ParameterDiffBase::read(conn, base, &identity)
+}
+
+pub(crate) fn enqueue_hole(
+    store: &Store,
+    conn: &Connection,
+    sid: &str,
+    base: &str,
+    revision: i64,
+    source: crate::source_edit::SourceGoal,
+    executable: &std::path::Path,
+) -> Result<String> {
+    let invalid =
+        || Error::reference("Select the single bore wall on the active fixed washer revision");
+    let current = crate::store::session(conn, sid)?;
+    if current["current_preview_id"] != base
+        || current["input_revision"] != revision
+        || pending(conn, sid)?
+    {
+        return Err(invalid());
+    }
+    let message = source.message.as_ref().ok_or_else(invalid)?;
+    let [picked] = message.attachments.as_slice() else {
+        return Err(invalid());
+    };
+    let parent = diff_base(conn, base)?;
+    let reference = &picked.attachment["source"]["annotation"]["reference"];
+    if picked.attachment["preview_id"] != base
+        || picked.source_commit_id.as_ref() != Some(&source.source_commit_id)
+        || picked.cad_identity.as_ref() != Some(&parent.identity)
+        || parent.identity["part_id"] != "square-washer"
+        || parent.identity["model_uid"] != current["model_uid"]
+        || reference["kind"] != "face"
+        || reference["preview_id"] != base
+        || parent.brep_base64.len() > 512 * 1024
+    {
+        return Err(invalid());
+    }
+    let index: Vec<u8> = conn.query_row(
+        "SELECT content FROM snapshot_artifacts WHERE preview_id=?1 AND name='geometry-index.json'",
+        [base],
+        |r| r.get(0),
+    )?;
+    let index: Value = serde_json::from_slice(&index)?;
+    let mut walls = index["faces"]
+        .as_array()
+        .ok_or_else(invalid)?
+        .iter()
+        .filter(|f| f["description"]["geometry_type"] == "CYLINDER");
+    let wall = walls.next().ok_or_else(invalid)?;
+    if walls.next().is_some()
+        || reference["entity_id"]
+            != format!(
+                "square-washer/{}",
+                wall["element_id"].as_str().ok_or_else(invalid)?
+            )
+    {
+        return Err(invalid());
+    }
+    let project = washer(conn, base)?;
+    let (commit, tree) =
+        crate::source_git::verified_tree(store.root(), conn, base)?.ok_or_else(invalid)?;
+    if commit != source.source_commit_id
+        || project.files().iter().any(|(name, data)| {
+            tree.files.get(&format!("source/{name}")).map(Vec::as_slice) != Some(data.as_bytes())
+        })
+    {
+        return Err(invalid());
+    }
+    let decision = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| Error::internal("Decision runtime unavailable"))?
+        .block_on(crate::project_dialogue::decide_typed::<
+            crate::contract::ParameterEdit,
+        >(executable, &serde_json::to_vec(&source)?))
+        .map_err(|_| Error::invalid("No valid offline parameter decision"))?;
+    let input = store.parameter_edit_goal_in(
+        conn,
+        sid,
+        crate::contract::StartParameterEdit {
+            base_preview_id: base.into(),
+            expected_input_revision: revision,
+            parameter: decision,
+        },
+    )?;
+    project
+        .patched_hole(&crate::source_edit::SourceGoal::read(&input.goal).ok_or_else(invalid)?)?;
+    let row = store.start_attempt_in(conn, sid, input, true)?;
+    let id = row["id"].as_str().ok_or_else(Error::missing)?;
+    conn.execute(
+        "INSERT INTO remote_worker_jobs(attempt_id,kind) VALUES (?1,'washer_hole')",
+        [id],
+    )?;
+    Ok(id.into())
 }
 
 pub(crate) fn pending(conn: &Connection, sid: &str) -> Result<bool> {
@@ -148,6 +282,9 @@ pub(crate) fn freeze_initial(
         return Ok(());
     };
     let row = attempt(conn, &id)?;
+    if row["session_id"] == sid && !row["base_preview_id"].is_null() {
+        return Ok(()); // Parameter admission already queued this message atomically.
+    }
     if row["session_id"] != sid || row["base_preview_id"] != Value::Null {
         return Err(Error::invalid(
             "Initial message lost its empty-session binding",
@@ -196,11 +333,12 @@ pub(crate) fn validate_initial_archive(
     owner(conn, worker, false)?;
     let id = row["id"].as_str().ok_or_else(Error::missing)?;
     let job = receipt(conn, id)?;
-    if job["kind"] != "initial_square_washer"
+    let editing = job["kind"] == "washer_hole";
+    if (!editing && job["kind"] != "initial_square_washer")
         || job["state"] != "claimed"
         || job["worker_id"] != worker
         || !complete
-        || !row["base_preview_id"].is_null()
+        || editing == row["base_preview_id"].is_null()
     {
         return Err(Error::new(
             422,
@@ -208,20 +346,28 @@ pub(crate) fn validate_initial_archive(
             "Initial archive must complete its claimed Worker job",
         ));
     }
-    let exists: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM previews WHERE session_id=?1)",
-        [row["session_id"].as_str().ok_or_else(Error::missing)?],
-        |r| r.get(0),
-    )?;
-    if exists {
-        return Err(Error::new(
-            409,
-            "worker_initial_root_exists",
-            "Initial session already has an archived root",
-        ));
-    }
-    let project = crate::project_dialogue::accepted_project(&row["checkpoint"])
-        .ok_or_else(|| Error::invalid("Missing frozen initial plan"))?;
+    let project = if editing {
+        let base = row["base_preview_id"].as_str().ok_or_else(Error::missing)?;
+        let goal =
+            crate::source_edit::SourceGoal::read(row["goal"].as_str().ok_or_else(Error::missing)?)
+                .ok_or_else(Error::missing)?;
+        washer(conn, base)?.patched_hole(&goal)?
+    } else {
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM previews WHERE session_id=?1)",
+            [row["session_id"].as_str().ok_or_else(Error::missing)?],
+            |r| r.get(0),
+        )?;
+        if exists {
+            return Err(Error::new(
+                409,
+                "worker_initial_root_exists",
+                "Initial session already has an archived root",
+            ));
+        }
+        crate::project_dialogue::accepted_project(&row["checkpoint"])
+            .ok_or_else(|| Error::invalid("Missing frozen initial plan"))?
+    };
     project.validate()?;
     project.verify_result(&row["model_uid"], snapshot)?;
     let expected = project
