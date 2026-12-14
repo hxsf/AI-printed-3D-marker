@@ -78,3 +78,5 @@ worker 核验基准身份、摘要及有效单实体，使用实际 `part_id` �
 Agent 向同一路径 `POST {input_revision, decision}`。合法 `create` 先写入 `initial-source-project/v1` 检查点，再允许 `CreateSourceFile`、隔离 `RunCAD` 与根快照归档；初始网格设置为 0.05 mm / 0.12 rad。错误尺寸、非法输出、超时或程序不可用不能形成构建许可；旧修订返回 `409 stale_attempt`。本候选不提供公共 `source-projects` 路由；外部向 `attempts` 或 `managed-attempts` 提交保留的 `ProjectGoal`（`create_cad_source_project`）或 `ProjectDialogue` goal 都会被拒绝。无基准的首件计划只允许由显式启用后的普通消息内部事务创建 `ProjectDialogue`，再经受管决策接受为检查点中的 `ProjectGoal`，不能绕过管理员 opt-in。
 
 已有模型仍走前节的 `SourceGoal`、真实读取和参数补丁校验，首件分支不放宽共享四孔修改授权。接收使用同一普通消息冻结事务与 `source_dispatch` 幂等回执。未配置首件程序时保持原分类：在已有源码执行开关启用的情况下，普通闲聊返回 `source_dispatch.status = no_action`；空目标文字若命中原源码改模分类，仍返回 `422 source_target_required`，不会改为宽松的 disabled。API 重启保留当前精确 owner/CID 安全失败策略，不导入早期首件的自动续跑。该协议没有真实模型 provider；公开测试程序只提供可控本地决策。[启动配置](single-host-deployment.md#可选的本地首件决策程序) · [对应 API 契约](api-contract.md)
+
+单 Worker 首件复用 `plan_initial_source_project` 的决策结果。仅根据已接受的检查点构建固定方垫片。Worker 不接收决策可执行文件、用户源码或宿主机路径。输出包括三份源码、清单和几何资产，使用既有预览与完成回执。

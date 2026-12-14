@@ -834,3 +834,7 @@ PYTHONPATH="$PWD:$PWD/web/scripts" "$MARKER_CAD_PYTHON" \
 每次 checkpoint 接收先从冻结基准重放所有已存补丁，按当前规则复核授权、各步 SHA-256 和最终文件，再处理幂等重发或新补丁；私有 `build-source` 在启动 CAD 前执行同一复核。不符合范围或重放结果返回 `422 source_scope_mismatch`，因此修正前留下的检查点也不能绕过本轮确认。该限制属于文本源码回合，结构化 `source-edits` 仍按原显式编辑契约执行。
 
 私有 `build-source` 仍接收 `{input_revision,files}`。文本路径的文件必须匹配 API 最后一次已接受的源码快照。直接源码入口继续使用已提交的编辑。缺少决定所需信息时，API 一次性记录追问与完成事件，`GET /v1/attempts/{id}` 返回 `state: "awaiting_input"` 及 `source_dialogue.clarification: {need,message}`。会话空闲，已归档预览和历史 Git 绑定继续有效。 [工具契约](agent-tools.md)
+
+### 单 Worker 的可选首件
+
+`--single-worker --worker-initial-project-decision EXEC` 复用普通会话消息及已有首件决策契约，默认关闭。领取结果中 `kind=initial_square_washer` 带 `model_uid` 与 `frozen_project`。Worker 通过现有预览 POST 带 `X-Marker-Worker-Id` 完成归档，须与已领取任务及冻结配方一致。身份检查沿用单人可信边界。

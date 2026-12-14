@@ -9,8 +9,10 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-#[derive(Clone, Copy)]
-pub(crate) struct RemoteMode;
+#[derive(Clone)]
+pub(crate) struct RemoteMode {
+    pub initial_decision: Option<std::path::PathBuf>,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -60,6 +62,15 @@ pub(crate) fn owner(conn: &Connection, worker: &str, initialize: bool) -> Result
 }
 
 fn supported(conn: &Connection, row: &Value) -> Result<()> {
+    if row["base_preview_id"].is_null()
+        && row["goal"]
+            .as_str()
+            .and_then(crate::project_dialogue::ProjectDialogue::read)
+            .is_some()
+        && let Some(project) = crate::project_dialogue::accepted_project(&row["checkpoint"])
+    {
+        return project.validate();
+    }
     let goal = row["goal"]
         .as_str()
         .and_then(ManualRecessGoal::read)
@@ -80,21 +91,158 @@ fn supported(conn: &Connection, row: &Value) -> Result<()> {
 
 fn receipt(conn: &Connection, id: &str) -> Result<Value> {
     let row = attempt(conn, id)?;
-    let (state, worker): (String, Option<String>) = conn
+    let (kind, state, worker): (String, String, Option<String>) = conn
         .query_row(
-            "SELECT state,worker_id FROM remote_worker_jobs WHERE attempt_id=?1",
+            "SELECT kind,state,worker_id FROM remote_worker_jobs WHERE attempt_id=?1",
             [id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?
         .ok_or_else(Error::missing)?;
-    let mut job = json!({"id":id,"attempt_id":id,"session_id":row["session_id"],
+    let mut result = json!({"id":id,"attempt_id":id,"session_id":row["session_id"],
         "input_revision":row["input_revision"],"base_preview_id":row["base_preview_id"],
         "goal":row["goal"],"state":state,"worker_id":worker,"attempt_state":row["state"]});
-    if let Some(binding) = crate::step_import::binding(conn, id)? {
-        job["step"] = json!(binding);
+    if kind == "initial_square_washer" {
+        supported(conn, &row)?;
+        let project = crate::project_dialogue::accepted_project(&row["checkpoint"])
+            .ok_or_else(|| Error::invalid("Initial job has no frozen plan"))?;
+        result["kind"] = json!(kind);
+        result["model_uid"] = row["model_uid"].clone();
+        result["frozen_project"] = serde_json::to_value(project)?;
+    } else if kind == "frozen_step" {
+        result["step"] = json!(crate::step_import::binding(conn, id)?.ok_or_else(Error::missing)?);
+    } else if kind != "manual_recess" {
+        return Err(Error::invalid("Unknown Worker job kind"));
     }
-    Ok(job)
+    Ok(result)
+}
+
+pub(crate) fn pending(conn: &Connection, sid: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM remote_worker_jobs j JOIN attempts a ON a.id=j.attempt_id
+         WHERE a.session_id=?1 AND j.state IN ('queued','claimed'))",
+        [sid],
+        |row| row.get(0),
+    )?)
+}
+
+// This runs inside the message's existing IMMEDIATE transaction: no committed
+// message/attempt can be stranded between a decision and durable job admission.
+// The executable is an explicit administrator opt-in, never supplied by a request.
+pub(crate) fn freeze_initial(
+    store: &Store,
+    conn: &Connection,
+    sid: &str,
+    message: i64,
+    executable: &std::path::Path,
+) -> Result<()> {
+    let id: Option<String> = conn
+        .query_row(
+            "SELECT attempt_id FROM conversation_source_inputs WHERE message_id=?1",
+            [message],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    let Some(id) = id else {
+        return Ok(());
+    };
+    let row = attempt(conn, &id)?;
+    if row["session_id"] != sid || row["base_preview_id"] != Value::Null {
+        return Err(Error::invalid(
+            "Initial message lost its empty-session binding",
+        ));
+    }
+    let observation = store.project_observation_in(conn, &id)?;
+    let decision = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| Error::internal("Cannot start local decision runtime"))?
+        .block_on(crate::project_dialogue::decide_local(
+            executable,
+            &serde_json::to_vec(&observation)?,
+        ))
+        .map_err(|_| {
+            Error::new(
+                422,
+                "initial_decision_failed",
+                "Local initial-project decision failed or timed out",
+            )
+        })?;
+    let project = store.accept_project_decision_in(
+        conn,
+        &id,
+        crate::project_dialogue::ProjectDecisionInput {
+            input_revision: row["input_revision"].as_i64().ok_or_else(Error::missing)?,
+            decision,
+        },
+    )?;
+    if project.is_some() {
+        conn.execute(
+            "INSERT INTO remote_worker_jobs(attempt_id,kind) VALUES (?1,'initial_square_washer')",
+            [&id],
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_initial_archive(
+    conn: &Connection,
+    row: &Value,
+    worker: &str,
+    snapshot: &crate::snapshot::ValidatedSnapshot,
+    complete: bool,
+) -> Result<()> {
+    owner(conn, worker, false)?;
+    let id = row["id"].as_str().ok_or_else(Error::missing)?;
+    let job = receipt(conn, id)?;
+    if job["kind"] != "initial_square_washer"
+        || job["state"] != "claimed"
+        || job["worker_id"] != worker
+        || !complete
+        || !row["base_preview_id"].is_null()
+    {
+        return Err(Error::new(
+            422,
+            "worker_initial_binding",
+            "Initial archive must complete its claimed Worker job",
+        ));
+    }
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM previews WHERE session_id=?1)",
+        [row["session_id"].as_str().ok_or_else(Error::missing)?],
+        |r| r.get(0),
+    )?;
+    if exists {
+        return Err(Error::new(
+            409,
+            "worker_initial_root_exists",
+            "Initial session already has an archived root",
+        ));
+    }
+    let project = crate::project_dialogue::accepted_project(&row["checkpoint"])
+        .ok_or_else(|| Error::invalid("Missing frozen initial plan"))?;
+    project.validate()?;
+    project.verify_result(&row["model_uid"], snapshot)?;
+    let expected = project
+        .files()
+        .into_iter()
+        .map(|(name, text)| (format!("source/{name}"), text.into_bytes()))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let actual = snapshot
+        .artifacts
+        .iter()
+        .filter(|asset| asset.name.starts_with("source/") && asset.name != "source/inventory.json")
+        .map(|asset| (asset.name.clone(), asset.bytes.clone()))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    if expected != actual {
+        return Err(Error::new(
+            422,
+            "worker_initial_source_mismatch",
+            "Initial archive must contain only the exact frozen three-file recipe",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn enqueue(store: &Store, sid: &str, input: StartParameterEdit) -> Result<Value> {

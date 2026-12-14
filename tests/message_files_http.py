@@ -35,7 +35,12 @@ def check_state(data, version, *, migrated=False):
         maximum = 524288 if version == 18 else 1048576
         assert f"BETWEEN 1 AND {maximum}" in definition
         if migrated:
-            assert version == 20
+            assert version == 21
+            # Only the two job-kind CHECKs changed from v20 to v21.
+            jobs, = db.execute("SELECT sql FROM sqlite_schema WHERE name='remote_worker_jobs'").fetchone()
+            jobs = jobs.replace(",'initial_square_washer'", "").replace(
+                "kind IN ('manual_recess') AND step_sha256", "kind='manual_recess' AND step_sha256")
+            state["tables"]["remote_worker_jobs"]["schema_sha256"] = sha256(jobs.encode()).hexdigest()
             assert not db.execute("SELECT 1 FROM conversation_files WHERE display_name IS NOT NULL").fetchone()
             definition = definition.replace(""", display_name TEXT
                     CHECK(display_name IS NULL OR (typeof(display_name)='text'
@@ -45,6 +50,8 @@ def check_state(data, version, *, migrated=False):
         state["objects"] = db.execute("""SELECT type,name,sql FROM sqlite_schema
             WHERE name!='conversation_files' ORDER BY type,name""").fetchall()
         if migrated:
+            state["objects"] = [(typ, name, jobs if name == "remote_worker_jobs" else sql)
+                                for typ, name, sql in state["objects"]]
             state["objects"].remove(next(obj for obj in state["objects"] if obj[:2] == (
                 "trigger", "freeze_conversation_file_name")))
         # Compare rowid bindings separately from the hash of all original fields.
@@ -99,8 +106,8 @@ def upgrade_copy(c, binaries, sid, expired, step):
     c.data_dir = shutil.copytree(backup, backup.parent / "upgrade")
     http.BIN_DIR = binaries
     c.start_api()
-    assert check_state(c.data_dir, 20, migrated=True) == before
-    print("PASS v18 -> v20 on stopped copy, rollback on bad digest, schema drift and late failure, unchanged",
+    assert check_state(c.data_dir, 21, migrated=True) == before
+    print("PASS v18 -> v21 on stopped copy, rollback on bad digest, schema drift and late failure, unchanged",
           len(before[0]), "tables and", len(before[2]), "receipts, exact Git, integrity and foreign keys")
     return backup, before
 
@@ -155,14 +162,14 @@ def check(c, binaries, previous, public_slide):
 
     baseline, before = counts(), unchanged()
     initial, = sql("PRAGMA user_version")[0]
-    assert initial in ((17, 18) if previous else (20,))
+    assert initial in ((17, 18) if previous else (21,))
     assert not public_slide or initial == 18
     old_bin = http.BIN_DIR
     if initial == 17:
         c.stop(c.api)
         http.BIN_DIR = binaries
         c.start_api()
-        assert sql("PRAGMA user_version") == [(20,)]
+        assert sql("PRAGMA user_version") == [(21,)]
     assert request("POST", messages, legacy) == old
     print("PASS initial schema", initial, "old message replay", preview["id"])
 
@@ -397,7 +404,7 @@ def check(c, binaries, previous, public_slide):
     assert len(request("GET", messages)) == 4 + (sent == 201)
     print("PASS atomic send/cancel race", sent, removed)
     assert archive() == original and unchanged() == before and counts() == baseline
-    check_state(c.data_dir, 20)
+    check_state(c.data_dir, 21)
     if initial == 18:
         data = public_slide or b"opaque" * 90000
         new = upload(uid(), data)
@@ -407,10 +414,10 @@ def check(c, binaries, previous, public_slide):
         history = request("GET", messages)
         assert history[:3] == [old, plain, receipt] and history[-1] == new_record
         c.stop(c.api)
-        stable = check_state(c.data_dir, 20)
+        stable = check_state(c.data_dir, 21)
         refuses(old_bin, c.data_dir, b"Unsupported database schema")
         c.start_api()
-        assert check_state(c.data_dir, 20) == stable
+        assert check_state(c.data_dir, 21) == stable
         assert request("POST", target, prior_selection) == accepted
         assert request("POST", messages, new_payload) == new_record
         assert request("POST", messages, payload) == receipt
@@ -419,7 +426,7 @@ def check(c, binaries, previous, public_slide):
         assert request("GET", new_path, raw=True) == data
         assert archive() == original and unchanged() == before and counts() == baseline
         print("PASS", "pinned STEP" if public_slide else "synthetic", len(data), new["sha256"],
-              "v20 restart and exact downloads, v18 refused new schema")
+              "v21 restart and exact downloads, v18 refused new schema")
         c.stop(c.api)
         c.data_dir = backup
         http.BIN_DIR = old_bin

@@ -685,6 +685,17 @@ pub(crate) async fn send(
     input: MessageInput,
     supervisor: Option<Arc<AgentSupervisor>>,
 ) -> Result<(bool, Value)> {
+    send_with_remote(store, cad, sid, input, supervisor, None).await
+}
+
+pub(crate) async fn send_with_remote(
+    store: Arc<Store>,
+    cad: Option<Arc<CadWorker>>,
+    sid: String,
+    input: MessageInput,
+    supervisor: Option<Arc<AgentSupervisor>>,
+    initial_decision: Option<std::path::PathBuf>,
+) -> Result<(bool, Value)> {
     let received = crate::operation_trace::StageClock::start();
     validate_input(&input)?;
     let digest = hash(&serde_json::to_vec(&input)?);
@@ -733,7 +744,12 @@ pub(crate) async fn send(
         supervisor.accept_message(prepared).await
     } else {
         run(store, move |store| {
-            persist(store, prepared, MessageAdmission::default())
+            persist_with_remote(
+                store,
+                prepared,
+                MessageAdmission::default(),
+                initial_decision.as_deref(),
+            )
         })
         .await
     }
@@ -760,6 +776,15 @@ pub(crate) fn persist(
     prepared: PreparedMessage,
     admission: MessageAdmission,
 ) -> Result<(bool, Value)> {
+    persist_with_remote(store, prepared, admission, None)
+}
+
+fn persist_with_remote(
+    store: &Store,
+    prepared: PreparedMessage,
+    mut admission: MessageAdmission,
+    initial_decision: Option<&std::path::Path>,
+) -> Result<(bool, Value)> {
     let PreparedMessage {
         sid,
         input,
@@ -773,6 +798,10 @@ pub(crate) fn persist(
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if let Some(record) = existing(&tx, &sid, submission, &digest)? {
         return Ok((false, record));
+    }
+    if initial_decision.is_some() {
+        admission.initial_enabled = true;
+        admission.blocked = crate::remote_worker::pending(&tx, &sid)?;
     }
     ensure_previews(&tx, &sid, &input)?;
     tx.execute(
@@ -789,6 +818,15 @@ pub(crate) fn persist(
         message_source::accept(store, &tx, &sid, &record, context, admission)?;
     } else if admission.initial_enabled {
         message_source::accept_legacy_initial(store, &tx, &sid, &record, admission.blocked)?;
+    }
+    if let Some(executable) = initial_decision {
+        crate::remote_worker::freeze_initial(
+            store,
+            &tx,
+            &sid,
+            record["id"].as_i64().unwrap(),
+            executable,
+        )?;
     }
     let record = decorate(&tx, record)?;
     if let Some(clock) = received {

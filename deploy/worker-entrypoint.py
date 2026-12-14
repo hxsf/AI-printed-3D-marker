@@ -2,11 +2,13 @@
 """Single fixed-producer Worker. API state and CAD scratch never share a volume.
 
 An unresolved claim is durable and blocks further work. Restart reconciles it;
-it never starts CAD again. This is deliberately not a source/model executor.
+it never starts CAD again. Only installed fixed producers may execute.
 """
 import argparse
 import base64
 import hashlib
+
+from decimal import Decimal
 import fcntl
 import json
 import math
@@ -169,11 +171,46 @@ def validate_job(job, worker_id):
             raise Blocked("invalid_step_binding")
         canonical_uuid(step["project_id"])
         return job
-    canonical_uuid(job.get("base_preview_id"))
     try:
         goal = json.loads(job["goal"])
     except (KeyError, TypeError, ValueError):
         raise Blocked("invalid_fixed_goal") from None
+    kind = job.get("kind", "manual_recess")
+    if kind == "initial_square_washer":
+        expected = {"id", "attempt_id", "session_id", "input_revision", "base_preview_id",
+                    "goal", "state", "worker_id", "attempt_state", "kind", "model_uid", "frozen_project"}
+        if set(job) != expected or job["base_preview_id"] is not None:
+            raise Blocked("invalid_initial_job")
+        canonical_uuid(job["model_uid"])
+        if (not isinstance(goal, dict) or set(goal) != {"command", "message_id", "clarification_of"}
+                or goal["command"] != "plan_initial_source_project"
+                or type(goal["message_id"]) is not int or not 0 < goal["message_id"] <= 2**63 - 1):
+            raise Blocked("invalid_initial_goal")
+        if goal["clarification_of"] is not None:
+            canonical_uuid(goal["clarification_of"])
+        project = job["frozen_project"]
+        keys = {"command", "side_mm", "hole_diameter_mm", "thickness_mm"}
+        if (not isinstance(project, dict) or set(project) != keys
+                or project["command"] != "create_cad_source_project"):
+            raise Blocked("invalid_initial_project")
+        dimensions = {}
+        for name in keys - {"command"}:
+            value = project[name]
+            if (type(value) not in {int, float} or not 0 <= value <= 200
+                    or not math.isfinite(value)):
+                raise Blocked("invalid_initial_project")
+            hundredths = Decimal(str(value)) * 100
+            if hundredths != hundredths.to_integral_value():
+                raise Blocked("invalid_initial_project")
+            dimensions[name] = hundredths
+        if (not 1000 <= dimensions["side_mm"] <= 20000
+                or not 100 <= dimensions["thickness_mm"] <= 3000
+                or not 200 <= dimensions["hole_diameter_mm"] <= dimensions["side_mm"] - 400):
+            raise Blocked("invalid_initial_project")
+        return job
+    if kind != "manual_recess" or job.get("frozen_project") is not None:
+        raise Blocked("invalid_fixed_goal")
+    canonical_uuid(job.get("base_preview_id"))
     if not isinstance(goal, dict) or set(goal) != {"command", "depth_mm"}:
         raise Blocked("invalid_fixed_goal")
     value = goal["depth_mm"]
@@ -186,6 +223,17 @@ def validate_job(job, worker_id):
 
 def step_claim(job):
     return {k: job[k] for k in ("worker_id", "input_revision", "step")}
+
+def job_binding(job):
+    """Missing kind only denotes the original, strictly validated manual job."""
+    binding = {key: job[key] for key in ("id", "attempt_id", "session_id", "input_revision",
+                                       "base_preview_id", "goal", "worker_id")}
+    binding["kind"] = job.get("kind", "manual_recess")
+    if binding["kind"] == "initial_square_washer":
+        binding.update(model_uid=job["model_uid"], frozen_project=job["frozen_project"])
+    if "step" in job:
+        binding["step"] = job["step"]
+    return binding
 
 
 class Worker:
@@ -257,6 +305,13 @@ class Worker:
                 raise Blocked("attempt_binding_mismatch")
         if attempt.get("id") != job["attempt_id"]:
             raise Blocked("attempt_binding_mismatch")
+        if job.get("kind") == "initial_square_washer":
+            checkpoint = attempt.get("checkpoint")
+            if (attempt.get("model_uid") != job["model_uid"] or not isinstance(checkpoint, dict)
+                    or set(checkpoint) != {"schema", "project"}
+                    or checkpoint["schema"] != "initial-source-project/v1"
+                    or checkpoint["project"] != job["frozen_project"]):
+                raise Blocked("attempt_binding_mismatch")
         if attempt.get("state") not in TERMINAL | {"running"}:
             raise Blocked("attempt_state_unknown")
         return attempt
@@ -265,9 +320,8 @@ class Worker:
         job = journal["job"]
         response = self.api.request("GET", f"/v1/worker/jobs/{job['id']}?" + urlencode({"worker_id": self.worker_id}))
         current = validate_job(response.get("job"), self.worker_id)
-        for key in ("id", "attempt_id", "session_id", "input_revision", "base_preview_id", "goal", "worker_id", "step"):
-            if current.get(key) != job.get(key):
-                raise Blocked("job_binding_mismatch")
+        if job_binding(current) != job_binding(job):
+            raise Blocked("job_binding_mismatch")
 
     def acknowledge(self, journal):
         job = journal["job"]
@@ -280,9 +334,8 @@ class Worker:
         response = self.api.request("POST", f"/v1/worker/jobs/{job['id']}/complete",
                                     {"worker_id": self.worker_id, "input_revision": job["input_revision"]})
         done = validate_job(response.get("job"), self.worker_id)
-        if (response.get("released") is not True or done.get("step") != job.get("step")
-                or any(done[key] != job[key] for key in ("id", "attempt_id", "session_id",
-                       "input_revision", "base_preview_id", "goal", "worker_id"))
+        if (response.get("released") is not True
+                or job_binding(done) != job_binding(job)
                 or done["state"] != "settled" or done.get("attempt_state") not in TERMINAL):
             raise Blocked("invalid_completion_receipt")
         journal.update(phase="settled", attempt_state=done["attempt_state"])
@@ -425,6 +478,8 @@ class Worker:
             return
         command = [self.cad_agent, "--api", self.api.url, "--attempt", job["attempt_id"],
                    "--workspace", str(workspace), "--python", self.python]
+        if job.get("kind") == "initial_square_washer":
+            command.extend(["--worker-initial-project", "--worker-id", self.worker_id])
         environment = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/tmp",
                        "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
                        "XDG_CACHE_HOME": str(workspace / "cache")}

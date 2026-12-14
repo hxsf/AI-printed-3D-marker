@@ -117,7 +117,7 @@ impl Store {
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         // v15 belongs to a separate worker schema, which this branch cannot open.
-        if version > 14 && !matches!(version, 16..=20) {
+        if version > 14 && !matches!(version, 16..=21) {
             return Err(Error::internal("Unsupported database schema for this API"));
         }
         if version < 13 {
@@ -132,7 +132,7 @@ impl Store {
         // Both v6 branches used the same version for different tables. Run all additive DDL.
         // The old CHECK allowed only manual_recess. Preserve the durable
         // claim, owner and rowid (FIFO) while extending the fixed job types.
-        let upgrade_jobs = version < 17 && tx.query_row(
+        let upgrade_jobs = version < 21 && tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='remote_worker_jobs')",
             [], |r| r.get::<_,bool>(0),
         )?;
@@ -156,17 +156,22 @@ impl Store {
                         AND length(CAST(display_name AS BLOB)) BETWEEN 1 AND 255));
                  CREATE TRIGGER freeze_conversation_file_name BEFORE UPDATE OF display_name ON conversation_files
                  WHEN NEW.display_name IS NOT OLD.display_name
-                 BEGIN SELECT RAISE(ABORT,'Conversation file name is immutable'); END;
-                 PRAGMA user_version=20;",
+                 BEGIN SELECT RAISE(ABORT,'Conversation file name is immutable'); END;",
             )?;
         }
         if upgrade_jobs {
-            tx.execute_batch(
-                "INSERT INTO remote_worker_jobs(rowid,attempt_id,kind,state,worker_id)
-                SELECT rowid,attempt_id,kind,state,worker_id FROM previous_worker_jobs;
-                DROP TABLE previous_worker_jobs;",
-            )?;
+            let columns = if version < 17 {
+                "rowid,attempt_id,kind,state,worker_id"
+            } else {
+                "rowid,attempt_id,kind,state,worker_id,step_sha256,step_size,step_bytes,cancelled"
+            };
+            tx.execute_batch(&format!(
+                "INSERT INTO remote_worker_jobs({columns})
+                 SELECT {columns} FROM previous_worker_jobs;
+                 DROP TABLE previous_worker_jobs;"
+            ))?;
         }
+        tx.pragma_update(None, "user_version", 21)?;
         crate::feedback_budget::init(&tx, feedback_limit, version < 12)?;
         tx.commit()?;
         Ok(Self {
@@ -743,10 +748,39 @@ impl Store {
         input: PreviewInput,
         source_build: bool,
     ) -> Result<Value> {
+        self.archive_preview_authorized(aid, input, source_build, None)
+    }
+
+    pub(crate) fn archive_worker_initial(
+        &self,
+        aid: &str,
+        input: PreviewInput,
+        worker: &str,
+    ) -> Result<Value> {
+        self.archive_preview_authorized(aid, input, true, Some(worker))
+    }
+
+    fn archive_preview_authorized(
+        &self,
+        aid: &str,
+        input: PreviewInput,
+        source_build: bool,
+        worker: Option<&str>,
+    ) -> Result<Value> {
         let snapshot = crate::snapshot::validate(input.snapshot)?;
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         crate::step_import::reject_generic(&tx, aid)?;
+        if let Some(worker) = worker {
+            let row = fence(&tx, aid, input.input_revision, true)?;
+            crate::remote_worker::validate_initial_archive(
+                &tx,
+                &row,
+                worker,
+                &snapshot,
+                input.complete,
+            )?;
+        }
         let result = self.archive_validated(
             &tx,
             aid,
@@ -1062,16 +1096,22 @@ impl Store {
     }
 
     pub fn append_event(&self, aid: &str, input: EventInput) -> Result<Value> {
-        text(&input.message, "message", 32_768)?;
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         crate::step_import::reject_generic(&tx, aid)?;
-        let a = fence(
-            &tx,
-            aid,
-            input.input_revision,
-            input.clarification.is_some(),
-        )?;
+        let result = self.append_event_in(&tx, aid, input)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    pub(crate) fn append_event_in(
+        &self,
+        tx: &Connection,
+        aid: &str,
+        input: EventInput,
+    ) -> Result<Value> {
+        text(&input.message, "message", 32_768)?;
+        let a = fence(tx, aid, input.input_revision, input.clarification.is_some())?;
         let source_dialogue = crate::source_edit::SourceGoal::read(a["goal"].as_str().unwrap())
             .is_some_and(|goal| goal.text.is_some());
         if let Some(need) = input.clarification {
@@ -1102,7 +1142,7 @@ impl Store {
                 params![checkpoint.to_string(), aid],
             )?;
             let result = event(
-                &tx,
+                tx,
                 sid,
                 aid,
                 None,
@@ -1112,8 +1152,7 @@ impl Store {
                     "clarification": {"need": need}, "input_revision": input.input_revision,
                 }),
             )?;
-            finish_attempt_as(&tx, aid, sid, "completed", "awaiting_input")?;
-            tx.commit()?;
+            finish_attempt_as(tx, aid, sid, "completed", "awaiting_input")?;
             return Ok(result);
         }
         if matches!(
@@ -1209,14 +1248,13 @@ impl Store {
             payload["input_revision"] = json!(input.input_revision);
         }
         let result = event(
-            &tx,
+            tx,
             a["session_id"].as_str().unwrap(),
             aid,
             input.preview_id.as_deref(),
             kind,
             payload,
         )?;
-        tx.commit()?;
         Ok(result)
     }
 

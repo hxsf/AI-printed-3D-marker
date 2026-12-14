@@ -106,6 +106,14 @@ pub fn router_with_services(
 
 /// Explicit trusted-local socketless fixture mode. No managed/source/initial Agent is enabled.
 pub fn router_with_remote_worker(store: Arc<Store>, python: Option<PathBuf>) -> Router {
+    router_with_remote_initial(store, python, None)
+}
+
+pub fn router_with_remote_initial(
+    store: Arc<Store>,
+    python: Option<PathBuf>,
+    decision: Option<PathBuf>,
+) -> Router {
     let worker_routes = Router::new()
         .route("/v1/worker/jobs/claim", post(claim_worker_job))
         .route("/v1/worker/jobs/{id}", get(read_worker_job))
@@ -116,7 +124,9 @@ pub fn router_with_remote_worker(store: Arc<Store>, python: Option<PathBuf>) -> 
         .with_state(store.clone());
     router_with_services(store, python, None, None)
         .merge(worker_routes)
-        .layer(Extension(RemoteMode))
+        .layer(Extension(RemoteMode {
+            initial_decision: decision,
+        }))
 }
 
 async fn claim_worker_job(
@@ -669,12 +679,24 @@ async fn finish(
 async fn add_preview(
     State(s): State<Arc<Store>>,
     Path(id): Path<String>,
+    remote: Option<Extension<RemoteMode>>,
+    headers: axum::http::HeaderMap,
     Body(input): Body<PreviewInput>,
 ) -> Result<impl IntoResponse> {
-    Ok((
-        StatusCode::CREATED,
-        Json(run(s, move |s| s.add_preview(&id, input)).await?),
-    ))
+    let owner = headers
+        .get("x-marker-worker-id")
+        .map(|value| value.to_str().map(str::to_owned))
+        .transpose()
+        .map_err(|_| Error::invalid("Invalid Worker identity"))?;
+    let preview = run(s, move |s| match (remote, owner) {
+        (Some(_), Some(owner)) => s.archive_worker_initial(&id, input, &owner),
+        (_, Some(_)) => Err(Error::invalid(
+            "Worker publication requires single-worker mode",
+        )),
+        _ => s.add_preview(&id, input),
+    })
+    .await?;
+    Ok((StatusCode::CREATED, Json(preview)))
 }
 async fn read_preview(State(s): State<Arc<Store>>, Path(id): Path<String>) -> Result<Json<Value>> {
     Ok(Json(run(s, move |s| s.preview(&id)).await?))
@@ -1328,9 +1350,15 @@ async fn send_message(
     Extension(worker): Extension<Option<Arc<CadWorker>>>,
     Path(id): Path<String>,
     Extension(supervisor): Extension<Option<Arc<AgentSupervisor>>>,
+    remote: Option<Extension<RemoteMode>>,
     Body(input): Body<MessageInput>,
 ) -> Result<impl IntoResponse> {
-    let (created, message) = conversation::send(store, worker, id, input, supervisor).await?;
+    let decision = remote.and_then(|Extension(mode)| mode.initial_decision);
+    let (created, message) = if decision.is_some() {
+        conversation::send_with_remote(store, worker, id, input, supervisor, decision).await?
+    } else {
+        conversation::send(store, worker, id, input, supervisor).await?
+    };
     let status = if created {
         StatusCode::CREATED
     } else {

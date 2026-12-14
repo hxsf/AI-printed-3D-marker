@@ -73,3 +73,9 @@ docker compose -f deploy/compose.yml -f deploy/compose.build.yml down
 发布须手动选择该 workflow、指定要发布的代码版本并显式勾选 `publish=true`；只有独立 publish job 获得 `packages: write`。它先构建并 load 本次要发布的两镜像，再用这对实际镜像完成 Compose 的修改/重启验收；通过后才在登录步骤使用本次工作流的 `GITHUB_TOKEN`，拒绝覆盖任一已有完整 SHA tag，直接 tag/push 已验镜像，不重新构建。随后在 job summary 记录 digest 对，不生成 `latest`。本轮没有触发 GitHub workflow、登录仓库或实际发布。
 
 本轮实际执行的验证与尚未通过的依赖由对应验收记录提供；这里定义命令与边界，不把新建工作流当作已经执行的 CI 证据。
+
+### 本地候选 · 空会话首件
+
+默认仍只保存对话。管理员可在 API 服务中将可信离线决策程序只读挂载到固定位置，并设置 `MARKER_WORKER_INITIAL_PROJECT_DECISION` 为容器内可执行文件的绝对路径。Worker 无需该程序。当前仅有固定方垫片首件，不提供通用自然语言模型或后续源码修改。请用同版本 API 和 Worker。首次启动升级到 schema 21，升级前停机备份两卷。
+
+本机验证可在构建 API、cad-agent 和 Web 后执行 `python3 tests/worker_first_message.py target/debug web/dist`。脚本使用临时目录和回环端口，分别验证默认保存和显式启用仓库离线测试决策。它实际运行 Worker、CAD 和归档下载，不验证容器或前端。
