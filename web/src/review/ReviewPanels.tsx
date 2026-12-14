@@ -264,7 +264,7 @@ export function History({ sessions, current, open, materials, openMaterial }: {
         <PreviewCard preview={preview} active={current === preview.id} onOpen={() => open(preview)}
           materials={materials.get(preview.id)} openMaterial={openMaterial}/>
         <details>
-          <summary>{session.name} · {preview.cad_identity?.version ?? '历史预览'}</summary>
+          <summary>{session.name} · {previewName(preview)}</summary>
           <dl>
             <dt>预览 ID</dt><dd>{preview.id}</dd>
             {preview.base_preview_id && <><dt>基准</dt><dd>{base ? previewName(base) : '基准预览不可用'}</dd></>}

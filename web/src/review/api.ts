@@ -47,7 +47,7 @@ export interface Preview {
   cad_identity: CadIdentity | null
   base_preview_id: string | null
   source_commit_id?: string
-  parameters?: { edited_recess_depth_mm?: number }
+  parameters?: { edited_recess_depth_mm?: number; hole_diameter_mm?: number; units?: string }
   sample_recess_wall?: string
   geometry_refs: Omit<Reference, 'preview_id'>[]
   snapshot: { manifest_sha256?: string; artifacts: { name: string; download_url: string; sha256: string; byte_length: number }[] } | null
