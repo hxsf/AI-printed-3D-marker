@@ -3,6 +3,7 @@ import json
 import math
 from hashlib import sha256
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -13,7 +14,7 @@ from cad_snapshot_contract import encode
 import http_contract as http
 
 
-def check(c, archive):
+def seed(c, archive):
     req = c.request
     manifest = (archive / "manifest.json").read_bytes()
     meta = json.loads(manifest)
@@ -29,6 +30,12 @@ def check(c, archive):
                     source_files={p.name: encode(p.read_bytes()) for p in (archive / "source").iterdir()})
     base = req("POST", f"/v1/attempts/{attempt['id']}/previews",
                dict(input_revision=1, complete=True, snapshot=snapshot), 201)
+    return root, base
+
+
+def check(c, archive):
+    req = c.request
+    root, base = seed(c, archive)
     pid = base["id"]
     index = json.loads((archive / "geometry-index.json").read_bytes())
     wall, = [f for f in index["faces"] if f["description"]["geometry_type"] == "CYLINDER"]
@@ -94,5 +101,10 @@ if __name__ == "__main__":
     try:
         c.setUp()
         check(c, Path(sys.argv[3]))
+        if len(sys.argv) == 5:
+            # Opt-in synthetic API state for downstream approval and slicing.
+            c.stop_all()
+            c.processes.clear()
+            shutil.copytree(c.data_dir, Path(sys.argv[4]))
     finally:
         c.doCleanups()

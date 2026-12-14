@@ -148,7 +148,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--help" | "-h" => {
                 println!(
-                    "marker-api [--data-dir DIR] [--bind 127.0.0.1:3000] [--feedback-storage-bytes BYTES] [--web-dir DIST] [--cad-python PYTHON] [--review-only | --single-worker] [--agent-image IMAGE] [--scripted-replay [--source-agent-image IMAGE] [--initial-project-decision EXEC]] [--docker-socket PATH] [--bambu-studio PATH --bambu-profiles DIR]\nLocal, trusted-client API. Managed Agents require a prebuilt image and rootless Docker. Feedback budget defaults to 64 MiB for a new store; omission preserves the stored limit.\n--review-only requires --web-dir and --cad-python for production Web and real CAD queries; no modeling or slicing. Agent, replay, decision, Docker socket and Bambu options are prohibited. --single-worker requires production Web and CAD queries, and queues fixed-template edits, bounded read-only STEP origins and optionally a frozen initial washer (--worker-initial-project-decision EXEC) for a separate trusted Worker. It excludes review-only, managed Docker, replay, managed decision and Bambu options. No automatic worker takeover. Container listeners may bind 0.0.0.0; publish the host port on loopback only."
+                    "marker-api [--data-dir DIR] [--bind 127.0.0.1:3000] [--feedback-storage-bytes BYTES] [--web-dir DIST] [--cad-python PYTHON] [--review-only | --single-worker] [--agent-image IMAGE] [--scripted-replay [--source-agent-image IMAGE] [--initial-project-decision EXEC]] [--docker-socket PATH] [--bambu-studio PATH --bambu-profiles DIR]\nLocal, trusted-client API. Managed Agents require a prebuilt image and rootless Docker. Feedback budget defaults to 64 MiB for a new store; omission preserves the stored limit.\n--review-only requires --web-dir and --cad-python for production Web and real CAD queries; no modeling or slicing. Agent, replay, decision, Docker socket and Bambu options are prohibited. --single-worker requires production Web and CAD queries, and queues fixed-template edits, bounded read-only STEP origins and optionally a frozen initial washer (--worker-initial-project-decision EXEC) for a separate trusted Worker. It excludes review-only, managed Docker, replay, and managed decision. Optional slicing requires both Bambu options. No automatic worker takeover. Container listeners may bind 0.0.0.0; publish the host port on loopback only."
                 );
                 return Ok(());
             }
@@ -186,8 +186,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 initial_project_decision.is_some(),
             ),
             ("--docker-socket", docker_socket_supplied),
-            ("--bambu-studio", bambu_studio.is_some()),
-            ("--bambu-profiles", bambu_profiles.is_some()),
         ],
     )?;
     if source_agent_image.is_some() && !scripted_replay {
@@ -253,10 +251,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let python = cad_python
             .as_ref()
             .ok_or("Production workbench requires --cad-python")?;
-        let bambu_configuration = if review_only || single_worker {
+        let bambu_configuration = if review_only
+            || (single_worker && bambu_studio.is_none() && bambu_profiles.is_none())
+        {
             None
         } else {
-            if agent_image.is_none() {
+            if !single_worker && agent_image.is_none() {
                 return Err("Production workbench requires --agent-image".into());
             }
             let (Some(studio), Some(profiles)) = (&bambu_studio, &bambu_profiles) else {
@@ -327,7 +327,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let data_dir = root.canonicalize()?;
     let api = if single_worker {
-        api::router_with_remote_initial(store, cad_python, worker_initial_decision)
+        api::router_with_remote_initial(store, cad_python, worker_initial_decision, slicer)
     } else {
         api::router_with_services(store, cad_python, supervisor.clone(), slicer)
     };
@@ -371,8 +371,6 @@ mod tests {
             "--scripted-replay",
             "--initial-project-decision",
             "--docker-socket",
-            "--bambu-studio",
-            "--bambu-profiles",
         ] {
             assert_eq!(
                 check_single_worker_options(true, true, true, &[(option, true)]).unwrap_err(),

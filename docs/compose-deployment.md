@@ -2,6 +2,10 @@
 
 该入口运行两个独立容器：API 提供生产 Web、持久状态和 CAD 查询；Worker 运行受限 `cad-agent` 与真实 CadQuery。已交付的试用镜像仅支持仓库公开 B 样件的参数修改，归档和版本检查仍在 API。普通消息仅保存，不会自动建模；首件、任意源码编辑、LLM、Bambu 切片和打印尚未接入这个执行模式。原完整 launcher 与 review-only 入口保持独立。
 
+本地源码候选可在 API 端为 `--single-worker` 同时传入 `--bambu-studio` 和 `--bambu-profiles`，复用现有切片器。容器入口对应 `MARKER_BAMBU_STUDIO` 和 `MARKER_BAMBU_PROFILES`，须由管理员提供容器内可执行的可信 CLI、动态库及 BBL 配置目录。默认镜像未包含这些依赖，默认关闭切片。缺一项或启动探测失败时拒绝启动。审批绑定预览、manifest 和 STL，切片后仍需确认归档并手动加入本地队列，不提交到打印机。
+
+离线改孔测试 `tests/worker_hole_message.py` 可在原有三个参数后追加一个不存在的目标目录。成功停止测试服务后复制合成 API 数据，供后续按原提交核验审批与切片。
+
 ## 拉取已发布的同版镜像
 
 在 Linux x86_64 主机准备 Docker Engine 与 Compose 插件。当前工作流只构建 `linux/amd64`；ARM64 镜像、用户的 Debian 13 VM 和 macOS Docker Desktop 尚未实测。Mac 在这里作为浏览器与 SSH 客户端。从发布记录取得两镜像对应的**完整 40 位小写 Git commit SHA**，在仓库根目录设置；不要填 `latest` 或短 SHA。

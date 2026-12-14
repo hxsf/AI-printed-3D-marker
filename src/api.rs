@@ -106,13 +106,14 @@ pub fn router_with_services(
 
 /// Explicit trusted-local socketless fixture mode. No managed/source/initial Agent is enabled.
 pub fn router_with_remote_worker(store: Arc<Store>, python: Option<PathBuf>) -> Router {
-    router_with_remote_initial(store, python, None)
+    router_with_remote_initial(store, python, None, None)
 }
 
 pub fn router_with_remote_initial(
     store: Arc<Store>,
     python: Option<PathBuf>,
     decision: Option<PathBuf>,
+    slicer: Option<Arc<Slicer>>,
 ) -> Router {
     let worker_routes = Router::new()
         .route("/v1/worker/jobs/claim", post(claim_worker_job))
@@ -122,7 +123,7 @@ pub fn router_with_remote_initial(
         .merge(crate::step_import::routes())
         .layer(middleware::from_fn(no_store))
         .with_state(store.clone());
-    router_with_services(store, python, None, None)
+    router_with_services(store, python, None, slicer)
         .merge(worker_routes)
         .layer(Extension(RemoteMode {
             initial_decision: decision,
