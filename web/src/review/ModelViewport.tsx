@@ -48,7 +48,7 @@ const toolHelp = (tool: ModelTool) => tool.mode === 'move'
   : `${tool.mode === 'mark' ? '标注' : '选择'} · ${{ auto: '点／边／面', point: '几何点', face: '表面', edge: '边', part: '零件' }[tool.kind]}`
 
 export function ModelViewport({
-  preview, pose, theme, tool, selection: requestedSelection, measurement, measurementPick, cancelToken, planes, dragPlane, loopEdges, hiddenParts, navigator, cutTools, highlight, onPick, onHover, onPose, onViewport, mini = false, ink, inkReplay, explosion, reportExplosion, onGesture,
+  preview, pose, theme, tool, selection: requestedSelection, measurement, measurementPick, cancelToken, planes, dragPlane, loopEdges, hiddenParts, navigator, cutTools, highlight, onPick, onPose, onViewport, mini = false, ink, inkReplay, explosion, reportExplosion, onGesture,
 }: {
   preview: Preview; pose?: CameraPose; theme: string; tool: ModelTool; selection: Selection | null
   measurement?: SceneState['measurement']; measurementPick?: Selection; cancelToken?: number
@@ -57,7 +57,6 @@ export function ModelViewport({
   highlight?: DiffHighlight
   ink?: InkInput; inkReplay?: InkSource
   explosion?: number; reportExplosion?: (reason: string | null) => void; onGesture?: (held: boolean) => void
-  onHover?: (point?: Point) => void
   onPick?: (selection: Selection | null) => void; onPose?: (pose: CameraPose) => void
   onViewport?: (aspect: number) => void
 }) {
@@ -66,8 +65,9 @@ export function ModelViewport({
       reference.entity_id === requestedSelection.reference.entity_id) ? requestedSelection : null
   const mount = useRef<HTMLDivElement>(null)
   const scene = useRef<SceneHandle | null>(null)
-  const latest = useRef({ pose, tool, selection, measurement, planes, dragPlane, loopEdges, hiddenParts, navigator, cutTools, onPick, onHover, onPose, onViewport, explosion, reportExplosion, onGesture })
-  latest.current = { pose, tool, selection, measurement, planes, dragPlane, loopEdges, hiddenParts, navigator, cutTools, onPick, onHover, onPose, onViewport, explosion, reportExplosion, onGesture }
+  const normalLine = cutTools?.normalLine
+  const latest = useRef({ pose, tool, selection, measurement, planes, normalLine, dragPlane, loopEdges, hiddenParts, navigator, cutTools, onPick, onPose, onViewport, explosion, reportExplosion, onGesture })
+  latest.current = { pose, tool, selection, measurement, planes, normalLine, dragPlane, loopEdges, hiddenParts, navigator, cutTools, onPick, onPose, onViewport, explosion, reportExplosion, onGesture }
   const [result, setResult] = useState<{ state: 'loading' | 'ready' | 'error'; detail?: string }>({ state: 'loading' })
   const [retry, setRetry] = useState(0)
   const [extent, setExtent] = useState<Point>()
@@ -115,10 +115,7 @@ export function ModelViewport({
       scene.current = createModelScene({
         host, data, readOnly: mini, initialPose: latest.current.pose,
         onPick: pick => latest.current.onPick?.(pick),
-        onSnap: snap => {
-          setHover(snap)
-          latest.current.onHover?.(snap?.point)
-        },
+        onSnap: setHover,
         onMarks: setMarks,
         onPlanePick: id => latest.current.cutTools?.select(id),
         onPose: value => latest.current.onPose?.(value),
@@ -151,8 +148,8 @@ export function ModelViewport({
 
   useEffect(() => { scene.current?.theme() }, [theme])
   useEffect(() => { if (pose) scene.current?.setPose(pose) }, [pose])
-  useLayoutEffect(() => { scene.current?.setState({ tool, selection, measurement, planes, dragPlane, loopEdges, hiddenParts, navigator, explosion }) },
-    [tool, selection, measurement, planes, dragPlane, loopEdges, hiddenParts, navigator, explosion])
+  useLayoutEffect(() => { scene.current?.setState({ tool, selection, measurement, planes, normalLine, dragPlane, loopEdges, hiddenParts, navigator, explosion }) },
+    [tool, selection, measurement, planes, normalLine, dragPlane, loopEdges, hiddenParts, navigator, explosion])
   useEffect(() => { scene.current?.cancel() }, [cancelToken])
 
   const [diffStatus, setDiffStatus] = useState<{ ready?: boolean; error?: string }>({})
@@ -204,7 +201,7 @@ export function ModelViewport({
     </>}
     {cutTools?.selected && cutTools.mode === 'coordinates' && <CutCoordinates key={cutTools.selected.id}
       cut={cutTools.selected} change={cutTools.adjust} dismiss={cutTools.dismiss}/>}
-    {cutTools?.mode === 'drag' && handles && <CutHandles tools={cutTools} position={handles}/>}
+    {cutTools?.mode === 'drag' && handles && <CutHandles key={cutTools.selected?.id} tools={cutTools} position={handles}/>}
     {cutTools?.prompt && <div className="cut-pick-prompt" role="status">{cutTools.prompt}</div>}
   </div>
 

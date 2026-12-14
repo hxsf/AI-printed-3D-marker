@@ -3,6 +3,7 @@ use crate::{
     api::run,
     cad_review::CadWorker,
     contract::{CadReviewInput, EntityKind, GeometryReference},
+    message_files::{self, FileReceipt},
     message_source::{self, SourceContext},
     snapshot::hash,
     store::{Error, Result, Store, parse},
@@ -23,6 +24,8 @@ pub(crate) struct MessageInput {
     submission_id: String,
     text: String,
     attachments: Vec<AttachmentInput>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    files: Vec<FileReceipt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_context: Option<SourceContext>,
 }
@@ -240,7 +243,7 @@ impl InkFrame {
     }
 }
 
-fn session_exists(conn: &Connection, sid: &str) -> Result<()> {
+pub(crate) fn session_exists(conn: &Connection, sid: &str) -> Result<()> {
     if !conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM sessions WHERE id=?1)",
         [sid],
@@ -259,6 +262,10 @@ fn message(row: &Row<'_>, sid: &str) -> rusqlite::Result<Value> {
     }))
 }
 
+fn decorate(conn: &Connection, record: Value) -> Result<Value> {
+    message_files::decorate(conn, message_source::decorate(conn, record)?)
+}
+
 fn existing(conn: &Connection, sid: &str, submission: &str, digest: &str) -> Result<Option<Value>> {
     let existing = conn
         .query_row(
@@ -274,7 +281,7 @@ fn existing(conn: &Connection, sid: &str, submission: &str, digest: &str) -> Res
             "submission_conflict",
             "Submission ID already belongs to different content",
         )),
-        Some((record, _)) => Ok(Some(message_source::decorate(conn, record)?)),
+        Some((record, _)) => Ok(Some(decorate(conn, record)?)),
         None => Ok(None),
     }
 }
@@ -292,7 +299,7 @@ pub(crate) fn list(store: &Store, sid: &str, after: i64) -> Result<Vec<Value>> {
     stmt.query_map(params![sid, after, PAGE_SIZE], |row| message(row, sid))?
         .collect::<std::result::Result<Vec<_>, _>>()?
         .into_iter()
-        .map(|record| message_source::decorate(&conn, record))
+        .map(|record| decorate(&conn, record))
         .collect()
 }
 
@@ -364,11 +371,17 @@ fn validate_ink(
 fn validate_input(input: &MessageInput) -> Result<()> {
     if Uuid::parse_str(&input.submission_id).is_err()
         || input.text.len() > 32_768
-        || input.attachments.len() > MAX_ATTACHMENTS
-        || (input.text.trim().is_empty() && input.attachments.is_empty())
+        || input.files.len() > 1
+        || input.attachments.len() + input.files.len() > MAX_ATTACHMENTS
+        || (input.text.trim().is_empty() && input.attachments.is_empty() && input.files.is_empty())
     {
         return Err(Error::invalid(
-            "Supply a submission UUID, up to 32 KiB of text, and up to 16 attachments",
+            "Supply a submission UUID, up to 32 KiB of text, and up to 16 attachments including at most one file",
+        ));
+    }
+    if !input.files.is_empty() && input.source_context.is_some() {
+        return Err(Error::invalid(
+            "File messages cannot dispatch a source request",
         ));
     }
     let mut ids = HashSet::new();
@@ -769,12 +782,15 @@ pub(crate) fn persist(
     )?;
     let record = json!({"id":tx.last_insert_rowid(), "session_id":sid,
         "submission_id":submission, "role":"user", "text":input.text, "attachments":attachments});
-    if let Some(context) = &input.source_context {
+    if let Some(file) = input.files.first() {
+        // Data only, including on managed instances with legacy initial modelling enabled.
+        message_files::bind(&tx, &sid, submission, file)?;
+    } else if let Some(context) = &input.source_context {
         message_source::accept(store, &tx, &sid, &record, context, admission)?;
     } else if admission.initial_enabled {
         message_source::accept_legacy_initial(store, &tx, &sid, &record, admission.blocked)?;
     }
-    let record = message_source::decorate(&tx, record)?;
+    let record = decorate(&tx, record)?;
     if let Some(clock) = received {
         crate::operation_trace::admit(
             &tx,
@@ -841,6 +857,53 @@ mod initial_message_tests {
     }
     fn create(revision: i64, diameter: &str) -> ProjectDecisionInput {
         serde_json::from_str(&format!(r#"{{"input_revision":{revision},"decision":{{"create":{{"dimensions":{{"side_mm":40.50,"thickness_mm":4,"hole_diameter_mm":{diameter}}}}}}}}}"#)).unwrap()
+    }
+
+    #[test]
+    fn file_versions_never_start_legacy_initial_or_survive_a_failed_bind_as_sent() {
+        let (_data, store, sid) = setup();
+        let stage = |expired: bool, corrupt: bool| {
+            let key = Uuid::new_v4().to_string();
+            let version = Uuid::new_v4().to_string();
+            let data = b"opaque";
+            let sha = if corrupt { hash(b"broken") } else { hash(data) };
+            store.connection().unwrap().execute(
+                "INSERT INTO conversation_files(session_id,file_id,version,sha256,byte_length,content,expires_at)
+                 VALUES(?1,?2,?3,?4,?5,?6,unixepoch()+?7)",
+                 params![sid,key,version,sha,data.len(),data,if expired {-1} else {60}]).unwrap();
+            json!({"submission_id":Uuid::new_v4().to_string(),"text":"做个方垫片","attachments":[],
+                "files":[{"session_id":sid,"file_id":key,"version":version,"sha256":sha,
+                          "byte_length":data.len(),"media_type":"model/step"}]})
+        };
+        for (expired, corrupt, status) in [(true, false, 422), (false, true, 500)] {
+            let rejected = save(&store, &sid, stage(expired, corrupt), enabled()).unwrap_err();
+            assert_eq!(rejected.status, status);
+            assert!(list(&store, &sid, 0).unwrap().is_empty());
+        }
+        let input = stage(false, false);
+        let (created, record) = save(&store, &sid, input.clone(), enabled()).unwrap();
+        assert!(created);
+        assert_eq!(input["files"], record["files"]);
+        assert!(
+            message_source::dispatched_attempt(&store, &record)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(store.session(&sid).unwrap()["input_revision"], 0);
+        assert_eq!(
+            save(&store, &sid, input, enabled()).unwrap(),
+            (false, record)
+        );
+        let bound: i64 = store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM conversation_files WHERE submission_id IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(bound, 1);
     }
 
     #[test]

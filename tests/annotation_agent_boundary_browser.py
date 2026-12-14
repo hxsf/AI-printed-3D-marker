@@ -14,7 +14,6 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-import time
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
@@ -28,8 +27,6 @@ m2 = import_module("check-m2-workbench")
 review = import_module("check-review")
 measure = import_module("check-measurement-toolbar")
 PROMPT = "请把孔加深"
-KEPT = "B 版孔壁 · 保留引用"
-CANCELED = "B 版顶面 · 取消附带"
 
 
 class BoundaryWorkbench(ConsumerWorkbench):

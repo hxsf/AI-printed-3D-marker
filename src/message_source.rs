@@ -272,7 +272,9 @@ fn empty_initial_target(
     }
     let current = session(conn, sid)?;
     let has_previews: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM previews WHERE session_id=?1)",
+        "SELECT EXISTS(SELECT 1 FROM previews WHERE session_id=?1)
+             OR EXISTS(SELECT 1 FROM project_sessions m JOIN projects p USING(project_id)
+                       WHERE m.session_id=?1 AND json_extract(p.start,'$.kind')='archive')",
         [sid],
         |row| row.get(0),
     )?;

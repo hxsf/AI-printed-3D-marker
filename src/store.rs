@@ -9,9 +9,11 @@ use uuid::Uuid;
 pub struct Store {
     connection: Mutex<Connection>,
     root: PathBuf,
+    pub(crate) managed_writers: crate::projects::ManagedWriters,
 }
 
 enum AttemptOrigin<'a> {
+    StagedStep,
     Resume {
         previous: &'a str,
         checkpoint: &'a Value,
@@ -31,6 +33,7 @@ pub struct Error {
     pub status: u16,
     pub code: &'static str,
     pub message: String,
+    pub(crate) active_session_id: Option<String>,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -41,6 +44,7 @@ impl Error {
             status,
             code,
             message: message.into(),
+            active_session_id: None,
         }
     }
     pub fn internal(message: impl Into<String>) -> Self {
@@ -112,8 +116,9 @@ impl Store {
         )?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version > 14 {
-            return Err(Error::internal("Database schema is newer than this API"));
+        // v15 belongs to a separate worker schema, which this branch cannot open.
+        if version > 14 && !matches!(version, 16..=20) {
+            return Err(Error::internal("Unsupported database schema for this API"));
         }
         if version < 13 {
             // Replace only the three draft DELETE guards atomically with v13 DDL.
@@ -125,11 +130,48 @@ impl Store {
             )?;
         }
         // Both v6 branches used the same version for different tables. Run all additive DDL.
-        tx.execute_batch(include_str!("schema.sql"))?;
+        // The old CHECK allowed only manual_recess. Preserve the durable
+        // claim, owner and rowid (FIFO) while extending the fixed job types.
+        let upgrade_jobs = version < 17 && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='remote_worker_jobs')",
+            [], |r| r.get::<_,bool>(0),
+        )?;
+        if upgrade_jobs {
+            tx.execute_batch(
+                "DROP INDEX IF EXISTS one_claimed_remote_worker_job;
+                ALTER TABLE remote_worker_jobs RENAME TO previous_worker_jobs;",
+            )?;
+        }
+        let schema = include_str!("schema.sql");
+        if version == 18 {
+            crate::message_files::migrate_v18(&tx, schema)?;
+        } else {
+            tx.execute_batch(schema)?;
+        }
+        if version < 20 {
+            // Keep the v18 -> v19 schema comparison exact. Existing receipts stay unnamed.
+            tx.execute_batch(
+                "ALTER TABLE conversation_files ADD COLUMN display_name TEXT
+                    CHECK(display_name IS NULL OR (typeof(display_name)='text'
+                        AND length(CAST(display_name AS BLOB)) BETWEEN 1 AND 255));
+                 CREATE TRIGGER freeze_conversation_file_name BEFORE UPDATE OF display_name ON conversation_files
+                 WHEN NEW.display_name IS NOT OLD.display_name
+                 BEGIN SELECT RAISE(ABORT,'Conversation file name is immutable'); END;
+                 PRAGMA user_version=20;",
+            )?;
+        }
+        if upgrade_jobs {
+            tx.execute_batch(
+                "INSERT INTO remote_worker_jobs(rowid,attempt_id,kind,state,worker_id)
+                SELECT rowid,attempt_id,kind,state,worker_id FROM previous_worker_jobs;
+                DROP TABLE previous_worker_jobs;",
+            )?;
+        }
         crate::feedback_budget::init(&tx, feedback_limit, version < 12)?;
         tx.commit()?;
         Ok(Self {
             connection: Mutex::new(connection),
+            managed_writers: Default::default(),
             root,
         })
     }
@@ -143,11 +185,7 @@ impl Store {
     pub fn create_session(&self) -> Result<Value> {
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let sid = id();
-        tx.execute(
-            "INSERT INTO sessions(id,model_uid) VALUES (?1,?2)",
-            params![sid, id()],
-        )?;
+        let sid = insert_session(&tx)?;
         let result = session(&tx, &sid)?;
         tx.commit()?;
         Ok(result)
@@ -511,13 +549,20 @@ impl Store {
         input: StartAttempt,
         origin: Option<AttemptOrigin<'_>>,
     ) -> Result<Value> {
+        // All starts, including Worker jobs and message-driven builds, pass here
+        // inside the same immediate transaction, before allocation or supersession.
+        let staged = matches!(origin, Some(AttemptOrigin::StagedStep));
+        crate::projects::admit_writer(self, tx, sid, origin.is_some() && !staged)?;
         let revision = input
             .expected_input_revision
             .checked_add(1)
             .ok_or_else(|| Error::invalid("Input revision exhausted"))?;
         let aid = id();
         let workspace = self.root.join("workspaces").join(sid).join(&aid);
-        std::fs::create_dir_all(&workspace)?;
+        // STEP conversion uses isolated producer scratch, never an API workspace.
+        if !staged {
+            std::fs::create_dir_all(&workspace)?;
+        }
         tx.execute(
             "UPDATE attempts SET state='superseded' WHERE session_id=?1 AND state='running'",
             [sid],
@@ -540,7 +585,9 @@ impl Store {
                 "attempt_corrected",
                 json!({"input_revision": revision, "previous_attempt_id": previous}),
             ),
-            None => ("attempt_started", json!({"input_revision":revision})),
+            None | Some(AttemptOrigin::StagedStep) => {
+                ("attempt_started", json!({"input_revision":revision}))
+            }
         };
         if let Some(dialogue) = ProjectDialogue::read(&input.goal) {
             payload["message_id"] = json!(dialogue.message_id);
@@ -568,6 +615,7 @@ impl Store {
     pub fn checkpoint(&self, aid: &str, input: Checkpoint) -> Result<Value> {
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::step_import::reject_generic(&tx, aid)?;
         let a = fence(&tx, aid, input.input_revision, true)?;
         if ProjectGoal::read(a["goal"].as_str().unwrap()).is_some()
             || ProjectDialogue::read(a["goal"].as_str().unwrap()).is_some()
@@ -650,6 +698,7 @@ impl Store {
     pub fn finish(&self, aid: &str, input: FinishAttempt) -> Result<Value> {
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::step_import::reject_generic(&tx, aid)?;
         let a = fence(&tx, aid, input.input_revision, true)?;
         if matches!(input.outcome, Outcome::Completed)
             && RecessGoal::scripted(a["goal"].as_str().unwrap()).is_some()
@@ -695,6 +744,60 @@ impl Store {
         source_build: bool,
     ) -> Result<Value> {
         let snapshot = crate::snapshot::validate(input.snapshot)?;
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::step_import::reject_generic(&tx, aid)?;
+        let result = self.archive_validated(
+            &tx,
+            aid,
+            input.input_revision,
+            input.complete,
+            source_build,
+            &snapshot,
+        )?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    pub(crate) fn start_step_in(&self, tx: &Connection, sid: &str) -> Result<String> {
+        if session(tx, sid)?["input_revision"] != 0 {
+            return Err(Error::invalid("STEP requires a new empty session"));
+        }
+        let row = self.replace_attempt(
+            tx,
+            sid,
+            StartAttempt {
+                expected_input_revision: 0,
+                base_preview_id: None,
+                goal: "导入只读 STEP 几何".into(),
+            },
+            Some(AttemptOrigin::StagedStep),
+        )?;
+        Ok(row["id"].as_str().unwrap().to_owned())
+    }
+
+    pub(crate) fn archive_step_in(
+        &self,
+        tx: &Connection,
+        aid: &str,
+        snapshot: &crate::snapshot::ValidatedSnapshot,
+    ) -> Result<()> {
+        if snapshot.manifest["source"]["kind"] != "frozen_step" {
+            return Err(Error::invalid("Expected a frozen STEP origin"));
+        }
+        self.archive_validated(tx, aid, 1, true, false, snapshot)?;
+        Ok(())
+    }
+
+    fn archive_validated(
+        &self,
+        tx: &Connection,
+        aid: &str,
+        revision: i64,
+        complete: bool,
+        source_build: bool,
+        snapshot: &crate::snapshot::ValidatedSnapshot,
+    ) -> Result<Value> {
         let model = snapshot
             .artifacts
             .iter()
@@ -705,27 +808,24 @@ impl Store {
             .iter()
             .find(|a| a.name == "manifest.json")
             .ok_or_else(|| Error::internal("Validated snapshot omitted manifest"))?;
-        validate_stl(&model.bytes)?;
-        let mut conn = self.connection()?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // Main snapshot decoding and validation run before the transaction.
         // Eligibility, CAD/base association and parameter-diff metadata bindings
         // are checked under the same write fence as the archive commit.
-        let a = fence(&tx, aid, input.input_revision, true)?;
+        let a = fence(tx, aid, revision, true)?;
         if crate::source_edit::is_source_goal(a["goal"].as_str().unwrap()) != source_build {
             return Err(Error::invalid(
                 "Source snapshots must come from the isolated build runner",
             ));
         }
         if let Some(project) = ProjectGoal::for_attempt(&a) {
-            project.verify_result(&a["model_uid"], &snapshot)?;
+            project.verify_result(&a["model_uid"], snapshot)?;
         }
         let sid = a["session_id"].as_str().unwrap();
         validate_cad_base(
-            &tx,
+            tx,
             sid,
             a["base_preview_id"].as_str(),
-            &snapshot,
+            snapshot,
             &manifest.sha256,
         )?;
         if crate::source_edit::SourceGoal::read(a["goal"].as_str().unwrap())
@@ -737,9 +837,9 @@ impl Store {
                 [base],
                 |row| parse(row.get(0)?),
             )?;
-            crate::parameter_diff::validate_result(&snapshot, &before)?;
+            crate::parameter_diff::validate_result(snapshot, &before)?;
         }
-        crate::parameters::validate_result(&tx, &a, &snapshot, input.complete)?;
+        crate::parameters::validate_result(tx, &a, snapshot, complete)?;
         let pid = id();
         if let Some(goal) = RecessGoal::scripted(a["goal"].as_str().unwrap()) {
             let saved = serde_json::from_value::<ScriptedCheckpoint>(a["checkpoint"].clone()).ok();
@@ -752,7 +852,7 @@ impl Store {
                     && matches!(saved.completed, ScriptedStep::Resolved { .. })
                     && snapshot.parameters["edited_recess_depth_mm"].as_f64()
                         == Some(saved.depth_mm)
-                    && !input.complete
+                    && !complete
             }) else {
                 return Err(Error::invalid(
                     "Scripted preview requires its resolved checkpoint and matching depth",
@@ -767,7 +867,7 @@ impl Store {
             )?;
         }
         tx.execute("INSERT INTO previews(id,session_id,attempt_id,input_revision,base_preview_id,source_python,parameters,geometry_refs,stl,sha256) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-            params![pid,sid,aid,input.input_revision,a["base_preview_id"].as_str(),snapshot.source_python,snapshot.parameters.to_string(),serde_json::to_string(&snapshot.geometry_refs)?,model.bytes,model.sha256])?;
+            params![pid,sid,aid,revision,a["base_preview_id"].as_str(),snapshot.source_python,snapshot.parameters.to_string(),serde_json::to_string(&snapshot.geometry_refs)?,model.bytes,model.sha256])?;
         tx.execute("INSERT INTO preview_snapshots(preview_id,cad_identity,manifest_sha256) VALUES (?1,?2,?3)",
             params![pid,snapshot.identity.to_string(),manifest.sha256])?;
         for artifact in &snapshot.artifacts {
@@ -783,26 +883,27 @@ impl Store {
             params![pid, sid],
         )?;
         event(
-            &tx,
+            tx,
             sid,
             aid,
             Some(&pid),
             "preview",
             json!({"preview_id":pid}),
         )?;
-        if input.complete {
-            finish_attempt(&tx, aid, sid, "completed")?;
+        if complete {
+            finish_attempt(tx, aid, sid, "completed")?;
         }
-        // The attempt is fenced for the entire operation. Git objects are pinned
-        // before SQLite makes the preview, its event and any completion visible.
-        let commit = crate::source_git::archive(self.root(), &tx, &pid)?;
-        tx.execute(
-            "INSERT INTO preview_source_commits(preview_id,commit_id) VALUES (?1,?2)",
-            params![pid, commit],
-        )?;
-        let result = preview(&tx, &pid)?;
-        tx.commit()?;
-        Ok(result)
+        // Geometry-only origins have no editable source or synthetic Git history.
+        if snapshot.manifest["source"]["kind"] != "frozen_step" {
+            // The attempt is fenced for the entire operation. Git objects are pinned
+            // before SQLite makes the preview, its event and any completion visible.
+            let commit = crate::source_git::archive(self.root(), tx, &pid)?;
+            tx.execute(
+                "INSERT INTO preview_source_commits(preview_id,commit_id) VALUES (?1,?2)",
+                params![pid, commit],
+            )?;
+        }
+        preview(tx, &pid)
     }
 
     pub fn preview(&self, pid: &str) -> Result<Value> {
@@ -964,6 +1065,7 @@ impl Store {
         text(&input.message, "message", 32_768)?;
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::step_import::reject_generic(&tx, aid)?;
         let a = fence(
             &tx,
             aid,
@@ -1229,6 +1331,15 @@ fn validate_demo_depth(depth_mm: f64) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn insert_session(tx: &Connection) -> Result<String> {
+    let sid = id();
+    tx.execute(
+        "INSERT INTO sessions(id,model_uid) VALUES (?1,?2)",
+        params![sid, id()],
+    )?;
+    Ok(sid)
+}
+
 pub(crate) fn session(conn: &Connection, sid: &str) -> Result<Value> {
     conn.query_row("SELECT s.model_uid,s.input_revision,s.current_attempt_id,s.current_preview_id,s.state,a.checkpoint FROM sessions s LEFT JOIN attempts a ON a.id=s.current_attempt_id WHERE s.id=?1", [sid], |r| {
         let checkpoint = r.get::<_,Option<String>>(5)?.map(parse).transpose()?;
@@ -1443,7 +1554,7 @@ pub(crate) fn event(
     )
 }
 
-fn validate_stl(bytes: &[u8]) -> Result<()> {
+pub(crate) fn validate_stl(bytes: &[u8]) -> Result<()> {
     let invalid = || {
         Error::new(
             422,

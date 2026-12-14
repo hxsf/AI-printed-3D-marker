@@ -6,6 +6,35 @@
 
 以下描述 M1 预览与 M2 Agent 接替，再列后续发布约束。API 字段与请求见 [M1 API 契约](api-contract.md)，状态所有权见[架构图](architecture.md)。
 
+## 只读剖面进程
+
+```mermaid
+stateDiagram-v2
+    [*] --> Cold
+    Cold --> Reading: 首次 section 按需启动
+    Reading --> Idle: 回执匹配且原结果校验通过
+    Idle --> Reading: 新暂存目录，重读冻结 BREP
+    Reading --> Cold: 取消、失败、超时或已完成 128 次
+    Idle --> Cold: 空闲 60 秒或发现子进程退出
+```
+
+API 沿用两个查询名额。普通剖面占用复用进程时，并发的第二条查询走原单次进程，不排队。名额已满时返回 `503 cad_busy`。复用进程每次限时 30 秒，异常时丢弃该进程，当前请求不重放。API 关闭时终止并回收子进程。切面修订仍由调用端提供，历史查询可完成，客户端按版本与修订丢弃过期响应。此过程不改变项目写入许可、建模任务或持久状态。[查询契约](api-contract.md#实时-cad-查询) · [回归脚本](../tests/warm_section_http.py)
+
+## 项目内的写入许可
+
+```mermaid
+stateDiagram-v2
+    [*] --> Free
+    Free --> Owned: 即时事务接受一个会话的写尝试
+    Owned --> Owned: 拒绝冲突请求，允许读取和切换
+    Owned --> Draining: 尝试结束，仍需结算或清理
+    Draining --> Draining: 拒绝新写入，继续允许查看
+    Draining --> Free: Worker 结算且受管清理完成
+    Owned --> Free: 尝试结束，无待清理资源
+```
+
+以上是从现有状态推导的许可，不新增可过期租约。忙时返回活动会话，未接受的命令不会自动重发。重启时重新读取运行、Worker 和停止回执，受管模式沿用启动核对。测试应令同项目两个会话竞争，确认只创建一个尝试，再在空闲时显式重试。项目外的原独立会话维持原有语义。[项目与会话验收](project-sessions.md)
+
 ## 会话与执行尝试分别持久化
 
 会话保存 `input_revision`、当前执行和当前预览指针；执行尝试保存独立 ID、输入修订号、基准预览、目标、检查点及暂存目录。会话可以更换执行，历史预览仍按原 ID 可读。
@@ -43,13 +72,13 @@ stateDiagram-v2
 
 ## 显式单 Worker 的持久领取
 
-这一分支仅在 `--single-worker` 下接受公开 B 的类型化参数修改。未启用时仍走原 `AgentSupervisor`；以下逐尝试 Docker 生命周期不适用于此分支。普通消息不启动 Worker，源码/首件/停止/替换入口也未接入。
+这一分支仅在 `--single-worker` 下接受公开 B 的类型化参数修改和受限 STEP 导入。未启用时仍走原 `AgentSupervisor`；以下逐尝试 Docker 生命周期不适用于此分支。普通消息不启动 Worker，源码、首件、通用停止及替换入口也未接入。
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Queued: 参数与归属校验后同事务入队
+    [*] --> Queued: 核对归属和参数或 STEP 字节后同事务入队
     Queued --> Claimed: 固定 Worker UUID 领取
-    Queued --> Settled: 从未派发且已被写入围栏判定过期
+    Queued --> Settled: 派发前过期或用户取消 STEP
     Claimed --> Claimed: 重复领取或执行状态未知
     Claimed --> Settled: 原 owner 确认原 revision 已终态
 ```
@@ -59,6 +88,22 @@ Store 的 owner 在首次领取时持久固定；同一 Store 仅一个 claimed�
 Worker journal 经原子替换及文件、目录 `fsync` 保存 `claimed → spawn_pending → running → exited → settled`。仅新领取且没有旧 journal 的任务可启动一次；恢复 journal 或收到 resumed claim 都不能再次运行 CAD。丢失本地 journal、进程身份未知，或跨 PID namespace 且 API attempt 仍 running 时保持阻塞，不从超时或空进程列表猜测可接替。同 namespace 中须核对进程身份和组退出；只有已确认退出才能把未完成尝试报 failed，再请求结算。任务执行超时会先终止并确认本地进程组，不是领取租约到期。
 
 跨 namespace 时，API 已有终态可用于结算且不再执行该任务，但只证明旧写入已被围栏拒绝，不证明旧 namespace 的资源已经退出。已有归档不因失败或结算改写；新任务必须使用正常入口的明确版本和新修订。本模式没有自动接替，旧 Docker 故障验收不能覆盖这些转换。通用入口为 `python3 tests/compose_worker_http.py --help`。
+
+### STEP 导入回执
+
+以下只适用于旧的 `step-sessions` 实验调用。对话附件有[独立状态](#对话文件的暂存与绑定)。
+
+```mermaid
+stateDiagram-v2
+    [*] --> queued: 建立新会话和修订 1
+    queued --> claimed: 固定 Worker 领取
+    queued --> cancelled: 清除输入并结算
+    claimed --> cancelled: 写入终态并阻止结果发布
+    claimed --> failed: 原生转换失败或超时后确认退出
+    claimed --> ready: 复核原字节和领取后提交全部资产
+```
+
+回执与领取分别持久化。取消与发布在同一个写入边界竞争。取消先提交，后到产物不能成为预览。发布先提交，取消返回 `409 step_terminal`。已领取的任务在业务终态后仍占用项目，直到原 Worker 结算。任务进程轮询当前尝试，看到取消即终止子进程组。取消与失败的尝试都记为 `failed`，导入回执单独标识 `cancelled`。同一提交 UUID 重试只返回本次结果，重新尝试使用新 UUID 和新会话。验收见 [HTTP 到 Worker 测试](../tests/step_worker_http.py)。
 
 ## 受管容器生命周期
 
@@ -202,6 +247,7 @@ stateDiagram-v2
 ```mermaid
 flowchart LR
     Scratch["暂存 manifest、资产与完整源码包"] --> Check["校验文件集合、摘要、索引与 GLB 绑定"]
+    Step["离线验证 · 原 STEP、原生快照与只读来源"] --> Check
     Check --> Fence["事务内核对执行、输入修订号、CAD 模型与基准"]
     Fence -->|"同一 SQLite 事务"| Snapshot["bound 预览 · 全部字节与 CAD/API 身份关联"]
     Check -->|"无效或混装"| Reject["拒绝 · 无部分写入，不移动指针"]
@@ -222,6 +268,8 @@ flowchart LR
 schema 1 历史快照在升级后保留 `legacy_unverified` 状态；模型、元数据和标注仍可读，`resolve` 返回 `409 unbound_preview`。升级不把旧预览转成 `bound`；需要新执行提交完整包来创建新的绑定预览。
 
 HTTP 验收覆盖 A+A、B+B 完整包、混装拒绝、原生引用解析与升级保留；同步屏障让旧假 Agent 明确晚于新版提交，检查旧预览与检查点被拒绝，通过实际下载核对资产字节；另外覆盖另一会话和 API 重启读回。详细步骤见[契约验收](api-contract.md#可复现验收)。
+
+[只读 STEP 会话](project-sessions.md#从单实体-step-开始只读会话)沿用同一项目写入检查。Worker 只写自己的临时目录。API 在原尝试仍有效时一次提交全部资产、预览与完成事件，回滚不留下部分预览。离线样件例程在同一事务内记录尝试和预览，仍只用于临时测试库。两种来源均无下节的源码入 Git 步骤。只读约束不能靠省略基准或改用通用快照接口绕过。
 
 ## 候选源码入 Git
 
@@ -311,6 +359,21 @@ stateDiagram-v2
 - 草稿归属会话。文字编辑、勾选变更和重新添加附件都更新本地版本。回执仅对当次提交的版本生效。明确拒绝后输入仍可编辑，结果未确认时可用原提交重试。
 - `Retryable` 在可用 localStorage 已保存后可跨刷新保留；读取历史不让它自动进入已确认状态，也不自动 POST。用户明确重试仍使用原 UUID、正文、附件和源码目标，只有匹配回执才清除本次未改动项；存储失败或写入前卸载不在此保证内。[对应 API 契约](api-contract.md)复用这一既有状态，不新增消息或尝试状态。
 - 历史边环取冻结的 CAD 边集合。历史剖面单独打开只读标签，用原预览、修订、截线、显示方向和观察状态回放。活跃切面调整后仍可回看旧修订，API 重启后也无需重新求交。圈选、画笔、文字及箭头用原模型相机或冻结剖面显示数据回放，在窗格尺寸变化时保持捕获画幅。
+
+### 对话文件的暂存与绑定
+
+```mermaid
+stateDiagram-v2
+    [*] --> Staged: 当前会话收完、核对字节且有暂存额度
+    [*] --> Gone: 取消先于上传完成
+    Staged --> Staged: 同载荷重试、未勾选或发送失败
+    Staged --> Gone: 取消或超时
+    Staged --> Bound: 明确选择并与消息一起提交
+    Gone --> Gone: 迟到上传不能恢复
+    Bound --> Bound: 重试原消息或重读历史
+```
+
+[文件回执](api-contract.md#对话文件回执)绑定原会话。首次暂存固定显示名或无名状态。同一文件 ID 重传不改名，发送时按完整回执核对。API 在同一个 `BEGIN IMMEDIATE` 事务内清理过期正文、处理同 ID 重放，再对新增文件核对当前会话的 16 份及 8 MiB 上限并写入。只有 Staged 占暂存额度。重试不重复占用，取消、到期和发送释放额度。上传失败不动草稿中的其他选择。取消和发送在同一数据库写入边界竞争，取消先提交则发送整条回滚，发送先提交则拒绝取消。带文件的消息不能同时请求源码处理，也不走旧的自动首件路径。冻结标注可同发，回放仍按原预览。此流程没有新建会话、切换模型或排队转换的步骤。
 
 ### 普通消息的源码接收与补答
 

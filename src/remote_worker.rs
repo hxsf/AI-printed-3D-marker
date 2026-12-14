@@ -1,4 +1,4 @@
-//! One explicitly enabled, trusted local worker for the public B parameter producer.
+//! One explicitly enabled, trusted local worker for fixed public B edits and frozen STEP.
 //! This is a durable claim, not a lease. Unknown execution is never retried by the API.
 use crate::{
     contract::{ManualRecessGoal, StartParameterEdit, manual_recess_value},
@@ -33,7 +33,7 @@ fn canonical_id(value: &str) -> Result<()> {
     }
 }
 
-fn owner(conn: &Connection, worker: &str, initialize: bool) -> Result<()> {
+pub(crate) fn owner(conn: &Connection, worker: &str, initialize: bool) -> Result<()> {
     canonical_id(worker)?;
     let saved: Option<String> = conn
         .query_row(
@@ -72,7 +72,7 @@ fn supported(conn: &Connection, row: &Value) -> Result<()> {
         return Err(Error::new(
             422,
             "remote_worker_unsupported",
-            "The remote worker only accepts the declared public B recess parameter",
+            "The parameter worker only accepts the declared public B recess parameter",
         ));
     }
     Ok(())
@@ -80,27 +80,27 @@ fn supported(conn: &Connection, row: &Value) -> Result<()> {
 
 fn receipt(conn: &Connection, id: &str) -> Result<Value> {
     let row = attempt(conn, id)?;
-    let (state, worker): (String, Option<String>) = conn.query_row(
-        "SELECT state,worker_id FROM remote_worker_jobs WHERE attempt_id=?1 AND kind='manual_recess'",
-        [id], |row| Ok((row.get(0)?, row.get(1)?)),
-    ).optional()?.ok_or_else(Error::missing)?;
-    Ok(
-        json!({"id":id,"attempt_id":id,"session_id":row["session_id"],
+    let (state, worker): (String, Option<String>) = conn
+        .query_row(
+            "SELECT state,worker_id FROM remote_worker_jobs WHERE attempt_id=?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?
+        .ok_or_else(Error::missing)?;
+    let mut job = json!({"id":id,"attempt_id":id,"session_id":row["session_id"],
         "input_revision":row["input_revision"],"base_preview_id":row["base_preview_id"],
-        "goal":row["goal"],"state":state,"worker_id":worker,"attempt_state":row["state"]}),
-    )
+        "goal":row["goal"],"state":state,"worker_id":worker,"attempt_state":row["state"]});
+    if let Some(binding) = crate::step_import::binding(conn, id)? {
+        job["step"] = json!(binding);
+    }
+    Ok(job)
 }
 
 pub(crate) fn enqueue(store: &Store, sid: &str, input: StartParameterEdit) -> Result<Value> {
     let mut conn = store.connection()?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let pending: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM remote_worker_jobs j JOIN attempts a ON a.id=j.attempt_id
-         WHERE a.session_id=?1 AND j.state IN ('queued','claimed'))",
-        [sid],
-        |row| row.get(0),
-    )?;
-    if pending {
+    if crate::projects::pending_worker(&tx, sid)? {
         return Err(Error::new(
             409,
             "worker_job_pending",
@@ -167,10 +167,12 @@ pub(crate) fn claim(store: &Store, worker: &str) -> Result<Value> {
                 return Err(error);
             }
             // Never dispatched: it is safe to discard only this stale queued entry.
-            tx.execute("UPDATE remote_worker_jobs SET state='settled' WHERE attempt_id=?1 AND state='queued'", [&id])?;
+            tx.execute("UPDATE remote_worker_jobs SET state='settled',step_bytes=NULL WHERE attempt_id=?1 AND state='queued'", [&id])?;
             continue;
         }
-        supported(&tx, &row)?;
+        if crate::step_import::binding(&tx, &id)?.is_none() {
+            supported(&tx, &row)?;
+        }
         tx.execute("UPDATE remote_worker_jobs SET state='claimed',worker_id=?2 WHERE attempt_id=?1 AND state='queued'", params![id, worker])?;
         let response = json!({"job":receipt(&tx, &id)?,"resumed":false});
         tx.commit()?;
@@ -226,7 +228,7 @@ pub(crate) fn complete(store: &Store, id: &str, input: CompleteInput) -> Result<
         ));
     }
     tx.execute(
-        "UPDATE remote_worker_jobs SET state='settled' WHERE attempt_id=?1 AND state='claimed'",
+        "UPDATE remote_worker_jobs SET state='settled',step_bytes=NULL WHERE attempt_id=?1 AND state='claimed'",
         [id],
     )?;
     let response = json!({"job":receipt(&tx, id)?,"released":true});
@@ -353,6 +355,72 @@ mod tests {
             enqueue(&store, &sid, input(&pid)).unwrap_err().code,
             "worker_job_pending"
         );
+    }
+
+    #[test]
+    fn v16_worker_queue_retains_claim_owner_and_fifo_on_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().into()).unwrap();
+        let mut ids = Vec::new();
+        for _ in 0..3 {
+            let (sid, pid) = base(&store);
+            let row = enqueue(&store, &sid, input(&pid)).unwrap();
+            ids.push(row["id"].as_str().unwrap().to_owned());
+        }
+        let claimed = claim(&store, WORKER).unwrap();
+        // Recreate the old job shape in this disposable fixture, including
+        // non-contiguous rowids. The attachment table did not exist in v16.
+        store.connection().unwrap().execute_batch(
+            "DROP INDEX one_claimed_remote_worker_job;
+             ALTER TABLE remote_worker_jobs RENAME TO initial_jobs;
+             CREATE TABLE remote_worker_jobs(
+                attempt_id TEXT PRIMARY KEY REFERENCES attempts(id),
+                kind TEXT NOT NULL CHECK(kind='manual_recess'),
+                state TEXT NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','claimed','settled')),
+                worker_id TEXT,
+                CHECK((state='queued' AND worker_id IS NULL) OR state='settled' OR
+                      (state='claimed' AND worker_id IS NOT NULL)));
+             CREATE UNIQUE INDEX one_claimed_remote_worker_job ON remote_worker_jobs(state) WHERE state='claimed';
+             INSERT INTO remote_worker_jobs(rowid,attempt_id,kind,state,worker_id)
+                SELECT rowid*11,attempt_id,kind,state,worker_id FROM initial_jobs;
+             DROP TABLE initial_jobs;
+             DROP TABLE conversation_files;
+             PRAGMA user_version=16;"
+        ).unwrap();
+        drop(store);
+        let store = Store::open(dir.path().into()).unwrap();
+        assert_eq!(
+            claim(&store, OTHER).unwrap_err().code,
+            "worker_owner_mismatch"
+        );
+        assert_eq!(claim(&store, WORKER).unwrap()["job"], claimed["job"]);
+        let rows: Vec<i64> = store
+            .connection()
+            .unwrap()
+            .prepare("SELECT rowid FROM remote_worker_jobs ORDER BY rowid")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(rows, vec![11, 22, 33]);
+        for (i, id) in ids.iter().enumerate() {
+            let receipt = claim(&store, WORKER).unwrap();
+            assert_eq!(receipt["resumed"], i == 0);
+            assert_eq!(receipt["job"]["id"], *id);
+            assert!(receipt["job"].get("step").is_none());
+            store
+                .finish(
+                    id,
+                    FinishAttempt {
+                        input_revision: 2,
+                        outcome: Outcome::Failed,
+                    },
+                )
+                .unwrap();
+            complete(&store, id, acknowledge(2)).unwrap();
+        }
+        assert!(claim(&store, WORKER).unwrap()["job"].is_null());
     }
 
     #[test]

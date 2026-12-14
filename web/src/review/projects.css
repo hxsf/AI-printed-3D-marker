@@ -1,0 +1,104 @@
+.workbench .project-header { padding-left: 9px; }
+.project-heading, .project-dock, .directory-project, .directory-project > button, .directory-session,
+.project-dock aside > header, .project-dock header > button, .frozen-start > header {
+  display: flex;
+  align-items: center;
+}
+.project-heading { min-width: 0; gap: 17px; }
+.project-heading > .icon-button { width: 34px; height: 34px; }
+.project-heading > .icon-button[aria-expanded="true"] { color: var(--accent); background: var(--accent-surface); }
+.project-heading h1 svg { flex: none; }
+.project-heading h1 span, .directory-name { min-width: 0; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+.project-heading h1 span { display: block; }
+.project-header .top-actions { flex: none; }
+.project-dock { align-items: stretch; padding: 2px 0 2px 2px; flex: none; min-height: 0; }
+.project-dock aside {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  overflow: hidden;
+}
+.project-dock aside > header {
+  min-height: 35px;
+  padding: 3px 6px 3px 10px;
+  background: var(--bar);
+  border-bottom: 1px solid var(--line);
+  justify-content: space-between;
+}
+.project-dock aside button { border: 0; background: transparent; }
+.project-dock aside button:hover { background: var(--hover); }
+.project-dock aside > header button, .directory-project .icon-button, .directory-more { color: var(--accent); }
+.project-dock aside > header button { font-size: 13px; gap: 2px; min-height: 27px; }
+.directory-list { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 5px 6px 9px; }
+.directory-project { gap: 2px; margin-top: 1px; }
+.directory-project > button:first-child {
+  flex: 1;
+  min-width: 0;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 3px;
+  font-weight: 600;
+  font-size: 13px;
+}
+.directory-project > .icon-button { width: 26px; height: 26px; }
+.directory-session {
+  margin-left: 20px;
+  width: calc(100% - 20px);
+  padding: 5px 6px 5px 8px;
+  gap: 5px;
+  min-height: 30px;
+  font-size: 13px;
+  text-align: left;
+}
+.directory-name { flex: 1; text-align: left; }
+.directory-list button:focus-visible .directory-name { white-space: normal; overflow-wrap: anywhere; }
+.directory-project svg, .directory-session svg { flex: none; }
+.directory-session time, .directory-session small {
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.project-dock aside .directory-session[aria-current] { background: var(--accent-surface); font-weight: 550; }
+.directory-busy { flex: 0 0 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.directory-more { display: block; padding: 7px 8px 7px 23px; font-size: 12px; }
+small.directory-more { color: var(--muted); }
+.directory-dialog {
+  width: min(360px, calc(100vw - 32px));
+  color: var(--text);
+  border: 1px solid var(--line-strong);
+  padding: 0;
+  background: var(--raised);
+  box-shadow: var(--shadow);
+  border-radius: 10px;
+}
+.directory-dialog::backdrop { background: rgb(12 20 35 / 24%); }
+.directory-dialog form { display: grid; gap: 13px; padding: 12px 18px 17px; }
+.directory-dialog header, .directory-dialog footer { display: flex; align-items: center; justify-content: space-between; }
+.directory-dialog header { font-size: 16px; }
+.directory-dialog label { display: grid; gap: 6px; font-size: 13px; min-width: 0; }
+.directory-dialog input, .directory-dialog select {
+  width: 100%; border: 1px solid var(--line-strong); border-radius: 5px; background: var(--surface); padding: 7px 9px;
+}
+.directory-dialog small, .directory-dialog p { color: var(--muted); line-height: 1.55; overflow-wrap: anywhere; margin: 0; }
+.directory-dialog p { color: var(--warning); font-size: 13px; }
+.directory-dialog footer { justify-content: flex-end; gap: 8px; }
+.directory-dialog footer button { padding: 6px 13px; font-size: 13px; }
+.directory-dialog footer button[type="submit"] { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
+.directory-dialog footer button[type="submit"]:hover { filter: brightness(.93); }
+.frozen-start { display: flex; flex: 1; min-height: 0; flex-direction: column; }
+.frozen-start > header { gap: 6px; flex-wrap: wrap; padding: 7px 12px; font-size: 13px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.frozen-start > header small { color: var(--muted); margin-left: auto; }
+.frozen-start > div { display: flex; flex: 1; position: relative; min-height: 0; }
+@media (max-width: 1080px) {
+  .dock-row { position: relative; }
+  .project-dock { position: absolute; top: 0; bottom: 0; left: 30px; z-index: 9; }
+  .project-dock aside { max-width: calc(100vw - 68px); box-shadow: var(--shadow); }
+}
+@media (max-width: 590px) {
+  .project-heading, .project-heading h1 { gap: 6px; }
+  .workbench .project-header { padding-left: 3px; gap: 4px; }
+}

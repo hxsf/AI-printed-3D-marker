@@ -18,12 +18,15 @@ use std::{
 use tempfile::TempDir;
 use tokio::{process::Command, sync::Semaphore, time::timeout};
 
+mod warm_section;
+
 const DEADLINE: Duration = Duration::from_secs(30);
 const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
 
 pub(crate) struct CadWorker {
     python: PathBuf,
     slots: Semaphore,
+    section: warm_section::Lane,
 }
 
 impl CadWorker {
@@ -31,6 +34,7 @@ impl CadWorker {
         Self {
             python,
             slots: Semaphore::new(2),
+            section: warm_section::Lane::default(),
         }
     }
 
@@ -47,34 +51,43 @@ impl CadWorker {
         let job = tokio::task::spawn_blocking(move || Job::prepare(&store, preview_id, input))
             .await
             .map_err(|error| Error::internal(error.to_string()))??;
-        let scratch = job.scratch.path();
-        let mut process = Command::new(&self.python)
+        if matches!(job.input, CadReviewInput::Section { .. }) {
+            return self.section.run(job, &self.python).await;
+        }
+        job.once(&self.python).await
+    }
+}
+
+impl Job {
+    async fn once(self, python: &Path) -> Result<Value> {
+        let scratch = self.scratch.path();
+        let mut process = Command::new(python)
             .args(["-E", "-s", "-B", "-m", "cad_samples.review"])
-            .args(&job.args)
+            .args(&self.args)
             .stdin(Stdio::null())
             .stdout(File::create(scratch.join("stdout.json"))?)
             .stderr(File::create(scratch.join("stderr.log"))?)
             .kill_on_drop(true)
             .spawn()
-            .map_err(|error| {
-                eprintln!("CAD worker launch failed: {error}");
-                Error::new(503, "cad_unavailable", "Could not start the CAD worker")
-            })?;
+            .map_err(launch_error)?;
         let status = match timeout(DEADLINE, process.wait()).await {
             Ok(status) => status?,
             Err(_) => {
                 let _ = process.kill().await;
-                return Err(Error::new(
-                    504,
-                    "cad_timeout",
-                    "CAD query exceeded its deadline",
-                ));
+                return Err(query_timeout());
             }
         };
-        tokio::task::spawn_blocking(move || job.finish(status.success()))
-            .await
-            .map_err(|error| Error::internal(error.to_string()))?
+        self.complete(status.success()).await
     }
+}
+
+fn launch_error(error: std::io::Error) -> Error {
+    eprintln!("CAD worker launch failed: {error}");
+    Error::new(503, "cad_unavailable", "Could not start the CAD worker")
+}
+
+fn query_timeout() -> Error {
+    Error::new(504, "cad_timeout", "CAD query exceeded its deadline")
 }
 
 struct Job {
@@ -608,6 +621,12 @@ impl Job {
             native_references,
             comparison,
         })
+    }
+
+    async fn complete(self, success: bool) -> Result<Value> {
+        tokio::task::spawn_blocking(move || self.finish(success))
+            .await
+            .map_err(|error| Error::internal(error.to_string()))?
     }
 
     fn finish(self, success: bool) -> Result<Value> {

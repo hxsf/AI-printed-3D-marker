@@ -90,6 +90,16 @@ def maximum_nearest_shift(before, after):
     ) for p in source)
 
 
+def assert_line_section(first, second, result):
+    p, v, q = first["point_mm"], first["direction"], second["point_mm"]
+    plane = result["plane"]
+    normal, origin = plane["normal"], plane["origin"]
+    assert math.isclose(math.hypot(*normal), 1.0, abs_tol=1e-9)
+    for point in (p, q, [x + 10 * d for x, d in zip(p, v, strict=True)]):
+        assert abs(sum(n * (x - o) for n, x, o in zip(normal, point, origin, strict=True))) < 1e-8
+    assert abs(sum(n * d for n, d in zip(normal, v, strict=True))) < 1e-9
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", default="http://127.0.0.1:5173/")
@@ -126,12 +136,11 @@ def main():
         button(focused(page), "顶视图").click()
         choose(page, "剖面", "法向 · 选面")
         top = response_to(page, "pick_direction", lambda: click_cad(page, 10, 10))
-        expect(page.get_by_text("点选可见几何以吸附锚点")).to_be_visible()
+        expect(page.get_by_text("吸附法线外一点定面 · Esc 取消")).to_be_visible()
         wall = response_to(page, "pick_direction", lambda: click_cad(page, 20.6, -18))
         assert abs(top["direction"][2] - 1) < 1e-6 and abs(wall["direction"][2]) < 0.99
         from_two_clicks = response_to(page, "section", lambda: choose(page, "剖面", "打开剖面"))
-        assert math.dist(from_two_clicks["plane"]["normal"], top["direction"]) < 1e-8
-        assert math.dist(from_two_clicks["plane"]["origin"], wall["point_mm"]) < 1e-8
+        assert_line_section(top, wall, from_two_clicks)
 
         one = open_cut(page, 2, "XY", (2, -3, 3), 8.10)
         assert one["status"] == "intersected"
@@ -185,6 +194,8 @@ def main():
         assert fixed_svg.inner_html() == fixed_html
 
         focus_model(page)
+        expect(page.get_by_label("当前切面")).to_have_value(one["section_id"])
+        page.get_by_label("当前切面").select_option(value=fixed["section_id"])
         choose(page, "剖面", "三维拖动")
         arrow = button(page, "拖动切面法向箭头")
         expect(arrow).to_be_visible()
@@ -267,7 +278,7 @@ def main():
             "public_fixture": "fan-seat-sample", "chromium": browser.version,
             "transport_u_axis_dot": dot, "max_nearest_display_line_endpoint_shift_mm": shift,
             "split_neighbor_unchanged": True, "navigator_follows_focus": True,
-            "pick_direction_a_and_b": True, "two_pick_direction_preserved": True,
+            "pick_direction_a_and_b": True, "section_contains_picked_line_and_point": True,
             "model_drag_updates_exact_section": True, "late_real_response_ignored": True,
             "straight_edge_sets_plane": True, "parallel_face_alignment_preserves_origin": True,
             "coincident_empty_and_retry_verified": True, "timeout_http_504_injected": True,

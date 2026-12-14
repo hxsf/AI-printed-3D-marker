@@ -4,6 +4,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { loadGlb, loadIndex, RequestError, sameIdentity, sameRevision } from './api'
 import type { CadReference, GeometryIndex, Point, Preview, Reference } from './api'
 import type { SnapKind } from './picking'
+import { packSectionMesh } from './meshSection'
 
 export interface Selection {
   reference: Reference
@@ -74,7 +75,7 @@ function explodedGeometry(index: GeometryIndex, objects: ReadonlyMap<string, Obj
   return { placements }
 }
 
-export async function loadModel(preview: Preview, signal: AbortSignal, checkExplosion = false) {
+async function parseModel(preview: Preview, signal: AbortSignal) {
   const invalid = () => new RequestError('invalid_reference', 'GLB、几何索引和预览的 CAD 引用不一致')
   const identity = preview.cad_identity
   if (!identity) throw new Error('此历史预览未绑定 GLB 和 CAD 几何索引')
@@ -135,18 +136,80 @@ export async function loadModel(preview: Preview, signal: AbortSignal, checkExpl
     dispose()
     throw signal.aborted ? signal.reason : invalid()
   }
+  scene.updateMatrixWorld(true)
   const bounds = new Box3()
   faces.forEach(face => bounds.expandByObject(face))
   const center = bounds.getCenter(new Vector3())
   const extent = bounds.getSize(new Vector3())
-  let explosion: ExplosionGeometry | undefined
-  if (checkExplosion) {
-    scene.updateMatrixWorld(true)
-    explosion = scene.matrixWorld.equals(new Matrix4()) &&
-      lookup.size === preview.geometry_refs.filter(ref => ref.kind === 'face' || ref.kind === 'edge').length
-      ? explodedGeometry(index, lookup) : unsupportedGeometry
+  const canExplode = scene.matrixWorld.equals(new Matrix4()) &&
+    lookup.size === preview.geometry_refs.filter(ref => ref.kind === 'face' || ref.kind === 'edge').length
+  let mesh: ReturnType<typeof packSectionMesh> | undefined
+  return { index, faces, edges, edgeTypes, identity, bounds, center, extent, canExplode, dispose,
+    sectionMesh: () => mesh ??= packSectionMesh(faces) }
+}
+
+// The catalogue preserves each immutable Preview object across polls. Share
+// verified buffers only while at least one viewport of this snapshot is alive.
+const sources = new WeakMap<Preview, {
+  controller: AbortController; users: number; promise: ReturnType<typeof parseModel>
+}>()
+
+async function acquireModel(preview: Preview, signal: AbortSignal) {
+  signal.throwIfAborted()
+  let entry = sources.get(preview)
+  if (!entry) {
+    const controller = new AbortController()
+    entry = { controller, users: 0, promise: parseModel(preview, controller.signal) }
+    sources.set(preview, entry)
   }
-  return { faces, edges, edgeTypes, lookup, identity, previewId: preview.id, bounds, center, extent, explosion, dispose }
+  const source = entry
+  source.users++
+  let released = false
+  const release = () => {
+    if (released) return
+    released = true
+    signal.removeEventListener('abort', release)
+    if (--source.users) return
+    sources.delete(preview)
+    source.controller.abort()
+    void source.promise.then(model => model.dispose(), () => {})
+  }
+  signal.addEventListener('abort', release, { once: true })
+  try {
+    const model = await source.promise
+    signal.throwIfAborted()
+    return { model, release }
+  } catch (error) {
+    release()
+    throw error
+  }
+}
+
+export async function loadSectionMesh(preview: Preview, signal: AbortSignal) {
+  const { model, release } = await acquireModel(preview, signal)
+  try {
+    return model.sectionMesh()
+  } catch (error) {
+    release()
+    throw error
+  }
+}
+
+export async function loadModel(preview: Preview, signal: AbortSignal, checkExplosion = false) {
+  const { model, release } = await acquireModel(preview, signal)
+  // Geometry is immutable. Materials, placement and visibility belong to a
+  // single viewer, and must never affect the navigator or the section plane.
+  const faces = model.faces.map(face => face.clone(false))
+  const edges = model.edges.map(edge => edge.clone(false))
+  const lookup = new Map<string, Mesh | LineSegments>()
+  for (const object of [...faces, ...edges]) {
+    const ref = object.userData.cad_reference as CadReference
+    lookup.set(`${ref.part_id}/${ref.element_id}`, object)
+  }
+  let explosion: ExplosionGeometry | undefined
+  if (checkExplosion) explosion = model.canExplode ? explodedGeometry(model.index, lookup) : unsupportedGeometry
+  const { edgeTypes, identity, bounds, center, extent } = model
+  return { faces, edges, edgeTypes, lookup, identity, previewId: preview.id, bounds, center, extent, explosion, dispose: release }
 }
 
 export type ModelData = Awaited<ReturnType<typeof loadModel>>

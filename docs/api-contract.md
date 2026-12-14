@@ -160,6 +160,10 @@ API 从 manifest 派生参数，从已校验的 `source/model.py` 派生 `source
 
 ## HTTP 端点
 
+[项目与会话目录](project-sessions.md)说明 `/v1/projects`、项目内会话、未归属会话、UTC 活动时间、精确归档起点、分页和 `409 project_busy`。旧的 `POST /v1/sessions` 继续创建独立会话，项目内新增必须提供项目路径。
+
+对话上传使用[当前会话的文件回执](#对话文件回执)。既有[单实体 STEP 会话实验](project-sessions.md#从单实体-step-开始只读会话)仅在 `--single-worker` 下通过 `PUT /v1/projects/{pid}/step-sessions/{submission_id}` 接收原始 `model/step` 字节。上限 512 KiB，15 秒接收超时。返回 202 或幂等重读的 200。同一路径 GET 查看、DELETE 取消。成员的 `step_import` 记录状态，成功后另有 `origin`。普通会话和预览写接口仍不接受调用方自报的 `frozen_step` 快照，普通源码快照可附带 STEP 产物。
+
 业务路径带 `/v1` 前缀，`GET /health` 返回 `{"status":"ok"}`。JSON 请求使用 `Content-Type: application/json`；请求结构见 [`src/contract.rs`](../src/contract.rs)，未知字段会被拒绝。
 
 | 方法与路径 | 请求 / 返回 |
@@ -184,6 +188,9 @@ API 从 manifest 派生参数，从已校验的 `source/model.py` 派生 `source
 | `POST /v1/previews/{id}/cad-review` | 按 API 预览 ID 对归档 BREP 做精确剖面、拾取方向、边环或测量查询。见[实时 CAD 查询](#实时-cad-查询)。 |
 | `POST /v1/previews/{id}/annotations` | `{reference:{preview_id,kind,entity_id},text}`；`201` 带 ID 的标注。 |
 | `GET /v1/previews/{id}/annotations` | 该预览的标注数组。 |
+| `PUT /v1/sessions/{sid}/message-files/{fid}` | 暂存当前会话的一份文件，返回[文件回执](#对话文件回执)。 |
+| `DELETE /v1/sessions/{sid}/message-files/{fid}` | 取消未发送的文件，包括在途上传。 |
+| `GET /v1/sessions/{sid}/messages/{mid}/files/{fid}` | 仅下载该会话该条消息已绑定的原始字节。 |
 | `POST /v1/sessions/{id}/messages` | 原子追加用户文字与选中附件；可选源码上下文按显式离线配置接受尝试。新建返回 `201`，同载荷重放返回 `200`。 |
 | `GET /v1/sessions/{id}/messages?after=0` | 按消息 ID 递增读取最多 20 条用户消息及其冻结附件。 |
 | `POST /v1/attempts/{id}/events` | `input_revision`、可空 `preview_id`、`message`；`201` 追加文字事件。 |
@@ -421,9 +428,22 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 
 调用方在确认选择后提交 3D 查询。剖面已经提供测量所需数据，读数可以由调用方计算。换版或切面变化时按响应身份丢弃旧结果。HTTP 验收和具体读数见 [CAD 测量复跑](cad-review-geometry.md#只读-cad-测量)。
 
+## 对话文件回执
+
+本地 Web 候选从对话框选取文件，点击发送才上传。客户端在选择时固定当前会话 `sid` 和新的规范 UUID `fid`。切换会话后，迟到的结果只属于原草稿。替换选择要另取 UUID。服务端沿用可信单人边界，按路径会话及不可变项目成员关系隔离引用，不存在全局当前会话。
+
+1. `PUT /v1/sessions/{sid}/message-files/{fid}` 发送原始字节，带 `Content-Type: model/step` 及 `X-Content-SHA256` 小写十六进制摘要。仅核对传输、非空、长度和摘要，不解析内容或保证可转换。不接收文件路径、URL 或脚本指令。上限 1 MiB（1,048,576 字节），接收前检查声明长度，分块或无长度时也限制实际读取，15 秒超时，不接受内容编码。超时、超限、类型错误和摘要错误依次返回 408、413、415、422。
+   可选 `X-File-Name-Base64` 为单个文件名的 UTF-8 字节经标准 Base64 编码。原名最多 255 字节，须有非空主名及 .step 或 .stp 后缀，大小写不限。路径、控制字符、双向文本控制符、非法编码或超长等不适用的名称按缺省处理。仅作显示和建议下载名，文件摘要只覆盖正文。
+2. 首次 201 返回 `{session_id,file_id,version,sha256,byte_length,media_type}` 和可选 `display_name`，版本由 API 分配。同会话同 ID 同字节重放 200，保持首次回执的名称或缺省状态，不重写字节或延长有效期。换字节 409。每会话最多 16 份待发文件，合计最多 8 MiB。新增会超额则返回 409 `draft_files_full`，不挤掉已有草稿。满额时仍可重读原回执。取消、到期或绑定消息均释放暂存额度。已发送的历史文件不计入该额度。24 小时内可发送，超时不可绑定，下一次同会话成功上传时清除过期正文。
+3. 未勾选就省略 `files`。移除时调用同路径 DELETE，重复取消仍为 204。取消先到也会保留 ID，使迟到或重放的 PUT 返回 410。已发文件不能取消，返回 409。取消清除逻辑正文，不承诺从 WAL 或备份物理擦除。
+4. 向原会话 `POST /v1/sessions/{sid}/messages` 时将所选回执原样放入 `files: [receipt]`，普通标注照常放在 `attachments`，不传 `source_context`。可只发文件。当前每条限一份，连同几何附件共最多 16 项。版本、会话、摘要、长度、类型、显示名不匹配或回执失效均整条拒绝。每个文件只绑定一条消息。结果不明时用原消息 UUID 和完整载荷重试，勿改用新 UUID。
+5. 原消息回执和分页历史含相同 `files`，无文件时省略，旧消息摘要不变。读取原字节使用上表中会话、消息 ID 和文件 ID 三者绑定的 GET，错误归属或未发返回 404。API 复核长度与摘要，按 `application/octet-stream` 附件下载，禁用嗅探及缓存。接收方再按回执校验。没有按文件 ID 单独列举、执行或导入的接口。
+
+复验需要已构建的 `web/dist`、可导入 CadQuery 的 Python 和 `cargo build --locked --bin marker-api`。执行 `python3 tests/message_files_http.py --bin-dir target/debug`。追加 `--previous-bin-dir` 指向 v17 或 v18 的 marker-api 所在目录，可验证旧库升级。v18 路径在停机副本验证回执、归档、升级失败回滚、旧程序拒开新库及原备份可读。可再用 `--public-slide` 指向 FreeCAD/FreeCAD-library 提交 `abe9eaf5243196137c68b25dda740b30dae6a423` 的 `LinearSlide-MGN7-12x-Block.step`（524445 字节，测试固定 SHA-256），省略时使用合成字节。测试使用本机临时目录和回环端口，不启动 Worker。
+
 ## 对话消息与附件
 
-`POST /v1/sessions/{id}/messages` 接收 `{submission_id,text,attachments,source_context?}`。客户端在发送时固定 UUID、文字、勾选附件和可选源码执行上下文。文字最多 32 KiB；空白文字需至少一个附件。每条最多 16 个附件，冻结数据合计最多 1 MiB。附件形状为 `{id,preview_id,source}`，ID 在当次提交内唯一，预览必须属于路径中的会话。
+`POST /v1/sessions/{id}/messages` 接收 `{submission_id,text,attachments,files?,source_context?}`。客户端在发送时固定 UUID、文字、勾选附件和可选源码执行上下文。文字最多 32 KiB；空白文字需至少一个附件。每条最多 16 个附件，几何附件冻结数据合计最多 1 MiB。文件独立遵循[文件回执](#对话文件回执)限制。几何附件形状为 `{id,preview_id,source}`，ID 在当次提交内唯一，预览必须属于路径中的会话。
 
 | `source.kind` | 输入与冻结记录 |
 | --- | --- |
@@ -434,7 +454,7 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 
 `view_ink` 的 `drawing: "text"` 保存一个归一化位置和 1–2048 字节的非空 `text`。 `drawing: "arrow"` 保存两个不同位置，按起点、终点排列。两者可同时给出与点列一一对应的 `anchors`，`null` 槽表示画面坐标。全是画面坐标时省略 `anchors`。模型吸附发送 `{kind:"model",reference:{preview_id,kind,entity_id}}`，API 核对快照并将 `cad_reference` 加入回执。精确剖面吸附发送 `{kind:"section",edge_ordinal,endpoint?}`，API 以原修订的冻结截线核对曲线和端点，保留剖面自身的引用。关联几何和文字内容独立，回放直接使用保存的画面点列，文字按纯文本显示。
 
-回执为 `{id,session_id,submission_id,role:"user",text,attachments}`。相同会话和 UUID 重放同一载荷返回原回执。UUID 已用于其他内容时返回 `409 submission_conflict`。错误引用返回 `422 invalid_reference`；CAD 不可用、繁忙或超时沿用实时 CAD 查询错误码。提交全部成功才落库。历史读取无需调用 CAD worker。用户消息与 Agent 的进展事件分开存放。未传 `source_context` 的旧客户端仍只保存消息；有界的源码执行规则见下节。
+回执为 `{id,session_id,submission_id,role:"user",text,attachments,files?}`。相同会话和 UUID 重放同一载荷返回原回执。UUID 已用于其他内容时返回 `409 submission_conflict`。错误引用返回 `422 invalid_reference`；CAD 不可用、繁忙或超时沿用实时 CAD 查询错误码。提交全部成功才落库。历史读取无需调用 CAD worker。用户消息与 Agent 的进展事件分开存放。未传 `source_context` 的旧客户端仍只保存消息；有界的源码执行规则见下节。
 
 浏览器对结果不明的发送保留原 pending UUID、正文、附件与源码目标，明确重试仍发原载荷。历史 GET 展示已存消息不等于确认该 pending，不自动清除或重发；匹配 POST 回执才清除本次已接收且未改动的草稿项。可用 localStorage 中已保存的 pending 在刷新后仍沿此路径恢复；不承诺禁用存储、配额失败或写入前立即卸载。[对应 API 契约](api-contract.md)分别记录已提交后丢回执与未送达后的手动重试。
 
@@ -543,9 +563,9 @@ Compare 当前只读取候选已归档差异，不触发两版计算；缺报告
 
 ## 显式单 Worker 领取契约
 
-`marker-api --single-worker` 显式开启此模式，须同时提供生产 Web 和 CAD Python，不能与 review-only、受管 Docker/replay/首件决策或 Bambu 配置混用。未启用时原完整 `AgentSupervisor` 保持原行为。这里仅接受已有公开 B 声明的 `recess_depth_mm` 类型化 `POST /v1/sessions/{sid}/parameter-edits`；普通消息只保存，源码/首件/停止/替换及运行中参数纠偏未接入。它是可信 localhost 单人 HTTP，没有 Worker 凭据认证或多用户权限隔离。
+`marker-api --single-worker` 显式开启此模式，须同时提供生产 Web 和 CAD Python，不能与 review-only、受管 Docker/replay/首件决策或 Bambu 配置混用。未启用时原完整 `AgentSupervisor` 保持原行为。这里支持受限的只读 STEP 导入和已有公开 B 声明的 `recess_depth_mm` 类型化 `POST /v1/sessions/{sid}/parameter-edits`；普通消息只保存，源码、首件、通用停止、替换及运行中参数纠偏未接入。它是可信 localhost 单人 HTTP，没有 Worker 凭据认证或多用户权限隔离。
 
-schema 14 保存全 Store 的不可变 owner 和任务领取状态，不新增租约、凭据或自动接替记录。参数接收继续返回 `201` 和冻结 attempt，同时在同一事务保存 `queued` job。会话已有 queued/claimed 返回 `409 worker_job_pending`；不支持的生产路径返回 `422 remote_worker_unsupported`，原参数值、预览归属和修订校验继续适用。B 的 `manual_rebuild_available` 在此模式为 true，不表示源码参数或其他 CAD producer 也可执行。
+自 schema 14 起保存全 Store 的不可变 owner 和任务领取状态，不新增租约、凭据或自动接替记录。参数接收继续返回 `201` 和冻结 attempt，同时在同一事务保存 `queued` job。会话已有 queued/claimed 返回 `409 worker_job_pending`；不支持的生产路径返回 `422 remote_worker_unsupported`，原参数值、预览归属和修订校验继续适用。B 的 `manual_rebuild_available` 在此模式为 true，不表示源码参数或其他 CAD producer 也可执行。
 
 | 请求 | 输入与响应 |
 | --- | --- |
@@ -554,6 +574,15 @@ schema 14 保存全 Store 的不可变 owner 和任务领取状态，不新增�
 | `POST /v1/worker/jobs/{id}/complete` | `{worker_id,input_revision}`；原 owner、原 revision 且 attempt 为 `completed`、`failed` 或 `superseded` 才可结算。返回 `{job: ...,released:true}`，重复结算保持原结果。它本身不发布候选或将 running 强制完成。 |
 
 job 含 `id`、`attempt_id`、`session_id`、`input_revision`、`base_preview_id`、`goal`、`state`、`worker_id` 和 `attempt_state`。`id == attempt_id`，领取身份还须与冻结 revision 一同核对；不是另一种可续租 token。状态为 queued/claimed/settled，Store 级至多一个 claimed。已过期但从未派发的 queued 可被围栏跳过结算，未知 claimed 不因时间、断线或重启释放。owner 不匹配为 `409 worker_owner_mismatch`，修订不匹配为 `409 revision_conflict`，尚未终态为 `409 worker_job_running`。这三个 Worker 路由仅在显式模式注册，请求体上限 1 KiB，响应 `no-store`。
+
+STEP 专用 job 增加 `step={project_id, session_id, attempt_id, sha256, byte_length}`，`base_preview_id=null`，修订固定为 1。普通参数 job 的响应不变。Worker 使用 `claim={worker_id,input_revision,step}` 原样回传绑定，两个 POST 都要求该 Worker 正在领取原任务，API 同时核对项目归属、摘要、长度、当前修订和运行状态。
+
+| 请求 | 输入与响应 |
+| --- | --- |
+| `POST /v1/worker/jobs/{id}/step-input` | 请求体为 claim，最多 1 KiB。返回 `{data_base64}`，Worker 必须复核字节数和 SHA-256。 |
+| `POST /v1/worker/jobs/{id}/step-result` | 成功提交 `{outcome:"ready",claim,snapshot}`，失败提交 `{outcome:"failed",claim}`，最多 12 MiB。返回当前导入回执。与通用完成接口分开，之后仍需按原协议结算。 |
+
+专用 snapshot 使用原 `cad-sample-snapshot/v1` 校验，`source_files={}`，清单来源为 `{kind:"frozen_step",path:"origin.step",sha256,byte_length,read_only:true}`。除四项必需几何产物外只允许 `origin.step`，必须与暂存输入逐字节一致。API 在发布事务内再次检查领取和尝试资格。通用候选、检查点、进度和完成写入不能代替 STEP 结算前的结果提交。全部专用响应设为 `no-store`。Worker UUID 依旧只标识本机归属。
 
 Worker 在独立卷以 `fsync` journal 保证每次新领取只启动一次固定 CAD。恢复只对账，丢失 journal 或无法证明原 running 进程退出时阻塞；跨 namespace 的 running 也不能猜测已退出。跨 namespace 已有终态时可以结算但不再执行，只能据此确认 API 写入围栏，不能宣称资源清理已证明。进度、候选与完成/失败仍用原 HTTP 和终态围栏，旧档不改；API 与 Worker 不共享数据卷，API 不挂 Docker socket，CAD 查询仍由 API 处理。该模式不继承旧逐尝试 Docker 的故障验收结论。
 
@@ -724,7 +753,7 @@ Web 的 `SliceConversation` 为当前已知 session 独立加载服务器目录�
 
 完整快照通过验证、当前尝试仍具备写权限后，API 为新候选归档源码 Git commit。预览成功响应与之后的预览查询返回 `source_commit_id`。它是本地 Git 的完整对象 ID，由 API 生成；普通消息的可选 `source_context` 回传已读取的值用于校验，不创建或指定任意 commit。顶层 `model_uid` 来自会话，仍与 producer 的 CAD 身份分开。Git 使用明确基准已有的登记 commit 作为父节点。较早的预览缺少登记时省略 `source_commit_id`。
 
-`GET /v1/previews/{id}/source-version` 返回 `preview_id` 和 `source`。已登记的 `source` 包含 `model_uid`、`source_commit_id`、可空的 `parent_commit_id` 及文件清单，每项给出 Git 相对路径、`sha256` 和 `byte_length`。API 核对 Git 引用、父提交及冻结字节。较早预览的 `source` 为 `null`。未知预览返回 `404 not_found`，已登记的 Git 源缺失或损坏返回 `503 source_git_unavailable`，读取不缓存。写入 Git 失败同样返回 `503 source_git_unavailable`，候选、事件、当前指针及本次提交附带的完成状态均未生效。
+`GET /v1/previews/{id}/source-version` 返回 `preview_id` 和 `source`。已登记的 `source` 包含 `model_uid`、`source_commit_id`、可空的 `parent_commit_id` 及文件清单，每项给出 Git 相对路径、`sha256` 和 `byte_length`。API 核对 Git 引用、父提交及冻结字节。未登记的早期预览和只读 STEP 预览返回 `source: null`。STEP 的 `source_python` 为空字符串，无 `source_commit_id`。未知预览返回 `404 not_found`，已登记的 Git 源缺失或损坏返回 `503 source_git_unavailable`，读取不缓存。写入 Git 失败同样返回 `503 source_git_unavailable`，候选、事件、当前指针及本次提交附带的完成状态均未生效。
 
 ## 本地正式发布
 

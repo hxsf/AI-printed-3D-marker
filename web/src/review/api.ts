@@ -50,7 +50,7 @@ export interface Preview {
   parameters?: { edited_recess_depth_mm?: number }
   sample_recess_wall?: string
   geometry_refs: Omit<Reference, 'preview_id'>[]
-  snapshot: { artifacts: { name: string; download_url: string; sha256: string; byte_length: number }[] } | null
+  snapshot: { manifest_sha256?: string; artifacts: { name: string; download_url: string; sha256: string; byte_length: number }[] } | null
 }
 
 export const previewSourcePath = (id: string) => `/v1/previews/${encodeURIComponent(id)}/source-version`
@@ -74,7 +74,7 @@ export interface Annotation {
   text: string
 }
 
-export interface SessionSource { id: string; name: string; fixtureReplay?: boolean }
+export interface SessionSource { id: string; name: string; fixtureReplay?: boolean; projectId?: string }
 export interface SessionEvent {
   id: number
   session_id: string
@@ -130,7 +130,7 @@ export interface SessionReview extends SessionSource {
 export interface ReviewProject { project: string; sessions: SessionReview[] }
 
 export class RequestError extends Error {
-  constructor(readonly code: string, message: string, readonly status?: number) {
+  constructor(readonly code: string, message: string, readonly status?: number, readonly activeSessionId?: string) {
     super(message)
   }
 }
@@ -145,7 +145,7 @@ export async function request(path: string, signal?: AbortSignal, body?: unknown
   if (!response.ok) {
     const error = await response.json().catch(() => null)
     throw new RequestError(error?.error?.code ?? 'http_error',
-      error?.error?.message ?? `请求失败（HTTP ${response.status}）`, response.status)
+      error?.error?.message ?? `请求失败（HTTP ${response.status}）`, response.status, error?.error?.active_session_id)
   }
   return response
 }
@@ -154,9 +154,25 @@ export async function json<T>(path: string, signal?: AbortSignal, body?: unknown
   return (await request(path, signal, body)).json()
 }
 
-export async function loadProject(signal: AbortSignal, previous?: ReviewProject): Promise<ReviewProject> {
+export async function writeError(error: unknown, projectId?: string) {
+  if (!(error instanceof RequestError)) return errorMessage(error)
+  if (error.code === 'worker_job_pending') return '此会话的重建尚未结算。请稍后核对版本再重试。'
+  if (error.code !== 'project_busy' || !error.activeSessionId) return errorMessage(error)
+  const id = error.activeSessionId
+  let name = id.slice(0, 8)
+  if (projectId) {
+    const member = await json<{ session_id: string; project_id: string; name: string }>(
+      '/v1/projects/' + encodeURIComponent(projectId) + '/sessions/' + encodeURIComponent(id),
+      AbortSignal.timeout(4000)).catch(() => null)
+    if (member?.project_id === projectId && member.session_id === id) name = member.name
+  }
+  return '提交时「' + name + '」占用此项目。输入已保留，未排队。请在结束后核对版本再重试。'
+}
+
+export async function loadProject(signal: AbortSignal, previous?: ReviewProject,
+  target?: { project: string; sessions: SessionSource[] }): Promise<ReviewProject> {
   const session = new URLSearchParams(location.search).get('session')
-  const catalog = previous ?? (session
+  const catalog = previous ?? target ?? (session
     ? { project: 'AI-printed-3D-marker', sessions: [{ id: session, name: '模型评审' }] }
     : await json<{ project: string; sessions: SessionSource[] }>('/workbench-sessions.json', signal))
   if (!Array.isArray(catalog.sessions)) throw new Error('找不到工作台会话配置')
@@ -199,6 +215,8 @@ async function loadSession(source: SessionSource, signal: AbortSignal, previous?
   if (status.current_attempt_id) attemptIds.add(status.current_attempt_id)
   const attempts = { ...previous?.attempts, ...Object.fromEntries(await Promise.all([...attemptIds].map(async id =>
     [id, await json<SessionAttempt>(`/v1/attempts/${encodeURIComponent(id)}`, signal)] as const))) }
+  if (previews.some(preview => preview.session_id !== source.id) || updates.some(event => event.session_id !== source.id) ||
+    Object.values(attempts).some(attempt => attempt.session_id !== source.id)) throw new Error('读取到其他会话的历史，已停止打开')
   return { ...source, status, previews, attempts, events: [...previous?.events ?? [], ...updates] }
 }
 

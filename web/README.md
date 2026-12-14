@@ -43,11 +43,15 @@ cargo test --locked --all-targets
 python3 tests/cad_review_http.py
 python3 web/scripts/check-review.py --output /tmp/marker-workbench-evidence
 python3 web/scripts/check-cad-review.py --output /tmp/marker-cad-browser
+node --test web/scripts/check-section-geometry.mjs web/scripts/check-mesh-section.mjs  # Node 24
+python3 web/scripts/check-mesh-section.py --url http://127.0.0.1:5173/ --output /tmp/marker-mesh-browser
 ```
 
 浏览器回归需要 Python Playwright 和 Chromium，默认使用 `/usr/bin/chromium` 的软件 WebGL 2。它在 5173 的页面以实际指针选择公开样件并写入两条标注，运行时应使用用于测试的 API 数据目录。故障用例单独中止一次 GLB 请求，并让一次解析请求携带不存在的实体以触发 Rust API 的 422 响应。
 
-精确剖切使用 [实时 CAD 查询](../docs/api-contract.md#实时-cad-查询)。3D 先更新切面，浏览器停下约 270 ms 后求交，并用预览与 CAD 身份、切面 ID、修订号和参数核对结果。每个剖面在各自的显示坐标系中投影还原后的真实截线。空剖面、接触、重合和超时各有独立反馈。
+实时剖面先显示已校验的 GLB 网格截线。拖动中的粗预览仅供观察，精确剖切使用 [实时 CAD 查询](../docs/api-contract.md#实时-cad-查询)。有网格时松手后，或键盘调整停下约 270 ms 后，浏览器请求同版精确结果，并用预览与 CAD 身份、切面 ID、修订号和参数核对结果。每个剖面在各自的显示坐标系中投影还原后的真实截线。空剖面、接触、重合和超时各有独立反馈。
+
+网格回归使用同一套公开 A/B 样件，在浏览器拦截首个和松手后的求交请求，再恢复真实查询并点击圆边核实直径。输出逐次滑块输入到 SVG 路径变化及下一次动画帧回调的耗时。帧回调不代表显示器实际呈现时间。测试不会保存测量或发送标注。
 
 切面编辑状态与未提交草稿保存在浏览器。用户消息和选中附件通过 API 持久化，已有单面／单边文字标注通过原 API 保存。边环及剖面轮廓随消息冻结。公开样件导入标示为回放，新提交的文字显示为用户消息。
 

@@ -28,18 +28,10 @@ const TOTAL_LIMIT: usize = 8 * 1024 * 1024;
 const SOURCE_LIMIT: usize = 512 * 1024;
 
 fn invalid(message: impl Into<String>) -> Error {
-    Error {
-        status: 422,
-        code: "invalid_snapshot",
-        message: message.into(),
-    }
+    Error::new(422, "invalid_snapshot", message)
 }
 fn mismatch(message: impl Into<String>) -> Error {
-    Error {
-        status: 422,
-        code: "snapshot_mismatch",
-        message: message.into(),
-    }
+    Error::new(422, "snapshot_mismatch", message)
 }
 pub(crate) fn verify_source_inventory(
     sources: &BTreeMap<String, Vec<u8>>,
@@ -165,7 +157,7 @@ fn decode(value: &str, limit: usize, total: &mut usize) -> Result<Vec<u8>> {
     }
     Ok(bytes)
 }
-fn verify_file(bytes: &[u8], entry: &Value, name: &str) -> Result<()> {
+pub(crate) fn verify_file(bytes: &[u8], entry: &Value, name: &str) -> Result<()> {
     let digest = string(&entry["sha256"], "inventory sha256")?;
     if digest.len() != 64
         || !digest
@@ -202,6 +194,44 @@ fn artifact(name: String, bytes: Vec<u8>) -> Artifact {
 }
 
 pub fn validate(input: SnapshotInput) -> Result<ValidatedSnapshot> {
+    validate_inner(input, None)
+}
+
+/// Borrow immutable bytes from either the pinned offline example or a claimed job.
+pub struct StagedStep<'a>(&'a [u8]);
+
+impl<'a> StagedStep<'a> {
+    pub const MAX_BYTES: usize = SOURCE_LIMIT;
+
+    pub(crate) fn claimed(bytes: &'a [u8], digest: &str) -> Result<Self> {
+        if bytes.is_empty() || bytes.len() > Self::MAX_BYTES || hash(bytes) != digest {
+            return Err(mismatch("Staged STEP bytes changed"));
+        }
+        Ok(Self(bytes))
+    }
+
+    pub fn public_sample(bytes: &'a [u8]) -> Result<Self> {
+        const PUBLIC_A: &str = "fd840fb8bbd4794e96b1ae726d15f66b3df6daf4038670751054d334502c68ac";
+        if bytes.len() > Self::MAX_BYTES || hash(bytes) != PUBLIC_A {
+            return Err(invalid("Expected the bounded public STEP fixture"));
+        }
+        Ok(Self(bytes))
+    }
+}
+
+// Only the local trusted producer has both the original staged bytes and
+// their derivatives. Never dispatch on a flag from the HTTP preview body.
+pub(crate) fn validate_step(
+    input: SnapshotInput,
+    staged: StagedStep<'_>,
+) -> Result<ValidatedSnapshot> {
+    if !input.source_files.is_empty() {
+        return Err(invalid("Frozen STEP must not include program source"));
+    }
+    validate_inner(input, Some(staged.0))
+}
+
+fn validate_inner(input: SnapshotInput, step: Option<&[u8]>) -> Result<ValidatedSnapshot> {
     if input.artifacts.len() + input.source_files.len() + 1 > 128 {
         return Err(invalid("Snapshot has more than 128 files"));
     }
@@ -243,7 +273,10 @@ pub fn validate(input: SnapshotInput) -> Result<ValidatedSnapshot> {
             "This snapshot profile requires CAD/STL mm and GLB m",
         ));
     }
-    if manifest["source"]["path"] != "../source" {
+    if step.is_none()
+        && (manifest["source"]["path"] != "../source"
+            || manifest["source"]["kind"] == "frozen_step")
+    {
         return Err(invalid("Unsupported source bundle location"));
     }
     if manifest.get("base_preview_id").is_none() {
@@ -296,19 +329,44 @@ pub fn validate(input: SnapshotInput) -> Result<ValidatedSnapshot> {
         let bytes = decode(&encoded, SOURCE_LIMIT, &mut total)?;
         sources.insert(name, bytes);
     }
-    verify_source_inventory(&sources, &manifest["source"]["sha256"])?;
-    let source_python = String::from_utf8(
-        sources
-            .get("model.py")
-            .ok_or_else(|| invalid("Missing source model.py"))?
-            .clone(),
-    )
-    .map_err(|_| invalid("model.py must be UTF-8"))?;
-    if source_python.trim().is_empty() || source_python.len() > 262_144 {
-        return Err(invalid("Invalid model.py size"));
-    }
+    let source_python = if let Some(staged) = step {
+        let digest = hash(staged);
+        let source = serde_json::json!({
+            "kind":"frozen_step", "path":"origin.step", "sha256":digest,
+            "byte_length":staged.len(), "read_only":true
+        });
+        if !manifest["base_preview_id"].is_null()
+            || manifest["source"] != source
+            || parameters != serde_json::json!({"units":"mm"})
+            || identity["model_uid"] != format!("step-{digest}")
+            || identity["version"] != "step-frozen-v1"
+            || identity["preview_id"] != format!("step-{}", hash(&files["model.brep"]))
+            || part_id != "solid"
+            || files.len() != 5
+            || files.get("origin.step").map(Vec::as_slice) != Some(staged)
+        {
+            return Err(mismatch("Frozen STEP does not match its staged origin"));
+        }
+        String::new()
+    } else {
+        verify_source_inventory(&sources, &manifest["source"]["sha256"])?;
+        let source_python = String::from_utf8(
+            sources
+                .get("model.py")
+                .ok_or_else(|| invalid("Missing source model.py"))?
+                .clone(),
+        )
+        .map_err(|_| invalid("model.py must be UTF-8"))?;
+        if source_python.trim().is_empty() || source_python.len() > 262_144 {
+            return Err(invalid("Invalid model.py size"));
+        }
+        source_python
+    };
     let index = json(&files["geometry-index.json"], "geometry index")?;
     let parts = indexed_parts(&index, part_id)?;
+    if step.is_some() && index.get("parts").is_some() {
+        return Err(invalid("A STEP origin must contain one solid"));
+    }
     let entries = validate_index(&index, &identity, &files["model.stl"], &parts)?;
     validate_glb(&files["model.glb"], &identity, &entries)?;
     let mut geometry_refs: Vec<_> = parts
@@ -343,6 +401,7 @@ pub fn validate(input: SnapshotInput) -> Result<ValidatedSnapshot> {
             }
         }
     }
+    crate::store::validate_stl(&files["model.stl"])?;
     let mut artifacts = vec![artifact("manifest.json".to_owned(), manifest_bytes)];
     artifacts.extend(files.into_iter().map(|(name, bytes)| artifact(name, bytes)));
     artifacts.extend(
@@ -787,4 +846,14 @@ fn optional_offset(value: &Value, field: &str) -> Result<usize> {
         Some(v) => number(v, field),
         None => Ok(0),
     }
+}
+
+#[test]
+fn staged_step_admits_only_the_exact_public_bytes() {
+    let mut bytes = include_bytes!("../artifacts/cad-sample/a-countersink/model.step").to_vec();
+    assert!(StagedStep::public_sample(&bytes).is_ok());
+    bytes[0] ^= 1;
+    assert!(StagedStep::public_sample(&bytes).is_err());
+    assert!(StagedStep::public_sample(&[]).is_err());
+    assert!(StagedStep::public_sample(&vec![0; StagedStep::MAX_BYTES + 1]).is_err());
 }

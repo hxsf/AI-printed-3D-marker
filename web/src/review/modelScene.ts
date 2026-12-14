@@ -30,6 +30,7 @@ export interface SceneState {
   selection: Selection | null
   measurement?: Measurement
   planes?: ScenePlane[]
+  normalLine?: { point: Point; normal: Point }
   dragPlane?: ScenePlane
   loopEdges?: string[]
   hiddenParts?: readonly string[]
@@ -170,6 +171,12 @@ export function createModelScene({
         planeNormal.setColor(color)
         frameMaterial.color.copy(color)
       }
+    }
+    if (!readOnly && state.normalLine) {
+      planeNormal.visible = true
+      planeNormal.position.copy(cadToWorld(state.normalLine.point))
+      planeNormal.setDirection(cadToWorld(state.normalLine.normal).normalize())
+      planeNormal.setColor(frameMaterial.color)
     }
     host.dataset.planes = String(planes.length)
   }
@@ -385,9 +392,11 @@ export function createModelScene({
       onCursor(undefined)
       down = undefined
     }
-    if (next.planes !== previous.planes) setPlanes(next.planes ?? [])
+    if (next.planes !== previous.planes || next.normalLine !== previous.normalLine) setPlanes(next.planes ?? [])
     if (next.navigator !== previous.navigator) updateNavigator(next.navigator)
     if (next.tool !== previous.tool) {
+      // A shortcut between pointerdown and pointerup must not turn a pick into a mark.
+      down = undefined
       showHover(null)
       const motion = next.tool.mode === 'move' ? next.tool.motion : undefined
       host.dataset.tool = motion ?? 'pick'
@@ -414,6 +423,15 @@ export function createModelScene({
   function pickAt(x: number, y: number, kind = pickKind(state.tool)) {
     const rect = renderer.domElement.getBoundingClientRect()
     ndc.set((x - rect.left) / rect.width * 2 - 1, -(y - rect.top) / rect.height * 2 + 1)
+    // In a narrow split an edge can enter Auto's snap radius when the
+    // normal tool advances from face to point. A second click on the anchor
+    // must still hit the face. Let CAD confirm the point and degeneracy.
+    if (kind === 'auto' && state.normalLine) {
+      const anchor = cadToWorld(state.normalLine.point).project(camera)
+      if (Math.hypot((ndc.x - anchor.x) * rect.width / 2, (ndc.y - anchor.y) * rect.height / 2) <= 0.5) {
+        kind = 'face'
+      }
+    }
     return picker.pick(ndc, width, height, kind, Boolean(state.explosion))
   }
 

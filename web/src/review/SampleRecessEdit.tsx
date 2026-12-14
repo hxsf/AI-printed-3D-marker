@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { ChevronDown, GitCompare, Layers2, Printer } from 'lucide-react'
-import { assetUrl, errorMessage, json, matchesAcceptance, RequestError } from './api'
+import { assetUrl, writeError, json, matchesAcceptance, RequestError } from './api'
 import type { Preview, SessionAttempt, SessionEvent, SessionReview } from './api'
 import { AgentReplies, OperationLog, PreviewCard } from './ConversationCards'
 import type { Density } from './ConversationCards'
@@ -88,7 +88,7 @@ export function SampleRecessEdit({ session, message, attachment, density, previe
     } catch (error) {
       setError(answering && error instanceof RequestError && error.status === 409 && error.code === 'agent_busy'
         ? '补答已保存。Agent 正忙，稍后再点「提交补答」。'
-        : errorMessage(error))
+        : await writeError(error, session.projectId))
     } finally {
       inFlight.current = false
       setPending(false)

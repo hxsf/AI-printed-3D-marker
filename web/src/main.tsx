@@ -7,6 +7,7 @@ import './workbench/workbench.css'
 import './review/review.css'
 import './slice/slice.css'
 import './parameters/parameters.css'
+import './review/projects.css'
 
 createRoot(document.getElementById('root')!).render(archiveContextAvailable() ? <App/> :
   <main className="workbench">

@@ -5,6 +5,7 @@ Uses only installed tools and prebuilt assets. Does not build CAD or slice.
 The data directory must not exist; it is preserved for inspection on exit.
 """
 import argparse
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
@@ -15,7 +16,6 @@ import sqlite3
 import subprocess
 import time
 import traceback
-from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 from uuid import uuid4
 
@@ -40,6 +40,92 @@ def get(path, body=None, expected=200, raw=False):
         assert response.status == expected
         result = response.read()
         return result if raw else json.loads(result)
+
+
+def database_state(path):
+    """Read the active test copy, including its WAL, in read-only mode."""
+    with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
+        db.execute("BEGIN")
+        result = {"user_version": db.execute("PRAGMA user_version").fetchone()[0], "tables": {}}
+        for name, schema in db.execute("SELECT name,sql FROM sqlite_master WHERE type='table' ORDER BY name"):
+            rows = db.execute('SELECT * FROM "' + name.replace('"', '""') + '"').fetchall()
+            encoded = sorted(json.dumps(row, default=lambda value: {"blob_hex": value.hex()}, ensure_ascii=True) for row in rows)
+            result["tables"][name] = {"rows": len(rows), "schema_sha256": digest(schema.encode()),
+                                     "rows_sha256": digest(json.dumps(encoded).encode())}
+        return result
+
+
+def is_preview_opened(request, sid, pid):
+    """Match only the optional event emitted by this exact history card."""
+    if (request.method != "POST" or request.url != f"{URL}/v1/sessions/{sid}/feedback-actions"
+            or request.headers.get("content-type") != "application/json"):
+        return False
+    try:
+        body = json.loads(request.post_data_buffer or b"")
+    except (ValueError, RecursionError):
+        return False
+    return (isinstance(body, dict) and set(body) == {"submission_id", "action"}
+            and isinstance(body["submission_id"], str)
+            and re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
+                             body["submission_id"]) is not None
+            and body["action"] == {"kind": "preview_opened", "preview_id": pid})
+
+
+def verify_history_model(browser, data, preview, screenshot):
+    """Exercise explicit history navigation without exporting any writes."""
+    from playwright.sync_api import expect
+
+    sid, pid, commit = preview["session_id"], preview["id"], preview["source_commit_id"]
+    glb = next(item for item in preview["snapshot"]["artifacts"] if item["name"] == "model.glb")
+    # Includes the actual archive blobs, not just their declared checksums.
+    database = database_state(data / "state.sqlite3")
+    sources = files(data / "model-sources")
+    assert sources and commit
+    denied, requests, errors, suppressed = [], [], [], []
+    opening = False
+
+    def guard(route):
+        request = route.request
+        if request.method == "GET" and request.url.startswith(URL + "/"):
+            requests.append(request.url)
+            route.continue_()
+            return
+        # Older clients may emit nothing. Never acknowledge or forward a POST.
+        if opening and not suppressed and is_preview_opened(request, sid, pid):
+            suppressed.append({"url": request.url, "kind": "preview_opened", "preview_id": pid})
+        else:
+            denied.append({"url": request.url, "method": request.method})
+        route.abort()
+
+    with browser.new_context(viewport={"width": 1560, "height": 980}, service_workers="block") as context:
+        context.route("**/*", guard)
+        page = context.new_page()
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto(URL + "/?session=" + sid)
+        panel = page.get_by_role("region", name="项目版本历史", exact=True)
+        if not panel.count():
+            page.locator(".tool-rail.rail-left").get_by_role("button", name="项目版本历史", exact=True).click()
+        item = panel.locator(".history-item").filter(has_text=pid)
+        expect(item).to_have_count(1)
+        if item.locator("details").get_attribute("open") is None:
+            item.locator("summary").click()
+        expect(item.locator("dd").filter(has_text=commit)).to_have_text(commit)
+        opening = True
+        item.locator("button.preview-card").click()
+        model = page.locator("#viewer-model-" + pid)
+        expect(model.locator(".model-stage")).to_have_attribute("data-state", "ready", timeout=30000)
+        expect(model.locator(".model-canvas")).to_have_attribute("data-preview-id", pid)
+        page.screenshot(path=screenshot)
+    assert not denied and not errors, (denied, errors)
+    assert URL + glb["download_url"] in requests
+    assert get("/v1/previews/" + pid) == preview
+    assert database == database_state(data / "state.sqlite3"), "History changed persisted state or archive"
+    assert sources == files(data / "model-sources"), "History changed source Git"
+    return {"version": browser.version, "origin": URL, "preview_id": pid, "history_commit": commit,
+            "model_ready": True, "requests": requests, "denied": denied, "errors": errors,
+            "suppressed_feedback": suppressed, "glb_sha256": glb["sha256"],
+            "sqlite_logical_sha256": digest(json.dumps(database, sort_keys=True).encode()),
+            "source_git_sha256": digest(json.dumps(sources, sort_keys=True).encode())}
 
 
 def main():
@@ -176,40 +262,13 @@ def main():
         assert before == after
         report["after_restart"] = after
         # Read-only real Chromium smoke of this production origin, not another UI matrix.
-        from playwright.sync_api import sync_playwright, expect
+        from playwright.sync_api import sync_playwright
         with sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=args.chromium, env=env, args=["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--disable-dev-shm-usage"])
-            context = browser.new_context(viewport={"width": 1560, "height": 980})
-            denied, requests, errors = [], [], []
-            def guard(route):
-                request = route.request
-                if urlsplit(request.url).netloc != "127.0.0.1:3000" or request.method != "GET":
-                    denied.append({"url": request.url, "method": request.method})
-                    route.abort()
-                else:
-                    requests.append(request.url)
-                    route.continue_()
-            context.route("**/*", guard)
-            page = context.new_page()
-            page.on("pageerror", lambda error: errors.append(str(error)))
-            page.goto(URL + "/?session=" + sid)
-            panel = page.get_by_role("region", name="项目版本历史", exact=True)
-            if not panel.count():
-                page.locator(".tool-rail.rail-left").get_by_role("button", name="项目版本历史", exact=True).click()
-            item = panel.locator(".history-item").filter(has_text=preview["id"])
-            expect(item).to_have_count(1)
-            if item.locator("details").get_attribute("open") is None:
-                item.locator("summary").click()
-            expect(item.locator("dd").filter(has_text=preview["source_commit_id"])).to_have_text(preview["source_commit_id"])
-            item.locator("button.preview-card").click()
-            model = page.locator("#viewer-model-" + preview["id"])
-            expect(model.locator(".model-stage")).to_have_attribute("data-state", "ready", timeout=30000)
-            expect(model.locator(".model-canvas")).to_have_attribute("data-preview-id", preview["id"])
-            page.screenshot(path=args.output / "restarted-production.png")
-            assert not denied and not errors, (denied, errors)
-            assert any("model.glb" in url for url in requests)
-            report["browser"] = {"version": browser.version, "origin": URL, "preview_id": preview["id"], "model_ready": True,
-                                 "requests": requests, "denied_requests": denied, "page_errors": errors}
+            check = verify_history_model(browser, args.data, preview, args.output / "restarted-production.png")
+            check["denied_requests"] = check.pop("denied")
+            check["page_errors"] = check.pop("errors")
+            report["browser"] = check
             browser.close()
         stop("restart")
         assert report["source_git_before"] == files(args.data / "model-sources")

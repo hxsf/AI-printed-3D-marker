@@ -185,7 +185,89 @@ CREATE TRIGGER IF NOT EXISTS immutable_preview_source_commit_update BEFORE UPDAT
 BEGIN SELECT RAISE(ABORT,'Preview source commits are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS immutable_preview_source_commit_delete BEFORE DELETE ON preview_source_commits
 BEGIN SELECT RAISE(ABORT,'Preview source commits are immutable'); END;
-PRAGMA user_version=14;
+-- A project names its first session, without limiting its membership to one.
+-- An old standalone session is deliberately not assigned a project on upgrade.
+CREATE TABLE IF NOT EXISTS projects (
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    default_session_id TEXT NOT NULL UNIQUE,
+    start TEXT NOT NULL CHECK(json_valid(start)),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    FOREIGN KEY(project_id,default_session_id)
+        REFERENCES project_sessions(project_id,session_id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE TABLE IF NOT EXISTS project_sessions (
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT NOT NULL REFERENCES projects(project_id),
+    session_id TEXT NOT NULL UNIQUE REFERENCES sessions(id),
+    name TEXT,
+    submission_id TEXT NOT NULL UNIQUE,
+    UNIQUE(project_id,session_id)
+);
+CREATE INDEX IF NOT EXISTS project_session_order ON project_sessions(project_id,sequence);
+CREATE TRIGGER IF NOT EXISTS immutable_project_update BEFORE UPDATE ON projects
+BEGIN SELECT RAISE(ABORT,'Project origins are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_project_delete BEFORE DELETE ON projects
+BEGIN SELECT RAISE(ABORT,'Projects cannot be deleted'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_project_session_update BEFORE UPDATE ON project_sessions
+BEGIN SELECT RAISE(ABORT,'Project membership is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_project_session_delete BEFORE DELETE ON project_sessions
+BEGIN SELECT RAISE(ABORT,'Project membership cannot be deleted'); END;
+-- Only new, committed actions have a trustworthy clock. No historical backfill.
+CREATE TABLE IF NOT EXISTS session_activity (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id),
+    created_at TEXT,
+    last_active_at TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS session_created AFTER INSERT ON sessions
+BEGIN
+    INSERT INTO session_activity(session_id,created_at,last_active_at)
+    VALUES(NEW.id,strftime('%Y-%m-%dT%H:%M:%fZ','now'),strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+END;
+CREATE TRIGGER IF NOT EXISTS session_message_activity AFTER INSERT ON conversation_messages
+BEGIN
+    INSERT INTO session_activity(session_id,last_active_at)
+    VALUES(NEW.session_id,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    ON CONFLICT(session_id) DO UPDATE SET last_active_at=excluded.last_active_at;
+END;
+CREATE TRIGGER IF NOT EXISTS session_visible_event_activity AFTER INSERT ON events
+WHEN NEW.kind='preview' OR (NEW.kind IN ('progress','supplement') AND json_type(NEW.payload,'$.message')='text')
+BEGIN
+    INSERT INTO session_activity(session_id,last_active_at)
+    VALUES(NEW.session_id,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    ON CONFLICT(session_id) DO UPDATE SET last_active_at=excluded.last_active_at;
+END;
+-- Each upload has one immutable version. A NULL content tombstone fences
+-- late PUT retries, including a cancellation that reached the API first.
+CREATE TABLE IF NOT EXISTS conversation_files (
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    file_id TEXT NOT NULL,
+    version TEXT NOT NULL,
+    sha256 TEXT,
+    byte_length INTEGER,
+    content BLOB,
+    expires_at INTEGER NOT NULL DEFAULT (unixepoch()+86400),
+    submission_id TEXT,
+    PRIMARY KEY(session_id,file_id),
+    UNIQUE(session_id,submission_id),
+    FOREIGN KEY(session_id,submission_id) REFERENCES conversation_messages(session_id,submission_id),
+    CHECK ((content IS NULL AND submission_id IS NULL) OR
+           (content IS NOT NULL AND sha256 IS NOT NULL AND byte_length IS NOT NULL
+            AND byte_length BETWEEN 1 AND 1048576 AND length(content)=byte_length))
+);
+CREATE INDEX IF NOT EXISTS pending_conversation_files ON conversation_files(session_id,expires_at)
+    WHERE submission_id IS NULL AND content IS NOT NULL;
+CREATE TRIGGER IF NOT EXISTS freeze_conversation_file BEFORE UPDATE ON conversation_files
+WHEN OLD.submission_id IS NOT NULL OR OLD.content IS NULL OR
+     NEW.session_id IS NOT OLD.session_id OR NEW.file_id IS NOT OLD.file_id OR
+     NEW.version IS NOT OLD.version OR NEW.sha256 IS NOT OLD.sha256 OR
+     NEW.byte_length IS NOT OLD.byte_length OR NEW.expires_at IS NOT OLD.expires_at OR
+     (NEW.content IS NOT NULL AND NEW.content IS NOT OLD.content)
+BEGIN SELECT RAISE(ABORT,'Conversation file version is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS keep_conversation_file BEFORE DELETE ON conversation_files
+BEGIN SELECT RAISE(ABORT,'Conversation file identity is permanent'); END;
+-- Store adds the v20 name column after validating this exact v19 DDL on v18 upgrades.
 
 -- A message and its source dispatch are committed with the accepted attempt.
 -- The immutable outcome makes retries independent of later focus/configuration.
@@ -383,9 +465,20 @@ CREATE TRIGGER IF NOT EXISTS immutable_remote_worker_owner_delete BEFORE DELETE 
 BEGIN SELECT RAISE(ABORT,'Worker ownership is immutable'); END;
 CREATE TABLE IF NOT EXISTS remote_worker_jobs (
     attempt_id TEXT PRIMARY KEY REFERENCES attempts(id),
-    kind TEXT NOT NULL CHECK(kind='manual_recess'),
+    kind TEXT NOT NULL CHECK(kind IN ('manual_recess','frozen_step')),
     state TEXT NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','claimed','settled')),
     worker_id TEXT,
+    step_sha256 TEXT,
+    step_size INTEGER,
+    step_bytes BLOB,
+    cancelled INTEGER NOT NULL DEFAULT 0 CHECK(cancelled IN (0,1)),
+    CHECK((kind='manual_recess' AND step_sha256 IS NULL AND step_size IS NULL
+           AND step_bytes IS NULL AND cancelled=0)
+       OR (kind='frozen_step' AND step_sha256 IS NOT NULL AND length(step_sha256)=64
+           AND step_size IS NOT NULL AND step_size BETWEEN 1 AND 524288
+           AND (step_bytes IS NULL OR length(step_bytes)=step_size)
+           AND (state!='queued' OR step_bytes IS NOT NULL)
+           AND (state!='settled' OR step_bytes IS NULL))),
     CHECK((state='queued' AND worker_id IS NULL) OR state='settled' OR
           (state='claimed' AND worker_id IS NOT NULL))
 );

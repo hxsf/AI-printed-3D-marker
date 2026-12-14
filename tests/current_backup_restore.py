@@ -16,25 +16,12 @@ import subprocess
 import time
 import traceback
 from tempfile import TemporaryDirectory
-from urllib.parse import urlsplit
 import zipfile
 
-from current_cold_start import digest, files, get, URL
+from current_cold_start import database_state, digest, files, get, URL, verify_history_model
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_SHA = "69422bb834ba397785e2137810406f86e14fbcee9da8ed6cf6ad267ff4f3d651"
-
-
-def database_state(path):
-    """Read the restored copy only; include WAL through ordinary read-only mode."""
-    with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
-        result = {"user_version": db.execute("PRAGMA user_version").fetchone()[0], "tables": {}}
-        for name, schema in db.execute("SELECT name,sql FROM sqlite_master WHERE type='table' ORDER BY name"):
-            rows = db.execute('SELECT * FROM "' + name.replace('"', '""') + '"').fetchall()
-            encoded = sorted(json.dumps(row, default=lambda value: {"blob_hex": value.hex()}, ensure_ascii=True) for row in rows)
-            result["tables"][name] = {"rows": len(rows), "schema_sha256": digest(schema.encode()),
-                                     "rows_sha256": digest(json.dumps(encoded).encode())}
-        return result
 
 
 def main():
@@ -175,42 +162,13 @@ def main():
         assert json.loads(git_files["parameters.json"]) == expected["preview"]["parameters"]
         report["git_asset_pairing"] = {"source_version": source, "reproduction": reproduction,
                                       "source_files_match_archived_bytes": True, "parameters_match": True}
-        from playwright.sync_api import sync_playwright, expect
+        from playwright.sync_api import sync_playwright
         with TemporaryDirectory(prefix="m40-browser-", dir="/tmp") as browser_tmp, sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path="/usr/bin/chromium", env={**env, "TMPDIR": browser_tmp},
                 args=["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--disable-dev-shm-usage"])
             try:
-                context = browser.new_context(viewport={"width": 1560, "height": 980})
-                requests, denied, errors = [], [], []
-                def guard(route):
-                    request = route.request
-                    if urlsplit(request.url).netloc != "127.0.0.1:3000" or request.method != "GET":
-                        denied.append({"url": request.url, "method": request.method})
-                        route.abort()
-                    else:
-                        requests.append(request.url)
-                        route.continue_()
-                context.route("**/*", guard)
-                page = context.new_page()
-                page.on("pageerror", lambda error: errors.append(str(error)))
-                page.goto(URL + "/?session=" + sid)
-                panel = page.get_by_role("region", name="项目版本历史", exact=True)
-                if not panel.count():
-                    page.locator(".tool-rail.rail-left").get_by_role("button", name="项目版本历史", exact=True).click()
-                item = panel.locator(".history-item").filter(has_text=pid)
-                expect(item).to_have_count(1)
-                if item.locator("details").get_attribute("open") is None:
-                    item.locator("summary").click()
-                expect(item.locator("dd").filter(has_text=commit)).to_have_text(commit)
-                item.locator("button.preview-card").click()
-                model = page.locator("#viewer-model-" + pid)
-                expect(model.locator(".model-stage")).to_have_attribute("data-state", "ready", timeout=30000)
-                expect(model.locator(".model-canvas")).to_have_attribute("data-preview-id", pid)
-                page.screenshot(path=args.output / "restored-history-model.png")
-                assert not denied and not errors
-                assert any("model.glb" in url for url in requests)
-                report["browser"] = {"version": browser.version, "origin": URL, "preview_id": pid,
-                    "history_commit": commit, "model_ready": True, "requests": requests, "denied": denied, "errors": errors}
+                report["browser"] = verify_history_model(
+                    browser, args.restore_data, actual["preview"], args.output / "restored-history-model.png")
             finally:
                 browser.close()
         report["checks_passed"] = True

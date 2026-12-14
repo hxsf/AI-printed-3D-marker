@@ -65,6 +65,10 @@ def main():
                     return content if raw else json.loads(content)
 
             assert request("GET", "/v1/print-queue") == {"items": [], "next_after": None}
+            assert request("GET", "/v1/projects") == {"items": [], "next_before": None}
+            [unassigned] = request("GET", "/v1/unassigned-sessions")["items"]
+            assert unassigned["session_id"] == "legacy-session" and unassigned["name"]
+            assert unassigned["created_at"] is None and unassigned["last_active_at"] is None
             old = request("GET", "/v1/previews/legacy-preview")
             assert old["binding_status"] == "legacy_unverified"
             assert old["snapshot"] is None and old["cad_identity"] is None
@@ -117,7 +121,7 @@ def main():
             process.stdout.close()
             process.stderr.close()
         db = sqlite3.connect(data / "state.sqlite3")
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 14
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 20
         assert db.execute("SELECT count(*) FROM preview_snapshots").fetchone()[0] == 0
         assert db.execute("SELECT stl,sha256 FROM previews WHERE id='legacy-preview'").fetchone() == (stl,digest)
         db.close()

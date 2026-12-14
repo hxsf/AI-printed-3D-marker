@@ -68,7 +68,8 @@ export function useSectionQuery(preview: Preview, id: string, revision: number, 
   expectedHash?: string, enabled = true, comparison?: ComparisonBinding) {
   const [retryCount, setRetryCount] = useState(0)
   const { origin, normal } = plane
-  const key = JSON.stringify([preview.id, id, revision, retryCount, expectedHash, enabled,
+  const key = JSON.stringify([preview.session_id, preview.id, preview.cad_identity, preview.snapshot?.manifest_sha256,
+    id, revision, retryCount, expectedHash, enabled,
     origin, normal, comparison])
   const [answer, setAnswer] = useState<{ key: string; state: QueryState }>()
 
