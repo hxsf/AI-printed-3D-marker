@@ -76,7 +76,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 COPY --chmod=644 deploy/worker_slice.py /app/deploy/
 COPY --chmod=644 slicer/bambu_job.py /app/slicer/
+# COPY can create the parent with file permissions. Check traversal as the actual Worker.
+RUN chmod 0755 /app/slicer
 USER 10001:10001
+RUN python -I -B -c 'import runpy; runpy.run_path("/app/deploy/worker_slice.py")["SliceLane"]; runpy.run_path("/app/slicer/bambu_job.py")["check_runtime"]' \
+    && test -w /slice && test -x /slice && test -w /work && test -x /work
 ARG SOURCE_REVISION
 LABEL org.opencontainers.image.source="https://github.com/hxsf/AI-printed-3D-marker" \
       org.opencontainers.image.revision="${SOURCE_REVISION}"
