@@ -70,6 +70,8 @@ jobs:
             "./$asset" --appimage-extract >/dev/null
           )
           export BAMBU_ROOT="$dir/squashfs-root"
+          # Extracted directories can be 0700. The read-only bind starts here, not at mktemp.
+          find "$BAMBU_ROOT" -type d -exec chmod a+rx {} +
           test -x "$BAMBU_ROOT/bin/bambu-studio"
           test -d "$BAMBU_ROOT/resources/profiles/BBL"
           dc=(docker compose -f deploy/compose.yml -f deploy/compose.build.yml -f deploy/compose.bambu.yml -f tests/compose.washer.yml)
