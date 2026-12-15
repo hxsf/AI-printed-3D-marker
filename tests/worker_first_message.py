@@ -25,6 +25,7 @@ def check(c, enabled, *, external_worker=False):
         print("PASS default conversation saves only")
         return
     aid = msg["source_dispatch"]["attempt_id"]
+    worker = None
     if not external_worker:
         worker = subprocess.Popen([sys.executable, "deploy/worker-entrypoint.py", "--api", c.url,
                                    "--work-dir", str(Path(c.temp.name) / "worker"), "--producer-dir", str(http.ROOT),
@@ -33,7 +34,10 @@ def check(c, enabled, *, external_worker=False):
         c.processes.append(worker)
     deadline = time.monotonic() + 60
     while req("GET", "/v1/attempts/" + aid)["state"] == "running":
-        assert worker.poll() is None and time.monotonic() < deadline
+        if worker is not None and worker.poll() is not None:
+            raise AssertionError(f"Local Worker exited with {worker.returncode} during {aid}")
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"Worker did not complete attempt {aid} within 60 s")
         time.sleep(.2)
     assert req("GET", "/v1/attempts/" + aid)["state"] == "completed"
     preview, = req("GET", root + "/previews")
