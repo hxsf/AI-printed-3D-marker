@@ -4,8 +4,8 @@
 
 1. 只在自己控制的 Linux 主机上使用。保留 API 的 `127.0.0.1:3000:3000` 端口映射，不对局域网开放。不要让其他用户、反向代理日志或不可信容器接触此服务。
 2. 管理员自行准备至少 32 字符的随机 ASCII 访问口令文件，例如在仓库及构建上下文之外的私有目录以 `(umask 077 && openssl rand -hex 32 > workbench-access)` 创建新文件。不要提交或打包此文件。让容器内 API 用户 UID 10001 可读，权限 0400 或 0600。仅在 api 服务现有 environment 下加 `MARKER_PROVIDER_ACCESS_FILE: /run/workbench-access`，现有 volumes 追加 `/absolute/private/workbench-access:/run/workbench-access:ro`，保留数据卷。重建 API 容器以应用配置。Worker 不挂口令。撤销访问时移除两项并重建 API 容器。
-3. 远程电脑执行 `ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:13000:127.0.0.1:3000 user@host`，在该电脑打开 `http://127.0.0.1:13000`。在「模型设置」用工作台口令解锁。刷新页面后需再解锁才能使用已配置模型。
-4. 填写可信 HTTPS Base URL（默认 `https://api.openai.com/v1`）、服务端实际可用的模型 ID 和 Key。地址不含账号、查询、片段或密钥。保存不试调用。更换地址须重填 Key。只支持 POST 到 Base URL 下的 `/responses`，要求支持严格 JSON Schema 输出和 `store:false`。使用系统 CA 验证证书，不跟随重定向。自建端点需有可信证书。仅使用自己信任的服务，第三方数据处理由该服务决定。
+3. 不要在局域网 HTTP 页面输入访问口令或 API Key。远程访问请使用受访问控制、浏览器信任的同源 HTTPS，或从浏览器所在电脑直接 SSH 到运行工作台的 VM。使用 SSH 时执行 `ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:13000:127.0.0.1:3000 user@host`，在该电脑打开 `http://127.0.0.1:13000`。在「模型设置」用工作台口令解锁。刷新页面后需再解锁才能使用已配置模型。
+4. 填写可信 HTTPS Base URL（默认 `https://api.openai.com/v1`）、服务端实际可用的模型 ID 和 Key。地址不含账号、查询、片段或密钥。保存不试调用。更换地址（包括同站更换路径）须重填 Key。只支持 POST 到 Base URL 下的 `/responses`，要求支持严格 JSON Schema 输出和 `store:false`。使用系统 CA 验证证书，不跟随重定向。自建端点需有可信证书。仅使用自己信任的服务，第三方数据处理由该服务决定。
 
 Key 通过本机或隧道送达 API，只驻留在 API 内存及单次 HTTPS 子进程中，不写入数据库、浏览器存储或 CAD 任务。清除会移除整份模型配置，已发出的请求不撤回。API 重启后需重新配置。工作台访问口令在浏览器仅保留到刷新。请勿记录请求头或请求体。
 

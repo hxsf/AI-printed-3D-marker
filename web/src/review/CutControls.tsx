@@ -52,6 +52,21 @@ export function CutCoordinates({ cut, change, dismiss }: Controls & { dismiss: (
   </div>
 }
 
+function FineRow({ title, name, unit, value, limit, step, change, disabled, children }: {
+  title: string; name: string; unit: string; value: number; limit: number; step: number
+  change: (value: number) => void; disabled?: boolean; children?: React.ReactNode
+}) {
+  return <div className="cut-fine-row">
+    <span>{title}</span>
+    {children}
+    <input type="range" aria-label={name + '滑块'} disabled={disabled}
+      min={Math.min(-limit, value)} max={Math.max(limit, value)} step={step}
+      value={value} onChange={event => change(event.currentTarget.valueAsNumber)}/>
+    <label><NumberField label={name + '（' + unit + '）'} value={value} disabled={disabled}
+      step={step} change={change}/><small>{unit}</small></label>
+  </div>
+}
+
 export function CutFineControls({ cut, change, axis, setAxis, step, setStep, beginDrag }: Controls & {
   beginDrag?: (pointer: number) => void
   axis: number; setAxis: (axis: number) => void; step: number; setStep: (step: number) => void
@@ -63,16 +78,16 @@ export function CutFineControls({ cut, change, axis, setAxis, step, setStep, beg
     }
   }}>
     <strong>{cut.name} · 实时精调</strong>
-    <label>偏移 <NumberField label="法向偏移（mm）" value={cut.offset} change={offset => change({ offset })} step={step}/><small>mm</small></label>
-    <input type="range" aria-label="法向偏移滑块" min={Math.min(-100, cut.offset)} max={Math.max(100, cut.offset)} step={step}
-      value={cut.offset} onChange={event => change({ offset: event.currentTarget.valueAsNumber })}/>
-    <label>倾角 <select aria-label="精调旋转轴" value={axis} onChange={event => setAxis(Number(event.currentTarget.value))}>
-      {axes.map((name, index) => <option key={name} value={index}>绕 {name}</option>)}</select>
-    <NumberField label="倾角（°）" disabled={cut.aligned} value={cut.angles[axis]} change={changeAngle} step={step}/><small>°</small></label>
-    <input type="range" aria-label="倾角滑块" disabled={cut.aligned} min={Math.min(-180, cut.angles[axis])} max={Math.max(180, cut.angles[axis])}
-      step={step} value={cut.angles[axis]} onChange={event => changeAngle(event.currentTarget.valueAsNumber)}/>
     <label>步进 <NumberField label="剖面精调步进" value={step} step={0.01}
       change={value => { if (value > 0 && value <= 10) setStep(value) }}/></label>
     {cut.aligned && <button type="button" onClick={() => change({ aligned: false, alignment: undefined })}>解除对齐</button>}
+    <FineRow key={cut.id} title="偏移" name="法向偏移" unit="mm" value={cut.offset}
+      limit={100} step={step} change={offset => change({ offset })}/>
+    <FineRow key={cut.id + ':' + axis} title="倾角" name="倾角" unit="°" disabled={cut.aligned}
+      value={cut.angles[axis]} limit={180} step={step} change={changeAngle}>
+      <select aria-label="精调旋转轴" value={axis} onChange={event => setAxis(Number(event.currentTarget.value))}>
+        {axes.map((name, index) => <option key={name} value={index}>绕 {name}</option>)}
+      </select>
+    </FineRow>
   </div>
 }
