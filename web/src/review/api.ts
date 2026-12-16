@@ -135,11 +135,12 @@ export class RequestError extends Error {
   }
 }
 
-export async function request(path: string, signal?: AbortSignal, body?: unknown) {
+export async function request(path: string, signal?: AbortSignal, body?: unknown, auth?: Record<string, string>) {
   const response = await fetch(path, body === undefined ? { signal } : {
     signal,
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    redirect: auth ? 'error' : undefined,
+    headers: { ...auth, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   })
   if (!response.ok) {
@@ -150,8 +151,8 @@ export async function request(path: string, signal?: AbortSignal, body?: unknown
   return response
 }
 
-export async function json<T>(path: string, signal?: AbortSignal, body?: unknown): Promise<T> {
-  return (await request(path, signal, body)).json()
+export async function json<T>(path: string, signal?: AbortSignal, body?: unknown, auth?: Record<string, string>): Promise<T> {
+  return (await request(path, signal, body, auth)).json()
 }
 
 export async function writeError(error: unknown, projectId?: string) {

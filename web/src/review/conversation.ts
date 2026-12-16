@@ -1,3 +1,4 @@
+import { activeProvider } from './providerAccess'
 import { useEffect, useRef, useState } from 'react'
 import { usePreference } from '../workbench/preferences'
 import { writeError, json, RequestError } from './api'
@@ -81,6 +82,7 @@ type DraftAttachment = { checked: boolean; version?: string } & (
 )
 
 interface Pending {
+  providerVersion?: string
   payload: Submission
   textVersion?: string
   versions: Record<string, string | null>
@@ -152,6 +154,8 @@ function prepare(draft: Draft, sourceContext?: SourceContext): Pending {
   const versions = Object.fromEntries(attachments.map((item, index) => [item.id, selected[index].version ?? null]))
   return { payload: { submission_id: crypto.randomUUID(), text: draft.message, attachments,
     ...(sourceContext && !draft.file?.checked ? { source_context: { ...sourceContext } } : {}) },
+    providerVersion: sourceContext?.base_preview_id === null && !attachments.length && !draft.file?.checked
+      ? activeProvider()?.version : undefined,
     textVersion: draft.textVersion, versions }
 }
 
@@ -262,7 +266,11 @@ export function useConversation(sessionId?: string, projectId?: string) {
       }
       // Only a complete, immutable submission may become an uncertain POST.
       updateDraft(id, value => ({ ...value, pending }))
-      const receipt = await json<Message>(messagesPath(id), AbortSignal.timeout(10 * 60_000), payload)
+      // Never send an unresolved draft to a newly configured endpoint.
+      const provider = activeProvider()
+      const receipt = await json<Message>(messagesPath(id), AbortSignal.timeout(10 * 60_000), payload, provider && provider.version === pending.providerVersion ? {
+        'x-workbench-access': provider.token, 'x-provider-version': provider.version,
+      } : undefined)
       checkedReceipt(receipt, id, payload)
       const sent = payload.files?.[0]
       if (sent && local.current.get(id)?.id === sent.file_id) local.current.delete(id)

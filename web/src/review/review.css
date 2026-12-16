@@ -315,3 +315,15 @@
   .tool-window[data-tool="chat"] .window-actions .icon-button { width: 19px; }
   .density button { font-size: 10px; padding-inline: 1px; }
 }
+
+.provider-settings {
+  width: min(380px, 92vw); padding: 18px; border-radius: 10px;
+  background: var(--panel); color: var(--text); border: 1px solid var(--line);
+  white-space: normal; font-size: 13px; line-height: 1.6;
+}
+.provider-settings::backdrop { background: #0006; }
+.provider-settings label { display: block; margin: 10px 0; }
+.provider-settings input { display: block; width: 100%; padding: 7px; color: inherit;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 5px; }
+.provider-settings > div { display: flex; justify-content: end; gap: 8px; }
+.provider-settings button { border: 1px solid var(--line); padding: 5px 9px; border-radius: 5px; }

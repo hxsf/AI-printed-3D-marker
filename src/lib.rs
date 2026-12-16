@@ -22,6 +22,7 @@ mod parameters;
 mod print_queue;
 pub mod project_dialogue;
 mod projects;
+mod provider;
 mod releases;
 mod remote_worker;
 pub mod slicing;

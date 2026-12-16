@@ -115,7 +115,12 @@ pub fn router_with_remote_initial(
     decision: Option<PathBuf>,
     slicer: Option<Arc<Slicer>>,
 ) -> Router {
+    let provider = crate::provider::Provider::new(decision.is_none());
     let worker_routes = Router::new()
+        .route(
+            "/v1/provider",
+            post(crate::provider::settings).layer(DefaultBodyLimit::max(8192)),
+        )
         .route("/v1/worker/jobs/claim", post(claim_worker_job))
         .route("/v1/worker/jobs/{id}", get(read_worker_job))
         .route("/v1/worker/jobs/{id}/complete", post(complete_worker_job))
@@ -125,6 +130,7 @@ pub fn router_with_remote_initial(
         .with_state(store.clone());
     router_with_services(store, python, None, slicer)
         .merge(worker_routes)
+        .layer(Extension(provider))
         .layer(Extension(RemoteMode {
             initial_decision: decision,
         }))
@@ -1352,11 +1358,37 @@ async fn send_message(
     Path(id): Path<String>,
     Extension(supervisor): Extension<Option<Arc<AgentSupervisor>>>,
     remote: Option<Extension<RemoteMode>>,
+    provider: Option<Extension<crate::provider::Provider>>,
+    headers: axum::http::HeaderMap,
     Body(input): Body<MessageInput>,
 ) -> Result<impl IntoResponse> {
     let decision = remote.and_then(|Extension(mode)| mode.initial_decision);
-    let (created, message) = if decision.is_some() {
-        conversation::send_with_remote(store, worker, id, input, supervisor, decision).await?
+    let config = provider
+        .map(|Extension(p)| p.selected(&headers))
+        .transpose()?
+        .flatten();
+    let (created, message) = if decision.is_some() || config.is_some() {
+        tokio::spawn(async move {
+            let (created, record) = conversation::send_with_remote(
+                store.clone(),
+                worker,
+                id,
+                input,
+                supervisor,
+                decision,
+                config.is_some(),
+            )
+            .await?;
+            if created
+                && let Some(c) = config
+                && let Some(aid) = record["source_dispatch"]["attempt_id"].as_str()
+            {
+                crate::provider::dispatch(store, aid.to_owned(), c).await?;
+            }
+            Ok::<_, Error>((created, record))
+        })
+        .await
+        .map_err(|_| Error::internal("Provider task interrupted"))??
     } else {
         conversation::send(store, worker, id, input, supervisor).await?
     };

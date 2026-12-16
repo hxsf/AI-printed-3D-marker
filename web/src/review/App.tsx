@@ -1,3 +1,5 @@
+import { ProviderSettings } from './ProviderSettings'
+import { activeProvider } from './providerAccess'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   Box, Boxes, ChevronDown, GitCompare, History as HistoryIcon, Layers2, LayoutTemplate, ListOrdered, LockKeyhole, Maximize2, MessageSquare,
@@ -579,7 +581,7 @@ export function App() {
   }
 
   function messageSourceContext(): SourceContext | undefined {
-    if (!session?.status.scripted_replay) return undefined
+    if (!session || (!session.status.scripted_replay && !activeProvider())) return undefined
     const latest = session.status.current_attempt_id ? session.attempts[session.status.current_attempt_id] : undefined
     const question = latest?.state === 'awaiting_input' && latest.input_revision === session.status.input_revision &&
       latest.source_dialogue?.clarification ? latest : undefined
@@ -1436,6 +1438,7 @@ export function App() {
         <h1><Box size={27} strokeWidth={1.45}/><span title={projectName}>{projectName}</span></h1>
       </div>
       <div className="top-actions">
+        <ProviderSettings/>
         <ThemeSwitch value={theme} change={setTheme}/>
         <div className="header-divider"/>
         <Menu label="布局" align="end" trigger={<><LayoutTemplate size={17}/>布局<ChevronDown size={14}/></>}>

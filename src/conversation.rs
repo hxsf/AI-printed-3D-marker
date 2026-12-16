@@ -685,7 +685,7 @@ pub(crate) async fn send(
     input: MessageInput,
     supervisor: Option<Arc<AgentSupervisor>>,
 ) -> Result<(bool, Value)> {
-    send_with_remote(store, cad, sid, input, supervisor, None).await
+    send_with_remote(store, cad, sid, input, supervisor, None, false).await
 }
 
 pub(crate) async fn send_with_remote(
@@ -695,6 +695,7 @@ pub(crate) async fn send_with_remote(
     input: MessageInput,
     supervisor: Option<Arc<AgentSupervisor>>,
     initial_decision: Option<std::path::PathBuf>,
+    online: bool,
 ) -> Result<(bool, Value)> {
     let received = crate::operation_trace::StageClock::start();
     validate_input(&input)?;
@@ -748,6 +749,7 @@ pub(crate) async fn send_with_remote(
                 store,
                 prepared,
                 MessageAdmission::default(),
+                online,
                 initial_decision.as_deref(),
             )
         })
@@ -776,13 +778,14 @@ pub(crate) fn persist(
     prepared: PreparedMessage,
     admission: MessageAdmission,
 ) -> Result<(bool, Value)> {
-    persist_with_remote(store, prepared, admission, None)
+    persist_with_remote(store, prepared, admission, false, None)
 }
 
 fn persist_with_remote(
     store: &Store,
     prepared: PreparedMessage,
     mut admission: MessageAdmission,
+    online: bool,
     initial_decision: Option<&std::path::Path>,
 ) -> Result<(bool, Value)> {
     let PreparedMessage {
@@ -799,7 +802,7 @@ fn persist_with_remote(
     if let Some(record) = existing(&tx, &sid, submission, &digest)? {
         return Ok((false, record));
     }
-    if initial_decision.is_some() {
+    if initial_decision.is_some() || online {
         admission.initial_enabled = true;
         admission.blocked = crate::remote_worker::pending(&tx, &sid)?;
     }
