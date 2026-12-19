@@ -24,6 +24,14 @@ from cad_snapshot_contract import bundle
 from http_contract import read_line
 from project_sessions_http import ROOT, snapshots, submit
 
+# The archive, reservation and pending controls must each be independently
+# eligible for online creation. Keep them distinct for the replay assertions.
+ARCHIVE = "做一个边长40毫米、厚4毫米、中心开8毫米通孔的方垫片"
+CLAIM = "方垫片，边长 40 mm，厚度 4 mm，孔径 8 mm"
+INTERRUPT = "做边长40毫米厚4毫米中心孔直径8毫米的方垫片"
+QUEUE = "做一个 40×40×4 mm 方垫片，孔径 8 mm"
+CONTINUE = "方垫片，孔径 8 mm，厚度 4 mm，边长 40 mm"
+
 
 def message(text, revision=0):
     return submit(text=text, attachments=[], source_context=dict(
@@ -31,7 +39,7 @@ def message(text, revision=0):
 
 
 @contextmanager
-def provider(tmp):
+def provider(tmp, *, interrupt=None):
     calls, waiting, release = [], Event(), Event()
 
     class Responses(BaseHTTPRequestHandler):
@@ -39,7 +47,7 @@ def provider(tmp):
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             text = json.loads(request["input"])["text"]
             calls.append(text)
-            if text == "interrupt":
+            if text == interrupt:
                 waiting.set()
                 assert release.wait(timeout=15)
             dims = dict(side_mm=40, thickness_mm=4, hole_diameter_mm=8)
@@ -115,7 +123,7 @@ def check(binaries, web, tmp):
 
     worker = dict(worker_id=str(uuid4()))
     claim = "/v1/worker/jobs/claim"
-    with provider(tmp) as (endpoint, calls, waiting, release):
+    with provider(tmp, interrupt=INTERRUPT) as (endpoint, calls, waiting, release):
         with api(binaries, web, tmp, endpoint) as (proc, get, url):
             def project():
                 return get("/v1/projects", submit(start={"kind": "blank"}), 201)
@@ -130,7 +138,7 @@ def check(binaries, web, tmp):
             assert "source_dispatch" not in receipt and not calls
             assert get(second)["input_revision"] == 0 and get(members)["active_session_id"] is None
             archived, claimed, queued, manual = [project()["default_session_id"] for _ in range(4)]
-            get(f"/v1/sessions/{archived}/messages", message("archive"), 201)
+            get(f"/v1/sessions/{archived}/messages", message(ARCHIVE), 201)
             done = get(claim, worker)["job"]["id"]
             get(f"/v1/worker/jobs/{done}/confirm", dict(worker, input_revision=1, journal_id=str(uuid4())))
             scratch = tmp / "cad"
@@ -141,7 +149,7 @@ def check(binaries, web, tmp):
             published = snapshots(get, archived)
             assert len(published) == 1
             get(f"/v1/worker/jobs/{done}/complete", dict(worker, input_revision=1))
-            get(f"/v1/sessions/{claimed}/messages", message("claim"), 201)
+            get(f"/v1/sessions/{claimed}/messages", message(CLAIM), 201)
             taken = get(claim, worker)["job"]
             taken = get(f"/v1/worker/jobs/{taken['id']}/confirm",
                         dict(worker, input_revision=1, journal_id=str(uuid4())))["job"]
@@ -149,7 +157,7 @@ def check(binaries, web, tmp):
             assert taken["session_id"] == claimed
             plain = get(f"/v1/sessions/{manual}/attempts",
                         dict(expected_input_revision=0, base_preview_id=None, goal="manual control"), 201)
-            body = message("interrupt")
+            body = message(INTERRUPT)
             with ThreadPoolExecutor(1) as pool:
                 future = pool.submit(get, first + "/messages", body, 201)
                 assert waiting.wait(timeout=6)
@@ -163,11 +171,11 @@ def check(binaries, web, tmp):
                 assert get("/v1/attempts/" + aid)["state"] == "running"
                 denied = get(second + "/messages", message("blocked"), 409)["error"]
                 assert denied["code"] == "project_busy" and denied["active_session_id"] == project_a["default_session_id"]
-                get(f"/v1/sessions/{queued}/messages", message("queue"), 201)
+                get(f"/v1/sessions/{queued}/messages", message(QUEUE), 201)
                 dispatches = jobs()
                 assert [state for _, state, _ in dispatches] == ["settled", "claimed", "queued"]
                 assert all(job != aid for job, _, _ in dispatches)
-                assert calls == ["archive", "claim", "interrupt", "queue"] and not future.done()
+                assert calls == [ARCHIVE, CLAIM, INTERRUPT, QUEUE] and not future.done()
                 proc.kill()
                 assert proc.wait(timeout=10) == -9
                 release.set()
@@ -207,7 +215,7 @@ def check(binaries, web, tmp):
             assert late["error"]["code"] == "stale_attempt"
             get(second + "/messages", message("sibling"), 201)
             assert get(members)["active_session_id"] is None
-            reply = get(first + "/messages", message("continue", 1), 201)
+            reply = get(first + "/messages", message(CONTINUE, 1), 201)
             new = reply["source_dispatch"]["attempt_id"]
             assert new != aid and get(first)["input_revision"] == 2
             late = get(f"/v1/attempts/{aid}/previews", dict(input_revision=1, complete=True, snapshot=bundle()), 409,
@@ -215,7 +223,7 @@ def check(binaries, web, tmp):
             assert late["error"]["code"] == "stale_attempt"
             assert get(first)["current_attempt_id"] == new and get(first + "/previews") == []
             assert jobs() == [*dispatches, (new, "queued", None)]
-            assert calls == ["archive", "claim", "interrupt", "queue", "sibling", "continue"]
+            assert calls == [ARCHIVE, CLAIM, INTERRUPT, QUEUE, "sibling", CONTINUE]
             assert [e for e in get(first + "/events") if e["attempt_id"] == aid] == events
             print("PASS no automatic replay, stale writes fenced, sibling and explicit new revision admitted")
 
