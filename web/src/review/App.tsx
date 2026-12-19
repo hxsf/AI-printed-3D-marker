@@ -632,6 +632,7 @@ export function App() {
     const receipt = await conversation.send(messageSourceContext())
     if (receipt) directory.changed()
     if (receipt?.source_dispatch?.status === 'accepted') data.retry()
+    return receipt
   }
 
   function focus(id: string, selectTarget = false) {
@@ -677,7 +678,7 @@ export function App() {
     void recordViewerAction(available, preview, { kind: 'preview_opened', preview_id: preview.id })
   }
 
-  async function openParameterDraft(preview: Preview, declaration: Declaration) {
+  async function openParameterDraft(preview: Preview, declaration: Declaration, revealPanel = false) {
     const id = draftId(preview.id)
     const sourceModel = viewId(preview.id, 'model')
     const originalState = viewState[sourceModel] ?? {}
@@ -721,6 +722,12 @@ export function App() {
       ...layout, focused: id,
       tree: placeDraftViews(layout.tree, id, sourceModel, layout.focused, sections,
         tab => views[tab]?.kind === 'section' || sections.some(section => section.id === tab)),
+    }))
+    if (revealPanel) setDock(layout => ({
+      ...layout,
+      slots: Object.values(layout.slots).some(tools => tools.includes('parameters')) ? layout.slots
+        : { ...layout.slots, right: [...layout.slots.right, 'parameters'] },
+      open: [...new Set([...layout.open, 'parameters'])],
     }))
   }
 
@@ -1324,6 +1331,17 @@ export function App() {
   const parameterBuildEvents = parameterDraft?.build
     ? sessions.find(item => item.id === parameterDraft.sessionId)?.events.filter(event => event.attempt_id === parameterDraft.build?.id) ?? []
     : []
+  function draftForMessage(preview: Preview) {
+    if (data.error || frozen || session?.id !== preview.session_id || session.status.state !== 'idle') return
+    const id = draftId(preview.id)
+    const draft = parameters.drafts[id]
+    // A draft tab can now show a different archive from the one in its ID.
+    if (draft && (draft.id !== id || draft.sessionId !== session.id || draft.sourcePreviewId !== preview.id ||
+        resolvedSourceTarget(views[id])?.base_preview_id !== preview.id)) return
+    return (declaration: Declaration) => {
+      if (declaration.preview_id === preview.id) void openParameterDraft(preview, declaration, true)
+    }
+  }
   const windows: ToolWindow[] = [
     { id: 'chat', railLabel: '对话', title: '对话', icon: MessageSquare, initialSide: 'left', framed: true,
       headerActions: <ConversationDensity density={density} setDensity={setDensity}/>, render: () =>
@@ -1333,7 +1351,7 @@ export function App() {
         prepareSlice={prepareSlice} refreshProject={data.retry} readError={data.error}
         file={conversation.file} fileError={conversation.problem} selectFile={conversation.selectFile}
         draft={conversation.draft} messages={conversation.messages} status={conversation.status}
-        send={sendMessage} namePreview={id => nameArchivedPreview(id) ?? '原预览不可用'}
+        send={sendMessage} draftFor={draftForMessage} namePreview={id => nameArchivedPreview(id) ?? '原预览不可用'}
         historyError={conversation.historyError} retryHistory={conversation.retryHistory}
         changeDraft={update => { if (session) updateDraft(session.id, update) }}
         sliceControls={session && <SliceConversation key={session.id} session={session} created={slice.remember}

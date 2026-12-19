@@ -5,6 +5,10 @@ import type { Annotation, Preview, SessionReview } from './api'
 import { matchesAcceptance, previewSourcePath } from './api'
 import { elementName, previewName } from './names'
 import { IconButton } from '../workbench/controls'
+import { readDeclaration } from '../parameters/api'
+import type { Declaration } from '../parameters/api'
+import { activeProvider } from './providerAccess'
+import { useResource } from './useResource'
 import { downloadFile, downloadName } from './messageFiles'
 import type { FileReceipt } from './messageFiles'
 import { attachmentLabel, canSend, draftAttachment } from './conversation'
@@ -64,8 +68,56 @@ function messageCaption(message: Message) {
   return lead || text || (message.attachments[0] ? attachmentLabel(message.attachments[0].source) : message.files?.[0] ? downloadName(message.files[0]) : '已发送消息')
 }
 
+// A selected washer also gives plain chat a disabled receipt. Limit this hint
+// to explicit thickness edits. Never parse a value or infer a dispatch here.
+function savedThicknessTarget(message: Message, session?: SessionReview) {
+  const context = message.source_context
+  if (message.source_dispatch?.status !== 'disabled' || !session || message.session_id !== session.id ||
+      !context?.base_preview_id || !context.source_commit_id || context.clarification_of ||
+      message.attachments.length || message.files?.length) return
+  const text = message.text.trim()
+  const change = /厚度\s*(?:改|调整?|设置?|变)(?:为|成|到|至|一下)|厚度(?:增加|减少)|(?:修改|调整|设置)(?:一下)?厚度|加厚|减薄/
+  const direct = /^(?:厚度?|thickness_mm)\s*[:：=]?\s*\d|\b(?:set|change|adjust)\s+(?:the\s+)?thickness/i
+  if (!change.test(text) && !direct.test(text)) return
+  return session.previews.find(preview => preview.id === context.base_preview_id &&
+    preview.source_commit_id === context.source_commit_id && preview.session_id === session.id &&
+    preview.binding_status === 'bound' && preview.cad_identity?.part_id === 'square-washer')
+}
+
+type OpenDraft = (declaration: Declaration) => void
+
+// Several restored messages may name the same immutable archive. Share just
+// the in-flight read, never a previous answer about rebuild availability.
+const pendingDeclarations = new WeakMap<Preview, Promise<Declaration>>()
+function messageDeclaration(preview: Preview) {
+  const pending = pendingDeclarations.get(preview)
+  if (pending) return pending
+  const request = readDeclaration(preview.id, AbortSignal.timeout(10_000))
+    .finally(() => pendingDeclarations.delete(preview))
+  pendingDeclarations.set(preview, request)
+  return request
+}
+
+function SavedThicknessReply({ preview, offline, open }: {
+  preview: Preview; offline: boolean; open?: OpenDraft
+}) {
+  const { data } = useResource(open && preview.id, () => messageDeclaration(preview))
+  const manual = open && data?.manual_rebuild_available === true && data.profile === 'cad-source-parameters/v1' &&
+    data.parameters.some(parameter => parameter.id === 'thickness_mm' && parameter.unit === 'mm')
+  return <>
+    <div className="conversation-reply" role="status">
+      消息已保存，未启动建模。{offline ? '发送时本标签页未启用在线模型。' : '发送时无法通过对话修改参数。'}
+      解锁「模型设置」不会自动重发。
+      <br/>{previewName(preview)}。{manual && '可手动修改厚度（thickness_mm）。'}
+    </div>
+    {manual && <button type="button" className="sample-section-button" onClick={() => open(data)}>
+      打开修订 {preview.input_revision} 的参数草稿
+    </button>}
+  </>
+}
+
 export function Conversation({
-  session, sessions, switchSession, previewId, density, open, reveal, draft, changeDraft, file, fileError, selectFile, messages, send, status, historyError, retryHistory, namePreview, openSection, openDiff, prepareSlice, refreshProject, readError, sliceControls, materials, openMaterial,
+  session, sessions, switchSession, previewId, density, open, reveal, draft, changeDraft, file, fileError, selectFile, messages, send, status, historyError, retryHistory, namePreview, openSection, openDiff, prepareSlice, refreshProject, readError, sliceControls, materials, openMaterial, draftFor,
 }: {
   session?: SessionReview; sessions: SessionReview[]; switchSession: (id: string) => void
   materials: Materials; openMaterial: OpenMaterialSection
@@ -73,7 +125,8 @@ export function Conversation({
   open: (preview: Preview) => void; reveal: (item: Attachment) => void
   draft: Draft; changeDraft: (update: (draft: Draft) => Draft) => void
   file?: File; fileError?: string; selectFile: (file?: File, checked?: boolean) => void
-  messages: Message[]; send: () => void; status?: { sending?: boolean; error?: string }
+  messages: Message[]; send: () => Promise<Message | undefined>; status?: { sending?: boolean; error?: string }
+  draftFor: (preview: Preview) => OpenDraft | undefined
   historyError?: string; retryHistory: () => void
   namePreview: (id: string) => string
   openSection: (preview: Preview) => void; openDiff: (preview: Preview) => void; prepareSlice?: (preview: Preview) => void; refreshProject: () => void; readError?: string; sliceControls?: ReactNode
@@ -84,9 +137,20 @@ export function Conversation({
   const fileName = file?.name ?? 'STEP 文件'
   const [jumped, setJumped] = useState<{ session?: string; id: number }>()
   const [hint, setHint] = useState<{ session?: string; text: string }>()
+  const [offlineSends, setOfflineSends] = useState(() => new Set<Message>())
   const newest = messages.at(-1)?.id
   const anchorId = (id: number) => `user-message-${session?.id}-${id}`
   const selected = jumped?.session === session?.id ? jumped?.id : newest
+
+  async function submitMessage() {
+    // Only a first send in this tab gives us local context. History and
+    // uncertain retries must not inherit the current tab's authorization.
+    const offline = !draft.pending && !activeProvider()
+    const receipt = await send()
+    if (offline && receipt && savedThicknessTarget(receipt, session)) {
+      setOfflineSends(previous => new Set(previous).add(receipt))
+    }
+  }
 
   function jump(id: number) {
     const target = document.getElementById(anchorId(id))
@@ -175,12 +239,15 @@ export function Conversation({
           if (acceptedId) sourceIds.add(acceptedId)
           const sourceEvents = session?.events.filter(event => sourceIds.has(event.attempt_id)) ?? []
           const sourcePreviews = session?.previews.filter(preview => sourceIds.has(preview.attempt_id)) ?? []
+          const savedTarget = !sourceIds.size && savedThicknessTarget(message, session)
           return <article className="turn sent-message" key={message.id} id={anchorId(message.id)} tabIndex={-1} aria-label="已发送消息">
           {message.text.trim() && <div className="conversation-user">{message.text}</div>}
           {message.attachments.length > 0 && <div className="attachment-list sent-attachments" aria-label="已发送附件">
             {message.attachments.map(item => <AttachmentChip key={item.id} item={item} reveal={reveal} origin={namePreview(item.preview_id)}/>)}
           </div>}
           {message.files?.map(item => <SentFile key={item.version} message={message} file={item}/>)}
+          {savedTarget && <SavedThicknessReply preview={savedTarget} offline={offlineSends.has(message)}
+            open={draftFor(savedTarget)}/>}
           <SessionRun session={session} attempt={acceptedId ? session?.attempts[acceptedId] : undefined}
             events={sourceEvents} density={density} refresh={refreshProject} readError={readError}/>
           {sourcePreviews.map(preview => <PreviewCard key={preview.id} preview={preview}
@@ -236,7 +303,7 @@ export function Conversation({
         })}
       </div>}
       {/* Keep the textarea's native undo history and the file picker scoped to this session. */}
-      <form key={session?.id} className="compose" onSubmit={event => { event.preventDefault(); send() }}>
+      <form key={session?.id} className="compose" onSubmit={event => { event.preventDefault(); void submitMessage() }}>
         {draft.file && <div className="attachment-chip compose-file">
           <input type="checkbox" checked={draft.file.checked} aria-label={`附带文件 ${fileName}`}
             disabled={!file} onChange={event => selectFile(file, event.target.checked)}/>
