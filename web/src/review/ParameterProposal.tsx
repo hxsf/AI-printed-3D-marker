@@ -110,7 +110,6 @@ export function ParameterProposal({ bound, previewId, context, projectId, blocke
   const inFlight = useRef(false)
   const [state, setState] = useState<'ready' | 'sending' | 'accepted' | 'expired'>('ready')
   const [error, setError] = useState('')
-  const selected = previewId === plan.base_preview_id
   const pending = current && !build && proposal.can_confirm === true && state !== 'expired'
   // Verify exactly what the user sees, even when the event and attempt were
   // fetched separately. No numeric value travels back in a confirmation.
@@ -119,14 +118,20 @@ export function ParameterProposal({ bound, previewId, context, projectId, blocke
   const verified = pending && digest.data === proposal.proposal_id
   const select = '请先打开修订 ' + plan.base_input_revision + ' 的原版预览。'
 
+  // An unfinished draft still displays the previous archive. Check the same
+  // source as Send, both when offering the action and when it is clicked.
+  function selected() {
+    const target = context()
+    return previewId === plan.base_preview_id && target?.base_preview_id === plan.base_preview_id &&
+      target.source_commit_id === plan.source_commit_id && target.clarification_of === plan.question_id &&
+      target.expected_input_revision === plan.input_revision
+  }
+
   async function apply() {
     if (!verified || blocked || inFlight.current || state !== 'ready') return
     const access = activeProvider()
     if (!access) return setError('请先解锁原模型设置，再确认这条建议。')
-    const target = context()
-    if (!selected || target?.base_preview_id !== plan.base_preview_id ||
-        target.source_commit_id !== plan.source_commit_id || target.clarification_of !== plan.question_id ||
-        target.expected_input_revision !== plan.input_revision) return setError(select)
+    if (!selected()) return setError(select)
     inFlight.current = true
     setState('sending')
     setError('')
@@ -156,7 +161,7 @@ export function ParameterProposal({ bound, previewId, context, projectId, blocke
     {pending && (digest.error || (digest.data && !verified)) &&
       <small className="error-text" role="alert">无法核对这条建议，请刷新后再试。</small>}
     {verified && state === 'accepted' && <div className="conversation-reply">已确认，正在读取任务状态。</div>}
-    {verified && state !== 'accepted' && (selected
+    {verified && state !== 'accepted' && (selected()
       ? <button type="button" className="sample-section-button" ref={revealAction}
           disabled={blocked || state === 'sending'} onClick={apply}>
           {state === 'sending' ? '正在确认…' : '确认并生成候选'}

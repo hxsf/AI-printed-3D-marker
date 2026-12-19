@@ -66,6 +66,16 @@ python3 -B tests/worker_parameter_withdrawal.py target/debug web/dist /usr/bin/c
 
 先核对历史 Ø8 的绝对值与增减量派生、误选参数、歧义建议和服务重启。第二项从未解锁标签明确选版，验证消息提示、原值草稿、手动建模、切换会话和回执丢失后的显式重试。串联用例在同一会话完成本地改径、选中旧版、在线厚度追问与排队撤回。检查旧任务未启动 CAD，接续任务仍以 Ø8 为父。再通过参数草稿撤回一次，刷新后仍显示上次成功的厚度值，无错误重试。
 
+用同一构建复验建议与独立草稿。先检查建议确认前零 CAD、重复点击和重启回读，再检查同一原版的两份草稿能独立重建、还原和撤回。
+
+```sh
+python3 -B tests/worker_parameter_proposal.py target/debug web/dist /usr/bin/chromium
+python3 -B tests/worker_parameter_drafts_browser.py target/debug web/dist /usr/bin/chromium
+python3 -B tests/worker_proposal_drafts_browser.py target/debug web/dist /usr/bin/chromium
+```
+
+最后一项让手工草稿和对话建议都从历史 Ø8、厚 4 mm 生成厚 5.75 mm 的候选，核对两份 BREP 相同且预览 ID 不同。刻意丢失已受理的手工回执时，草稿应找回自己的任务。手工请求未到达 API、同值的确认任务却成功时，刷新后该草稿应保留原版与待重试输入。另一个 Ø8.8 草稿仍能单独撤回。
+
 ### 复用公开双盘归档
 
 已有完整测试夹具时仅运行第二条命令。首次准备需新的目录、Bambu 可执行文件和 BBL 预设，使用公开模型 A 的一次 H2C 双盘切片。夹具含合成 API 数据库与冻结引用，请放在仓库外，仅用于本机测试。

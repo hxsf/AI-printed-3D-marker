@@ -58,7 +58,10 @@ function indexDrafts(drafts: Record<string, ParameterDraft>) {
 }
 
 function matches(attempt: SessionAttempt, sessionId: string, build: TrackedBuild) {
-  return attempt.session_id === sessionId && attempt.id === build.id && attempt.input_revision === build.revision &&
+  // A conversation can win the same revision with the exact same edit while
+  // a manual POST is lost. Its attempt belongs to the message, never a draft.
+  return !attempt.source_dialogue && !attempt.sample_recess_edit &&
+    attempt.session_id === sessionId && attempt.id === build.id && attempt.input_revision === build.revision &&
     attempt.base_preview_id === build.base && attempt.parameter_edit?.parameter_id === build.parameter.parameter_id &&
     attempt.parameter_edit?.value === build.parameter.value
 }
@@ -313,6 +316,7 @@ async function sendChecked(sessionId: string, state: SessionState, base: string,
       if (attempt && matches(attempt, sessionId, {
         id: next.current_attempt_id, revision: next.input_revision, token: '', base, parameter,
       })) return attempt
+      if (attempt) throw new Error('当前任务与草稿回执不符。输入已保留，请核对版本后重试。')
     }
     throw error
   }
