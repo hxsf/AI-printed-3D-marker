@@ -4,6 +4,7 @@ Run python3 -B tests/worker_provider_dimensions_http.py target/debug web/dist
 with the same dependencies as worker_provider_followup.py. No browser is started.
 """
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 import math
 from pathlib import Path
 import sys
@@ -16,14 +17,21 @@ from worker_provider_recovery import api, message
 
 
 def brep(tmp, get, sid, aid, dims):
-    import cadquery as cq
-
     (preview, source), = snapshots(get, sid)  # download and hash every artifact
     assert preview["attempt_id"] == aid and preview["base_preview_id"] is None
-    assert source["parent_commit_id"] is None and preview["parameters"] == dict(dims, units="mm")
+    assert source["parent_commit_id"] is None
+    check_shape(tmp, get, preview, dims)
+
+
+def check_shape(tmp, get, preview, dims):
+    import cadquery as cq
+
+    assert preview["parameters"] == dict(dims, units="mm")
     artifact, = [a for a in preview["snapshot"]["artifacts"] if a["name"] == "model.brep"]
     path = tmp / "download.brep"
-    path.write_bytes(get(artifact["download_url"], raw=True))
+    content = get(artifact["download_url"], raw=True)
+    assert sha256(content).hexdigest() == artifact["sha256"]
+    path.write_bytes(content)
     shape = cq.Shape.importBrep(str(path))
     assert shape.isValid() and len(shape.Solids()) == 1
     side, height, radius = dims["side_mm"], dims["thickness_mm"], dims["hole_diameter_mm"] / 2
@@ -33,7 +41,7 @@ def brep(tmp, get, sid, aid, dims):
     actual = (box.xlen, box.ylen, box.zlen, wall._geomAdaptor().Radius(), wall.BoundingBox().zlen, shape.Volume())
     expected = (side, side, height, radius, height, (side**2 - math.pi * radius**2) * height)
     assert all(math.isclose(a, b, abs_tol=1e-6) for a, b in zip(actual, expected)), actual
-    print("PASS BREP", aid, dims, artifact["sha256"], flush=True)
+    print("PASS BREP", preview["attempt_id"], dims, artifact["sha256"], flush=True)
 
 
 def check(bins, web, tmp):

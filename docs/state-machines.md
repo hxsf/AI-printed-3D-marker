@@ -703,7 +703,9 @@ flowchart LR
     Request -->|ask| Ask["awaiting_input · 同配置保存待答绑定"]
     Ask -->|用户以新提交补答| Accepted
     Request -->|no_action| Done["completed · 解释未建模原因"]
-    Request -->|已验证的 create| Queue["冻结计划与 queued 同事务提交"]
+    Request -->|create| CheckDims{"消息和绑定补答能否逐项核对三项尺寸"}
+    CheckDims -->|缺项、冲突、无法解析或数值不符| Failed
+    CheckDims -->|三项一致且满足几何约束| Queue["冻结计划与 queued 同事务提交"]
 ```
 
 重新保存配置、清除配置、重启或待答绑定被淘汰后，已受理的旧问题补答不会发出模型请求。HTTPS 期间更换配置时，原请求可能已经发出，迟到的结果不会进入队列。
@@ -751,6 +753,8 @@ stateDiagram-v2
     Proposed --> Expired: 待答绑定失效或会话进入新修订
     Proposed --> Queued: 该条建议确认通过，新尝试、唯一任务和回执一起提交
     OnlineAsk --> Deciding: 同一配置、版本和追问的相邻补答
+    OnlineAsk --> Local: 同版独立改径命令，核对原追问后本地处理
+    Proposed --> Local: 同版独立改径命令，原建议随新修订失效
     Deciding --> Finished: 无操作、校验失败或 API 重启中断
     Deciding --> Queued: 核对原文、操作、单位及冻结值后原子写入补丁和任务
     Queued --> Cancelled: 撤回先提交，空闲且无新预览

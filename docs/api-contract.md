@@ -893,7 +893,16 @@ PYTHONPATH="$PWD:$PWD/web/scripts" "$MARKER_CAD_PYTHON" \
 
 在线补答使用新的提交 UUID 和最新输入修订，以 `source_context.clarification_of` 指向本会话当前首件追问。过期或跨会话指向返回 `409 source_clarification_stale`。过期 `x-provider-version` 返回 `409 provider_changed`。配置版本有效但追问的内存绑定已失效时，API 保留新消息，结束该次尝试并提示完整重述，旧原文不会发送给新配置。同一次保存下最多附带两条原文、共 2048 字节和固定问题。若还需继续追问且会超过该限制，工作台提示改为一次写全。`no_action` 也有明确提示且无 CAD 任务。见[回环验收](../deploy/provider.md)。
 
+在线首件收到 `create` 时，API 在写事务中复核原消息与追问绑定，按顺序解析实际送出的原文、补答和当前消息。边长、厚度、中心通孔直径必须均可核对，且分别与返回值一致。仅当已绑定原文恰好缺一项时，才能用单个数值补齐。原文有冲突、缺项、无法解析或模型给错尺寸时，尝试结束为 `failed`，保留消息和固定提示，不写首件计划或 Worker 任务。请用新提交明确写齐三项尺寸。已受理消息的原回执不变。
+
 用 `cargo test --locked --lib provider::` 核对精度、几何边界和决策格式。用 `cargo test --locked --test contract responses_transport_contract` 检查单次请求、HTTP 401/403、连接失败、超时、拒答、未完成和错误正文隔离。两项检查均使用合成输入，不访问外部模型。
+
+安装项目 CAD Python、Playwright Python 包与 OpenSSL 并构建二进制和生产 Web 后，可运行以下两项回环 HTTPS 检查。第一项核对首件反例、有效补答和归档几何。第二项在同一个会话复验错尺寸拒绝、三轮首件、历史版参数追问、本地改径、重放及 API 重启。两项均使用临时目录和真实 Worker，无需浏览器、模型密钥或切片器。
+
+```sh
+python3 -B tests/worker_provider_dimensions_http.py target/debug web/dist
+python3 -B tests/worker_washer_journey_http.py target/debug web/dist
+```
 
 ### 单 Worker 的方垫片改径
 
@@ -905,6 +914,8 @@ PYTHONPATH="$PWD:$PWD/web/scripts" "$MARKER_CAD_PYTHON" \
 - 同 UUID、同载荷重试只返回原回执。错版、错提交、过期修订、错绑追问或其他标注拒绝并回滚。未提供可信目标的消息不会发起改模。带文件消息只保存。
 
 验收用已构建的 `web/dist`、Chromium、Playwright 和项目 CAD Python。在仓库根运行 `cargo test --locked --test worker_washer_chat -- --ignored --nocapture`。测试用两份固定配方导入合成历史，打开工作台普通发送、追问并补答，核对唯一任务、旧档所有下载摘要、父提交以及新旧实体的布尔差异。只使用本机地址和临时测试配置。
+
+用 `python3 -B tests/worker_washer_diameter_followup.py target/debug web/dist /usr/bin/chromium` 复验历史版追问后改径。工作台在「想调整厚度」之后自动附上 `clarification_of` 时，API 仍核对原版及追问。此时单独发送「把孔径改为 8.8 mm」会在本地改径，标签页解锁与否均不调用模型。只回复「8.8 mm」仍绑定厚度追问。
 
 管理员配置的离线标注决策仍限制为当前版本，且返回值必须与「只改这个孔，直径改为 8.8 mm」中明确给出的声明孔径一致。已有公开 Ø8 方垫片归档（含 manifest.json 和 source 目录）可用 `python3 tests/worker_hole_message.py target/debug web/dist /path/to/root-archive` 复验离线 Ø8.8 回放。
 

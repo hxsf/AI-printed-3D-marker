@@ -254,9 +254,11 @@ pub(crate) fn accept(
             .as_deref()
             .ok_or_else(Error::missing)?;
         let selected = crate::remote_worker::washer_base(store, conn, base, Some(&source))?;
-        // An answer to a thickness question must never be taken as a local
-        // diameter, even if the current browser no longer has model access.
-        match (selected, hole.filter(|_| !answering_provider)) {
+        // The composer also links new commands to the pending question.
+        // Only a named diameter with units stands alone. A scalar stays
+        // bound to the question even when this tab has no model access.
+        let local = hole.filter(|h| !answering_provider || h.is_diameter_command());
+        match (selected, local) {
             (Some((project, _)), Some(hole)) => {
                 let id = crate::remote_worker::accept_hole(
                     store, conn, sid, input, source, project, hole,
