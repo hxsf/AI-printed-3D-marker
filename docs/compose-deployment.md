@@ -31,6 +31,17 @@ docker compose -p "$PROJECT" -f deploy/compose.yml -f deploy/compose.bambu.yml l
 
 `tests/compose_h2c.py` 直接接收该次发送的归档回执，审批同一预览，按单盘正放、关闭支撑切片。它逐面核对归档 STL 和输入 3MF，验证切片回执、配置、估时、用料及 3MF 内的 G-code。未确认、错配 3MF 或错配回执须拒绝。重复确认、重复入队及停止 Worker 后重启 API 均须保留同一项 `pending`，重启后从队列重新下载的所有文件须与切片原件逐字节相同。默认 CI 不下载 Bambu。
 
+### 宿主机浏览器验收
+
+也可以在有同版 `marker-api`、`cad-agent`、生产 Web、CAD Python、Playwright、Chromium、OpenSSL 和已解包 Bambu 运行时的 Linux 上，从仓库根目录运行下列命令。输出目录须为新目录。脚本使用临时数据和自签测试证书，限制浏览器请求到本机工作台，关闭时清理服务和临时目录。
+
+```sh
+python3 tests/worker_h2c_browser.py --bin-dir target/debug --web-dir web/dist \
+  --bambu-root "$BAMBU_ROOT" --chromium /usr/bin/chromium --output /tmp/marker-h2c-evidence
+```
+
+Chromium 在空白项目通过「模型设置」配置 HTTPS 回环替身，经「发送消息」生成首件并打开真实 3D 预览。单盘审批、切片确认和入队均点击工作台控件。停掉 Worker 后，仅用原数据重启 API，在新浏览器上下文再次入队并下载原回执、3MF 和 G-code。输出含四张截图和此次测试的归档证据。此项验证宿主机进程，容器挂载及其权限由上面的独立 Actions 检查覆盖。
+
 离线改孔测试 `tests/worker_hole_message.py` 可在原有三个参数后追加一个不存在的目标目录。成功停止测试服务后复制合成 API 数据，供后续按原提交核验审批与切片。
 
 ## 拉取已发布的同版镜像
