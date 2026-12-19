@@ -5,6 +5,10 @@ import ssl
 import sys
 from urllib.parse import urlsplit
 
+# Only exit codes cross the process boundary on failure (see provider.rs).
+NETWORK, TIMEOUT, REJECTED, INVALID = 1, 2, 3, 4
+AUTH, TOKEN_LIMIT, INCOMPLETE, REFUSAL = 5, 6, 7, 8
+
 
 def obj(**properties):
     return dict(type="object", properties=properties, required=list(properties), additionalProperties=False)
@@ -14,7 +18,7 @@ def main():
     config = json.load(sys.stdin)
     endpoint = urlsplit(config["base"] + "/responses")
     if endpoint.scheme != "https" or not endpoint.hostname or endpoint.username is not None:
-        return 3
+        return REJECTED
     number = dict(type="number")
     choices = [
         obj(create=obj(dimensions=obj(side_mm=number, thickness_mm=number, hole_diameter_mm=number))),
@@ -34,20 +38,29 @@ def main():
     conn.request("POST", endpoint.path, body, {"Authorization": "Bearer " + config["key"],
                                                "Content-Type": "application/json"})
     response = conn.getresponse()
+    if response.status in (401, 403):
+        return AUTH
     if response.status != 200:
-        return 3
+        return REJECTED
     raw = response.read(262145)
     if len(raw) > 262144:
-        return 4
+        return INVALID
     reply = json.loads(raw)
-    if reply["status"] != "completed" or reply.get("error") or reply.get("incomplete_details"):
-        return 4
+    details = reply.get("incomplete_details")
+    if reply["status"] == "incomplete":
+        if isinstance(details, dict) and details.get("reason") == "max_output_tokens":
+            return TOKEN_LIMIT
+        return INCOMPLETE
+    if reply["status"] != "completed" or reply.get("error") is not None or details is not None:
+        return INVALID
     message, = [item for item in reply["output"] if item["type"] != "reasoning"]
     if message["type"] != "message" or message["role"] != "assistant" or message["status"] != "completed":
-        return 4
+        return INVALID
     part, = message["content"]
+    if part["type"] == "refusal":
+        return REFUSAL
     if part["type"] != "output_text" or not isinstance(part["text"], str) or len(part["text"]) > 4096:
-        return 4
+        return INVALID
     # Preserve the original number tokens for Rust's dimensional checks.
     sys.stdout.write(part["text"])
     return 0
@@ -56,8 +69,8 @@ def main():
 try:
     sys.exit(main())
 except TimeoutError:
-    sys.exit(2)
+    sys.exit(TIMEOUT)
 except (OSError, http.client.HTTPException):
-    sys.exit(1)
-except (TypeError, KeyError, ValueError, AttributeError):
-    sys.exit(4)
+    sys.exit(NETWORK)
+except (TypeError, KeyError, ValueError, AttributeError, RecursionError):
+    sys.exit(INVALID)

@@ -60,9 +60,9 @@ impl Provider {
                 "未启用模型设置，请管理员配置单人访问口令",
             )
         })?;
-        if !headers
+        if headers
             .get("x-workbench-access")
-            .is_some_and(|v| hash(v.as_bytes()) == *expected)
+            .is_none_or(|v| hash(v.as_bytes()) != *expected)
         {
             return Err(Error::new(403, "provider_locked", "工作台访问口令无效"));
         }
@@ -176,12 +176,13 @@ fn parse_decision(raw: &[u8]) -> std::result::Result<ProjectAction, &'static str
     if !(d["create"]["dimensions"].is_object() || d["ask"].is_object() || d == "no_action") {
         return Err(INVALID);
     }
-    let action = serde_json::from_slice::<Envelope>(raw)
+    let mut action = serde_json::from_slice::<Envelope>(raw)
         .map_err(|_| INVALID)?
         .decision;
-    match &action {
+    match &mut action {
         ProjectAction::Ask { need } if !need.is_initial_project() => return Err(INVALID),
         ProjectAction::Create { dimensions } => {
+            dimensions.trim_fractional_zeros().map_err(|_| INVALID)?;
             dimensions.goal().map_err(|_| "尺寸不符合方垫片约束")?;
         }
         _ => (),
@@ -217,10 +218,15 @@ async fn decide(c: Config, obs: &Value) -> std::result::Result<ProjectAction, &'
         .map_err(|_| "无法启动 HTTPS 客户端")?;
     match out.status.code() {
         Some(0) => parse_decision(&out.stdout),
+        Some(1) => Err("HTTPS 连接失败，请检查地址和证书"),
         Some(2) => Err("模型请求超时"),
-        Some(3) => Err("模型服务拒绝请求，请检查地址、Key 和模型 ID"),
-        Some(4) => Err("模型拒绝、输出不完整或格式错误"),
-        _ => Err("HTTPS 连接失败，请检查地址和证书"),
+        Some(3) => Err("模型服务拒绝请求，请检查地址和模型 ID"),
+        Some(4) => Err("模型响应格式错误"),
+        Some(5) => Err("模型服务认证或授权失败，请检查 Key 和模型权限"),
+        Some(6) => Err("模型达到输出上限（max_output_tokens），未完成决策"),
+        Some(7) => Err("模型输出未完成"),
+        Some(8) => Err("模型拒绝了本次请求"),
+        _ => Err("模型请求客户端异常退出"),
     }
 }
 
@@ -268,11 +274,38 @@ pub(crate) async fn dispatch(store: Arc<Store>, id: String, config: Config) -> R
 fn only_named_valid_washer_decisions() {
     let raw = r#"{"decision":{"create":{"dimensions":{"side_mm":47.5,"thickness_mm":3.4,"hole_diameter_mm":6.2}}}}"#;
     assert!(parse_decision(raw.as_bytes()).is_ok());
-    for invalid in ["6.200", "62e-1", "44", "-1"] {
+    for invalid in [
+        "6.201",
+        "6.2000000000000000000000000000000010",
+        "62e-1",
+        "6.2e00",
+        "43.510",
+        "1.9900",
+        "-1",
+        r#""6.200""#,
+    ] {
         assert!(parse_decision(raw.replace("6.2", invalid).as_bytes()).is_err());
     }
     assert!(parse_decision(br#"{"decision":{"create":{"dimensions":[47,6,3]}}}"#).is_err());
     assert!(
         parse_decision(br#"{"decision":{"ask":{"need":"initial_project_dimensions"}}}"#).is_ok()
+    );
+}
+
+#[test]
+fn padded_provider_dimensions_preserve_the_exact_washer() {
+    let raw = br#"{"decision":{"create":{"dimensions":{"side_mm":47.5100,"thickness_mm":3.000,"hole_diameter_mm":6.200}}}}"#;
+    let ProjectAction::Create { dimensions } =
+        serde_json::from_slice::<Envelope>(raw).unwrap().decision
+    else {
+        panic!("expected a create decision");
+    };
+    assert!(dimensions.goal().is_err(), "local protocol stays strict");
+    let Ok(ProjectAction::Create { dimensions }) = parse_decision(raw) else {
+        panic!("expected a valid padded washer");
+    };
+    assert_eq!(
+        dimensions.goal().unwrap().files()["dimensions.py"],
+        "SIDE_MM = 47.51\nHOLE_DIAMETER_MM = 6.2\nTHICKNESS_MM = 3\n",
     );
 }

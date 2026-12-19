@@ -72,11 +72,11 @@ stateDiagram-v2
 
 ## 显式单 Worker 的持久领取
 
-这一分支仅在 `--single-worker` 下接受公开 B 的类型化参数修改和受限 STEP 导入。未启用时仍走原 `AgentSupervisor`；以下逐尝试 Docker 生命周期不适用于此分支。普通消息不启动 Worker，源码、首件、通用停止及替换入口也未接入。
+这一分支在 `--single-worker` 下接受公开 B 的类型化参数修改、受限 STEP 导入和[可选方垫片任务](#单-worker-的首件交接)。未启用时仍走原 `AgentSupervisor`。以下逐尝试 Docker 生命周期不适用于此分支。
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Queued: 核对归属和参数或 STEP 字节后同事务入队
+    [*] --> Queued: 核对归属及参数、STEP 字节或方垫片计划后同事务入队
     Queued --> Claimed: 固定 Worker UUID 领取
     Queued --> Settled: 派发前过期或用户取消 STEP
     Claimed --> Claimed: 重复领取或执行状态未知
@@ -618,5 +618,7 @@ flowchart LR
 ### 单 Worker 的首件交接
 
 空会话普通消息 → 显式启用的本地首件决策 → 冻结计划与 queued 同事务提交 → claimed → 生成独立源码根和预览 → settled。澄清或不执行时不入队。相同提交重读原回执，不重新决策。带文件的消息仍只绑定附件，既有模型不交给首件计划。
+
+使用 [Responses](../deploy/provider.md) 时，已保存的消息对应一次规划尝试。仅完整且通过校验的 `create` 能进入上述队列。输出达到 token 上限、其他未完成、拒答、非法决策、认证或连接失败时，API 在同一事务写入固定提示并结束为 `failed`，保留消息，不保存部分计划，不自动重试。
 
 已有方垫片 → 普通消息选中唯一圆柱孔壁 → 校验当前预览、修订、源码提交与标注 → 决策给出声明孔径 → 消息与任务同时提交 → 单 Worker 领取并生成子版本和 Diff。旧提交、非孔壁或多选拒绝，不重定向。

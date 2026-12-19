@@ -82,6 +82,27 @@ impl Serialize for Millimetres {
 }
 
 impl ProjectDimensions {
+    // Responses' number schema permits zero padding. Keep the local decision
+    // protocol and stored goals strict, and never round a nonzero decimal.
+    pub(crate) fn trim_fractional_zeros(&mut self) -> serde_json::Result<()> {
+        for token in [
+            &mut self.side_mm,
+            &mut self.hole_diameter_mm,
+            &mut self.thickness_mm,
+        ] {
+            let raw = token.get();
+            if let Some((_, fraction)) = raw.split_once('.')
+                && fraction.len() > 2
+                && fraction.ends_with('0')
+                && fraction.bytes().all(|b| b.is_ascii_digit())
+            {
+                let number = raw.trim_end_matches('0').trim_end_matches('.');
+                *token = RawValue::from_string(number.to_owned())?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn goal(&self) -> Result<ProjectGoal> {
         ProjectGoal::dimensions(
             self.side_mm.get(),

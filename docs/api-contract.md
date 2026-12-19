@@ -563,7 +563,7 @@ Compare 当前只读取候选已归档差异，不触发两版计算；缺报告
 
 ## 显式单 Worker 领取契约
 
-`marker-api --single-worker` 显式开启此模式，须同时提供生产 Web 和 CAD Python，不能与 review-only、受管 Docker/replay/首件决策或 Bambu 配置混用。未启用时原完整 `AgentSupervisor` 保持原行为。这里支持受限的只读 STEP 导入和已有公开 B 声明的 `recess_depth_mm` 类型化 `POST /v1/sessions/{sid}/parameter-edits`；普通消息只保存，源码、首件、通用停止、替换及运行中参数纠偏未接入。它是可信 localhost 单人 HTTP，没有 Worker 凭据认证或多用户权限隔离。
+`marker-api --single-worker` 显式开启此模式，须同时提供生产 Web 和 CAD Python，不能与 `--review-only`、受管 Docker、`--scripted-replay` 或 `--initial-project-decision` 混用。未启用时原完整 `AgentSupervisor` 保持原行为。这里支持受限的只读 STEP 导入和已有公开 B 声明的 `recess_depth_mm` 类型化 `POST /v1/sessions/{sid}/parameter-edits`。普通消息默认只保存，方垫片决策见[单 Worker 的可选首件](#单-worker-的可选首件)。它是可信 localhost 单人 HTTP，没有 Worker 凭据认证或多用户权限隔离。
 
 自 schema 14 起保存全 Store 的不可变 owner 和任务领取状态，不新增租约、凭据或自动接替记录。参数接收继续返回 `201` 和冻结 attempt，同时在同一事务保存 `queued` job。会话已有 queued/claimed 返回 `409 worker_job_pending`；不支持的生产路径返回 `422 remote_worker_unsupported`，原参数值、预览归属和修订校验继续适用。B 的 `manual_rebuild_available` 在此模式为 true，不表示源码参数或其他 CAD producer 也可执行。
 
@@ -838,5 +838,9 @@ PYTHONPATH="$PWD:$PWD/web/scripts" "$MARKER_CAD_PYTHON" \
 ### 单 Worker 的可选首件
 
 `--single-worker --worker-initial-project-decision EXEC` 复用普通会话消息及已有首件决策契约，默认关闭。领取结果中 `kind=initial_square_washer` 带 `model_uid` 与 `frozen_project`。Worker 通过现有预览 POST 带 `X-Marker-Worker-Id` 完成归档，须与已领取任务及冻结配方一致。身份检查沿用单人可信边界。
+
+未启用本地决策程序时可单独配置 [Responses](../deploy/provider.md)。仅在此入口，严格 schema 的三个 `number` 可以带冗余小数尾零，`6.200` 与 `6.2` 生成相同尺寸。去尾零后仍超过两位小数、指数、字符串和越界尺寸均拒绝。API 不把失败详情写进消息回执，工作台从会话 `progress` 事件的 `scripted_reply` 读取固定提示。只有 `status=incomplete` 且 `incomplete_details.reason=max_output_tokens` 才提示输出达到上限。
+
+用 `cargo test --locked --lib provider::` 核对精度、几何边界和决策格式。用 `cargo test --locked --test contract responses_transport_contract` 检查单次请求、HTTP 401/403、连接失败、超时、拒答、未完成和错误正文隔离。两项检查均使用合成输入，不访问外部模型。
 
 标注改孔沿用同一消息 POST、`source_context` 和勾选的 `attachments`，无需新增 Web 字段。单 Worker 的 `washer_hole` 仅接受当前源码方垫片，父 BREP 的 Base64 最多 512 KiB。已有公开 Ø8 方垫片归档（含 manifest.json 和 source 目录）可用 `python3 tests/worker_hole_message.py target/debug web/dist /path/to/root-archive` 复验离线 Ø8.8 回放。

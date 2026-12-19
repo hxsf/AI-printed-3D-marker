@@ -79,7 +79,7 @@ schema 20 在同一启动事务内向 `conversation_files` 追加可空的 `disp
 
 ## 可选的单 Worker 模式
 
-`--single-worker` 显式启用固定任务。单 Worker 接受已有公开 B 声明的类型化参数编辑，以及[单实体 STEP 只读会话](project-sessions.md#从单实体-step-开始只读会话)。普通消息只保存，源码对话、首件和替换 Agent 尚未接入。STEP 有单独的取消入口。上图及逐尝试 Docker 的监督、停止和接替规则仍属于原完整模式。
+`--single-worker` 显式启用固定任务。单 Worker 接受已有公开 B 声明的类型化参数编辑，以及[单实体 STEP 只读会话](project-sessions.md#从单实体-step-开始只读会话)。普通消息默认只保存，可选方垫片决策见[单 Worker 首件候选](#单-worker-首件候选)。STEP 有单独的取消入口。上图及逐尝试 Docker 的监督、停止和接替规则仍属于原完整模式。
 
 ```mermaid
 flowchart LR
@@ -94,7 +94,7 @@ flowchart LR
 
 [STEP 转换器](../cad_samples/step_origin.py)由既有 Worker 直接启动。程序路径来自固定安装目录，输入通过标准输入提供。子进程在专用目录运行，环境不带 API 地址或密钥。墙钟限时取 Worker 原超时与 30 秒的较小值，CPU 20 秒，虚拟地址空间 2 GiB，单文件 12 MiB。上限不放宽宿主已有约束。进程组退出后清理临时转换目录。任务日志只保存领取元数据和执行状态，不保存文件内容。此边界依赖可信本机和可信 Worker，资源限制不提供多租户隔离。
 
-API 与 Worker 分属两个容器和两个持久卷：API 持有 SQLite、源码 Git 和归档，Worker 持有固定 UUID、执行日志及每尝试工作目录。API 不挂 Docker socket，也不创建逐尝试容器；Worker 通过原 HTTP 读取目标和提交进度、候选、完成或失败，CAD 只读查询仍由 API 的 CAD worker 处理。它们不共享 API 数据卷，不配置模型或设备凭据。这是可信 localhost 单人边界，Worker UUID 是归属标识，不是认证秘密或多用户授权。
+API 与 Worker 分属两个容器和两个持久卷。API 持有 SQLite、源码 Git 和归档，Worker 持有固定 UUID、执行日志及每尝试工作目录。API 不挂 Docker socket，也不创建逐尝试容器。Worker 通过原 HTTP 读取目标和提交进度、候选、完成或失败，CAD 只读查询仍由 API 的 CAD worker 处理。两者不共享 API 数据卷，Worker 不接收模型或设备凭据。这是可信 localhost 单人边界，Worker UUID 是归属标识，不是认证秘密或多用户授权。
 
 schema 17 在一次事务内扩展 `remote_worker_jobs` 的类型约束和 STEP 暂存列。旧表按原 rowid、尝试、状态与领取者复制，保留不可变 owner 和单个 claimed 的唯一索引。原模型归档不改写。配对升级 API 和 Worker，旧程序不能回读 v17。回退须恢复升级前的配套备份。`cargo test --locked --lib v16_worker_queue` 验证原领取与队列顺序。
 
@@ -369,5 +369,7 @@ flowchart LR
 ### 单 Worker 首件候选
 
 schema 21 沿用原任务表和单领取者约束，扩展任务类型为可接收 `initial_square_washer`。迁移保留顺序、归属、状态及 STEP 暂存字段。显式启用时 API 在普通消息事务内调用受信任的本地决策程序，复用首件观察、尺寸校验与检查点。决策期间持有写锁，最长等待 15 秒，仅适用于短时离线程序。Worker 从固定安装目录运行真实 CAD，独立空工作目录只存临时产物。API 对照已领取任务、首件计划和固定源码验证归档。
+
+单 Worker 也可关闭本地决策程序并启用[Responses 模型设置](../deploy/provider.md)。API 先提交消息和尝试，再在事务外通过隔离的 Python 子进程发出一次 HTTPS 请求。子进程只返回标为完成的单条助手文本或固定错误码。Rust 按原始 JSON 数值校验三项尺寸，复核输入修订后才冻结计划并入队。访问口令、模型 Key 和供应商错误正文均不进入任务或事件。
 
 schema 22 的单 Worker 增加 `washer_hole`。已选孔壁经冻结几何索引与源码树核对后，沿用声明参数的 `SourceGoal`、唯一片段补丁和 `ParameterDiffBase`。Worker 只对内置方垫片源码应用补丁，结果必须等于新尺寸的固定配方。原始 BREP 与重建实体按同一坐标求差，归档沿用参数 Diff 校验。
