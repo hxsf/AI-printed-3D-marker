@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ReleasePublisher } from '../releases/ReleasePanels'
-import { Layers2 } from 'lucide-react'
+import { SliceTasks } from './SliceTasks'
 import { errorMessage } from '../review/api'
 import type { Preview, SessionReview } from '../review/api'
 import { previewName } from '../review/names'
 import { useResource } from '../review/useResource'
-import { canSlice, cancelQueued, confirmSlice, enqueueSlice, pathKey, readQueue, readSliceHistory, startSlice } from './api'
+import { canSlice, cancelQueued, confirmSlice, enqueueSlice, pathKey, readQueue, startSlice } from './api'
 import type { Metric, QueueItem, ReadySlice, SlicePlan, SliceReference } from './api'
 import { queueProblem, queueReference } from './queueReview'
 import type { SliceViewInfo, SliceViewState } from './SliceViewer'
@@ -46,15 +46,6 @@ export function SliceConversation({ session, jobs, preparation, created, open, m
   select: (preview: Preview) => void
 }) {
   const candidates = session.previews.filter(canSlice)
-  const history = useResource(session.id, signal => readSliceHistory(session.id, signal))
-  const archived = (history.data ?? []).flatMap(reference => {
-    const preview = candidates.find(item => item.id === reference.previewId && item.session_id === reference.sessionId)
-    return preview ? [{ ...reference, label: previewName(preview) }] : []
-  })
-  // Server archives restore the old cards without opening any tab or reporting
-  // an action. Keep local newly-created/running jobs until they are archived.
-  const visibleJobs = [...archived, ...jobs.filter(job => job.sessionId === session.id &&
-    !archived.some(saved => saved.sliceId === job.sliceId))]
   // Only opening the form, an explicit handoff or changing the selector can
   // choose a target. Polling and focus changes may only invalidate approval.
   const { target, twoPlates, support, busy, change } = preparation
@@ -131,12 +122,7 @@ export function SliceConversation({ session, jobs, preparation, created, open, m
         <button type="submit" className="primary" disabled={busy || !reviewed}>{busy ? '正在提交…' : '审批模型并切片'}</button>
       </form>
     </details>}
-    {history.error && <p className="error-text" role="alert">{history.error}</p>}
-    {visibleJobs.map((job, i) => <button type="button" key={job.sliceId} className="preview-card"
-      onClick={() => open(job)} aria-label={`打开切片结果 ${i + 1}`}>
-      <span className="preview-symbol"><Layers2 size={19}/></span>
-      <span>切片结果 {i + 1}<small>{job.label}</small></span>
-    </button>)}
+    <SliceTasks session={session} jobs={jobs} open={open}/>
   </section>
 }
 

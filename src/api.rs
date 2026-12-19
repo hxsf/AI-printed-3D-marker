@@ -33,6 +33,7 @@ use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
 
 mod model_job;
+mod slice_tasks;
 
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
@@ -193,6 +194,7 @@ fn router_with_worker(
 ) -> Router {
     Router::new()
         .merge(print_queue_routes())
+        .merge(slice_tasks::routes())
         .merge(release_routes())
         .merge(crate::projects::routes())
         .merge(crate::message_files::routes())
