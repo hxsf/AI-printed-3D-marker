@@ -22,6 +22,20 @@ pub(crate) enum HoleRequest<'a> {
 }
 
 impl<'a> HoleRequest<'a> {
+    // Local prompts also accept unfinished numbers (including an empty
+    // value before "mm"). Only a complete named command can switch away
+    // from a pending parameter question. The recipe still checks the range.
+    pub(crate) fn is_diameter_command(&self) -> bool {
+        let Self::Diameter(value) = self else {
+            return false;
+        };
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        match value.split_once('.') {
+            Some((whole, fraction)) => digits(whole) && digits(fraction),
+            None => digits(value),
+        }
+    }
+
     // Only the one declared diameter. Never scan prose for a plausible number,
     // infer a radius, or turn an arbitrary scalar into an unbound edit.
     pub(crate) fn from_text(text: &'a str, answering: bool, tagged: bool) -> Option<Self> {
@@ -318,6 +332,27 @@ mod tests {
             "谢谢",
         ] {
             assert_eq!(edit(text, false), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn only_a_complete_named_diameter_can_replace_a_parameter_question() {
+        let command = |text| {
+            HoleRequest::from_text(text, true, false).is_some_and(|h| h.is_diameter_command())
+        };
+        assert!(command("把孔径改为 8.8 mm"));
+        assert!(command("将中心通孔直径改成 9 毫米。"));
+        for text in [
+            "8.8 mm",
+            "8.8",
+            "把厚度改为 8.8 mm",
+            "孔径改为 8.8",
+            "孔径改为 mm",
+            "孔径改为 8..8 mm",
+            "把孔径改大一点",
+            "孔径改为 8.8 mm，厚度改为 5 mm",
+        ] {
+            assert!(!command(text), "{text}");
         }
     }
 

@@ -906,6 +906,8 @@ PYTHONPATH="$PWD:$PWD/web/scripts" "$MARKER_CAD_PYTHON" \
 
 验收用已构建的 `web/dist`、Chromium、Playwright 和项目 CAD Python。在仓库根运行 `cargo test --locked --test worker_washer_chat -- --ignored --nocapture`。测试用两份固定配方导入合成历史，打开工作台普通发送、追问并补答，核对唯一任务、旧档所有下载摘要、父提交以及新旧实体的布尔差异。只使用本机地址和临时测试配置。
 
+用 `python3 -B tests/worker_washer_diameter_followup.py target/debug web/dist /usr/bin/chromium` 复验历史版追问后改径。工作台在「想调整厚度」之后自动附上 `clarification_of` 时，API 仍核对原版及追问。此时单独发送「把孔径改为 8.8 mm」会在本地改径，标签页解锁与否均不调用模型。只回复「8.8 mm」仍绑定厚度追问。
+
 管理员配置的离线标注决策仍限制为当前版本，且返回值必须与「只改这个孔，直径改为 8.8 mm」中明确给出的声明孔径一致。已有公开 Ø8 方垫片归档（含 manifest.json 和 source 目录）可用 `python3 tests/worker_hole_message.py target/debug web/dist /path/to/root-archive` 复验离线 Ø8.8 回放。
 
 ### 单 Worker 的方垫片单参数编辑

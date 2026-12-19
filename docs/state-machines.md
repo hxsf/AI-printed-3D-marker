@@ -751,6 +751,8 @@ stateDiagram-v2
     Proposed --> Expired: 待答绑定失效或会话进入新修订
     Proposed --> Queued: 该条建议确认通过，新尝试、唯一任务和回执一起提交
     OnlineAsk --> Deciding: 同一配置、版本和追问的相邻补答
+    OnlineAsk --> Local: 同版独立改径命令，核对原追问后本地处理
+    Proposed --> Local: 同版独立改径命令，原建议随新修订失效
     Deciding --> Finished: 无操作、校验失败或 API 重启中断
     Deciding --> Queued: 核对原文、操作、单位及冻结值后原子写入补丁和任务
     Queued --> Cancelled: 撤回先提交，空闲且无新预览
