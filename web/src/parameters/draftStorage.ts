@@ -41,7 +41,9 @@ const ownerKey = (session: string) => `marker-workbench/parameter-owner-v1/${ses
 export function submissionClaims(session: string) {
   let claims = owners.get(session)
   try {
-    claims ??= sessionStorage.getItem(ownerKey(session)) ?? undefined
+    // A same-origin popup can inherit the opener's sessionStorage. Without
+    // an exclusive lock only the page that sent the request can control it.
+    if (navigator.locks) claims ??= sessionStorage.getItem(ownerKey(session)) ?? undefined
   } catch {
     // Only the in-memory binding is available.
   }
@@ -87,7 +89,7 @@ export function rememberSubmission(session: string, submission: string, previous
   void protectSubmission(submission)
   owners.set(session, claims)
   try {
-    sessionStorage.setItem(ownerKey(session), claims)
+    if (navigator.locks) sessionStorage.setItem(ownerKey(session), claims)
   } catch {
     // The in-memory binding still works until the tab closes.
   }

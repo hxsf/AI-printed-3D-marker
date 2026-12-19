@@ -149,6 +149,16 @@ function duration(seconds: number) {
   return `${hours ? `${hours} 小时 ` : ''}${Math.floor(rounded % 3600 / 60)} 分 ${rounded % 60} 秒`
 }
 
+type WriteWarning<T> = { message: string; expected?: T }
+
+// Only an uncertain transport result can be resolved by a later GET.
+// Preserve explicit API refusals and failed archive checks.
+function writeWarning<T>(error: unknown, expected: T): WriteWarning<T> {
+  return error instanceof TypeError || error instanceof SyntaxError
+    ? { message: '未收到操作回执，请核对最新状态。', expected }
+    : { message: errorMessage(error) }
+}
+
 function SliceActions({ reference, slice, verified, queue, refresh, queued, published, sourceCommitId }: QueueProps & {
   reference: SliceReference; slice: ReadySlice; verified: boolean
   queued: (item?: QueueItem) => void; published: () => void; sourceCommitId?: string
@@ -162,7 +172,12 @@ function SliceActions({ reference, slice, verified, queue, refresh, queued, publ
   const problem = item && queueProblem(item)
   const readError = current.error ?? (confirmation && (queue.error ?? check.error))
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string>()
+  const [error, setError] = useState<WriteWarning<'confirm' | 'enqueue'>>()
+  useEffect(() => {
+    if ((error?.expected === 'confirm' && confirmation) || (error?.expected === 'enqueue' && item)) {
+      setError(undefined)
+    }
+  }, [error, confirmation, item])
   const pending = useRef(false)
   // A late write may invalidate the global list, but must never select a row
   // or open a dock on behalf of a different Viewer.
@@ -178,7 +193,7 @@ function SliceActions({ reference, slice, verified, queue, refresh, queued, publ
     queued(entry)
   }
 
-  async function apply(action: () => Promise<void>) {
+  async function apply(expected: 'confirm' | 'enqueue', action: () => Promise<void>) {
     if (pending.current || !verified) return
     pending.current = true
     setBusy(true)
@@ -186,7 +201,7 @@ function SliceActions({ reference, slice, verified, queue, refresh, queued, publ
     try {
       await action()
     } catch (error) {
-      setError(error instanceof TypeError ? '未收到操作回执，请核对最新状态。' : errorMessage(error))
+      setError(writeWarning(error, expected))
       refresh()
     } finally {
       pending.current = false
@@ -196,7 +211,7 @@ function SliceActions({ reference, slice, verified, queue, refresh, queued, publ
 
   return <div className="slice-actions">
     <button type="button" className={confirmation ? undefined : 'primary'} disabled={!verified || busy || confirmation !== null}
-      onClick={() => void apply(async () => {
+      onClick={() => void apply('confirm', async () => {
         setConfirmed(await confirmSlice(slice))
         // A different client may have already confirmed and queued this job.
         refresh()
@@ -207,7 +222,7 @@ function SliceActions({ reference, slice, verified, queue, refresh, queued, publ
       <button type="button" onClick={refresh}>重试</button></p>
       : item ? <button type="button" onClick={() => show(item)}>{item.state === 'pending' ? '查看待打印队列' : '查看队列记录'}</button>
       : confirmation === null || item === null ? <button type="button" className={confirmation ? 'primary' : undefined}
-        disabled={!verified || busy || !confirmation} onClick={() => confirmation && void apply(async () => {
+        disabled={!verified || busy || !confirmation} onClick={() => confirmation && void apply('enqueue', async () => {
           show(await enqueueSlice(confirmation))
         })}>加入本机待打印队列</button>
       : <small role="status">正在核对队列…</small>}
@@ -215,7 +230,7 @@ function SliceActions({ reference, slice, verified, queue, refresh, queued, publ
     {problem && <p role="alert" className="error-text">{problem}</p>}
     {confirmation && <ReleasePublisher reference={reference} slice={slice} confirmation={confirmation}
       verified={verified} published={published} sourceCommitId={sourceCommitId}/>}
-    {error && <p className="error-text" role="alert">{error}</p>}
+    {error && <p className="error-text" role="alert">{error.message}</p>}
   </div>
 }
 
@@ -327,7 +342,11 @@ export function PrintQueue({ queue, selected, namePreview, open, refresh }: Queu
 }) {
   const { after, setAfter } = queue
   const [busy, setBusy] = useState<string>()
-  const [error, setError] = useState<string>()
+  const [error, setError] = useState<WriteWarning<string>>()
+  useEffect(() => {
+    if (error?.expected && queue.data?.items.some(item =>
+      item.id === error.expected && item.state === 'cancelled' && !queueProblem(item))) setError(undefined)
+  }, [error, queue.data])
   const pending = useRef(false)
   async function cancel(id: string) {
     if (pending.current) return
@@ -337,7 +356,7 @@ export function PrintQueue({ queue, selected, namePreview, open, refresh }: Queu
     try {
       await cancelQueued(id)
     } catch (error) {
-      setError(errorMessage(error))
+      setError(writeWarning(error, id))
     } finally {
       refresh()
       pending.current = false
@@ -346,7 +365,7 @@ export function PrintQueue({ queue, selected, namePreview, open, refresh }: Queu
   }
   return <div className="slice-panel">
     <button type="button" className="slice-secondary" onClick={refresh}>刷新队列</button>
-    {error && <p className="error-text" role="alert">{error}</p>}
+    {error && <p className="error-text" role="alert">{error.message}</p>}
     {queue.error ? <p className="error-text" role="alert">无法核对队列 · {queue.error}</p>
       : !queue.data ? <p role="status">正在读取本机队列…</p>
       : !queue.data.items.length ? <p>暂无待打印记录</p>

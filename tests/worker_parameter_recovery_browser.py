@@ -82,6 +82,24 @@ def check(browser, bins, tmp, get, url, project):
     writes.clear()
     owner.reload()
     expect(button(owner, STOP)).to_be_enabled(timeout=12_000)
+    # Opening a window can copy the submitting tab's storage, even if that
+    # window cannot coordinate through Web Locks. It must remain an observer.
+    context.add_init_script("""if (window.opener)
+        Object.defineProperty(navigator, 'locks', {value: undefined})""")
+    with owner.expect_popup() as popup:
+        owner.evaluate("() => { window.open(location.href, '_blank') }")
+    clone = popup.value
+    expect(clone.get_by_text(QUEUED, exact=True)).to_be_visible()
+    assert clone.evaluate("() => !navigator.locks")
+    assert clone.evaluate("sid => sessionStorage.getItem('marker-workbench/parameter-owner-v1/' + sid)",
+                          sid) == job["submission_id"]
+    expect(clone.get_by_role("textbox", name="thickness_mm")).to_be_visible(timeout=12_000)
+    for action in (RECOVER, STOP):
+        expect(button(clone, action)).to_have_count(0)
+    expect(button(owner, STOP)).to_be_enabled()
+    assert not writes
+    clone.close()
+    print("PASS copied tab marker without Web Locks supplies no control")
     peer = page()
     button(peer, RECOVER).click()
     expect(peer.get_by_text("另一个标签页正在控制此任务。请回到该标签页取消排队。")).to_be_visible()

@@ -270,6 +270,7 @@ stateDiagram-v2
     Unconfirmed --> Accepted: 查询核实本次提交已受理
     Unconfirmed --> Submitting: 用户核对输入后显式重试
     Accepted --> ReadOnly: 手调仍在排队，原提交页已关闭
+    ReadOnly --> ReadOnly: 无 Web Locks、其他页面持锁或证据不足
     ReadOnly --> Withdrawable: 用户主动恢复，核对原回执和排队状态并取得独占锁
     Withdrawable --> Applied: 用户取消，复核通过且先于预约提交
     Withdrawable --> ReadOnly: 切换会话、刷新或失去核对依据
@@ -287,7 +288,7 @@ stateDiagram-v2
 
 用 `tests/worker_parameter_receipts.py` 核验并发重放、冲突和撤回后重启。用 `tests/worker_parameter_tabs_browser.py` 在同一浏览器的两个标签对历史 Ø8 垫片同填 5.62 mm，分别中断未送达和已受理的请求，核对唯一归属、输入保留及真实 CAD 归档。
 
-用 `python3 -B tests/worker_parameter_recovery_browser.py target/debug web/dist /usr/bin/chromium` 复验关页后同项目仍报 `project_busy`、恢复只读、撤销释放占用、错配拒绝和真实 Worker 抢先预约。只用离线决策生成两份合成方垫片归档。
+用 `python3 -B tests/worker_parameter_recovery_browser.py target/debug web/dist /usr/bin/chromium` 复验关页后同项目仍报 `project_busy`、恢复只读、撤销释放占用、错配拒绝和真实 Worker 抢先预约。另用禁用 Web Locks 的同源弹窗验证复制的请求编号不能取得撤销权限。只用离线决策生成两份合成方垫片归档。
 
 ## 预览与标注不变量
 
@@ -585,6 +586,8 @@ stateDiagram-v2
 持久化的是不可变队列绑定和可一次写入的取消时间。API 对未取消项按当次完整性核对派生 `pending` 或 `blocked`，不把旧的可用状态缓存成结果。取消优先显示 `cancelled`，归档状态仍独立核对。对同一次确认的重试会保留原队列项及取消时间，归档异常时返回错误。若要再次加入队列，可创建并确认新的切片作业。
 
 复核是独立的浏览器状态。选择原队列项与盘号后进入校验，核对通过才显示刀路。切盘或刷新会重新核对对应引用，迟到结果不能覆盖新选择。错误时清空画布，重试仍绑定原项。待打印及已取消的完整归档可复核，阻塞或缺失归档不能用其他模型代替。整个过程不改变上图中的持久状态。
+
+切片确认、入队或取消的响应丢失时，浏览器只刷新 GET。仅在查到该切片的确认、对应的入队记录或原条目的取消状态后，才清除相应的回执缺失提示。未送达的请求保留提示，明确拒绝和归档校验错误按原错误展示。切片详情核对期间不提供入队操作，已取消记录保留只读复核入口。
 
 `printable` 只表示未取消且归档完整的本机待打印项。状态机止于等待、阻塞或取消。 [HTTP 契约](api-contract.md#m4--本机待打印队列)
 

@@ -102,6 +102,82 @@ def queue_once(page, c, old, ready, files, actions):
     return item
 
 
+def check_lost_actions(browser, data, bins, web, sid, job):
+    """Start from the ready, still unconfirmed snapshot. Never run a second slice."""
+    with api(bins, data, "--single-worker", "--web-dir", web, "--cad-python", sys.executable) as (get, url):
+        page = local_page(browser, url)
+        record_web_crypto(page.context)
+        path = "/v1/slices/" + job["slice_id"]
+        writes, errors = [], []
+        page.on("request", lambda r: writes.append(r.url) if r.method != "GET" else None)
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto("/?session=" + sid)
+        with page.expect_response("**/feedback-actions"):
+            card(page, job).click()
+        panel = result(page)
+        confirm = button(panel, "确认此切片结果")
+        join = button(panel, "加入本机待打印队列")
+        expect(confirm).to_be_enabled()
+        expect(join).to_be_disabled()
+        assert get(path)["confirmation"] is None and get(QUEUE)["items"] == []
+        writes.clear()
+
+        def disconnect(target, control, status=None):
+            replies = []
+
+            def cut(route):
+                if status:
+                    response = route.fetch()
+                    replies.append((response.status, response.json()))
+                route.abort("connectionreset")
+
+            page.route(url + target, cut, times=1)
+            with page.expect_event("requestfailed", predicate=lambda r: r.url == url + target):
+                control.click()
+            if status:
+                (code, receipt), = replies
+                assert code == status
+                return receipt
+
+        # A failed transmission cannot be treated as success just because a
+        # read returned 200. The matching state change must have happened.
+        warning = page.get_by_text("未收到操作回执，请核对最新状态。", exact=True)
+        disconnect(path + "/confirm", confirm)
+        expect(warning).to_be_visible()
+        expect(confirm).to_be_enabled()
+        assert get(path)["confirmation"] is None
+        confirmed = disconnect(path + "/confirm", confirm, 200)
+        expect(join).to_be_enabled()
+        expect(panel.get_by_role("alert")).to_have_count(0)
+        assert get(path)["confirmation"] == confirmed
+        disconnect(QUEUE, join)
+        expect(warning).to_be_visible()
+        expect(join).to_be_enabled()
+        assert get(QUEUE)["items"] == []
+        item = disconnect(QUEUE, join, 201)
+        expect(button(panel, "查看待打印队列")).to_be_enabled()
+        expect(panel.get_by_role("alert")).to_have_count(0)
+        assert get(QUEUE)["items"] == [item] and item["binding"]["selection"]["confirmation_id"] == confirmed["id"]
+        button(panel, "查看待打印队列").click()
+        entry = row(page, item)
+        cancel = QUEUE + "/" + item["id"] + "/cancel"
+        disconnect(cancel, button(entry, "取消待打印"))
+        expect(warning).to_be_visible()
+        expect(entry).to_contain_text("待打印")
+        assert get(QUEUE)["items"] == [item]
+        cancelled = disconnect(cancel, button(entry, "取消待打印"), 200)
+        expect(entry).to_contain_text("已取消")
+        expect(panel).to_contain_text("· 已取消")
+        expect(join).to_have_count(0)
+        expect(warning).to_have_count(0)
+        expect(page.get_by_role("region", name="本机待打印队列").get_by_role("alert")).to_have_count(0)
+        assert get(QUEUE)["items"] == [cancelled] and cancelled["id"] == item["id"]
+        assert writes == [url + path + "/confirm"] * 2 + [url + QUEUE] * 2 + [url + cancel] * 2
+        assert not errors
+        page.close()
+        print("PASS unsent vs lost confirmation, enqueue and cancellation: exact GET recovery, no automatic writes")
+
+
 def check_queue_status(browser, tmp, bins, web, item):
     # Keep the original pending archive. No Worker or second slice in this copy.
     data = tmp / "queue-copy"
@@ -114,6 +190,9 @@ def check_queue_status(browser, tmp, bins, web, item):
         page.on("pageerror", lambda error: errors.append(str(error)))
         binding = item["binding"]
         sid = binding["session_id"]
+        project, = get("/v1/projects")["items"]
+        assert project["default_session_id"] == sid
+        sibling = get(f"/v1/projects/{project['project_id']}/sessions", submit(), 201)["session_id"]
         slice_id = binding["selection"]["slice_id"]
         page.goto("/?session=" + sid)
         with page.expect_response("**/feedback-actions") as opened:
@@ -179,6 +258,14 @@ def check_queue_status(browser, tmp, bins, web, item):
         status("已取消")
         (route, reply), = held
         assert reply.json()["items"] == [item]
+        # A stale response must also lose after leaving and returning to the
+        # original workspace. The global queue is not a session slice history.
+        page.locator(f'[data-session="{sibling}"]').click()
+        expect(page.get_by_text("暂无对话记录", exact=True)).to_be_visible()
+        expect(page.locator(".slice-actions")).to_have_count(0)
+        expect(page.locator(".slice-conversation button.preview-card")).to_have_count(0)
+        page.locator(f'[data-session="{sid}"]').click()
+        status("已取消")
         with page.expect_response(route.request.url):
             route.fulfill(response=reply)
         status("已取消")
@@ -191,7 +278,7 @@ def check_queue_status(browser, tmp, bins, web, item):
         status("已取消")
         assert not writes and not errors and get(QUEUE)["items"] == [cancelled]
         page.close()
-        print("PASS read-only recovery, unavailable queue, 3MF damage, cancellation, reload and plate 2 review")
+        print("PASS read-only recovery, unavailable queue, 3MF damage, cancellation, late page after session switch, reload and plate 2 review")
 
 
 def check(browser, tmp, bins, web, runtime):
@@ -283,6 +370,8 @@ def check(browser, tmp, bins, web, runtime):
         observer.close()
         print("PASS fresh context GET only, 8 identical replays, changed plan rejected, no automatic resubmission")
 
+    # Copy the closed API's ready archive before any confirmation or queue writes.
+    unconfirmed = shutil.copytree(tmp / "data", tmp / "unconfirmed")
     # Same browser tab, same origin. No live Worker can hide a second dispatch.
     with api(bins, tmp / "data", *options, "--bind", url.removeprefix("http://")) as (get, restarted):
         assert restarted == url and not (tmp / "slice/bambu.sock").exists()
@@ -311,6 +400,7 @@ def check(browser, tmp, bins, web, runtime):
         assert db.execute("SELECT count(*) FROM local_releases").fetchone() == (0,)
         print("PASS one approval, job, submission, confirmation and pending item, zero releases")
     check_queue_status(browser, tmp, bins, web, item)
+    check_lost_actions(browser, unconfirmed, bins, web, sid, job)
 
 
 if __name__ == "__main__":
