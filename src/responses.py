@@ -28,6 +28,8 @@ def main():
     body = json.dumps(dict(
         model=config["model"], store=False, max_output_tokens=1024,
         instructions="Only create an explicitly requested square washer with a centered round through hole. "
+        "For a follow-up, read clarification.earlier_text (if present), clarification.text, then text "
+        "as one request in chronological order. Keep explicit dimensions unless the user revises them. "
         "Use plain mm decimals with at most two decimal places. Side 10-200, thickness 1-30, diameter 2 to side minus 4. "
         "Ask for missing dimensions. For anything else use no_action. Never infer unspecified dimensions.",
         input=json.dumps(config["input"], ensure_ascii=False),

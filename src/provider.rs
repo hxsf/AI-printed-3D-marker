@@ -8,6 +8,7 @@ use axum::{Extension, Json, body::Bytes, http::HeaderMap};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    collections::VecDeque,
     os::unix::fs::PermissionsExt,
     process::Stdio,
     sync::{Arc, Mutex},
@@ -20,13 +21,37 @@ pub(crate) struct Provider {
     access: Option<String>,
     config: Arc<Mutex<Option<Config>>>,
 }
-#[derive(Clone)]
-pub(crate) struct Config {
+
+struct Config {
     base: String,
     model: String,
     key: String,
     version: String,
+    pending: VecDeque<Question>,
 }
+
+// A selection authorizes one settings generation. Never look up a new
+// endpoint for an already submitted message, even if its URL looks the same.
+pub(crate) struct Selection {
+    version: String,
+    config: Arc<Mutex<Option<Config>>>,
+}
+
+// The fixed ask decision contains no partial dimensions. Keep just the two
+// inputs needed to supply three dimensions separately. No transcript scan.
+struct Question {
+    session_id: String,
+    attempt_id: String,
+    revision: i64,
+    message_id: i64,
+    text: String,
+    earlier_text: Option<String>,
+}
+
+const MAX_QUESTIONS: usize = 64;
+const MAX_PRIOR_BYTES: usize = 2048;
+const RESTART: &str = "模型设置已更改或首件追问已失效，请重新发送完整的方垫片要求";
+const LIMIT: &str = "首件追问已达轮数或长度上限，请在新消息中写明方垫片边长、厚度和中心通孔直径";
 
 impl Provider {
     pub fn new(enabled: bool) -> Self {
@@ -68,24 +93,26 @@ impl Provider {
         }
         Ok(())
     }
-    pub fn selected(&self, headers: &HeaderMap) -> Result<Option<Config>> {
+    pub fn selected(&self, headers: &HeaderMap) -> Result<Option<Selection>> {
         let Some(version) = headers.get("x-provider-version") else {
             return Ok(None);
         };
         self.authorize(headers)?;
-        self.config
-            .lock()
-            .unwrap()
-            .clone()
+        let state = self.config.lock().unwrap();
+        let current = state
+            .as_ref()
             .filter(|c| version.as_bytes() == c.version.as_bytes())
-            .map(Some)
             .ok_or_else(|| {
                 Error::new(
                     409,
                     "provider_changed",
                     "模型设置已更改或已重启，请重新打开设置",
                 )
-            })
+            })?;
+        Ok(Some(Selection {
+            version: current.version.clone(),
+            config: self.config.clone(),
+        }))
     }
 }
 
@@ -152,6 +179,7 @@ pub(crate) async fn settings(
                 model,
                 key,
                 version: uuid::Uuid::new_v4().to_string(),
+                pending: VecDeque::new(),
             });
         }
     }
@@ -190,12 +218,65 @@ fn parse_decision(raw: &[u8]) -> std::result::Result<ProjectAction, &'static str
     Ok(action)
 }
 
-async fn decide(c: Config, obs: &Value) -> std::result::Result<ProjectAction, &'static str> {
-    let prior = &obs["clarification"];
-    let input = json!({"text":obs["text"],"clarification":if prior.is_null(){Value::Null}else{json!({"text":prior["text"],"question":prior["question"]})}});
-    let payload =
-        serde_json::to_vec(&json!({"base":c.base,"key":c.key,"model":c.model,"input":input}))
-            .unwrap();
+impl Selection {
+    fn prepare(
+        &self,
+        id: &str,
+        obs: &Value,
+    ) -> std::result::Result<(Vec<u8>, Option<Question>), &'static str> {
+        let state = self.config.lock().unwrap();
+        let config = state
+            .as_ref()
+            .filter(|c| c.version == self.version)
+            .ok_or(RESTART)?;
+        let sid = obs["session_id"].as_str().ok_or(RESTART)?;
+        let text = obs["text"].as_str().ok_or(RESTART)?;
+        let revision = obs["input_revision"].as_i64().ok_or(RESTART)?;
+        let message_id = obs["message_id"].as_i64().ok_or(RESTART)?;
+        let prior = &obs["clarification"];
+        let mut input = json!({"text":text,"clarification":null});
+        let previous = if prior.is_null() {
+            None
+        } else {
+            // project_observation checked the persisted link and question.
+            // Only our own committed ask can authorize forwarding its input.
+            let q = config
+                .pending
+                .iter()
+                .find(|q| {
+                    q.session_id == sid
+                        && prior["attempt_id"] == q.attempt_id
+                        && prior["message_id"] == q.message_id
+                        && prior["text"] == q.text
+                        && prior["input_revision"] == q.revision
+                        && q.revision.checked_add(1) == Some(revision)
+                })
+                .ok_or(RESTART)?;
+            input["clarification"] = json!({"text":q.text,"question":prior["question"]});
+            if let Some(earlier) = &q.earlier_text {
+                input["clarification"]["earlier_text"] = json!(earlier);
+            }
+            Some(q)
+        };
+        let next = (previous.is_none_or(|q| q.earlier_text.is_none())
+            && text.len() + previous.map_or(0, |q| q.text.len()) <= MAX_PRIOR_BYTES)
+            .then(|| Question {
+                session_id: sid.into(),
+                attempt_id: id.into(),
+                revision,
+                message_id,
+                text: text.into(),
+                earlier_text: previous.map(|q| q.text.clone()),
+            });
+        let payload = serde_json::to_vec(&json!({
+            "base":config.base,"key":config.key,"model":config.model,"input":input
+        }))
+        .unwrap();
+        Ok((payload, next))
+    }
+}
+
+async fn decide(payload: Vec<u8>) -> std::result::Result<ProjectAction, &'static str> {
     let mut cmd = tokio::process::Command::new("python3");
     cmd.env_clear().env("PATH", "/usr/local/bin:/usr/bin:/bin");
     if let Some(ca) = std::env::var_os("SSL_CERT_FILE") {
@@ -230,44 +311,87 @@ async fn decide(c: Config, obs: &Value) -> std::result::Result<ProjectAction, &'
     }
 }
 
-pub(crate) async fn dispatch(store: Arc<Store>, id: String, config: Config) -> Result<()> {
+pub(crate) async fn dispatch(store: Arc<Store>, id: String, selected: Selection) -> Result<()> {
     let obs = crate::api::run(store.clone(), {
         let id = id.clone();
         move |s| s.project_observation(&id)
     })
-    .await?;
-    let revision = obs["input_revision"].as_i64().ok_or_else(Error::missing)?;
-    let decision = decide(config, &obs).await;
+    .await;
+    // Admission has already committed. A broken binding also needs to finish
+    // the attempt so it cannot leave this project's writer occupied.
+    let prepared = obs
+        .as_ref()
+        .map_err(|_| RESTART)
+        .and_then(|o| selected.prepare(&id, o));
+    let (decision, next) = match prepared {
+        Ok((payload, next)) => (decide(payload).await, next),
+        Err(reason) => (Err(reason), None),
+    };
     crate::api::run(store, move |s| {
         let mut conn = s.connection()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let revision = match obs {
+            Ok(obs) => obs["input_revision"].as_i64(),
+            Err(_) => store::attempt(&tx, &id)?["input_revision"].as_i64(),
+        }
+        .ok_or_else(Error::missing)?;
         let row = store::fence(&tx, &id, revision, true)?;
         if !row["checkpoint"].is_null() {
             return Err(Error::invalid("首件已有决策"));
         }
+        let sid = row["session_id"].as_str().ok_or_else(Error::missing)?;
+        // Recheck after HTTPS. Publish a pending binding only with a committed
+        // ask, while settings and the next reader are still excluded.
+        let mut state = selected.config.lock().unwrap();
+        let current = state.as_mut().filter(|c| c.version == selected.version);
+        let decision = match decision {
+            _ if current.is_none() => Err(RESTART),
+            Ok(ProjectAction::Ask { .. }) if next.is_none() => Err(LIMIT),
+            other => other,
+        };
+        let asked = matches!(decision, Ok(ProjectAction::Ask { .. }));
+        let reply = |reason: &str| {
+            let event = json!({
+                "input_revision": revision, "stage": "scripted_reply",
+                "message": format!("消息已保存，未创建模型。{reason}。")
+            });
+            store::event(&tx, sid, &id, None, "progress", event)
+        };
         match decision {
             Ok(action) => {
-                let input = ProjectDecisionInput { input_revision: revision, decision: action };
+                if matches!(action, ProjectAction::NoAction) {
+                    reply("模型未识别出可执行的中心通孔方垫片要求")?;
+                }
+                let input = ProjectDecisionInput {
+                    input_revision: revision,
+                    decision: action,
+                };
                 if s.accept_project_decision_in(&tx, &id, input)?.is_some() {
                     tx.execute(
-                        "INSERT INTO remote_worker_jobs(attempt_id,kind) VALUES (?1,'initial_square_washer')",
+                        "INSERT INTO remote_worker_jobs(attempt_id,kind)
+                         VALUES (?1,'initial_square_washer')",
                         [&id],
                     )?;
                 }
             }
             Err(reason) => {
-                let sid = row["session_id"].as_str().ok_or_else(Error::missing)?;
-                let event = json!({
-                    "input_revision": revision, "stage": "scripted_reply",
-                    "message": format!("{reason}，消息已保存，未创建模型")
-                });
-                store::event(&tx, sid, &id, None, "progress", event)?;
+                reply(reason)?;
                 store::finish_attempt(&tx, &id, sid, "failed")?;
             }
         }
         tx.commit()?;
+        if let Some(config) = current {
+            config.pending.retain(|q| q.session_id != sid);
+            if asked && let Some(next) = next {
+                if config.pending.len() == MAX_QUESTIONS {
+                    config.pending.pop_front();
+                }
+                config.pending.push_back(next);
+            }
+        }
         Ok(())
-    }).await
+    })
+    .await
 }
 
 #[test]
