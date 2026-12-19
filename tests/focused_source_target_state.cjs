@@ -21,6 +21,12 @@ const ts = require(require.resolve('typescript', { paths: [path.join(repo, 'web'
 const sha = value => createHash('sha256').update(value).digest('hex');
 const file = 'web/src/review/App.tsx';
 const source = fs.readFileSync(path.join(repo, file), 'utf8');
+const providerFile = 'web/src/review/providerAccess.ts';
+const providerSource = fs.readFileSync(path.join(repo, providerFile), 'utf8');
+const provider = ts.transpileModule(providerSource, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }, reportDiagnostics: true,
+});
+assert.equal((provider.diagnostics ?? []).filter(item => item.category === ts.DiagnosticCategory.Error).length, 0);
 const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const names = ['selectSourceTarget', 'resolvedSourceTarget', 'messageSourceContext'];
 const declarations = names.map(name => {
@@ -52,7 +58,11 @@ const expected = (preview, clarification) => ({ base_preview_id: preview?.id ?? 
   ...(clarification ? { clarification_of: 'question' } : {}) });
 
 function fixture() {
+  // Use the production tab-local module, with a fresh instance for each case.
+  const access = {};
+  vm.runInNewContext(provider.outputText, { exports: access }, { filename: providerFile, timeout: 1000 });
   const state = {
+    activeProvider: access.activeProvider, unlock: access.unlock,
     sourceTargets: { current: {} }, evidenceViews: { current: new Set() },
     session: { id: sid, status: { scripted_replay: true, input_revision: 7 }, attempts: {} },
     conversation: { messages: [] }, parameters: { drafts: {}, inputs: {} },
@@ -155,11 +165,36 @@ test('unconfigured replay preserves absent source context', () => {
   const state = fixture(); state.select('model-C'); state.session.status.scripted_replay = false;
   assert.equal(state.context(), undefined);
 });
+test('provider unlock is isolated to one tab and does not promote fallback focus', () => {
+  const state = fixture();
+  state.session.status.scripted_replay = false;
+  state.unlock('fixture-only', 'version-one');
+  assert.deepEqual(state.context(), expected(null));
+  state.select('model-C');
+  assert.deepEqual(state.context(), expected(C));
+  const other = fixture();
+  other.session.status.scripted_replay = false;
+  other.select('model-C');
+  assert.equal(other.context(), undefined);
+});
+test('locked washer requires explicit selection and a settled draft', () => {
+  const state = fixture();
+  state.session.status.scripted_replay = false;
+  const washer = { ...C, cad_identity: { part_id: 'square-washer' } };
+  state.views['model-C'].preview = washer;
+  state.views[draftId].preview = washer;
+  assert.equal(state.context(), undefined);
+  state.select(draftId);
+  assert.deepEqual(state.context(), expected(C));
+  state.parameters.inputs[draftId] = { phase: 'waiting' };
+  assert.equal(state.context(), undefined);
+});
 
 const failed = results.filter(item => item.status === 'failed').length;
 const report = { schema: 'focused-source-target-state/v1', status: failed ? 'failed' : 'passed',
   scope: 'Actual TypeScript declarations with synthetic state only; no React/browser/network/API/Agent/CAD execution. Closed tabs and draft completion are supplied states, not lifecycle tests.',
   repository: repo, source_file: file, source_file_sha256: sha(source), script_sha256: sha(fs.readFileSync(__filename)),
+  provider_file: providerFile, provider_file_sha256: sha(providerSource),
   typescript_version: ts.version,
   declarations: declarations.map(({ name, line, text }) => ({ name, line, sha256: sha(text) })),
   passed: results.length - failed, failed, results };
