@@ -104,20 +104,32 @@ schema 17 在一次事务内扩展 `remote_worker_jobs` 的类型约束和 STEP 
 
 ```mermaid
 sequenceDiagram
+    participant U as 会话运行块
     participant W as Worker
     participant A as API 与 SQLite
     participant C as CAD 子进程
-    W->>A: claim 固定 owner
-    A->>A: 同事务占用唯一位置并写入预约
-    A-->>W: reserved，丢失可由原 owner 重领
-    W->>W: 生成日志 UUID，同步预约文件和目录
-    W->>A: confirm 任务 ID、修订、owner、日志 UUID
-    A->>A: 核对当前尝试并绑定唯一日志
-    A-->>W: claimed 与日志 UUID，丢失可用原日志重试
-    W->>W: 核对回执，持久化 claimed 和启动前的 spawn_pending
-    W->>C: 启动一次
-    W->>A: 对账后按原任务和修订 complete
+    U->>A: 读取会话与尝试的 worker_job
+    alt 普通建模在领取前撤回
+        U->>A: stop 会话、尝试、修订
+        A->>A: 同事务结算 queued、写可见事件并结束尝试
+        A-->>U: cancelled 与原事件 ID
+    else 领取先提交
+        W->>A: claim 固定 owner
+        A->>A: 同事务占用唯一位置并写入预约
+        A-->>W: reserved，丢失可由原 owner 重领
+        U->>A: 旧排队页面请求 stop
+        A-->>U: 409，保留占位
+        W->>W: 生成日志 UUID，同步预约文件和目录
+        W->>A: confirm 任务 ID、修订、owner、日志 UUID
+        A->>A: 核对当前尝试并绑定唯一日志
+        A-->>W: claimed 与日志 UUID，丢失可用原日志重试
+        W->>W: 核对回执，持久化 claimed 和启动前的 spawn_pending
+        W->>C: 启动一次
+        W->>A: 对账后按原任务和修订 complete
+    end
 ```
+
+会话运行块沿用原有 GET 轮询。[建模状态](api-contract.md#单-worker-建模状态与撤回)由 API 在同一读事务内根据尝试、领取、预约和已有事件推导，浏览器无需读取 Worker 日志。撤回只处理尚未分配给 Worker 的普通建模作业，保留消息、检查点、预览及修订。API 不发送进程信号，也不为此路径建立 Docker 清理回执。
 
 确认回执丢失后，Worker 只能用仍处于 `reserved` 阶段的原日志重试确认。授权后丢失日志、进程状态不明或旧库无法证明从未授权时，原位置继续由该任务占用。没有领取租约和超时抢占。API 的终态围栏保护既有归档，不能代替对旧进程是否退出的证明。详细规则见[领取契约](api-contract.md#显式单-worker-领取契约)和[故障验收](state-machines.md#显式单-worker-的持久领取)。
 

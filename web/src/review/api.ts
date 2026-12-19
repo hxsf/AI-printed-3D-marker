@@ -1,4 +1,5 @@
 import type { PreviewMaterial } from './previewMaterials'
+import type { ModelJob } from './modelJob'
 
 export type Point = [number, number, number]
 export type EntityKind = 'face' | 'edge' | 'part'
@@ -81,7 +82,7 @@ export interface SessionEvent {
   attempt_id: string
   preview_id: string | null
   kind: string
-  payload: { input_revision?: number; message?: string; outcome?: string; stage?: "cad_build" | "scripted_reply" | "scripted_tool" | "source_tool"; previous_attempt_id?: string; material?: PreviewMaterial }
+  payload: { input_revision?: number; message_id?: number; message?: string; outcome?: string; stage?: "cad_build" | "scripted_reply" | "scripted_tool" | "source_tool"; previous_attempt_id?: string; material?: PreviewMaterial }
 }
 
 export interface SessionAttempt {
@@ -91,6 +92,7 @@ export interface SessionAttempt {
   input_revision: number
   goal: string
   state: 'running' | 'superseded' | 'completed' | 'failed' | 'awaiting_input'
+  worker_job?: ModelJob
   acceptance_event?: SessionEvent
   parameter_edit?: { parameter_id: string; value: number; result_preview_id: string | null }
   source_dialogue?: {
@@ -116,6 +118,7 @@ export interface SessionState {
   current_attempt_id: string | null
   current_preview_id: string | null
   state: 'idle' | 'running'
+  worker_job?: ModelJob
   sample_recess_edit_available?: boolean
   scripted_replay?: boolean
 }
@@ -202,23 +205,32 @@ async function loadSession(source: SessionSource, signal: AbortSignal, previous?
   ])
   if (previous && !updates.length &&
       status.input_revision === previous.status.input_revision && status.state === previous.status.state &&
+      status.current_attempt_id === previous.status.current_attempt_id &&
+      status.worker_job?.phase === previous.status.worker_job?.phase &&
       status.current_preview_id === previous.status.current_preview_id &&
       status.sample_recess_edit_available === previous.status.sample_recess_edit_available &&
       status.scripted_replay === previous.status.scripted_replay &&
-      !Object.values(previous.attempts).some(attempt => attempt.state === 'running' && attempt.id !== status.current_attempt_id)) {
+      !Object.values(previous.attempts).some(attempt => needsRefresh(attempt) && attempt.id !== status.current_attempt_id)) {
     return previous
   }
   const attemptIds = new Set(updates.map(event => event.attempt_id))
   if (!previous) previews.forEach(preview => attemptIds.add(preview.attempt_id))
   for (const attempt of Object.values(previous?.attempts ?? {})) {
-    if (attempt.state === 'running') attemptIds.add(attempt.id)
+    if (needsRefresh(attempt)) attemptIds.add(attempt.id)
   }
   if (status.current_attempt_id) attemptIds.add(status.current_attempt_id)
   const attempts = { ...previous?.attempts, ...Object.fromEntries(await Promise.all([...attemptIds].map(async id =>
     [id, await json<SessionAttempt>(`/v1/attempts/${encodeURIComponent(id)}`, signal)] as const))) }
   if (previews.some(preview => preview.session_id !== source.id) || updates.some(event => event.session_id !== source.id) ||
-    Object.values(attempts).some(attempt => attempt.session_id !== source.id)) throw new Error('读取到其他会话的历史，已停止打开')
+    Object.entries(attempts).some(([id, attempt]) => attempt.session_id !== source.id || attempt.id !== id)) {
+    throw new Error('读取到不匹配的会话或执行记录，已停止打开')
+  }
   return { ...source, status, previews, attempts, events: [...previous?.events ?? [], ...updates] }
+}
+
+// /complete can follow the final attempt event immediately before a new turn.
+function needsRefresh(attempt: SessionAttempt) {
+  return attempt.state === 'running' || attempt.worker_job?.phase === 'settling'
 }
 
 function previewPath(id: string) {

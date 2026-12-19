@@ -175,7 +175,7 @@ API 从 manifest 派生参数，从已校验的 `source/model.py` 派生 `source
 | `GET /v1/attempts/{id}` | 执行输入、状态与检查点。 |
 | `POST /v1/attempts/{id}/checkpoint` | `input_revision`、`checkpoint`；返回更新后的执行。 |
 | `POST /v1/attempts/{id}/replace-agent` | `input_revision`。为当前受管 Agent 创建接替尝试并终止旧容器，返回新尝试。 |
-| `POST /v1/sessions/{sid}/attempts/{aid}/stop` | `{input_revision}`。精确停止当前受管尝试；首次 `202` 返回持久回执，同一请求重试读回原尝试的清理状态。见[用户主动停止](#用户主动停止当前受管尝试)。 |
+| `POST /v1/sessions/{sid}/attempts/{aid}/stop` | `{input_revision}`。[受管停止](#用户主动停止当前受管尝试)首次返回 `202`，重试读回清理状态。[单 Worker 撤回](#单-worker-建模状态与撤回)仅限尚未领取的普通建模，返回 `200` 和持久回执。 |
 | `POST /v1/attempts/{id}/resume` | `input_revision`。返回 `201` 和复制了检查点的新执行。 |
 | `POST /v1/attempts/{id}/previews` | `input_revision`、完整 `snapshot`、可选 `complete`（默认 false）。返回 `201` 和冻结的预览。 |
 | `GET /v1/sessions/{id}/previews` | 按创建顺序返回历史预览数组。 |
@@ -591,6 +591,25 @@ API 与 Worker 必须配对升级。Worker 在独立卷原子写入并同步 `ac
 
 通用复跑入口为 `python3 tests/compose_worker_http.py --help`：在专用空 Compose 卷运行 `--phase task --state <本机文件>`，停止 Worker、重启 API 后用同一文件运行 `--phase reopen`；脚本核对固定参数的真实结果及旧档读回，不代替其余恢复场景。
 
+### 单 Worker 建模状态与撤回
+
+在 `--single-worker` 模式，`GET /v1/sessions/{sid}` 对当前尝试、`GET /v1/attempts/{aid}` 对指定尝试返回可选的 `worker_job`，例如 `{"phase":"queued","can_stop":true}`。仅公开 B 手调、方垫片首件和改径作业带此字段。会话与尝试原有的 `state` 保持不变。读取阶段无需提供 Worker 身份，响应禁止缓存。
+
+| phase | 含义 |
+| --- | --- |
+| `queued` | 当前修订已入队，尚未领取。仅此阶段 `can_stop=true`。 |
+| `reserved` | Worker 已预约，尚未确认执行。 |
+| `authorized` | 已绑定启动日志，尚未收到 CAD 启动进展。 |
+| `running` | 已收到 `cad_build` 进展，尚无尝试终态。进展不能证明进程当前仍存活。 |
+| `settling` | 尝试已有结果，仍等待原 Worker 结算，项目继续占用。 |
+| `completed`、`failed`、`superseded` | 已结算，结果见尝试。 |
+| `cancelled` | 用户在领取前撤回，项目已释放。 |
+| `unknown` | 无法证明当前阶段，例如旧领取没有预约记录。禁止撤回。 |
+
+会话运行块的「取消排队」显式提交 `POST /v1/sessions/{sid}/attempts/{aid}/stop`，请求体只接受 `{"input_revision":N}`。成功返回 `200` 和 `{session_id,attempt_id,input_revision,status:"cancelled",event_id}`。API 同事务将作业置为 `settled`、尝试置为原有的 `failed`、会话置为 `idle`，写入带可见消息的 `progress`（`code=worker_job_cancelled`、原修订）和 `attempt_finished`（`outcome=cancelled`）。`event_id` 指向该进度事件。原消息、检查点、预览和修订均保留。原绑定在重启或新尝试开始后仍可重复 POST 读回同一回执。Web 回执丢失后只刷新 GET。
+
+未知尝试返回 `404 not_found`，串会话返回 `422 invalid_reference`，修订不符或已失效的建模尝试返回 `409 stale_attempt`。尚无作业、非建模尝试、STEP 或已预约及执行中的建模作业返回 `409 worker_job_not_queued`。撤回与领取共用 SQLite 即时写入边界，预约先提交即禁止撤回，授权和结算仍只走原协议。详见[状态机与复验](state-machines.md#显式单-worker-的持久领取)。
+
 ## 事务、限制与错误
 
 开始新尝试先比较 `expected_input_revision`。每次 Agent 写入在 SQLite 事务内核对当前执行 ID 和输入修订号；预览、检查点、结束还要求 `running`，文字允许在仍为当前的 `completed` 执行上追加。新快照校验后，CAD 基准关联、所有字节、预览、当前指针和事件在同一事务提交。旧执行晚到不能覆盖新版或已归档资产。
@@ -674,7 +693,7 @@ API 只为已确认 Agent 启动、已关闭私有 socket、实际执行与停�
 
 最终归档与停止竞争同一写入围栏：`complete:true` 的归档先完成，停止返回 `409 stale_attempt`，不撤销已完成版本；停止先提交，旧检查点、进展和归档被拒绝。已归档中间预览但尝试仍 running 时可以停止，该预览保持可读。
 
-停止不自动 resume，也不把保留检查点变成新的执行许可。待清理完成后，用户通过既有消息或参数入口提交新要求，重新绑定明确的已归档基准、源码 commit 与本轮附件；不继承失败尝试的追问或未归档补丁。此入口属于应用控制，不在 Agent 私有 socket 中开放。本候选没有前端停止控件，也不解析普通消息中的“停止”意图。[运行与恢复边界](architecture.md)
+停止不自动 resume，也不把保留检查点变成新的执行许可。待清理完成后，用户通过既有消息或参数入口提交新要求，重新绑定明确的已归档基准、源码 commit 与本轮附件；不继承失败尝试的追问或未归档补丁。此入口属于应用控制，不在 Agent 私有 socket 中开放。受管模式没有前端停止控件。普通消息不会解析为停止指令。[运行与恢复边界](architecture.md)
 
 ## M3 · 模型审批、切片作业与确认
 

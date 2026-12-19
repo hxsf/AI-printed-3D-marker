@@ -82,14 +82,23 @@ stateDiagram-v2
     Waiting --> Finished: 追问、无需建模或决策失败
     Waiting --> Interrupted: API 重启，核实未派发后结束尝试
     [*] --> Queued: 核对归属及参数、STEP 字节或方垫片计划后同事务入队
+    Queued --> Cancelled: 普通建模的精确 stop 先提交，原子结算并释放项目
+    Cancelled --> Cancelled: 原会话、尝试和修订重试，只读原回执
     Queued --> Reserved: 固定 Worker UUID 预约
     Reserved --> Reserved: 领取回执丢失，原 owner 重领
     Reserved --> Claimed: 本地预约日志已同步，API 绑定日志 UUID
-    Reserved --> Settled: 确认前已终态，原 owner 核实后结算
+    Reserved --> Settled: 确认前 STEP 已取消，原 owner 核实后结算
     Queued --> Settled: 派发前过期或用户取消 STEP
     Claimed --> Claimed: 原日志重试确认，或执行状态未知
-    Claimed --> Settled: 原 owner 确认原 revision 已终态
+    Claimed --> Building: CAD 子进程启动后报告 cad_build
+    Claimed --> Settling: 未报告 cad_build 就已写终态
+    Building --> Settling: 已归档或失败，保留领取和项目写锁
+    Settling --> Settled: 原 owner 对原 revision 提交 complete
 ```
+
+图中 `Cancelled` 是已结算的撤回结果，`Building` 和 `Settling` 是领取期间的可见进展，数据库保留原状态集。普通建模的[会话查询和撤回](api-contract.md#单-worker-建模状态与撤回)只允许从 `Queued` 取消。撤回和领取竞争同一即时写事务，先提交的决定结果。预约一经提交，即使确认回执丢失、日志缺失、启动或退出情况不明，停止按钮和原请求都不能释放占位。等待模型决策的尝试尚无作业，STEP 始终使用单独入口。
+
+构建二进制和生产 Web 后，运行 `python3 -B tests/worker_model_job_http.py target/debug web/dist` 检查会话与修订绑定、重复请求、写入回滚、领取与确认竞争、迟到写入、同项目接续和 STEP 边界。再运行 `python3 -B tests/worker_model_job_browser.py target/debug web/dist`，用 Chromium、Playwright、OpenSSL、CadQuery 和回环 HTTPS 替身，从对话撤回排队首件、重新发送，核对另一项目实际领取、授权、启动、退出结算和重启后的预览。改径撤回回执丢失后须从 GET 恢复，旧版所有归档摘要保持一致。
 
 启动时，API 核对会话与当前尝试均为 `running`、输入修订一致，且首件目标、受理事件、原消息和冻结输入相符。只有尚无基准、检查点、预览和任何 Worker 任务的尝试才进入中断结算。API 在一个即时事务中追加可见的 `progress` 消息（`code=provider_interrupted`）和 `attempt_finished`，将尝试置为 `failed`、会话置为 `idle`，保留消息、尝试 ID 和输入修订。重启与原提交重试都不重发模型请求。用户可按当前修订发起新请求，同项目其他会话也可继续。已入队或已领取的任务仍走原结算流程。
 
@@ -162,7 +171,7 @@ flowchart LR
 
 ### 用户主动停止与清理回执
 
-停止复用 `failed` 尝试终态，不增加 cancelled 状态。API 在同一事务内写失败围栏、`attempt_finished` 和单次 `attempt_stop_requested`，保留输入修订、检查点与预览。以下 pending/cleaned/blocked 是停止回执的清理状态，不是新的持久尝试状态：
+受管模式的停止复用 `failed` 尝试终态。API 在同一事务内写失败围栏、`attempt_finished` 和单次 `attempt_stop_requested`，保留输入修订、检查点与预览。以下 pending/cleaned/blocked 仅表示受管停止回执的清理状态。
 
 ```mermaid
 flowchart LR

@@ -32,6 +32,8 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
 
+mod model_job;
+
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
         let mut error = json!({"code":self.code,"message":self.message});
@@ -205,7 +207,10 @@ fn router_with_worker(
         )
         .route("/health", get(|| async { Json(json!({"status":"ok"})) }))
         .route("/v1/sessions", post(create_session))
-        .route("/v1/sessions/{id}", get(read_session))
+        .route(
+            "/v1/sessions/{id}",
+            get(read_session).layer(middleware::from_fn(no_store)),
+        )
         .route("/v1/sessions/{id}/attempts", post(start_attempt))
         .route("/v1/sessions/{id}/managed-attempts", post(start_managed))
         .route("/v1/sessions/{id}/source-edits", post(start_source_edit))
@@ -239,14 +244,17 @@ fn router_with_worker(
             "/v1/sessions/{id}/messages",
             get(list_messages).post(send_message),
         )
-        .route("/v1/attempts/{id}", get(read_attempt))
+        .route(
+            "/v1/attempts/{id}",
+            get(read_attempt).layer(middleware::from_fn(no_store)),
+        )
         .route("/v1/attempts/{id}/checkpoint", post(checkpoint))
         .route("/v1/attempts/{id}/resume", post(resume_attempt))
         .route("/v1/attempts/{id}/replace-agent", post(replace_managed))
         .route("/v1/attempts/{id}/finish", post(finish))
         .route(
             "/v1/sessions/{sid}/attempts/{aid}/stop",
-            post(stop_managed_attempt),
+            post(stop_attempt).layer(middleware::from_fn(no_store)),
         )
         .route("/v1/attempts/{id}/previews", post(add_preview))
         .route("/v1/attempts/{id}/events", post(append_event))
@@ -400,8 +408,14 @@ async fn create_session(
 async fn read_session(
     State(s): State<Arc<Store>>,
     Extension(supervisor): Extension<Option<Arc<AgentSupervisor>>>,
+    remote: Option<Extension<RemoteMode>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>> {
+    if remote.is_some() {
+        return run(s, move |s| model_job::read_session(s, &id))
+            .await
+            .map(Json);
+    }
     let mut session = run(s, move |s| s.session(&id)).await?;
     if supervisor.is_some() {
         session["sample_recess_edit_available"] = json!(true);
@@ -414,10 +428,20 @@ async fn read_session(
     }
     Ok(Json(session))
 }
-async fn read_attempt(State(s): State<Arc<Store>>, Path(id): Path<String>) -> Result<Json<Value>> {
-    Ok(Json(with_edit_details(
-        run(s, move |s| s.attempt(&id)).await?,
-    )))
+async fn read_attempt(
+    State(s): State<Arc<Store>>,
+    remote: Option<Extension<RemoteMode>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    let attempt = run(s, move |s| {
+        if remote.is_some() {
+            model_job::read_attempt(s, &id)
+        } else {
+            s.attempt(&id)
+        }
+    })
+    .await?;
+    Ok(Json(with_edit_details(attempt)))
 }
 
 fn with_edit_details(mut attempt: Value) -> Value {
@@ -669,11 +693,27 @@ async fn resume_attempt(
         Json(run(s, move |s| s.resume_attempt(&id, input)).await?),
     ))
 }
-async fn stop_managed_attempt(
+async fn stop_attempt(
+    State(store): State<Arc<Store>>,
     Extension(supervisor): Extension<Option<Arc<AgentSupervisor>>>,
+    remote: Option<Extension<RemoteMode>>,
     Path((sid, aid)): Path<(String, String)>,
-    Body(input): Body<StopAttempt>,
+    Body(raw): Body<Box<serde_json::value::RawValue>>,
 ) -> Result<impl IntoResponse> {
+    // Derived struct deserialization also accepts positional arrays. Require
+    // an explicit revision key and keep duplicate-field checking on the wire.
+    if !raw.get().trim_start().starts_with('{') {
+        return Err(Error::invalid("Stop requires an input_revision object"));
+    }
+    let input: StopAttempt =
+        serde_json::from_str(raw.get()).map_err(|err| Error::invalid(err.to_string()))?;
+    if remote.is_some() {
+        let receipt = run(store, move |s| {
+            model_job::stop(s, &sid, &aid, input.input_revision)
+        })
+        .await?;
+        return Ok((StatusCode::OK, Json(receipt)));
+    }
     let supervisor = supervisor
         .ok_or_else(|| Error::new(503, "agents_disabled", "Managed Agents are not configured"))?;
     let receipt = supervisor

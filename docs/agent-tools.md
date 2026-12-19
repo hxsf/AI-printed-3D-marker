@@ -2,7 +2,7 @@
 
 工具按执行入口维护。HTTP 路径是本地实现使用的传输，权限仍由 API 和尝试的私有 socket 决定。当前执行器由 Rust 驱动。尚无模型服务、模型工具注册或自由 shell。
 
-用户停止是应用控制：`POST /v1/sessions/{sid}/attempts/{aid}/stop` 不属于 Agent 工具，也不在其私有 socket 开放。接受后先以 failed 终态撤销旧写入资格，再清理 Agent/CAD；pending 或 blocked 不代表清理完成。停止不自动恢复检查点，后续要求经原入口重新冻结明确归档基准和本轮输入。当前无 UI 停止控件或自然语言停止解析。[运行与恢复边界](architecture.md)
+用户停止属于应用控制。`POST /v1/sessions/{sid}/attempts/{aid}/stop` 不属于 Agent 工具，也不在其私有 socket 开放。受管模式接受后先以 failed 终态撤销旧写入资格，再清理 Agent/CAD。pending 或 blocked 不代表清理完成。停止不自动恢复检查点，后续要求经原入口重新冻结明确归档基准和本轮输入。会话按钮仅用于[单 Worker 建模入队后的领取前撤回](api-contract.md#单-worker-建模状态与撤回)，不解析自然语言停止指令。[运行与恢复边界](architecture.md)
 
 监督器可在启动确认、socket 关闭且本次 CAD scope 完整排空后记录内部停止恢复证据；同目录重启只据原停止绑定、同 daemon 与精确 CID 清理确认结算原回执，不调用 Agent 工具或自动续跑。无证明的停止仍 blocked。该事件不是新增工具、模型输出或客户端可提交的恢复请求。[运行与恢复边界](architecture.md)
 
