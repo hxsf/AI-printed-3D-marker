@@ -14,7 +14,11 @@ use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 
 const INVALID: &str = "模型未返回有效的单参数决策";
-const VALUE: &str = "请只指定一个已声明的参数和带 mm 的目标绝对值，核对范围、步进和原值";
+const VALUE: &str = "请核对所选版本的参数、原值和范围，只写一个带 mm 的目标值或增减量";
+const TARGET: &str = "模型选择的参数与要求不符，请核对参数名称后重新发送";
+const OPERATION: &str = "模型未正确区分目标值和增减方向，请核对后用 =、+= 或 -= 写明改动";
+const CURRENT: &str = "模型引用的原值与所选版本不符，请核对所选版本后重新发送";
+const UNIT: &str = "模型返回的单位与参数声明不符，请用 mm 写明改动";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -26,11 +30,30 @@ enum ParameterReply {
         parameter_id: String,
         value: Box<RawValue>,
     },
+    Adjust {
+        parameter_id: String,
+        operation: String,
+        unit: String,
+        current_value: Box<RawValue>,
+        amount: Box<RawValue>,
+    },
     NoAction,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Operation {
+    Set,
+    Increase,
+    Decrease,
+}
+
+pub(super) struct Question {
+    need: ClarificationNeed,
+    proposal: Option<String>,
+}
+
 pub(super) enum Decision {
-    Ask(ClarificationNeed),
+    Ask(Question),
     Patch(String),
     NoAction,
 }
@@ -134,48 +157,77 @@ pub(super) fn observation(store: &Store, id: &str) -> Result<Value> {
     Ok(load(store, &conn, &row)?.0)
 }
 
-// Check numerical evidence only. The API never classifies the user's words
-// or chooses a parameter by searching prose. A bare scalar needs a bound ask.
-fn explicit_mm(text: &str, bound: bool) -> Option<f64> {
-    let start = text.find(|c: char| c.is_ascii_digit())?;
-    let prefix = text[..start].trim_end();
+// Keep the complete prefix as evidence. A number embedded in a longer
+// instruction, with another unit, or with a sign is not a standalone operand.
+fn explicit_mm(text: &str, bound: bool) -> Option<(&str, f64)> {
+    let text = text.trim();
+    let text = text.strip_suffix(['。', '.']).unwrap_or(text).trim_end();
+    let quantity = text
+        .strip_suffix("mm")
+        .or_else(|| text.strip_suffix("毫米"))?
+        .trim_end();
+    let start = quantity.find(|c: char| c.is_ascii_digit())?;
+    let prefix = quantity[..start].trim_end();
     if prefix.ends_with(['+', '-', '−', '＋', '－', '±', '.'])
         || prefix.chars().any(char::is_numeric)
         || (!bound && !prefix.chars().any(char::is_alphabetic))
     {
         return None;
     }
-    let number = &text[start..];
-    let end = number.find(|c: char| !c.is_ascii_digit() && c != '.')?;
-    let suffix = number[end..].trim_start();
-    let rest = suffix
-        .strip_prefix("mm")
-        .or_else(|| suffix.strip_prefix("毫米"))?;
-    if rest.starts_with(|c: char| c.is_ascii_alphabetic()) || rest.chars().any(char::is_numeric) {
-        return None;
-    }
-    provider_mm(&number[..end])
+    Some((prefix, provider_mm(&quantity[start..])?))
 }
 
-#[test]
-fn one_explicit_millimetre_value_without_rounding() {
-    assert_eq!(explicit_mm("厚度 5.25 毫米。", false), Some(5.25));
-    assert_eq!(explicit_mm("5.00 mm", true), Some(5.0));
-    for text in [
-        "5 mm",
-        "「5 mm」",
-        "厚度 5",
-        "厚度 5 cm",
-        "厚度 5.001 mm",
-        "厚度 5e0 mm",
-        "厚度 +5 mm",
-        "厚度 −5 mm",
-        "厚度 ４.5 mm",
-        "厚度 5 mm 或 6 mm",
-        "厚度 5 mm²",
-    ] {
-        assert_eq!(explicit_mm(text, false), None, "{text}");
+// Verify the entire left side of a single assignment. Each label maps to
+// one installed binding. Unconsumed words require explicit confirmation.
+fn assignment(prefix: &str, bound: bool) -> Option<(&'static str, Operation)> {
+    use Operation::*;
+    if prefix.is_empty() && bound {
+        return Some(("thickness_mm", Set));
     }
+    let prefix = prefix
+        .strip_prefix(['把', '将'])
+        .unwrap_or(prefix)
+        .trim_start();
+    let (field, operation) = [
+        ("", "+=", Increase),
+        ("", "-=", Decrease),
+        ("", "=", Set),
+        ("", "改为", Set),
+        ("", "改到", Set),
+        ("", "改成", Set),
+        ("", "增加", Increase),
+        ("", "减少", Decrease),
+        ("set ", " to", Set),
+        ("increase ", " by", Increase),
+        ("decrease ", " by", Decrease),
+    ]
+    .into_iter()
+    .find_map(|(before, after, op)| {
+        Some((prefix.strip_prefix(before)?.strip_suffix(after)?.trim(), op))
+    })?;
+    let id = match field {
+        "thickness_mm" | "thickness" | "厚度" => "thickness_mm",
+        "hole_diameter_mm" | "hole diameter" | "孔径" => "hole_diameter_mm",
+        _ => return None,
+    };
+    Some((id, operation))
+}
+
+fn parse_reply(raw: &[u8]) -> std::result::Result<ParameterReply, &'static str> {
+    let parsed: Value = serde_json::from_slice(raw).map_err(|_| INVALID)?;
+    let decision = &parsed["decision"];
+    if !(decision["edit"].is_object()
+        || decision["adjust"].is_object()
+        || decision["ask"].is_object()
+        || decision == "no_action")
+    {
+        return Err(INVALID);
+    }
+    Ok(
+        serde_json::from_slice::<super::Envelope<ParameterReply>>(raw)
+            .map_err(|_| INVALID)?
+            .decision,
+    )
 }
 
 pub(super) fn resolve(
@@ -185,52 +237,126 @@ pub(super) fn resolve(
     expected: &Value,
     raw: &[u8],
 ) -> std::result::Result<Decision, &'static str> {
-    let parsed: Value = serde_json::from_slice(raw).map_err(|_| INVALID)?;
-    let decision = &parsed["decision"];
-    if !(decision["edit"].is_object() || decision["ask"].is_object() || decision == "no_action") {
-        return Err(INVALID);
-    }
-    let action = serde_json::from_slice::<super::Envelope<ParameterReply>>(raw)
-        .map_err(|_| INVALID)?
-        .decision;
+    let action = parse_reply(raw)?;
     let (actual, project, profile) = load(store, conn, row).map_err(|_| super::RESTART)?;
     if actual != *expected {
         return Err(super::RESTART);
     }
-    let thickness = actual["clarification"]["need"] == "source_washer_thickness";
-    match action {
-        ParameterReply::NoAction => Ok(Decision::NoAction),
+    validate(action, &actual, project, profile)
+}
+
+fn validate(
+    action: ParameterReply,
+    actual: &Value,
+    project: ProjectGoal,
+    profile: Profile,
+) -> std::result::Result<Decision, &'static str> {
+    use Operation::*;
+    let parameters = actual["parameters"].as_array().ok_or(VALUE)?;
+    let declared = |id: &str| {
+        parameters
+            .iter()
+            .find(|p| p["id"] == id && p["unit"] == "mm")
+    };
+    let bound = actual["clarification"]["need"] == "source_washer_thickness";
+    let (parameter_id, operation, operand, reported) = match action {
+        ParameterReply::NoAction => return Ok(Decision::NoAction),
         ParameterReply::Ask { need } => {
             if !need.is_parameter_question()
                 || (need == ClarificationNeed::SourceWasherThickness
-                    && !profile.entries().iter().any(|p| p["id"] == "thickness_mm"))
+                    && declared("thickness_mm").is_none())
             {
                 return Err(INVALID);
             }
-            Ok(Decision::Ask(need))
+            return Ok(Decision::Ask(Question {
+                need,
+                proposal: None,
+            }));
         }
+        // The original edit contract is always an absolute value in the
+        // declared unit. Never reinterpret such a reply as an offset.
         ParameterReply::Edit {
             parameter_id,
             value,
+        } => (parameter_id, Set, value, None),
+        ParameterReply::Adjust {
+            parameter_id,
+            operation,
+            unit,
+            current_value,
+            amount,
         } => {
-            let value = provider_mm(value.get()).ok_or(VALUE)?;
-            if (thickness && parameter_id != "thickness_mm")
-                || explicit_mm(actual["text"].as_str().ok_or(VALUE)?, thickness) != Some(value)
-            {
-                return Err(VALUE);
+            let operation = match operation.as_str() {
+                "increase" => Increase,
+                "decrease" => Decrease,
+                _ => return Err(INVALID),
+            };
+            if unit != "mm" {
+                return Err(UNIT);
             }
-            let goal = profile
-                .edit(ParameterEdit {
-                    parameter_id,
-                    value,
-                })
-                .map_err(|_| VALUE)?;
-            project.patched_parameter(&goal).map_err(|_| VALUE)?;
-            Ok(Decision::Patch(
-                serde_json::to_string(&goal).map_err(|_| INVALID)?,
-            ))
+            (
+                parameter_id,
+                operation,
+                amount,
+                Some(provider_mm(current_value.get()).ok_or(VALUE)?),
+            )
         }
+    };
+    let current = declared(&parameter_id)
+        .and_then(|p| p["value"].as_f64())
+        .ok_or(VALUE)?;
+    let (prefix, amount) =
+        explicit_mm(actual["text"].as_str().ok_or(VALUE)?, bound).ok_or(VALUE)?;
+    if reported.is_some_and(|v| v != current) {
+        return Err(CURRENT);
     }
+    if amount == 0.0 || provider_mm(operand.get()) != Some(amount) {
+        return Err(VALUE);
+    }
+    let source = assignment(prefix, bound);
+    if (bound && parameter_id != "thickness_mm") || source.is_some_and(|(id, _)| id != parameter_id)
+    {
+        return Err(TARGET);
+    }
+    if source.is_some_and(|(_, op)| op != operation) {
+        return Err(OPERATION);
+    }
+
+    // Both numbers are already verified hundredths (the installed recipe
+    // and provider_mm). Recover their ticks before arithmetic, never round
+    // an unvalidated decimal or use the provider's value as the base.
+    let ticks = |mm: f64| (mm * 100.0).round() as i32;
+    let value = match operation {
+        Set => amount,
+        Increase => f64::from(ticks(current) + ticks(amount)) / 100.0,
+        Decrease => f64::from(ticks(current) - ticks(amount)) / 100.0,
+    };
+    let goal = profile
+        .edit(ParameterEdit {
+            parameter_id: parameter_id.clone(),
+            value,
+        })
+        .map_err(|_| VALUE)?;
+    project.patched_parameter(&goal).map_err(|_| VALUE)?;
+    if source.is_none() {
+        // Only a validated ID and numeric values enter the suggestion.
+        // A fresh, independently checked assignment is required to proceed.
+        let change = match operation {
+            Set => format!("改为 {value} mm"),
+            Increase => format!("增加 {amount} mm 至 {value} mm"),
+            Decrease => format!("减少 {amount} mm 至 {value} mm"),
+        };
+        let proposal = format!(
+            "未能核对完整要求，尚未排队。模型建议只改 {parameter_id}，从 {current} mm {change}。如同意，请回复「{parameter_id} = {value} mm」。"
+        );
+        return Ok(Decision::Ask(Question {
+            need: ClarificationNeed::SourceWasherParameter,
+            proposal: Some(proposal),
+        }));
+    }
+    Ok(Decision::Patch(
+        serde_json::to_string(&goal).map_err(|_| INVALID)?,
+    ))
 }
 
 pub(super) fn apply(
@@ -242,7 +368,19 @@ pub(super) fn apply(
     let id = row["id"].as_str().ok_or_else(Error::missing)?;
     let sid = row["session_id"].as_str().ok_or_else(Error::missing)?;
     match decision {
-        Decision::Ask(need) => {
+        Decision::Ask(Question { need, proposal }) => {
+            if let Some(message) = proposal {
+                store::event(
+                    conn,
+                    sid,
+                    id,
+                    None,
+                    "progress",
+                    json!({
+                        "input_revision": row["input_revision"], "stage": "scripted_reply", "message": message
+                    }),
+                )?;
+            }
             store.append_event_in(
                 conn,
                 id,
@@ -277,3 +415,6 @@ pub(super) fn apply(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

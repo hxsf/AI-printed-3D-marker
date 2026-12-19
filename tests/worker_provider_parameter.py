@@ -315,6 +315,110 @@ def offline(page, tmp, get, proc, interrupted, sid, old, before, answer, saved):
     print("PASS after restart without Key, messages saved, manual thickness draft bound to history")
 
 
+def intent_guard(browser, bins, web, tmp, sid, old, before):
+    # Use the same selected Ø8 x 4 mm ancestor after another candidate became current.
+    root = "/v1/sessions/" + sid
+    messages = root + "/messages"
+    increase = "把厚度增加 1 mm"
+    delta = dict(parameter_id="thickness_mm", operation="increase", unit="mm", current_value=4, amount=1)
+    proposed = dict(edit=dict(parameter_id="thickness_mm", value=5.75))
+
+    def model(data, schema, *_):
+        choices = schema["properties"]["decision"]["anyOf"]
+        adjust, = [c["properties"]["adjust"] for c in choices if "adjust" in c.get("properties", {})]
+        assert not adjust["additionalProperties"] and set(adjust["required"]) == set(delta)
+        fields = adjust["properties"]
+        assert fields["parameter_id"]["enum"] == [p["id"] for p in data["parameters"]]
+        assert fields["operation"]["enum"] == ["increase", "decrease"] and fields["unit"]["enum"] == ["mm"]
+        assert fields["amount"] == fields["current_value"] == {"type": "number"}
+        return decision
+
+    with loopback(tmp, model) as (endpoint, calls, _, _), api(bins, web, tmp, endpoint + A) as (_, get, url), \
+            worker(bins, tmp, url) as proc:
+        page = local_page(browser, url)
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        record_web_crypto(page.context)
+        page.goto("/?session=" + sid)
+        headers = configure(page, endpoint + A, (tmp / "fixture-access").read_text())
+        open_history(page, old)
+        frozen = snapshots(get, sid)
+        assert frozen[-1][0]["parameters"]["thickness_mm"] == 5.25
+        declared = get(f"/v1/previews/{old['id']}/editable-parameters")["parameters"]
+        assert {p["id"]: p["value"] for p in declared} == {"hole_diameter_mm": 8, "thickness_mm": 4}
+        initial = jobs(tmp)
+        receipts = []
+        decision = None
+
+        def send(text, reply, clarification=None):
+            nonlocal decision
+            decision = reply
+            count = len(calls)
+            body, receipt = composer_send(page, sid, text)
+            aid = assert_dispatch(receipt, old)
+            assert receipt["source_dispatch"]["decision"] == "provider_parameter"
+            assert body["source_context"].get("clarification_of") == clarification
+            assert get(messages, body, extra=headers) == receipt and len(calls) == count + 1
+            assert calls[-1][1]["text"] == text and calls[-1][1]["parameters"] == declared
+            receipts.append((body, receipt))
+            card = page.locator(".sent-message").filter(has=page.get_by_text(text, exact=True)).last
+            return aid, card
+
+        def blocked(text, reply, reason, *, clarification=None, ask=False):
+            aid, card = send(text, reply, clarification)
+            attempt = get("/v1/attempts/" + aid)
+            assert attempt["state"] == ("awaiting_input" if ask else "failed") and "worker_job" not in attempt
+            assert json.loads(attempt["goal"])["text"] == text
+            if ask:
+                assert attempt["source_dialogue"]["clarification"]["need"] == "source_washer_parameter"
+            expect(card.locator(".conversation-reply").first).to_contain_text(reason, timeout=15_000)
+            expect(card.get_by_role("button", name="取消排队")).to_have_count(0)
+            session = get(root)
+            assert session["state"] == "idle" and "worker_job" not in session
+            assert session["current_preview_id"] == frozen[-1][0]["id"] and jobs(tmp) == initial
+            assert not any(e.get("attempt_id") == aid for e in events(tmp))
+            assert not (tmp / "worker/attempts" / aid).exists()
+            assert not (tmp / "worker/journals" / (aid + ".json")).exists()
+            print("PASS Send", text, reply, aid, attempt["state"], "no job or CAD", flush=True)
+            return aid
+
+        blocked(DIRECT, dict(edit=dict(parameter_id="hole_diameter_mm", value=5)), "参数与要求不符")
+        blocked(increase, dict(edit=dict(parameter_id="thickness_mm", value=1)), "目标值和增减方向")
+        blocked("thickness_mm -= 1 mm", dict(adjust=delta), "目标值和增减方向")
+        blocked("thickness_mm += 1 mm", dict(adjust=dict(delta, current_value=5.25)), "原值与所选版本不符")
+        blocked("increase thickness by 1 mm", dict(adjust=dict(delta, unit="cm")), "单位与参数声明不符")
+        question = blocked("这块试试 5.75 mm", proposed, "thickness_mm = 5.75 mm", ask=True)
+        blocked("确认", proposed, "带 mm", clarification=question)
+        question = blocked("按装配需要多留 1.75 mm", dict(adjust=dict(delta, amount=1.75)),
+                           "从 4 mm 增加 1.75 mm 至 5.75 mm", ask=True)
+        assert snapshots(get, sid) == frozen
+
+        for text, reply, height, prior in [
+            ("thickness_mm = 5.75 mm", proposed, 5.75, question),
+            (increase, dict(adjust=delta), 5, None),
+        ]:
+            aid, card = send(text, reply, prior)
+            settled(proc, tmp, aid)
+            card.locator("button.preview-card").click(timeout=25_000)
+            child = get(root + "/previews")[-1]
+            assert child["attempt_id"] == aid
+            verify(tmp, get, page, old, before, child, height)
+            open_history(page, old)
+        assert len(jobs(tmp)) == len(initial) + 2
+        assert [e["attempt_id"] for e in events(tmp) if e["event"] == "cad_started"][-2:] == [
+            r["source_dispatch"]["attempt_id"] for _, r in receipts[-2:]]
+        after = snapshots(get, sid)
+        assert len(after) == len(frozen) + 2 and after[:-2] == frozen
+        direct = next(p for p, _ in frozen if p["parameters"]["thickness_mm"] == 5)
+        assert download_archive(page, direct)[1]["model.brep"] == download_archive(page, child)[1]["model.brep"]
+        for body, receipt in receipts:
+            assert get(messages, body, extra=headers) == receipt
+        assert len(calls) == len(receipts) and len(jobs(tmp)) == len(initial) + 2 and snapshots(get, sid) == after
+        assert download_archive(page, old)[1] == before and not errors, errors
+        print("PASS explicit confirmation and +1 mm from frozen 4 mm, replay preserves all prior versions", flush=True)
+        page.close()
+
+
 if __name__ == "__main__":
     bins, web, chromium = (Path(arg).resolve() for arg in sys.argv[1:])
     with TemporaryDirectory(prefix="marker-source-") as directory, sync_playwright() as pw:
@@ -339,4 +443,5 @@ if __name__ == "__main__":
                     interrupted = interrupt(bins, web, tmp, url_path, waiting, release, *result[:2])
                     count = len(calls)
             assert len(calls) == count
+        intent_guard(browser, bins, web, tmp, *result[:3])
         browser.close()

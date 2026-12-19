@@ -419,8 +419,8 @@ flowchart LR
     Verify -->|本地命令需要补充| Ask["追问并结束尝试 · 无 CAD 任务"]
     Verify -->|明确目标直径| Patch["声明绑定 dimensions.py · 精确替换一行"]
     Verify -->|在线纯文本 · 先存消息和尝试| Decide["事务外请求模型 · 回包复核修订、配置和声明"]
-    Decide -->|有效追问| Ask
-    Decide -->|合法单参数| Patch
+    Decide -->|有效追问或计划需用户确认| Ask
+    Decide -->|核对消息中的参数、操作和单位，按冻结值求目标| Patch
     Draft["参数草稿 · 无需模型"] -->|核验同一归档与声明| Patch
     Patch -->|目标与任务原子写入| Queued["washer_hole · 等待预约"]
     Queued -->|先撤回| Cancelled["原子结算 · 无 CAD"]

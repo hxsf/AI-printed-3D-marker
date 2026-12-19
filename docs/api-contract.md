@@ -888,6 +888,8 @@ PYTHONPATH="$PWD:$PWD/web/scripts" "$MARKER_CAD_PYTHON" \
 明确选定同会话内置方垫片后，用户有两种单参数入口。两者都按选定归档声明校验范围、步进和原值。新版声明 `hole_diameter_mm`（2 mm 到边长减 4 mm）和 `thickness_mm`（1–30 mm），步进 0.01 mm。只声明孔径的旧版仅能改孔径。编辑只对选定源码提交派生一个子版。
 
 - 「打开参数草稿」沿用 `parameter-edits`，无需模型。撤回已确认时，面板保留最后成功的归档和参数值，只清除对应的已撤回的输入。真正失败的重建仍可重试。
-- 普通消息优先匹配本地改径。启用在线配置后，选定版的无附件纯文本可提交单参数决策。API 保存消息与带 `decision:"provider_parameter"` 的受理回执，在事务外请求模型。模型可请求追问、返回 `no_action` 或给出一项 `{parameter_id,value}`。前两种情况结束尝试，不派发作业。单参数通过校验后，API 在同一事务替换临时目标并创建 `washer_hole`。原受理回执始终不变。
+- 普通消息优先匹配本地改径。启用在线配置后，选定版的无附件纯文本可提交单参数决策。API 保存消息与带 `decision:"provider_parameter"` 的受理回执，在事务外请求模型。模型可请求追问、返回 `no_action` 或提出一项 `edit` 或 `adjust`。单参数通过校验后，API 在同一事务替换临时目标并创建 `washer_hole`。原受理回执始终不变。
+- `edit: {parameter_id,value}` 只表示所声明毫米参数的绝对目标。`adjust: {parameter_id,operation,unit,current_value,amount}` 只表示增减。`operation` 取 `increase` 或 `decrease`，`unit` 必须为 `mm`，`current_value` 必须等于所选归档的原值，`amount` 是原文中的正数。数值沿用原始十进制精度检查。API 以 0.01 mm 为单位，从冻结值加减后复核范围、步进、变化和固定配方。Worker 始终只接收一项已核实的绝对目标。
+- 自动执行要求整条消息能核对参数、操作和一个明确的毫米数，例如 `thickness_mm = 5 mm`、`thickness_mm += 1 mm`、`hole_diameter_mm -= 0.2 mm`。也接受对应的简短指令，如「把厚度改为 5 mm」「把厚度增加 1 毫米」或 `decrease hole diameter by 0.2 mm`。字段或操作相反、原值不符、单位错误等均结束尝试并说明原因。数值和计划合法但措辞无法核实时，API 只显示已校验的参数名、原值和拟改值，转入 `source_washer_parameter` 追问。建议本身不授权执行，需重新明确赋值。单独回复「确认」或「5 mm」均不能接受该建议。
 - 在线追问 `source_washer_parameter` 要求说明参数和目标绝对值。仅 `source_washer_thickness` 允许直接补答「5 mm」并锁定厚度。补答必须携带原版预览、源码提交、最新修订和当前 `clarification_of`。配置或绑定失效时不会把旧原文发往新地址，厚度补答也不会退回本地改径。
-- API 复核用户消息中唯一带单位的数值及参数声明。直接发送时，参数名和增量语义仍依赖模型判断。请明确写出目标绝对值并在审批前复核几何。配置范围、输入限制和失败处理见[模型设置](../deploy/provider.md)。
+- 用 `python3 -B tests/worker_provider_parameter.py target/debug web/dist /usr/bin/chromium` 从普通发送复验误选孔径、把增量当目标、错误方向、原值或单位、确认补答、历史派生和回执重播。配置范围、输入限制和失败处理见[模型设置](../deploy/provider.md)。

@@ -711,10 +711,10 @@ stateDiagram-v2
     Local --> Queued: 有效孔径
     Local --> LocalAsk: 需补充孔径或重述范围
     LocalAsk --> Local: 补答仍绑定本地追问
-    Deciding --> OnlineAsk: 询问参数或厚度
+    Deciding --> OnlineAsk: 询问参数或厚度，或请用户明确确认建议的赋值
     OnlineAsk --> Deciding: 同一配置、版本和追问的相邻补答
     Deciding --> Finished: 无操作、校验失败或 API 重启中断
-    Deciding --> Queued: 核对目标并原子写入补丁和任务
+    Deciding --> Queued: 核对原文、操作、单位及冻结值后原子写入补丁和任务
     Queued --> Cancelled: 撤回先提交，空闲且无新预览
     Queued --> Reserved: 预约先提交，禁止撤回
     Reserved --> Settled: 原 Worker 确认、建模、结算

@@ -38,14 +38,20 @@ def main():
             needs.append("source_washer_thickness")
         choices = [
             obj(edit=obj(parameter_id=dict(type="string", enum=ids), value=number)),
+            obj(adjust=obj(parameter_id=dict(type="string", enum=ids),
+                           operation=dict(type="string", enum=["increase", "decrease"]),
+                           unit=dict(type="string", enum=["mm"]), current_value=number, amount=number)),
             obj(ask=obj(need=dict(type="string", enum=needs))),
             dict(type="string", enum=["no_action"]),
         ]
         instructions = (
             "Only edit one declared parameter of the selected square washer. Parameters are current values "
             "and limits, never requested values. Use clarification only for the pending question. "
-            "The latest text must explicitly supply a single absolute mm value, within range and step, "
-            "at most two decimal places. Never infer, round, convert units, or apply a relative change. "
+            "The latest text must explicitly supply one mm operand, at most two decimal places. "
+            "Use edit only for a requested absolute target (=), within range and step. "
+            "Use adjust for an explicit increase (+=) or decrease (-=). Copy the declared current_value "
+            "from that parameter's value and the positive amount from the user. Do not compute the result. "
+            "Never infer, round, convert units, or treat a change amount as a target. "
             "Ask source_washer_thickness for a missing thickness value if declared. Ask source_washer_parameter "
             "for unclear targets, multiple changes or missing units. For unrelated text or unsupported edits "
             "use no_action. Never issue code or change the target archive.")
