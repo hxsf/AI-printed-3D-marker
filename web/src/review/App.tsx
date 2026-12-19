@@ -365,7 +365,8 @@ export function App() {
     .filter(id => id.startsWith(queuePrefix) && !sliceTabs[id]))
   const [releaseRevision, setReleaseRevision] = useState(0)
   const slicePreparation = useSlicePreparation(session?.id)
-  const parameters = useParameterWorkspace(sessions, data.retry)
+  const parameterOwner = editors.focused && (cuts[editors.focused]?.previewId ?? editors.focused)
+  const parameters = useParameterWorkspace(sessions, data.retry, parameterOwner)
   function availableViews(previews: Preview[]): [string, View][] {
     const archived = previews.flatMap(preview => {
       const model = viewId(preview.id, 'model')
@@ -678,8 +679,7 @@ export function App() {
     void recordViewerAction(available, preview, { kind: 'preview_opened', preview_id: preview.id })
   }
 
-  async function openParameterDraft(preview: Preview, declaration: Declaration, revealPanel = false) {
-    const id = draftId(preview.id)
+  async function openParameterDraft(preview: Preview, declaration: Declaration, revealPanel = false, id = draftId(preview.id)) {
     const sourceModel = viewId(preview.id, 'model')
     const originalState = viewState[sourceModel] ?? {}
     const originalSections = Object.values(cuts).filter(cut => cut.previewId === preview.id)
@@ -703,7 +703,7 @@ export function App() {
         return
       }
     }
-    parameters.open(preview, declaration.parameters)
+    if (!parameters.open(id, preview, declaration.parameters)) return
     sourceTargets.current[preview.session_id] = id
     evidenceViews.current.delete(id)
     if (initial) {
@@ -715,8 +715,9 @@ export function App() {
         ...Object.fromEntries(copies.map(({ cut, from }) => [cut.id, { sectionView: states[from]?.sectionView, previewId: preview.id }])),
       }))
     }
+    const selected = cuts[viewState[id]?.cutId ?? '']
     const sections = initial ? copies.map(({ cut, from, visible }) => ({ id: cut.id, from, visible }))
-      : Object.values(cuts).filter(cut => cut.previewId === id).slice(0, 1).map(cut => ({ id: cut.id, from: '', visible: true }))
+      : selected?.previewId === id ? [{ id: selected.id, from: '', visible: visibleTabs.has(selected.id) }] : []
     setMessage('')
     setEditors(layout => ({
       ...layout, focused: id,
@@ -1412,7 +1413,12 @@ export function App() {
     { id: 'parameters', railLabel: '参数', title: '参数', icon: SlidersHorizontal, initialSide: 'right', render: () =>
       frozen ? <div className="panel-empty">归档起点只读。编辑参数请切回来源会话。</div> :
       <ParameterPanel preview={active?.preview} draft={parameterDraft} buildEvents={parameterBuildEvents}
-        input={active?.draftId ? parameters.inputs[active.draftId] : undefined} open={openParameterDraft}
+        input={active?.draftId ? parameters.inputs[active.draftId] : undefined}
+        origin={parameterDraft && available.find(item => item.id === parameterDraft.sourcePreviewId &&
+          item.session_id === parameterDraft.sessionId)}
+        draftNumber={parameterDraft && parameters.numbers[parameterDraft.id]}
+        choices={parameterDraft ? [] : parameters.choices(active?.preview)}
+        open={(preview, declaration, id) => openParameterDraft(preview, declaration, false, id ?? parameters.newId(preview))}
         prepareSlice={active?.draftId && canSlice(active.preview) ? () => prepareSlice(active.preview) : undefined}
         change={(parameter, text, immediate) => {
           if (active?.draftId) parameters.change(active.draftId, parameter, text, immediate)
@@ -1444,7 +1450,8 @@ export function App() {
     if (view.inkReplay) {
       tabs[view.id].name = `${inkLabel(view.inkReplay.drawing)} · 回放`
     } else if (view.draftId) {
-      tabs[view.id].name = view.kind === 'model' ? '参数草稿' : `草稿 · ${view.cut?.name ?? '剖面'}`
+      const name = `草稿 ${parameters.numbers[view.draftId]}`
+      tabs[view.id].name = view.kind === 'model' ? `参数${name}` : `${name} · ${view.cut?.name ?? '剖面'}`
     } else if (view.comparison?.kind === 'region') {
       tabs[view.id].name = `变更 · ${diffSideName[view.comparison.highlight.side]}`
       tabs[view.id].icon = GitCompare
