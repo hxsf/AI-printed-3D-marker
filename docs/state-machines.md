@@ -714,7 +714,12 @@ stateDiagram-v2
     Local --> Queued: 有效孔径
     Local --> LocalAsk: 需补充孔径或重述范围
     LocalAsk --> Local: 补答仍绑定本地追问
-    Deciding --> OnlineAsk: 询问参数或厚度，或请用户明确确认建议的赋值
+    Deciding --> OnlineAsk: 询问参数或厚度
+    Deciding --> Proposed: 有效改动但原文不足以授权，冻结建议并释放项目
+    Proposed --> Deciding: 普通发送补答，仍按原参数策略重新判断
+    Proposed --> Proposed: 项目被占用或写入回滚，保留建议
+    Proposed --> Expired: 待答绑定失效或会话进入新修订
+    Proposed --> Queued: 该条建议确认通过，新尝试、唯一任务和回执一起提交
     OnlineAsk --> Deciding: 同一配置、版本和追问的相邻补答
     Deciding --> Finished: 无操作、校验失败或 API 重启中断
     Deciding --> Queued: 核对原文、操作、单位及冻结值后原子写入补丁和任务
@@ -724,5 +729,7 @@ stateDiagram-v2
 ```
 
 仅保存的 `disabled` 回执没有尝试。Web 可以在明确的厚度修改消息旁显示原版草稿入口。该入口只读取并核对原版声明，既不授权建模，也不把消息里的数值填入草稿。解锁或重新聚焦不重发旧消息。
+
+建议沿用 `source_washer_parameter` 待答状态。当前修订与所选基准修订可以不同。点击前必须核对原版预览、完整源码提交和提问时的会话修订。另一次提交不能重复消费。原确认 UUID 在排队、结算、撤回、后续修订和重启后都只返回第一次受理结果，不触发状态转换。旧建议文字、通用追问及普通「确认」没有按钮授权。
 
 两种追问都释放项目，尝试查询显示 `awaiting_input`，不会出现撤回按钮。在线追问锁定原配置和归档，厚度补答不会进入本地改径。撤回后用新消息明确提出下一项修改，重放旧撤回只读原回执。撤回只清除对应任务的跟踪和输入。参数草稿保留上次成功的值及用户后来输入的内容。见[单参数契约](api-contract.md#单-worker-的方垫片单参数编辑)和[串联复验](compose-deployment.md#单参数与撤回复验)。

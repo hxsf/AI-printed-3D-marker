@@ -113,7 +113,10 @@ fn unverified_prose_can_only_suggest_a_plan() {
         else {
             panic!("{text}")
         };
-        assert!(proposal.contains("thickness_mm = 5 mm"));
+        assert_eq!(
+            proposal,
+            Change::new("thickness_mm".into(), Operation::Set, 4.0, 5.0)
+        );
     }
     let general = Some(ClarificationNeed::SourceWasherParameter);
     for answer in ["确认", "5 mm", "yes"] {

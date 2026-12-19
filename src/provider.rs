@@ -16,7 +16,7 @@ use std::{
 };
 use tokio::io::AsyncWriteExt;
 mod parameter;
-pub(crate) use parameter::interrupted_edits;
+pub(crate) use parameter::{interrupted_edits, proposal};
 
 #[derive(Clone)]
 pub(crate) struct Provider {

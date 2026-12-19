@@ -123,6 +123,10 @@ pub fn router_with_remote_initial(
             "/v1/provider",
             post(crate::provider::settings).layer(DefaultBodyLimit::max(8192)),
         )
+        .route(
+            "/v1/sessions/{sid}/attempts/{aid}/confirm-parameter",
+            post(crate::provider::proposal::confirm),
+        )
         .route("/v1/worker/jobs/claim", post(claim_worker_job))
         .route("/v1/worker/jobs/{id}", get(read_worker_job))
         .route("/v1/worker/jobs/{id}/confirm", post(confirm_worker_job))
@@ -430,12 +434,12 @@ async fn read_session(
 }
 async fn read_attempt(
     State(s): State<Arc<Store>>,
-    remote: Option<Extension<RemoteMode>>,
+    provider: Option<Extension<crate::provider::Provider>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>> {
     let attempt = run(s, move |s| {
-        if remote.is_some() {
-            model_job::read_attempt(s, &id)
+        if let Some(Extension(provider)) = provider {
+            model_job::read_attempt(s, &id, &provider)
         } else {
             s.attempt(&id)
         }

@@ -890,6 +890,36 @@ PYTHONPATH="$PWD:$PWD/web/scripts" "$MARKER_CAD_PYTHON" \
 - 「打开参数草稿」沿用 `parameter-edits`，无需模型。撤回已确认时，面板保留最后成功的归档和参数值，只清除对应的已撤回的输入。真正失败的重建仍可重试。
 - 普通消息优先匹配本地改径。启用在线配置后，选定版的无附件纯文本可提交单参数决策。API 保存消息与带 `decision:"provider_parameter"` 的受理回执，在事务外请求模型。模型可请求追问、返回 `no_action` 或提出一项 `edit` 或 `adjust`。单参数通过校验后，API 在同一事务替换临时目标并创建 `washer_hole`。原受理回执始终不变。
 - `edit: {parameter_id,value}` 只表示所声明毫米参数的绝对目标。`adjust: {parameter_id,operation,unit,current_value,amount}` 只表示增减。`operation` 取 `increase` 或 `decrease`，`unit` 必须为 `mm`，`current_value` 必须等于所选归档的原值，`amount` 是原文中的正数。数值沿用原始十进制精度检查。API 以 0.01 mm 为单位，从冻结值加减后复核范围、步进、变化和固定配方。Worker 始终只接收一项已核实的绝对目标。
-- 自动执行要求整条消息能核对参数、操作和一个明确的毫米数，例如 `thickness_mm = 5 mm`、`thickness_mm += 1 mm`、`hole_diameter_mm -= 0.2 mm`。也接受对应的简短指令，如「把厚度改为 5 mm」「把厚度增加 1 毫米」或 `decrease hole diameter by 0.2 mm`。字段或操作相反、原值不符、单位错误等均结束尝试并说明原因。数值和计划合法但措辞无法核实时，API 只显示已校验的参数名、原值和拟改值，转入 `source_washer_parameter` 追问。建议本身不授权执行，需重新明确赋值。单独回复「确认」或「5 mm」均不能接受该建议。
+- 自动执行要求整条消息能核对参数、操作和一个明确的毫米数，例如 `thickness_mm = 5 mm`、`thickness_mm += 1 mm`、`hole_diameter_mm -= 0.2 mm`。也接受对应的简短指令，如「把厚度改为 5 mm」「把厚度增加 1 毫米」或 `decrease hole diameter by 0.2 mm`。字段或操作相反、原值不符、单位错误等均结束尝试并说明原因。数值和计划合法但措辞无法核实时，API 冻结一条建议并转入 `source_washer_parameter` 追问。可核对后在该条消息上确认。单独回复「确认」「同意」或「5 mm」均不能接受该建议。
 - 在线追问 `source_washer_parameter` 要求说明参数和目标绝对值。仅 `source_washer_thickness` 允许直接补答「5 mm」并锁定厚度。补答必须携带原版预览、源码提交、最新修订和当前 `clarification_of`。配置或绑定失效时不会把旧原文发往新地址，厚度补答也不会退回本地改径。
 - 用 `python3 -B tests/worker_provider_parameter.py target/debug web/dist /usr/bin/chromium` 从普通发送复验误选孔径、把增量当目标、错误方向、原值或单位、确认补答、历史派生和回执重播。配置范围、输入限制和失败处理见[模型设置](../deploy/provider.md)。
+
+### 确认单参数建议
+
+仅单 Worker 的在线单参数决策能产生可确认建议。`GET /v1/attempts/{question_id}` 在 `awaiting_input` 上可返回 `parameter_proposal: {proposal_id, can_confirm, plan}`。普通追问和历史纯文字建议没有该字段。生成建议和结束追问在同一事务内提交，尚无任务。原消息与 `source_dispatch` 始终绑定这次提问。
+
+| `plan` 字段 | 冻结内容 |
+| --- | --- |
+| `session_id`、`question_id`、`message_id` | 会话、提问尝试和原始消息 |
+| `input_revision` | 提问尝试的输入修订，即原消息 `expected_input_revision + 1` |
+| `base_preview_id`、`base_input_revision`、`source_commit_id` | 用户选中的归档预览、该归档的修订和完整源码提交 |
+| `change` | `parameter_id`、`unit="mm"`、`operation`、`current_value`、`operand`、`target_value`。对 `set`，操作数等于目标。对 `increase` 和 `decrease`，操作数是正的增减量 |
+| `summary` | 使用以上数据生成的用户可见文字，与该建议的进展事件一致 |
+
+`proposal_id` 是计划紧凑 JSON 的 SHA-256。浏览器按响应键序对 `JSON.stringify(plan)` 的 UTF-8 字节复核摘要，并核对消息、尝试、事件、预览和选择。摘要只校验内容一致性。`can_confirm` 表示读取时该建议仍是本会话当前问题，原配置的内存绑定仍在。重存、清除设置、追问绑定被淘汰或重启 API 都使未消费建议失效。
+
+**用户点击「确认并生成候选」**时提交 `POST /v1/sessions/{sid}/attempts/{question_id}/confirm-parameter`。新确认需要已解锁原配置的 `x-workbench-access` 和 `x-provider-version`，不再请求模型。JSON 对象限 1 KiB，只接受下列五个字段。
+
+| 字段 | 取值 |
+| --- | --- |
+| `proposal_id` | 所核对建议的完整 ID |
+| `submission_id` | 为这次点击分配的 UUID，同一操作重试沿用 |
+| `expected_input_revision` | `plan.input_revision` |
+| `base_preview_id`、`source_commit_id` | `plan` 中的原始预览与源码提交 |
+
+API 在同一个即时写事务中验证未消费条件、待答状态、版本、声明、原值与操作，再经已有项目写锁和固定参数入口建立下一修订的唯一任务。首次受理返回 `201`，原封重试返回 `200` 和同一份 `{status:"accepted",session_id,question_id,proposal_id,submission_id,attempt_id,input_revision,base_preview_id,source_commit_id}`。回执的 `input_revision` 为新尝试修订。查询新尝试时，`source_dialogue` 的 `message_id`、`confirmation_of`、`proposal_id` 分别关联原消息、追问尝试和建议。任务阶段及撤回沿用[建模状态与撤回](#单-worker-建模状态与撤回)。已受理确认即使撤回或重启也只能重放回执。
+
+- 额外字段、改值、数组或不合法的 UUID 返回 `422 bad_input`。建议与来源不符返回 `422 invalid_reference`。
+- 修订错配、待答失效、已被不同提交消费、同一提交编号用于另一建议分别返回 `409 revision_conflict`、`proposal_stale`、`proposal_consumed`、`submission_conflict`。
+- 未解锁或配置变更沿用 `403 provider_locked` 或 `409 provider_changed`。项目占用和作业未结算沿用 `409 project_busy` 或 `worker_job_pending`，不会消费建议。
+- 在仓库根目录运行 `python3 -B tests/worker_parameter_proposal.py target/debug web/dist /usr/bin/chromium`，从普通发送复验历史版确认、并发和重启。测试仅使用回环 HTTPS 替身与临时合成件。

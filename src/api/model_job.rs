@@ -97,13 +97,18 @@ pub(super) fn read_session(store: &Store, sid: &str) -> Result<Value> {
     Ok(row)
 }
 
-pub(super) fn read_attempt(store: &Store, aid: &str) -> Result<Value> {
+pub(super) fn read_attempt(
+    store: &Store,
+    aid: &str,
+    provider: &crate::provider::Provider,
+) -> Result<Value> {
     let mut conn = store.connection()?;
     let tx = conn.transaction()?;
     let mut row = attempt(&tx, aid)?;
     if let Some(job) = lookup(&tx, aid)? {
         row["worker_job"] = job.view();
     }
+    crate::provider::proposal::decorate(&tx, provider, &mut row)?;
     tx.commit()?;
     Ok(row)
 }

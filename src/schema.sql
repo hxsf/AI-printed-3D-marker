@@ -492,3 +492,23 @@ CREATE TABLE IF NOT EXISTS remote_worker_reservations (
     attempt_id TEXT NOT NULL PRIMARY KEY REFERENCES remote_worker_jobs(attempt_id),
     journal_id TEXT UNIQUE
 );
+
+-- The question stays completed. A click starts a distinct, single-use build.
+CREATE TABLE IF NOT EXISTS parameter_proposals (
+    question_id TEXT NOT NULL PRIMARY KEY REFERENCES attempts(id),
+    proposal_id TEXT NOT NULL UNIQUE,
+    plan TEXT NOT NULL CHECK(json_valid(plan))
+);
+CREATE TRIGGER IF NOT EXISTS immutable_parameter_proposal_update BEFORE UPDATE ON parameter_proposals
+BEGIN SELECT RAISE(ABORT,'Parameter proposals are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_parameter_proposal_delete BEFORE DELETE ON parameter_proposals
+BEGIN SELECT RAISE(ABORT,'Parameter proposals are immutable'); END;
+CREATE TABLE IF NOT EXISTS parameter_confirmations (
+    proposal_id TEXT NOT NULL PRIMARY KEY REFERENCES parameter_proposals(proposal_id),
+    submission_id TEXT NOT NULL UNIQUE,
+    attempt_id TEXT NOT NULL UNIQUE REFERENCES remote_worker_jobs(attempt_id)
+);
+CREATE TRIGGER IF NOT EXISTS immutable_parameter_confirmation_update BEFORE UPDATE ON parameter_confirmations
+BEGIN SELECT RAISE(ABORT,'Parameter confirmations are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_parameter_confirmation_delete BEFORE DELETE ON parameter_confirmations
+BEGIN SELECT RAISE(ABORT,'Parameter confirmations are immutable'); END;

@@ -1346,7 +1346,7 @@ export function App() {
     { id: 'chat', railLabel: '对话', title: '对话', icon: MessageSquare, initialSide: 'left', framed: true,
       headerActions: <ConversationDensity density={density} setDensity={setDensity}/>, render: () =>
       <Conversation session={session} sessions={sessions} materials={materials} openMaterial={openMaterial} switchSession={setSessionId} previewId={active?.preview.id}
-        density={density} open={openUserPreview} reveal={revealAttachment}
+        density={density} open={openUserPreview} reveal={revealAttachment} proposalContext={messageSourceContext}
         openSection={openSampleSection} openDiff={openDiff}
         prepareSlice={prepareSlice} refreshProject={data.retry} readError={data.error}
         file={conversation.file} fileError={conversation.problem} selectFile={conversation.selectFile}

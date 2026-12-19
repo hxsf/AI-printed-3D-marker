@@ -12,7 +12,8 @@ import { useResource } from './useResource'
 import { downloadFile, downloadName } from './messageFiles'
 import type { FileReceipt } from './messageFiles'
 import { attachmentLabel, canSend, draftAttachment } from './conversation'
-import type { Attachment, Draft, Message } from './conversation'
+import type { Attachment, Draft, Message, SourceContext } from './conversation'
+import { ParameterProposal, proposalForMessage } from './ParameterProposal'
 import { PreviewCard, SessionRun } from './ConversationCards'
 import type { Density } from './ConversationCards'
 import { isSampleWall, SampleRecessEdit } from './SampleRecessEdit'
@@ -120,7 +121,7 @@ function SavedThicknessReply({ preview, offline, open }: {
 }
 
 export function Conversation({
-  session, sessions, switchSession, previewId, density, open, reveal, draft, changeDraft, file, fileError, selectFile, messages, send, status, historyError, retryHistory, namePreview, openSection, openDiff, prepareSlice, refreshProject, readError, sliceControls, materials, openMaterial, draftFor,
+  session, sessions, switchSession, previewId, density, open, reveal, draft, changeDraft, file, fileError, selectFile, messages, send, status, historyError, retryHistory, namePreview, openSection, openDiff, prepareSlice, refreshProject, readError, sliceControls, materials, openMaterial, draftFor, proposalContext,
 }: {
   session?: SessionReview; sessions: SessionReview[]; switchSession: (id: string) => void
   materials: Materials; openMaterial: OpenMaterialSection
@@ -129,6 +130,7 @@ export function Conversation({
   draft: Draft; changeDraft: (update: (draft: Draft) => Draft) => void
   file?: File; fileError?: string; selectFile: (file?: File, checked?: boolean) => void
   messages: Message[]; send: () => Promise<Message | undefined>; status?: { sending?: boolean; error?: string }
+  proposalContext: () => SourceContext | undefined
   draftFor: (preview: Preview) => OpenDraft | undefined
   historyError?: string; retryHistory: () => void
   namePreview: (id: string) => string
@@ -202,7 +204,7 @@ export function Conversation({
     !attempt.sample_recess_edit && !attempt.parameter_edit && !attempt.source_dialogue?.message_id)
   const otherCandidates = session?.previews.filter(preview => {
     const attempt = session.attempts[preview.attempt_id]
-    return materials.has(preview.id) && (attempt?.parameter_edit ||
+    return materials.has(preview.id) && ((attempt?.parameter_edit && !attempt.source_dialogue?.message_id) ||
       (attempt?.sample_recess_edit && !session.status.sample_recess_edit_available))
   })
   return <div className="conversation">
@@ -242,6 +244,8 @@ export function Conversation({
           if (acceptedId) sourceIds.add(acceptedId)
           const sourceEvents = session?.events.filter(event => sourceIds.has(event.attempt_id)) ?? []
           const sourcePreviews = session?.previews.filter(preview => sourceIds.has(preview.attempt_id)) ?? []
+          const question = acceptedId ? session?.attempts[acceptedId] : undefined
+          const bound = proposalForMessage(session, message, question, sourceEvents)
           const savedTarget = !sourceIds.size && savedThicknessTarget(message, session)
           return <article className="turn sent-message" key={message.id} id={anchorId(message.id)} tabIndex={-1} aria-label="已发送消息">
           {message.text.trim() && <div className="conversation-user">{message.text}</div>}
@@ -251,8 +255,12 @@ export function Conversation({
           {message.files?.map(item => <SentFile key={item.version} message={message} file={item}/>)}
           {savedTarget && <SavedThicknessReply preview={savedTarget} offline={offlineSends.has(message)}
             open={draftFor(savedTarget)}/>}
-          <SessionRun session={session} attempt={acceptedId ? session?.attempts[acceptedId] : undefined}
-            events={sourceEvents} density={density} refresh={refreshProject} readError={readError}/>
+          {bound && <ParameterProposal key={bound.proposal.proposal_id} bound={bound}
+            previewId={previewId} context={proposalContext} projectId={session?.projectId} refresh={refreshProject}
+            blocked={Boolean(status?.sending || draft.pending || historyError || readError)}/>}
+          <SessionRun session={session} attempt={bound?.build ?? question}
+            events={bound ? sourceEvents.filter(e => e.attempt_id !== acceptedId || e.payload.stage !== 'scripted_reply') : sourceEvents}
+            density={density} refresh={refreshProject} readError={readError}/>
           {sourcePreviews.map(preview => <PreviewCard key={preview.id} preview={preview}
             active={preview.id === previewId} onOpen={() => open(preview)}
             materials={materials.get(preview.id)} openMaterial={openMaterial}/>)}

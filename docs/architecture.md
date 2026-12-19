@@ -419,7 +419,10 @@ flowchart LR
     Verify -->|本地命令需要补充| Ask["追问并结束尝试 · 无 CAD 任务"]
     Verify -->|明确目标直径| Patch["声明绑定 dimensions.py · 精确替换一行"]
     Verify -->|在线纯文本 · 先存消息和尝试| Decide["事务外请求模型 · 回包复核修订、配置和声明"]
-    Decide -->|有效追问或计划需用户确认| Ask
+    Decide -->|有效追问| Ask
+    Decide -->|数值合法但原文有歧义| Plan["API 冻结建议与待答检查点 · 无 CAD 任务"]
+    Plan -->|用户点击该建议| Check["核对原配置、待答修订、归档、声明与项目占用"]
+    Check -->|同一事务写入唯一确认回执| Patch
     Decide -->|核对消息中的参数、操作和单位，按冻结值求目标| Patch
     Draft["参数草稿 · 无需模型"] -->|核验同一归档与声明| Patch
     Patch -->|目标与任务原子写入| Queued["washer_hole · 等待预约"]
@@ -427,5 +430,7 @@ flowchart LR
     Queued -->|先预约| Worker["单 Worker · 仅固定方垫片配方"]
     Worker -->|确认执行后重建并与所选 BREP 求差| Archive["API 核对领取和修订 · 归档子预览及 Git 父子关系"]
 ```
+
+启动事务在 v22 库上加建两个只追加的表，不改旧行或 `user_version`。每个追问最多一条 `parameter_proposals`，记录已校验的参数、操作、原值、目标值、来源与显示文字。确认时先取得 SQLite 即时写锁，再核对内存待答绑定，锁定原配置直至提交。API 复用手调参数的建模准入，新增尝试和 `washer_hole` 任务，`parameter_confirmations` 把建议、确认 UUID 和该任务一一关联。回执写入失败时事务整体回滚。重放同一确认只读原回执。确认与重放都不请求模型，不写入审批或切片记录。[确认接口](api-contract.md#确认单参数建议)
 
 补丁沿用声明参数的 `SourceGoal`、唯一片段替换和 `ParameterDiffBase`。Worker 只对内置方垫片源码应用补丁，结果必须等于新尺寸的固定配方。原始 BREP 与重建实体按同一坐标求差，归档沿用参数 Diff 校验。

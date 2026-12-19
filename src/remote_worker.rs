@@ -335,20 +335,33 @@ pub(crate) fn validate_initial_archive(
 pub(crate) fn enqueue(store: &Store, sid: &str, input: StartParameterEdit) -> Result<Value> {
     let mut conn = store.connection()?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if crate::projects::pending_worker(&tx, sid)? {
+    let row = enqueue_in(store, &tx, sid, input)?;
+    tx.commit()?;
+    Ok(row)
+}
+
+// A confirmed proposal must share the entire manual admission path and
+// commit the matching receipt in the very same write transaction.
+pub(crate) fn enqueue_in(
+    store: &Store,
+    tx: &rusqlite::Transaction<'_>,
+    sid: &str,
+    input: StartParameterEdit,
+) -> Result<Value> {
+    if crate::projects::pending_worker(tx, sid)? {
         return Err(Error::new(
             409,
             "worker_job_pending",
             "This session's worker job has not been settled",
         ));
     }
-    let goal = store.parameter_edit_goal_in(&tx, sid, input)?;
+    let goal = store.parameter_edit_goal_in(tx, sid, input)?;
     let kind = if ManualRecessGoal::read(&goal.goal).is_some() {
         "manual_recess"
     } else {
         let base = goal.base_preview_id.as_deref().ok_or_else(Error::missing)?;
         let source = crate::source_edit::SourceGoal::read(&goal.goal).ok_or_else(Error::missing)?;
-        let (project, _) = washer_base(store, &tx, base, Some(&source))?.ok_or_else(|| {
+        let (project, _) = washer_base(store, tx, base, Some(&source))?.ok_or_else(|| {
             Error::new(
                 422,
                 "remote_worker_unsupported",
@@ -358,14 +371,13 @@ pub(crate) fn enqueue(store: &Store, sid: &str, input: StartParameterEdit) -> Re
         project.patched_parameter(&source)?;
         "washer_hole"
     };
-    let row = store.start_attempt_in(&tx, sid, goal, false)?;
-    supported(&tx, &row)?;
+    let row = store.start_attempt_in(tx, sid, goal, false)?;
+    supported(tx, &row)?;
     let aid = row["id"].as_str().ok_or_else(Error::missing)?;
     tx.execute(
         "INSERT INTO remote_worker_jobs(attempt_id,kind) VALUES (?1,?2)",
         [aid, kind],
     )?;
-    tx.commit()?;
     Ok(row)
 }
 

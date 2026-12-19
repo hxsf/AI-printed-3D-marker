@@ -10,8 +10,10 @@ use crate::{
     store::{self, Error, Result, Store},
 };
 use rusqlite::{Connection, params};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
+
+pub(crate) mod proposal;
 
 const INVALID: &str = "模型未返回有效的单参数决策";
 const VALUE: &str = "请核对所选版本的参数、原值和范围，只写一个带 mm 的目标值或增减量";
@@ -40,16 +42,56 @@ enum ParameterReply {
     NoAction,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 enum Operation {
     Set,
     Increase,
     Decrease,
 }
 
+#[derive(Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Change {
+    parameter_id: String,
+    operation: Operation,
+    unit: String,
+    current_value: f64,
+    operand: f64,
+    target_value: f64,
+}
+
+impl Change {
+    fn new(parameter_id: String, operation: Operation, current: f64, operand: f64) -> Self {
+        // Both inputs are verified hundredths. Never round an unvalidated
+        // decimal or use a model-reported value as the starting point.
+        let ticks = |mm: f64| (mm * 100.0).round() as i32;
+        let target_value = match operation {
+            Operation::Set => operand,
+            Operation::Increase => f64::from(ticks(current) + ticks(operand)) / 100.0,
+            Operation::Decrease => f64::from(ticks(current) - ticks(operand)) / 100.0,
+        };
+        Self {
+            parameter_id,
+            operation,
+            unit: "mm".into(),
+            current_value: current,
+            operand,
+            target_value,
+        }
+    }
+
+    fn edit(&self) -> ParameterEdit {
+        ParameterEdit {
+            parameter_id: self.parameter_id.clone(),
+            value: self.target_value,
+        }
+    }
+}
+
 pub(super) struct Question {
     need: ClarificationNeed,
-    proposal: Option<String>,
+    proposal: Option<Change>,
 }
 
 pub(super) enum Decision {
@@ -322,36 +364,13 @@ fn validate(
         return Err(OPERATION);
     }
 
-    // Both numbers are already verified hundredths (the installed recipe
-    // and provider_mm). Recover their ticks before arithmetic, never round
-    // an unvalidated decimal or use the provider's value as the base.
-    let ticks = |mm: f64| (mm * 100.0).round() as i32;
-    let value = match operation {
-        Set => amount,
-        Increase => f64::from(ticks(current) + ticks(amount)) / 100.0,
-        Decrease => f64::from(ticks(current) - ticks(amount)) / 100.0,
-    };
-    let goal = profile
-        .edit(ParameterEdit {
-            parameter_id: parameter_id.clone(),
-            value,
-        })
-        .map_err(|_| VALUE)?;
+    let change = Change::new(parameter_id, operation, current, amount);
+    let goal = profile.edit(change.edit()).map_err(|_| VALUE)?;
     project.patched_parameter(&goal).map_err(|_| VALUE)?;
     if source.is_none() {
-        // Only a validated ID and numeric values enter the suggestion.
-        // A fresh, independently checked assignment is required to proceed.
-        let change = match operation {
-            Set => format!("改为 {value} mm"),
-            Increase => format!("增加 {amount} mm 至 {value} mm"),
-            Decrease => format!("减少 {amount} mm 至 {value} mm"),
-        };
-        let proposal = format!(
-            "未能核对完整要求，尚未排队。模型建议只改 {parameter_id}，从 {current} mm {change}。如同意，请回复「{parameter_id} = {value} mm」。"
-        );
         return Ok(Decision::Ask(Question {
             need: ClarificationNeed::SourceWasherParameter,
-            proposal: Some(proposal),
+            proposal: Some(change),
         }));
     }
     Ok(Decision::Patch(
@@ -369,17 +388,8 @@ pub(super) fn apply(
     let sid = row["session_id"].as_str().ok_or_else(Error::missing)?;
     match decision {
         Decision::Ask(Question { need, proposal }) => {
-            if let Some(message) = proposal {
-                store::event(
-                    conn,
-                    sid,
-                    id,
-                    None,
-                    "progress",
-                    json!({
-                        "input_revision": row["input_revision"], "stage": "scripted_reply", "message": message
-                    }),
-                )?;
+            if let Some(change) = proposal {
+                proposal::freeze(conn, row, change)?;
             }
             store.append_event_in(
                 conn,
