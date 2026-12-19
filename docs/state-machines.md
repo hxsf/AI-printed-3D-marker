@@ -257,7 +257,7 @@ stateDiagram-v2
 
 对之后新建的 `SourceGoal.parameter` 候选，`Running → Ready` 的归档前条件还包括：API 核验冻结单件基准的 BREP、manifest 和索引，隔离 worker 在该次构建中生成旧格式 Diff，API 校验报告、区域资产与两版身份后，才沿原事务归档完整候选。比较失败、绑定不符或修订过期仍进入原失败/过期路径，不单独归档模型或改写旧快照。这是现有运行态内的校验步骤，没有新增持久状态、自动重建或现存 pair 的补档转换；首件、普通源码消息及原启动安全失败策略不变。[对应 API 契约](api-contract.md)
 
-参数写入口没有消息提交 UUID 的幂等回执协议，不能套用普通 `messages` 的“同 UUID 返回原结果”。它沿用 `expected_input_revision` / `input_revision`、当前尝试和事务围栏；修订冲突或响应不确定时先读取会话及尝试状态，不用旧修订盲目重发。该扩展不改变普通消息的冻结、四孔授权或现有 API 启动安全失败转换。
+手调和纠偏各自携带独立的 `submission_id`。API 在事务内先核对已受理的请求。相同请求只返回首次回执，复用 ID 改动入口、目标或内容则拒绝，两者均不触发状态转换。新请求和省略 ID 的旧请求仍须通过修订、当前尝试和项目写入围栏。普通消息、上游改参确认和启动安全失败规则不变。
 
 ```mermaid
 stateDiagram-v2
@@ -265,8 +265,10 @@ stateDiagram-v2
     Applied --> Applied: 切换前未发出请求，保留输入待显式重试
     Applied --> Submitting: 停顿或提交有效输入
     Submitting --> Applied: 请求无效或被拒绝，保留已应用归档
-    Submitting --> Accepted: 已核对手工尝试与接收事件
-    Submitting --> Applied: 回执丢失且下一修订属于对话，保留输入
+    Submitting --> Accepted: 回执或查询匹配本次提交与接收事件
+    Submitting --> Unconfirmed: 回执丢失或下一修订属于另一请求
+    Unconfirmed --> Accepted: 查询核实本次提交已受理
+    Unconfirmed --> Submitting: 用户核对输入后显式重试
     Accepted --> Building: Agent 写入实际 cad_build 进展
     Accepted --> Submitting: 用户提交新目标
     Building --> Submitting: 用户提交纠偏
@@ -275,7 +277,9 @@ stateDiagram-v2
     Building --> Applied: 构建失败，保留已应用归档
 ```
 
-每份草稿独立跟踪输入和尝试。同一会话的手工写请求串行提交。切换草稿会停止尚未提交的输入，已发出的请求仍由原草稿跟踪。回执丢失时，下一修订即使基准、参数和数值都相同，带有 `source_dialogue` 或 `sample_recess_edit` 的尝试也不能作为手工回执。在服务端自动恢复时，浏览器沿匹配参数和基准的 `attempt_resumed` 事件续订。更新仅应用于该草稿组，原相机、切面位置及观察方向沿用。
+每份草稿独立跟踪输入和尝试。标签内同会话写请求串行提交，跨标签按草稿合并记录。切换草稿会停止尚未提交的输入，已发出的请求仍由原草稿跟踪。页面重载只查询，不自动重发。即使基准、修订、参数和值都相同，也不能认领其他提交或对话的尝试。带提交 ID 的手调只有原提交标签可以纠偏或撤回。服务端自动恢复时沿提交 ID、参数和基准均匹配的 `attempt_resumed` 事件续订。原相机、切面位置及观察方向沿用。
+
+用 `tests/worker_parameter_receipts.py` 核验并发重放、冲突和撤回后重启。用 `tests/worker_parameter_tabs_browser.py` 在同一浏览器的两个标签对历史 Ø8 垫片同填 5.62 mm，分别中断未送达和已受理的请求，核对唯一归属、输入保留及真实 CAD 归档。
 
 ## 预览与标注不变量
 

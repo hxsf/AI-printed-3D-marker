@@ -1,5 +1,6 @@
 import { Box, ChevronDown, Layers2, Play } from 'lucide-react'
 import { useState } from 'react'
+import { ownsSubmission } from '../parameters/draftStorage'
 import { RequestError } from './api'
 import type { Preview, SessionAttempt, SessionEvent, SessionReview } from './api'
 import { cancelQueuedJob } from './modelJob'
@@ -49,9 +50,9 @@ function ModelJobState({ session, attempt, refresh, readError }: {
   const canStop = phase === 'queued' && job.can_stop === true && attempt.state === 'running' &&
     status.state === 'running' && status.current_attempt_id === attempt.id &&
     Number.isSafeInteger(attempt.input_revision) && status.input_revision === attempt.input_revision &&
-    status.worker_job?.phase === 'queued' && status.worker_job.can_stop === true
+    status.worker_job?.phase === 'queued' && status.worker_job.can_stop === true && ownsSubmission(attempt)
   async function stop() {
-    if (!canStop || stopState !== 'idle' || readError) return
+    if (!canStop || stopState !== 'idle' || readError || !ownsSubmission(attempt)) return
     setStopState('pending')
     setError('')
     try {

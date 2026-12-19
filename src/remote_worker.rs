@@ -332,12 +332,14 @@ pub(crate) fn validate_initial_archive(
     Ok(())
 }
 
-pub(crate) fn enqueue(store: &Store, sid: &str, input: StartParameterEdit) -> Result<Value> {
-    let mut conn = store.connection()?;
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let row = enqueue_in(store, &tx, sid, input)?;
-    tx.commit()?;
-    Ok(row)
+pub(crate) fn enqueue(
+    store: &Store,
+    sid: &str,
+    input: crate::contract::ParameterSubmission<StartParameterEdit>,
+) -> Result<(bool, Value)> {
+    crate::parameters::submit(store, sid, input, |tx, edit| {
+        enqueue_in(store, tx, sid, edit)
+    })
 }
 
 // A confirmed proposal must share the entire manual admission path and
@@ -548,6 +550,14 @@ mod tests {
     const WORKER: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     const OTHER: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
     const JOURNAL: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+
+    fn enqueue(store: &Store, sid: &str, edit: StartParameterEdit) -> Result<Value> {
+        let input = crate::contract::ParameterSubmission {
+            submission_id: None,
+            edit,
+        };
+        super::enqueue(store, sid, input).map(|(_, row)| row)
+    }
 
     // Storage-only fixture: use the shipped B identity/profile, without running CAD.
     fn base(store: &Store) -> (String, String) {

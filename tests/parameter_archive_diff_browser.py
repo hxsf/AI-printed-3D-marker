@@ -237,7 +237,8 @@ def create_parameter_candidate(page, deploy, root, old, evidence):
         receipt = response.json()
         evidence.received('parameter', response.request.post_data_json, receipt)
         assert response.status == 201, receipt
-        assert report['parameter']['request'] == {'expected_input_revision': session['input_revision'],
+        assert report['parameter']['request'] == {'submission_id': receipt['submission_id'],
+            'expected_input_revision': session['input_revision'],
             'base_preview_id': root['id'], 'parameter': {'parameter_id': PARAMETER, 'value': 4.8}}
         assert receipt['base_preview_id'] == root['id'] and receipt['session_id'] == SID
         assert receipt['parameter_edit'] == {'parameter_id': PARAMETER, 'value': 4.8,
@@ -485,14 +486,17 @@ def readback(page, deploy, root, old, candidate, evidence):
         assert source == evidence.report[label]['source']
     if 'repeat_parameter' not in evidence.report:
         response = page.request.post(f'/v1/sessions/{SID}/parameter-edits', data=evidence.report['parameter']['request'])
+        assert response.status == 200 and response.json() == evidence.report['parameter']['receipt']
+        legacy = {k: v for k, v in evidence.report['parameter']['request'].items() if k != 'submission_id'}
+        response = page.request.post(f'/v1/sessions/{SID}/parameter-edits', data=legacy)
         assert response.status == 409, response.text()
         rejection = response.json()
         assert rejection['error']['code'] == 'revision_conflict'
         assert state(page, SID) == before
-        evidence.report['repeat_parameter'] = {'status': response.status, 'response': rejection,
+        evidence.report['repeat_parameter'] = {'status': 200, 'response': evidence.report['parameter']['receipt'],
             'original_payload': evidence.report['parameter']['request'], 'state_unchanged': True,
-            'not_UUID_idempotency': True}
-        evidence.save('repeat_parameter_rejected')
+            'legacy_rejection': rejection}
+        evidence.save('repeat_parameter_replayed')
     verify_git(deploy, evidence)
     expect(history_panel(page).locator('.history-item')).to_have_count(3)
     page.reload()
