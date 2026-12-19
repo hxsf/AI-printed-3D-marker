@@ -10,7 +10,7 @@ import { meshSection } from './meshSection'
 import type { SectionMesh } from './meshSection'
 import type { ExactSection } from './cadReview'
 import type { ComparisonBinding } from './geometricDiff'
-import { planeBasis } from './cutPlanes'
+import { cutRotation, planeBasis } from './cutPlanes'
 import type { CutPlane } from './cutPlanes'
 import { CutFineControls } from './CutControls'
 import type { CutPatch } from './CutControls'
@@ -106,7 +106,8 @@ export function SectionViewport({ id, section, mesh, previewId, cut, adjust, beg
   mesh?: SectionMesh; previewId?: string; beginDrag?: (pointer: number) => void
   hideControls?: boolean; drawingWindow?: ReturnType<typeof sectionWindow>; cut?: CutPlane; adjust?: (patch: CutPatch) => void; section?: Section | ExactSection; timedOut?: boolean; replay?: Pick<SectionCapture, 'name' | 'plane' | 'revision'>; placement?: string
 }) {
-  const { axis = 1, step = 0.01 } = view
+  const { step = 0.01 } = view
+  const rotation = cut && cutRotation(cut, view.axis)
   const [aspect, setAspect] = useState(1)
   // A parameter draft can strip stale references without changing its pose.
   const basis = useMemo(() => cut && planeBasis(cut),
@@ -219,12 +220,13 @@ export function SectionViewport({ id, section, mesh, previewId, cut, adjust, beg
       data-pick-reference={confirmed?.edge?.brep_edge_ordinal} data-pick-anchor={confirmed?.point.join(',')}
       data-pick-kind={confirmed?.kind} data-picking={Boolean(kind && onInteraction)}
       onKeyDown={event => {
-        if (!cut || !adjust || event.altKey || event.ctrlKey || event.metaKey) return
+        if (!cut || !adjust || !rotation || event.altKey || event.ctrlKey || event.metaKey) return
         const delta = ['ArrowUp', 'ArrowRight'].includes(event.key) ? step :
           ['ArrowDown', 'ArrowLeft'].includes(event.key) ? -step : 0
         if (!delta) return
         if (event.shiftKey) {
           if (cut.aligned) return
+          const { axis } = rotation
           const angles: Point = [...cut.angles]
           angles[axis] = Number((angles[axis] + delta).toFixed(8))
           adjust({ angles })
@@ -347,7 +349,7 @@ export function SectionViewport({ id, section, mesh, previewId, cut, adjust, beg
     {picked && <span>{picked.kind === 'vertex' ? '剖面端点' : '剖面曲线'} {picked.edge?.brep_edge_ordinal}</span>}
     <span className="status-source">{source}</span></>}>
     <div className="section-stage">
-      {cut && adjust && <CutFineControls cut={cut} change={adjust} axis={axis} beginDrag={beginDrag}
+      {cut && adjust && rotation && <CutFineControls cut={cut} change={adjust} rotation={rotation} beginDrag={beginDrag}
         setAxis={axis => change({ ...view, axis })} step={step} setStep={step => change({ ...view, step })}/>}
       <div className="section-picture"><InkFrame input={drawing && exact?.brep && display ? ink : undefined}
         replay={inkReplay} replayReady={Boolean(drawing && exact?.brep)} snap={snapInk} frameKey={`${geometryKey}/${view.x}/${view.y}/${view.zoom}/${view.flipped}`}

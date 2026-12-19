@@ -3,7 +3,9 @@ import type { PointerEvent } from 'react'
 import { ArrowUp, Eye, EyeOff, Move, RotateCw, Trash2 } from 'lucide-react'
 import { IconButton } from '../workbench/controls'
 import type { Point } from './api'
+import { cutRotation } from './cutPlanes'
 import type { CutMode, CutPlane } from './cutPlanes'
+import { CutAxisSelect } from './CutControls'
 import type { CutPatch } from './CutControls'
 import type { HandlePosition } from './modelScene'
 
@@ -40,12 +42,13 @@ export function CutSelector({ cuts, selected, select, toggle, remove }: ModelCut
 }
 
 export function CutHandles({ tools, position }: { tools: ModelCutTools; position: HandlePosition; }) {
-  const [axis, setAxis] = useState(1)
+  const [requestedAxis, setAxis] = useState<number>()
   const gesture = useRef<{
     x: number; y: number; offset: number; angles: Point; mode: 'move' | 'rotate'; position: HandlePosition
   }>(null)
   const cut = tools.selected
   if (!cut?.visible) return null
+  const rotation = cutRotation(cut, requestedAxis)
 
   function start(event: PointerEvent<HTMLButtonElement>, mode: 'move' | 'rotate') {
     if (!cut || event.button !== 0) return
@@ -56,7 +59,7 @@ export function CutHandles({ tools, position }: { tools: ModelCutTools; position
 
   function rotate(angles: Point, delta: number) {
     const next: Point = [...angles]
-    next[axis] = Number((next[axis] + delta).toFixed(4))
+    next[rotation.axis] = Number((next[rotation.axis] + delta).toFixed(4))
     tools.adjust({ angles: next })
   }
 
@@ -101,9 +104,7 @@ export function CutHandles({ tools, position }: { tools: ModelCutTools; position
         rotate(cut.angles, event.key === 'ArrowUp' ? 0.1 : -0.1)
         event.preventDefault()
       }}><RotateCw size={16}/></button>}
-    {!cut.aligned && <select className="cut-rotation-axis" aria-label="三维旋转轴" style={{ left: twistX - 32, top: twistY + 18 }}
-      value={axis} onChange={event => setAxis(Number(event.target.value))}>
-      {['X', 'Y', 'Z'].map((name, index) => <option key={name} value={index}>绕 {name}</option>)}
-    </select>}
+    {!cut.aligned && <CutAxisSelect className="cut-rotation-axis" aria-label="三维旋转轴"
+      style={{ left: twistX - 32, top: twistY + 18 }} rotation={rotation} setAxis={setAxis}/>}
   </div>
 }

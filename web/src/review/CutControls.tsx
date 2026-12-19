@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useLayoutEffect, useState } from 'react'
 import type { Point } from './api'
 import { presets } from './cutPlanes'
-import type { CutPlane, PlanePreset } from './cutPlanes'
+import type { CutPlane, PlanePreset, cutRotation } from './cutPlanes'
 
 export type CutPatch = Partial<Pick<CutPlane, 'anchor' | 'baseNormal' | 'angles' | 'offset' | 'aligned' | 'source' | 'alignment'>>
 
@@ -25,6 +25,23 @@ interface Controls {
 }
 
 const axes = ['X', 'Y', 'Z'] as const
+type AxisProps = { rotation: ReturnType<typeof cutRotation>; setAxis: (axis: number) => void }
+
+export function CutAxisSelect({ rotation, setAxis, ...props }: AxisProps & {
+  'aria-label': string; className?: string; style?: React.CSSProperties; disabled?: boolean
+}) {
+  const { axis, enabled, requested } = rotation
+  // Another view can change the preset or turn a previously usable axis
+  // into a no-op. Don't switch back to it mid-drag as soon as it works again.
+  useLayoutEffect(() => {
+    if (requested !== undefined && requested !== axis) setAxis(axis)
+  }, [requested, axis, setAxis])
+  return <select {...props} value={axis} onChange={event => setAxis(Number(event.currentTarget.value))}>
+    {axes.map((name, index) => <option key={name} value={index} disabled={!enabled[index]}
+      title={!enabled[index] ? '绕此轴旋转不改变切面方向' : undefined}>绕 {name}</option>)}
+  </select>
+}
+
 function replace(point: Point, index: number, value: number): Point {
   const next: Point = [...point]
   next[index] = value
@@ -52,42 +69,52 @@ export function CutCoordinates({ cut, change, dismiss }: Controls & { dismiss: (
   </div>
 }
 
-function FineRow({ title, name, unit, value, limit, step, change, disabled, children }: {
-  title: string; name: string; unit: string; value: number; limit: number; step: number
+type FineProps = { step: number; beginDrag?: (pointer: number) => void }
+
+function FineRow({ title, name, unit, value, limit, step, change, disabled, beginDrag, children }: FineProps & {
+  title: string; name: string; unit: string; value: number; limit: number
   change: (value: number) => void; disabled?: boolean; children?: React.ReactNode
 }) {
+  // Give each step room on the track even in a narrow split. Keep the
+  // starting value fixed during a gesture, then centre on the result.
+  const [drag, setDrag] = useState<{ start: number; ticks: number }>()
+  const center = drag?.start ?? value
+  const span = Math.min(drag?.ticks ?? 100, Math.floor(limit / step)) * step
+  const reset = () => setDrag(undefined)
   return <div className="cut-fine-row">
     <span>{title}</span>
     {children}
-    <input type="range" aria-label={name + '滑块'} disabled={disabled}
-      min={Math.min(-limit, value)} max={Math.max(limit, value)} step={step}
+    <input type="range" aria-label={name + '滑块'} aria-valuetext={Number(value.toFixed(8)) + ' ' + unit} disabled={disabled}
+      title="从当前值按步进微调，松开后滑块回中。大幅调整可直接输入数值。"
+      min={Number((center - span).toFixed(8))} max={Number((center + span).toFixed(8))} step={step}
+      onPointerDown={event => {
+        if (event.button !== 0 || !event.isPrimary) return
+        const track = event.currentTarget.clientWidth - 16 // Allow for the native thumb.
+        setDrag({ start: value, ticks: Math.max(1, Math.floor(track / 2)) })
+        beginDrag?.(event.pointerId)
+      }}
+      onPointerUp={reset} onPointerCancel={reset} onLostPointerCapture={reset} onBlur={reset}
       value={value} onChange={event => change(event.currentTarget.valueAsNumber)}/>
     <label><NumberField label={name + '（' + unit + '）'} value={value} disabled={disabled}
       step={step} change={change}/><small>{unit}</small></label>
   </div>
 }
 
-export function CutFineControls({ cut, change, axis, setAxis, step, setStep, beginDrag }: Controls & {
-  beginDrag?: (pointer: number) => void
-  axis: number; setAxis: (axis: number) => void; step: number; setStep: (step: number) => void
+export function CutFineControls({ cut, change, rotation, setAxis, step, setStep, beginDrag }: Controls & AxisProps & FineProps & {
+  setStep: (step: number) => void
 }) {
+  const { axis } = rotation
   const changeAngle = (value: number) => change({ angles: replace(cut.angles, axis, value) })
-  return <div className="cut-fine" data-avoid-floating-tools onPointerDownCapture={event => {
-    if (event.button === 0 && event.target instanceof HTMLInputElement && event.target.type === 'range') {
-      beginDrag?.(event.pointerId)
-    }
-  }}>
+  return <div className="cut-fine" data-avoid-floating-tools>
     <strong>{cut.name} · 实时精调</strong>
     <label>步进 <NumberField label="剖面精调步进" value={step} step={0.01}
       change={value => { if (value > 0 && value <= 10) setStep(value) }}/></label>
     {cut.aligned && <button type="button" onClick={() => change({ aligned: false, alignment: undefined })}>解除对齐</button>}
     <FineRow key={cut.id} title="偏移" name="法向偏移" unit="mm" value={cut.offset}
-      limit={100} step={step} change={offset => change({ offset })}/>
+      limit={100} step={step} beginDrag={beginDrag} change={offset => change({ offset })}/>
     <FineRow key={cut.id + ':' + axis} title="倾角" name="倾角" unit="°" disabled={cut.aligned}
-      value={cut.angles[axis]} limit={180} step={step} change={changeAngle}>
-      <select aria-label="精调旋转轴" value={axis} onChange={event => setAxis(Number(event.currentTarget.value))}>
-        {axes.map((name, index) => <option key={name} value={index}>绕 {name}</option>)}
-      </select>
+      value={cut.angles[axis]} limit={180} step={step} beginDrag={beginDrag} change={changeAngle}>
+      <CutAxisSelect aria-label="精调旋转轴" rotation={rotation} setAxis={setAxis} disabled={cut.aligned}/>
     </FineRow>
   </div>
 }
