@@ -169,7 +169,7 @@ def run_pre(page, context, deploy, args, report, save):
     response = pending.value
     assert response.status == 201, response.text()
     parameter_request, receipt = response.request.post_data_json, response.json()
-    assert parameter_request == report.pop('pending_parameter')
+    assert parameter_request == dict(report.pop('pending_parameter'), submission_id=receipt['submission_id'])
     report['parameter'] = {'request': parameter_request, 'receipt': receipt}
     context.storage_state(path=args.output / 'browser-state.json')
     save('parameter_receipt')

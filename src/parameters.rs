@@ -10,6 +10,9 @@ use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
 use std::{path::Path, sync::LazyLock};
 
+mod receipt;
+pub(crate) use receipt::{acceptance, submit};
+
 static BUNDLED_B_MANIFEST: LazyLock<String> = LazyLock::new(|| {
     hash(include_bytes!(
         "../artifacts/cad-sample/b-counterbore/manifest.json"

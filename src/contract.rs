@@ -254,7 +254,30 @@ pub struct ParameterEdit {
     pub value: f64,
 }
 
+// Only the manual HTTP entry points accept a browser submission identity.
+// Message decisions and confirmations share the edit, never this envelope.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ParameterSubmission<T> {
+    #[serde(default, deserialize_with = "parameter_submission_id")]
+    pub submission_id: Option<String>,
+    #[serde(flatten)]
+    pub edit: T,
+}
+
+fn parameter_submission_id<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    if !uuid::Uuid::parse_str(&value).is_ok_and(|id| !id.is_nil() && id.to_string() == value) {
+        return Err(serde::de::Error::custom(
+            "Invalid parameter submission UUID",
+        ));
+    }
+    Ok(Some(value))
+}
+
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct StartParameterEdit {
     pub expected_input_revision: i64,
@@ -262,7 +285,7 @@ pub struct StartParameterEdit {
     pub parameter: ParameterEdit,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CorrectParameterEdit {
     pub input_revision: i64,

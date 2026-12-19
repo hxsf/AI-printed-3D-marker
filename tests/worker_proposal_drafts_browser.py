@@ -129,7 +129,9 @@ def check(browser, bins, tmp, get, url, endpoint, calls):
     third = fresh(old, another=True)
     assert third not in {first, second, other}
     lost = intercept(edits, lambda: field.fill("5.75"))
-    assert lost.request.post_data_json == dict(expected_input_revision=plan["input_revision"],
+    submission = lost.request.post_data_json["submission_id"]
+    assert submission and submission != sent.request.post_data_json["submission_id"]
+    assert lost.request.post_data_json == dict(submission_id=submission, expected_input_revision=plan["input_revision"],
                                                base_preview_id=old["id"],
                                                parameter=dict(parameter_id="thickness_mm", value=5.75))
     expect(button(article, CONFIRM)).to_have_count(0)

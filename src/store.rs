@@ -17,6 +17,7 @@ enum AttemptOrigin<'a> {
     Resume {
         previous: &'a str,
         checkpoint: &'a Value,
+        submission_id: Option<&'a str>,
     },
     Correction {
         previous: &'a str,
@@ -384,11 +385,8 @@ impl Store {
         crate::parameters::declaration(self.root(), &*self.connection()?, preview)
     }
 
-    pub(crate) fn parameter_edit_goal(
-        &self,
-        sid: &str,
-        input: StartParameterEdit,
-    ) -> Result<StartAttempt> {
+    #[cfg(test)]
+    fn parameter_edit_goal(&self, sid: &str, input: StartParameterEdit) -> Result<StartAttempt> {
         let conn = self.connection()?;
         self.parameter_edit_goal_in(&conn, sid, input)
     }
@@ -433,14 +431,22 @@ impl Store {
         )
     }
 
-    pub(crate) fn correct_parameter_edit(
-        &self,
-        aid: &str,
-        input: CorrectParameterEdit,
-    ) -> Result<Value> {
+    #[cfg(test)]
+    fn correct_parameter_edit(&self, aid: &str, input: CorrectParameterEdit) -> Result<Value> {
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let previous = fence(&tx, aid, input.input_revision, true)?;
+        let result = self.correct_parameter_edit_in(&tx, &previous, input)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    pub(crate) fn correct_parameter_edit_in(
+        &self,
+        tx: &Connection,
+        previous: &Value,
+        input: CorrectParameterEdit,
+    ) -> Result<Value> {
         let target = crate::parameters::target(previous["goal"].as_str().unwrap())
             .ok_or_else(|| Error::invalid("Only a manual parameter attempt can be revised here"))?;
         let base = previous["base_preview_id"]
@@ -448,7 +454,7 @@ impl Store {
             .ok_or_else(|| Error::reference("A declared base preview is required"))?;
         let replacement = crate::parameters::attempt(
             self.root(),
-            &tx,
+            tx,
             input.input_revision,
             base,
             input.parameter,
@@ -461,14 +467,14 @@ impl Store {
             ));
         }
         let sid = previous["session_id"].as_str().unwrap();
-        let result = self.replace_attempt(
-            &tx,
+        self.replace_attempt(
+            tx,
             sid,
             replacement,
-            Some(AttemptOrigin::Correction { previous: aid }),
-        )?;
-        tx.commit()?;
-        Ok(result)
+            Some(AttemptOrigin::Correction {
+                previous: previous["id"].as_str().unwrap(),
+            }),
+        )
     }
 
     pub fn resume_attempt(&self, aid: &str, input: ResumeAttempt) -> Result<Value> {
@@ -497,6 +503,7 @@ impl Store {
             Some(AttemptOrigin::Resume {
                 previous: aid,
                 checkpoint: &previous["checkpoint"],
+                submission_id: previous["submission_id"].as_str(),
             }),
         )?;
         tx.commit()?;
@@ -580,12 +587,19 @@ impl Store {
             params![aid,sid,revision,input.base_preview_id,input.goal,workspace.to_string_lossy(),checkpoint])?;
         tx.execute("UPDATE sessions SET current_attempt_id=?1,input_revision=?2,state='running' WHERE id=?3", params![aid,revision,sid])?;
         let (kind, mut payload) = match origin {
-            Some(AttemptOrigin::Resume { previous, .. }) => (
-                "attempt_resumed",
-                json!({
+            Some(AttemptOrigin::Resume {
+                previous,
+                submission_id,
+                ..
+            }) => {
+                let mut payload = json!({
                     "input_revision": revision, "previous_attempt_id": previous,
-                }),
-            ),
+                });
+                if let Some(id) = submission_id {
+                    payload["submission_id"] = json!(id);
+                }
+                ("attempt_resumed", payload)
+            }
             Some(AttemptOrigin::Correction { previous }) => (
                 "attempt_corrected",
                 json!({"input_revision": revision, "previous_attempt_id": previous}),
@@ -1405,6 +1419,12 @@ pub(crate) fn attempt(conn: &Connection, aid: &str) -> Result<Value> {
             "parameter_id": target.parameter_id, "value": target.value,
             "result_preview_id": preview_id,
         });
+        if let Some(event) =
+            crate::parameters::acceptance(conn, result["session_id"].as_str().unwrap(), aid)?
+        {
+            result["submission_id"] = event["payload"]["submission_id"].clone();
+            result["acceptance_event"] = event;
+        }
     }
     Ok(result)
 }
@@ -1647,7 +1667,7 @@ pub(crate) fn validate_stl(bytes: &[u8]) -> Result<()> {
 }
 
 #[cfg(test)]
-mod source_parameter_tests {
+pub(crate) mod source_parameter_tests {
     use super::*;
     use crate::{
         snapshot::hash,
@@ -1656,7 +1676,7 @@ mod source_parameter_tests {
     use std::collections::BTreeMap;
 
     // Storage/verified-Git fixture only: this test does not produce CAD geometry.
-    fn declared_archive(declared: bool) -> (tempfile::TempDir, Store, String, String) {
+    pub(crate) fn declared_archive(declared: bool) -> (tempfile::TempDir, Store, String, String) {
         let data = tempfile::tempdir().unwrap();
         let store = Store::open(data.path().into()).unwrap();
         let sid = store.create_session().unwrap()["id"]

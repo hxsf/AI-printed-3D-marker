@@ -608,38 +608,41 @@ async fn start_parameter_edit(
     Extension(supervisor): Extension<Option<Arc<AgentSupervisor>>>,
     remote: Option<Extension<RemoteMode>>,
     Path(id): Path<String>,
-    Body(input): Body<StartParameterEdit>,
+    Body(input): Body<ParameterSubmission<StartParameterEdit>>,
 ) -> Result<impl IntoResponse> {
-    if remote.is_some() {
-        return Ok((
-            StatusCode::CREATED,
-            Json(run(store, move |s| remote_worker::enqueue(s, &id, input)).await?),
-        ));
-    }
-    let supervisor = supervisor
-        .ok_or_else(|| Error::new(503, "agents_disabled", "Managed Agents are not configured"))?;
-    let sid = id.clone();
-    let goal = run(store, move |s| s.parameter_edit_goal(&sid, input)).await?;
-    if !supervisor.scripted_replay() && crate::source_edit::SourceGoal::read(&goal.goal).is_some() {
-        return Err(Error::new(
-            503,
-            "source_edit_disabled",
-            "Enable managed local scripted replay",
-        ));
-    }
-    Ok((StatusCode::CREATED, Json(supervisor.start(id, goal).await?)))
+    let (created, row) = if remote.is_some() {
+        run(store, move |s| remote_worker::enqueue(s, &id, input)).await?
+    } else {
+        let supervisor = supervisor.ok_or_else(|| {
+            Error::new(503, "agents_disabled", "Managed Agents are not configured")
+        })?;
+        supervisor.start_parameters(id, input).await?
+    };
+    Ok((
+        if created {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
+        Json(row),
+    ))
 }
 
 async fn correct_parameter_edit(
     Extension(supervisor): Extension<Option<Arc<AgentSupervisor>>>,
     Path(id): Path<String>,
-    Body(input): Body<CorrectParameterEdit>,
+    Body(input): Body<ParameterSubmission<CorrectParameterEdit>>,
 ) -> Result<impl IntoResponse> {
     let supervisor = supervisor
         .ok_or_else(|| Error::new(503, "agents_disabled", "Managed Agents are not configured"))?;
+    let (created, row) = supervisor.submit_parameter_correction(id, input).await?;
     Ok((
-        StatusCode::CREATED,
-        Json(supervisor.correct_parameters(id, input).await?),
+        if created {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
+        Json(row),
     ))
 }
 

@@ -553,14 +553,16 @@ Compare 当前只读取候选已归档差异，不触发两版计算；缺报告
 
 | 请求 | 请求体 |
 | --- | --- |
-| `POST /v1/sessions/{id}/parameter-edits` | `{expected_input_revision,base_preview_id,parameter:{parameter_id,value}}`。基准必须属于空闲的目标会话且已声明该参数。 |
-| `POST /v1/attempts/{id}/correct-parameters` | `{input_revision,parameter:{parameter_id,value}}`。路径引用当前运行的手调尝试，继续使用它的原基准。 |
+| `POST /v1/sessions/{id}/parameter-edits` | `{submission_id?,expected_input_revision,base_preview_id,parameter:{parameter_id,value}}`。基准必须属于空闲的目标会话且已声明该参数。 |
+| `POST /v1/attempts/{id}/correct-parameters` | `{submission_id?,input_revision,parameter:{parameter_id,value}}`。路径引用当前运行的手调尝试，继续使用它的原基准。 |
 
-两条写入口都返回 `201` 和新尝试，使用与[样件孔深命令](#工作台样件孔深命令)相同的 `acceptance_event`、纠偏回执和失败语义。只接受有限数值，区间 **0.10–5.90 mm** 含端点，步进 **0.01 mm**。无效 ID、范围或步进为 `422 invalid_parameter`，表达式、额外字段或非数字为 `422 bad_input`。等于基准值或正在构建的值返回 `422 parameter_unchanged`，保留已接收的尝试。其他错误包括 `422 parameters_unsupported`、`422 invalid_reference`、`409 revision_conflict`、`409 stale_attempt`、`409 agent_busy` 与 `503 agents_disabled`。
+工作台为每次手调或纠偏生成独立的 `submission_id`（小写、带连字符的非零 UUID，格式非法返回 `422 bad_input`）。首次受理返回 `201` 和新尝试。尝试和 `acceptance_event.payload` 都回显该 ID。相同 ID、入口、路径目标和参数请求重放返回 `200` 与首次受理时的完整回执，即使任务已撤回、完成或已有后继。改动任一绑定字段返回 `409 submission_conflict`。省略 ID 的旧请求仍走原修订校验。查询当前状态用 `GET /v1/attempts/{id}`，自动恢复的尝试继承原提交 ID。
+
+两条写入口沿用[样件孔深命令](#工作台样件孔深命令)的纠偏和失败语义。只接受有限数值，区间 **0.10–5.90 mm** 含端点，步进 **0.01 mm**。无效 ID、范围或步进为 `422 invalid_parameter`，表达式、额外字段或非数字为 `422 bad_input`。等于基准值或正在构建的值返回 `422 parameter_unchanged`，保留已接收的尝试。其他错误包括 `422 parameters_unsupported`、`422 invalid_reference`、`409 revision_conflict`、`409 stale_attempt`、`409 agent_busy` 与 `503 agents_disabled`。
 
 手调尝试的响应及查询包含 `parameter_edit: {parameter_id,value,result_preview_id}`。运行、失败和被接替时结果 ID 为空。成功时结果和同一 `input_revision` 的 GLB/BREP 在一个事务归档。校验候选的生成参数与当前目标，拒绝不匹配结果或缺少候选的完成请求，返回 `422 parameter_snapshot_mismatch`。纠偏使用已有 `attempt_corrected` 事件、写入围栏和旧容器清理流程。Agent 的构建进度仍是会话运行事件，手调流程无须创建对话消息或标注。
 
-工作台用按预览读取的声明显示范围和步进。用户在参数草稿输入后停顿，或按 Enter 提交。客户端按尝试 ID、输入修订、基准和目标值核对回执，只采用仍属于当前输入的完成尝试。一次成功切换后，草稿模型、精确剖面和导航器均用该 `result_preview_id`。历史视图仍读取各自原有的预览 ID。查阅同一快照的 CAD 响应仍须核对查询自身的切面 ID 和修订。请求超时或 CAS 冲突时读取会话和尝试状态，避免用旧修订重提。构建失败时保留上次成功结果。模型审批、切片确认和队列仍按原快照 ID 查阅，新候选需单独审批、切片与确认。 [手调结果与测量串联验收](parameter-measurement-integration.md) · [UE-07 浏览器验收](parameter-workbench-validation.md)
+工作台用按预览读取的声明显示范围和步进。用户在参数草稿输入后停顿，或按 Enter 提交。客户端按提交 ID、接收事件、尝试 ID、输入修订、基准和目标值核对回执，只采用仍属于当前输入的完成尝试。一次成功切换后，草稿模型、精确剖面和导航器均用该 `result_preview_id`。历史视图仍读取各自原有的预览 ID。查阅同一快照的 CAD 响应仍须核对查询自身的切面 ID 和修订。响应不确定时先查询会话和尝试，保留原请求供显式重试。构建失败时保留上次成功结果。模型审批、切片确认和队列仍按原快照 ID 查阅，新候选需单独审批、切片与确认。 [手调结果与测量串联验收](parameter-measurement-integration.md) · [UE-07 浏览器验收](parameter-workbench-validation.md)
 
 ## 显式单 Worker 领取契约
 

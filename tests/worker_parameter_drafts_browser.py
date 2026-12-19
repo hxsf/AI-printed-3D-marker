@@ -85,9 +85,10 @@ def check(browser, bins, tmp, get, url, endpoint, calls):
                 field.fill(str(value))
         response = received.value
         assert response.status == 201, response.text()
-        assert response.request.post_data_json == dict(expected_input_revision=revision, base_preview_id=base["id"],
-                                                       parameter=dict(parameter_id="thickness_mm", value=value))
         job = response.json()
+        assert response.request.post_data_json == dict(submission_id=job["submission_id"],
+                                                       expected_input_revision=revision, base_preview_id=base["id"],
+                                                       parameter=dict(parameter_id="thickness_mm", value=value))
         assert job["base_preview_id"] == base["id"] and job["input_revision"] == revision + 1
         return job["id"]
 

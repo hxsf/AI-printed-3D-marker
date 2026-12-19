@@ -1,14 +1,15 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { writeError, matchesAcceptance, RequestError } from '../review/api'
-import type { Preview, SessionAttempt, SessionReview, SessionState } from '../review/api'
-import { usePreference } from '../workbench/preferences'
+import type { Preview, SessionAttempt, SessionReview } from '../review/api'
+import { draftKey, inputKey, ownsSubmission, readRecords, rememberSubmission, saveRecord } from './draftStorage'
 import { parseParameter, readParameterAttempt, readParameterSession, submitParameter } from './api'
-import type { Parameter } from './api'
+import type { Parameter, ParameterRequest } from './api'
 
 interface TrackedBuild {
   id: string
   revision: number
   token: string
+  submissionId?: string
   base: string
   parameter: { parameter_id: string; value: number }
   acceptanceEventId?: number
@@ -30,11 +31,18 @@ export interface ParameterInput {
   text: string
   value?: number
   due: number
+  pending?: ParameterRequest
   phase: 'waiting' | 'sending' | 'accepted' | 'invalid' | 'error' | 'held'
   error?: string
 }
 
-type SavedInput = Pick<ParameterInput, 'parameterId' | 'text'> & { invalid?: string; unchanged?: boolean }
+type SavedInput = Pick<ParameterInput, 'parameterId' | 'text' | 'pending'> & { invalid?: string; unchanged?: boolean }
+
+function savedInput(input?: ParameterInput): SavedInput | undefined {
+  if (!input || input.phase === 'accepted') return
+  return { text: input.text, parameterId: input.parameterId, pending: input.pending,
+    unchanged: input.phase === 'held' || undefined, invalid: input.phase === 'invalid' ? input.error : undefined }
+}
 
 export const draftId = (previewId: string) => `parameters-${previewId}`
 
@@ -58,12 +66,24 @@ function indexDrafts(drafts: Record<string, ParameterDraft>) {
 }
 
 function matches(attempt: SessionAttempt, sessionId: string, build: TrackedBuild) {
-  // A conversation can win the same revision with the exact same edit while
-  // a manual POST is lost. Its attempt belongs to the message, never a draft.
-  return !attempt.source_dialogue && !attempt.sample_recess_edit &&
+  // Never infer ownership from a revision and a matching target. Unkeyed
+  // historical builds may only follow the attempt ID they already recorded.
+  return !attempt.source_dialogue && !attempt.sample_recess_edit && attempt.submission_id === build.submissionId &&
+    (!build.submissionId || (matchesAcceptance(attempt.acceptance_event, attempt) &&
+      attempt.acceptance_event.id === build.acceptanceEventId && attempt.acceptance_event.payload.submission_id === build.submissionId)) &&
     attempt.session_id === sessionId && attempt.id === build.id && attempt.input_revision === build.revision &&
     attempt.base_preview_id === build.base && attempt.parameter_edit?.parameter_id === build.parameter.parameter_id &&
     attempt.parameter_edit?.value === build.parameter.value
+}
+
+function receipt(attempt: SessionAttempt, session: string, request: ParameterRequest, token: string) {
+  const { submissionId, base, parameter, expectedRevision, previous } = request
+  const event = attempt.acceptance_event
+  const build = { id: attempt.id, revision: expectedRevision + 1, submissionId, token, base, parameter,
+    acceptanceEventId: event?.id }
+  if (submissionId && attempt.id && matches(attempt, session, build) &&
+      event?.kind === (previous ? 'attempt_corrected' : 'attempt_started') &&
+      event.payload.previous_attempt_id === previous) return build
 }
 
 function resumeBinding(session: SessionReview, draft: ParameterDraft, initial: TrackedBuild) {
@@ -71,7 +91,7 @@ function resumeBinding(session: SessionReview, draft: ParameterDraft, initial: T
   for (const event of session.events) {
     if (event.kind !== 'attempt_resumed' || event.payload.previous_attempt_id !== build.id) continue
     const attempt = session.attempts[event.attempt_id]
-    if (!attempt) continue
+    if (!attempt || event.payload.submission_id !== build.submissionId || !matchesAcceptance(event, attempt)) continue
     const resumed = { ...build, id: attempt.id, revision: build.revision + 1, acceptanceEventId: event.id }
     if (matches(attempt, draft.sessionId, resumed)) build = resumed
   }
@@ -79,14 +99,13 @@ function resumeBinding(session: SessionReview, draft: ParameterDraft, initial: T
 }
 
 export function useParameterWorkspace(sessions: SessionReview[], refresh: () => void, focused: string | null) {
-  const [drafts, setDrafts] = usePreference<Record<string, ParameterDraft>>('parameter-drafts-v1', {})
+  const [drafts, setDrafts] = useState(() => readRecords<ParameterDraft>(draftKey))
   const { groups, numbers } = useMemo(() => indexDrafts(drafts), [drafts])
-  // Only rejected/unsent text is restorable. Never persist a timer or restart
-  // a submission on reload. A build with a receipt is tracked in drafts.
-  const [unapplied, saveUnapplied] = usePreference<Record<string, SavedInput>>('parameter-rejected-v1', {})
+  // Never restore a timer or POST on reload. Uncertain requests retain their
+  // original identity so a GET can resolve them or an explicit retry can replay.
   const [inputs, setInputs] = useState<Record<string, ParameterInput>>(() => Object.fromEntries(
-    Object.entries(unapplied).map(([id, { text, parameterId, invalid, unchanged }]) => [id, {
-      text, parameterId, phase: unchanged ? 'held' : invalid ? 'invalid' : 'error', due: 0, token: crypto.randomUUID(),
+    Object.entries(readRecords<SavedInput>(inputKey)).map(([id, { text, parameterId, invalid, unchanged, pending }]) => [id, {
+      text, parameterId, pending, phase: unchanged ? 'held' : invalid ? 'invalid' : 'error', due: 0, token: crypto.randomUUID(),
       error: unchanged ? undefined : invalid ?? '上次输入尚未应用。请核对版本后重试。' }])))
   const draftsRef = useRef(drafts)
   const inputsRef = useRef(inputs)
@@ -100,39 +119,41 @@ export function useParameterWorkspace(sessions: SessionReview[], refresh: () => 
   reload.current = refresh
 
   function writeDraft(draft: ParameterDraft) {
+    saveRecord(draftKey, draft.id, draftsRef.current[draft.id], draft)
     draftsRef.current = { ...draftsRef.current, [draft.id]: draft }
     setDrafts(draftsRef.current)
   }
 
   function writeInput(id: string, input?: ParameterInput) {
     const next = { ...inputsRef.current }
+    saveRecord(inputKey, id, savedInput(next[id]), savedInput(input))
     if (input) next[id] = input
     else delete next[id]
     inputsRef.current = next
     setInputs(next)
-    saveUnapplied(saved => {
-      if (input && input.phase !== 'accepted') {
-        return { ...saved, [id]: { text: input.text, parameterId: input.parameterId,
-          unchanged: input.phase === 'held' || undefined,
-          invalid: input.phase === 'invalid' ? input.error : undefined } }
-      }
-      if (!saved[id]) return saved
-      const copy = { ...saved }
-      delete copy[id]
-      return copy
-    })
   }
 
   useEffect(() => {
     for (const draft of Object.values(draftsRef.current)) {
       const initial = draft.build
       const session = sessions.find(item => item.id === draft.sessionId)
-      if (!initial || !session || writes.current.get(draft.sessionId) === draft.id) continue
+      if (!session || writes.current.get(draft.sessionId) === draft.id) continue
+      const input = inputsRef.current[draft.id]
+      if (input?.phase === 'error' && input.pending) {
+        const pending = input.pending
+        const candidate = Object.values(session.attempts).find(a => a.input_revision === pending.expectedRevision + 1)
+        const accepted = candidate && receipt(candidate, draft.sessionId, pending, input.token)
+        if (accepted && pending.base === draft.previewId) {
+          writeDraft({ ...draft, build: accepted, held: undefined })
+          mark(draft.id, input, 'accepted')
+          continue
+        }
+      }
+      if (!initial) continue
       const build = resumeBinding(session, draft, initial)
       const attempt = session.attempts[build.id]
       if (!attempt || !matches(attempt, draft.sessionId, build)) continue
 
-      const input = inputsRef.current[draft.id]
       const selected = input ? input.token === build.token : !draft.held
       if (attempt.state === 'running') {
         if (build !== initial) writeDraft({ ...draft, build })
@@ -170,7 +191,7 @@ export function useParameterWorkspace(sessions: SessionReview[], refresh: () => 
           text: String(build.parameter.value), value: build.parameter.value, due: 0, phase: 'error', error: detail })
       }
     }
-  }, [sessions, drafts])
+  }, [sessions, drafts, inputs])
 
   // Stop an unsent edit when leaving its draft. Moving between its model and
   // its own cuts keeps the same owner. Already submitted builds remain tracked.
@@ -191,7 +212,7 @@ export function useParameterWorkspace(sessions: SessionReview[], refresh: () => 
   // even before either has a child. Cut IDs also include this prefix.
   function newId(preview: Preview) {
     const first = draftId(preview.id)
-    return draftsRef.current[first] ? `parameters-new-${crypto.randomUUID()}` : first
+    return draftsRef.current[first] || readRecords(draftKey)[first] ? `parameters-new-${crypto.randomUUID()}` : first
   }
 
   function choices(preview?: Preview): DraftChoice[] {
@@ -214,8 +235,8 @@ export function useParameterWorkspace(sessions: SessionReview[], refresh: () => 
     return draft
   }
 
-  function mark(id: string, input: ParameterInput, phase: ParameterInput['phase'], error?: string) {
-    if (inputsRef.current[id]?.token === input.token) writeInput(id, { ...input, phase, error })
+  function mark(id: string, input: ParameterInput, phase: ParameterInput['phase'], error?: string, pending?: ParameterRequest) {
+    if (inputsRef.current[id]?.token === input.token) writeInput(id, { ...input, phase, error, pending })
   }
 
   async function flush(id: string) {
@@ -226,18 +247,23 @@ export function useParameterWorkspace(sessions: SessionReview[], refresh: () => 
     const owner = project.current.find(item => item.id === original.sessionId)
     if (!owner) return
     writes.current.set(original.sessionId, id)
+    let pending = input.pending
     try {
       const state = await readParameterSession(original.sessionId)
       // Focus can change during the read, even if the user then comes back.
       if (inputsRef.current[id] !== input) return
-      mark(id, input, 'sending')
       const draft = draftsRef.current[id]
       const session = project.current.find(session => session.id === draft.sessionId)
       if (!session) throw new Error('已切换会话，输入未提交。请核对版本后重试。')
-      const tracked = draft.build && session ? resumeBinding(session, draft, draft.build) : draft.build
-      const running = state.state === 'running'
-      if (running && (!tracked || tracked.id !== state.current_attempt_id || tracked.revision !== state.input_revision)) {
-        throw new Error('此会话正在处理另一项工作，结束后可重试')
+      const tracked = draft.build && resumeBinding(session, draft, draft.build)
+      const running = !pending && state.state === 'running'
+      if (running) {
+        const active = tracked && tracked.id === state.current_attempt_id && tracked.revision === state.input_revision
+          ? session.attempts[tracked.id] ?? await readParameterAttempt(tracked.id) : undefined
+        if (inputsRef.current[id] !== input) return
+        if (!tracked || !active || !matches(active, draft.sessionId, tracked) || !ownsSubmission(active)) {
+          throw new Error('此会话正在处理另一项工作，结束后可重试')
+        }
       }
       const parameter = { parameter_id: input.parameterId, value: input.value }
       if (running && tracked?.parameter.parameter_id === parameter.parameter_id && tracked.parameter.value === parameter.value) {
@@ -245,11 +271,13 @@ export function useParameterWorkspace(sessions: SessionReview[], refresh: () => 
         mark(id, input, 'accepted')
         return
       }
-      let base = running ? tracked!.base : draft.previewId
-      let expected = state.input_revision + 1
-      let result: SessionAttempt
+      pending ??= { submissionId: input.token, expectedRevision: state.input_revision, parameter,
+        base: running ? tracked!.base : draft.previewId, previous: running ? tracked!.id : undefined }
+      mark(id, input, 'sending', undefined, pending)
+      if (!input.pending) rememberSubmission(draft.sessionId, pending.submissionId, running ? tracked?.submissionId : undefined)
+      let build: TrackedBuild
       try {
-        result = await sendChecked(draft.sessionId, state, base, parameter)
+        build = await sendChecked(draft.sessionId, pending, input.token)
       } catch (error) {
         if (!running || !(error instanceof RequestError) ||
             !['stale_attempt', 'agent_not_managed', 'revision_conflict'].includes(error.code)) throw error
@@ -259,20 +287,18 @@ export function useParameterWorkspace(sessions: SessionReview[], refresh: () => 
         if (settled.state !== 'idle' || settled.input_revision !== state.input_revision ||
             settled.current_attempt_id !== state.current_attempt_id) throw error
         if (!project.current.some(item => item.id === draft.sessionId)) throw error
-        base = draftsRef.current[id].previewId
-        expected = settled.input_revision + 1
-        result = await sendChecked(draft.sessionId, settled, base, parameter)
+        pending = { submissionId: crypto.randomUUID(), expectedRevision: settled.input_revision,
+          base: draftsRef.current[id].previewId, parameter }
+        mark(id, input, 'sending', undefined, pending)
+        rememberSubmission(draft.sessionId, pending.submissionId)
+        build = await sendChecked(draft.sessionId, pending, input.token)
       }
-      const acceptance = result.acceptance_event
-      const build = { id: result.id, revision: expected, token: input.token, base, parameter,
-        acceptanceEventId: acceptance?.id }
-      if (!matches(result, draft.sessionId, build) || (acceptance && !matchesAcceptance(acceptance, result))) {
-        throw new Error('重建回执与参数请求不匹配')
-      }
+      rememberSubmission(draft.sessionId, pending.submissionId)
       writeDraft({ ...draftsRef.current[id], build, held: inputsRef.current[id]?.token !== input.token })
       mark(id, input, 'accepted')
     } catch (error) {
-      mark(id, input, 'error', await writeError(error, owner.projectId))
+      const rejected = error instanceof RequestError && (error.status ?? 0) < 500 && error.code !== 'project_busy'
+      mark(id, input, 'error', await writeError(error, owner.projectId), rejected ? undefined : pending)
     } finally {
       writes.current.delete(original.sessionId)
       reload.current()
@@ -292,7 +318,10 @@ export function useParameterWorkspace(sessions: SessionReview[], refresh: () => 
     if (draft.build && !draft.held) writeDraft({ ...draft, held: true })
     const due = Date.now() + (immediate ? 0 : 440)
     const stays = parsed.value === parameter.value
-    const input: ParameterInput = { ...parsed, due, text, token: crypto.randomUUID(), parameterId: parameter.id,
+    const previous = inputsRef.current[id]
+    const pending = immediate && previous?.phase === 'error' && previous.parameterId === parameter.id &&
+      previous.text === text && previous.pending?.base === draft.previewId ? previous.pending : undefined
+    const input: ParameterInput = { ...parsed, due, text, token: crypto.randomUUID(), parameterId: parameter.id, pending,
       phase: parsed.error ? 'invalid' : stays ? 'held' : 'waiting' }
     writeInput(id, input)
     if (input.phase !== 'waiting') return
@@ -303,21 +332,23 @@ export function useParameterWorkspace(sessions: SessionReview[], refresh: () => 
   return { drafts, inputs, choices, numbers, newId, open, change }
 }
 
-async function sendChecked(sessionId: string, state: SessionState, base: string, parameter: TrackedBuild['parameter']) {
+async function sendChecked(sessionId: string, request: ParameterRequest, token: string) {
+  let result: SessionAttempt
   try {
-    return await submitParameter(sessionId, state, base, parameter)
+    result = await submitParameter(sessionId, request)
   } catch (error) {
     if (error instanceof RequestError && (error.status ?? 0) < 500) throw error
-    // A lost reply may already have started a job. Bind the exact next revision
-    // if it matches, otherwise leave the input available for an explicit retry.
+    // A lost reply may already have started a job. Never repeat a POST here.
     const next = await readParameterSession(sessionId).catch(() => undefined)
-    if (next?.current_attempt_id && next.input_revision === state.input_revision + 1) {
+    if (next?.current_attempt_id && next.input_revision === request.expectedRevision + 1) {
       const attempt = await readParameterAttempt(next.current_attempt_id).catch(() => undefined)
-      if (attempt && matches(attempt, sessionId, {
-        id: next.current_attempt_id, revision: next.input_revision, token: '', base, parameter,
-      })) return attempt
-      if (attempt) throw new Error('当前任务与草稿回执不符。输入已保留，请核对版本后重试。')
+      const build = attempt && attempt.id === next.current_attempt_id && receipt(attempt, sessionId, request, token)
+      if (build) return build
+      if (attempt) throw new RequestError('receipt_mismatch', '当前任务与草稿回执不符。输入已保留，请核对版本后重试。')
     }
     throw error
   }
+  const build = receipt(result, sessionId, request, token)
+  if (!build) throw new Error('重建回执与参数请求不匹配')
+  return build
 }

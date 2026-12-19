@@ -211,7 +211,9 @@ flowchart LR
 flowchart LR
     Preview["冻结预览 · API ID + manifest 摘要"] --> Declaration["按版本注册的 CAD 参数声明"]
     Preview -->|"另开或继续指定草稿"| Client["浏览器按会话、原版和草稿 ID 跟踪"]
-    Client -->|"参数 ID、数值、输入修订"| Validation["API · 校验声明与参数"]
+    Client -->|"提交 UUID、基准、参数、输入修订"| Receipt["API · 按提交 UUID 核对手调回执"]
+    Receipt -->|"同一请求重放原回执"| Client
+    Receipt -->|"新提交"| Validation["API · 校验声明与参数"]
     Declaration --> Validation
     Validation --> Supervisor["既有每会话 Agent 监督器与写入围栏"]
     Supervisor --> Plan["手调检查点 · 基准预览与目标孔深"]
@@ -222,6 +224,8 @@ flowchart LR
     Preview --> FrozenViews["历史模型与剖面标签"]
     Preview --> Approved["旧审批、切片确认和队列继续绑定原快照"]
 ```
+
+API 在同一写事务中核对请求、创建尝试，并把手调 UUID 和请求摘要写入接收事件。单 Worker 入队也在该事务内完成。重放不另建尝试、不重复排队，也不切换监督器的当前任务。不同标签按草稿 ID 合并本地记录。即使目标尺寸相同，也只有提交 ID 与接收事件匹配的草稿能认领任务。
 
 版本声明是服务端注册的有限配方。固定 B 样件以 manifest 摘要识别，新版通过成功手调的来源和冻结参数继承配方。没有通用参数发现。手调计划只含基准与数值，使用已安装的生成模块并复用内核比对。用户输入不提供脚本、表达式或文件路径。候选写入仍由 API 在事务内检查。同一个历史快照可以派生多份草稿。每份草稿从原版复制相机、切面位置和观察状态。浏览器核对手工任务的来源、尝试 ID、输入修订和预览身份后，只更新发起操作的草稿及其剖面。其他草稿和历史标签保留原来的归档。几何拾取引用仍属于产生它的归档，切版后需重新拾取。[浏览器验收](parameter-workbench-validation.md)
 

@@ -82,7 +82,7 @@ export interface SessionEvent {
   attempt_id: string
   preview_id: string | null
   kind: string
-  payload: { input_revision?: number; message_id?: number; message?: string; outcome?: string; stage?: "cad_build" | "scripted_reply" | "scripted_tool" | "source_tool"; previous_attempt_id?: string; material?: PreviewMaterial }
+  payload: { input_revision?: number; submission_id?: string; message_id?: number; message?: string; outcome?: string; stage?: "cad_build" | "scripted_reply" | "scripted_tool" | "source_tool"; previous_attempt_id?: string; material?: PreviewMaterial }
 }
 
 export interface SessionAttempt {
@@ -94,6 +94,7 @@ export interface SessionAttempt {
   state: 'running' | 'superseded' | 'completed' | 'failed' | 'awaiting_input'
   worker_job?: ModelJob
   acceptance_event?: SessionEvent
+  submission_id?: string
   parameter_edit?: { parameter_id: string; value: number; result_preview_id: string | null }
   source_dialogue?: {
     message_id?: number

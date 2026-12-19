@@ -3,8 +3,8 @@ use crate::{
     api::agent_socket_router,
     cad_review::CadWorker,
     contract::{
-        CorrectParameterEdit, CorrectRecessEdit, FinishAttempt, Outcome, PreviewInput, RecessGoal,
-        ResumeAttempt, SnapshotInput, StartAttempt,
+        CorrectParameterEdit, CorrectRecessEdit, FinishAttempt, Outcome, ParameterSubmission,
+        PreviewInput, RecessGoal, ResumeAttempt, SnapshotInput, StartAttempt, StartParameterEdit,
     },
     operation_trace::{self, StageClock},
     project_dialogue::ProjectDialogue,
@@ -1243,16 +1243,56 @@ impl AgentSupervisor {
             ));
         }
         let mut sessions = self.sessions.lock().await;
-        if *self.shutdown.borrow() || sessions.contains_key(&sid) {
+        self.check_start(&sessions, &sid)?;
+        let attempt = self.store.start_attempt(&sid, input)?;
+        self.register(&mut sessions, sid, attempt.clone());
+        Ok(attempt)
+    }
+
+    pub(crate) async fn start_parameters(
+        self: Arc<Self>,
+        sid: String,
+        input: ParameterSubmission<StartParameterEdit>,
+    ) -> Result<(bool, Value)> {
+        let mut sessions = self.sessions.lock().await;
+        let (created, attempt) =
+            crate::parameters::submit(&self.store, &sid, input, |tx, edit| {
+                let goal = self.store.parameter_edit_goal_in(tx, &sid, edit)?;
+                if !self.scripted_replay && is_source_goal(&goal.goal) {
+                    return Err(Error::new(
+                        503,
+                        "source_edit_disabled",
+                        "Enable managed local scripted replay",
+                    ));
+                }
+                self.check_start(&sessions, &sid)?;
+                self.store.start_attempt_in(tx, &sid, goal, false)
+            })?;
+        if created {
+            self.register(&mut sessions, sid, attempt.clone());
+        }
+        Ok((created, attempt))
+    }
+
+    fn check_start(&self, sessions: &HashMap<String, ManagedSession>, sid: &str) -> Result<()> {
+        if *self.shutdown.borrow() || sessions.contains_key(sid) {
             return Err(Error::new(
                 409,
                 "agent_busy",
                 "A managed Agent already owns this session or is being cleaned up",
             ));
         }
-        let attempt = self.store.start_attempt(&sid, input)?;
+        Ok(())
+    }
+
+    fn register(
+        self: &Arc<Self>,
+        sessions: &mut HashMap<String, ManagedSession>,
+        sid: String,
+        attempt: Value,
+    ) {
         let (resume, requests) = mpsc::channel(1);
-        let (target, latest) = watch::channel(attempt.clone());
+        let (target, latest) = watch::channel(attempt);
         sessions.insert(
             sid.clone(),
             ManagedSession {
@@ -1263,9 +1303,8 @@ impl AgentSupervisor {
                 stopping: false,
             },
         );
-        drop(sessions);
-        tokio::spawn(async move { self.supervise(&sid, latest, requests).await });
-        Ok(attempt)
+        let manager = self.clone();
+        tokio::spawn(async move { manager.supervise(&sid, latest, requests).await });
     }
 
     pub(crate) async fn accept_message(
@@ -1509,12 +1548,34 @@ impl AgentSupervisor {
     pub async fn correct_parameters(
         &self,
         attempt_id: String,
-        input: CorrectParameterEdit,
+        edit: CorrectParameterEdit,
     ) -> Result<Value> {
-        self.accept_correction(&attempt_id, |store, id| {
-            store.correct_parameter_edit(id, input)
-        })
-        .await
+        let input = ParameterSubmission {
+            submission_id: None,
+            edit,
+        };
+        self.submit_parameter_correction(attempt_id, input)
+            .await
+            .map(|(_, row)| row)
+    }
+
+    pub(crate) async fn submit_parameter_correction(
+        &self,
+        attempt_id: String,
+        input: ParameterSubmission<CorrectParameterEdit>,
+    ) -> Result<(bool, Value)> {
+        let sessions = self.sessions.lock().await;
+        let mut target = None;
+        let receipt = crate::parameters::submit(&self.store, &attempt_id, input, |tx, edit| {
+            let prior = crate::store::fence(tx, &attempt_id, edit.input_revision, true)?;
+            let sid = prior["session_id"].as_str().unwrap();
+            target = Some(&self.ready_session(&sessions, sid, &attempt_id)?.target);
+            self.store.correct_parameter_edit_in(tx, &prior, edit)
+        })?;
+        if let Some(target) = target {
+            target.send_replace(receipt.1.clone());
+        }
+        Ok(receipt)
     }
 
     async fn accept_correction(
@@ -2248,6 +2309,96 @@ mod tests {
             changed: Notify::new(),
         });
         (manager, latest, requests)
+    }
+
+    #[tokio::test]
+    async fn parameter_replay_does_not_replace_a_newer_managed_target() {
+        let (_dir, store, sid, base) = crate::store::source_parameter_tests::declared_archive(true);
+        let store = Arc::new(store);
+        let request = json!({
+            "submission_id": uuid::Uuid::new_v4().to_string(),
+            "expected_input_revision": 1, "base_preview_id": base,
+            "parameter": {"parameter_id":"opening_radius_mm","value":4.5},
+        });
+        let start = || serde_json::from_value(request.clone()).unwrap();
+        let (_, initial) = crate::parameters::submit(&store, &sid, start(), |tx, edit| {
+            let goal = store.parameter_edit_goal_in(tx, &sid, edit)?;
+            store.start_attempt_in(tx, &sid, goal, false)
+        })
+        .unwrap();
+        let aid = initial["id"].as_str().unwrap().to_owned();
+        let (manager, mut latest, _requests) =
+            user_stop_manager(store.clone(), &sid, initial.clone());
+        let update = json!({
+            "submission_id": uuid::Uuid::new_v4().to_string(), "input_revision": 2,
+            "parameter": {"parameter_id":"opening_radius_mm","value":4.75},
+        });
+        let correct = || serde_json::from_value(update.clone()).unwrap();
+        let (created, next) = manager
+            .submit_parameter_correction(aid.clone(), correct())
+            .await
+            .unwrap();
+        assert!(created);
+        assert_eq!(*latest.borrow_and_update(), next);
+        assert_eq!(next["submission_id"], update["submission_id"]);
+        assert_eq!(store.attempt(&aid).unwrap()["state"], "superseded");
+        let events = store.events(&sid, 0).unwrap();
+        assert_eq!(
+            manager
+                .clone()
+                .start_parameters(sid.clone(), start())
+                .await
+                .unwrap(),
+            (false, initial)
+        );
+        assert_eq!(
+            manager
+                .submit_parameter_correction(aid.clone(), correct())
+                .await
+                .unwrap(),
+            (false, next.clone())
+        );
+        assert!(!latest.has_changed().unwrap());
+        let mut conflict = update.clone();
+        conflict["submission_id"] = request["submission_id"].clone();
+        let error = manager
+            .submit_parameter_correction(aid.clone(), serde_json::from_value(conflict).unwrap())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "submission_conflict");
+        assert_eq!(store.events(&sid, 0).unwrap(), events);
+
+        let id = next["id"].as_str().unwrap();
+        store
+            .checkpoint(
+                id,
+                Checkpoint {
+                    input_revision: 3,
+                    checkpoint: json!({"test":"saved"}),
+                    progress: None,
+                },
+            )
+            .unwrap();
+        let resumed = store
+            .resume_attempt(id, ResumeAttempt { input_revision: 3 })
+            .unwrap();
+        assert_eq!(resumed["submission_id"], update["submission_id"]);
+        assert_eq!(
+            resumed["acceptance_event"]["payload"]["previous_attempt_id"],
+            id
+        );
+        assert_eq!(
+            manager
+                .submit_parameter_correction(aid, correct())
+                .await
+                .unwrap(),
+            (false, next)
+        );
+        assert_eq!(
+            store.session(&sid).unwrap()["current_attempt_id"],
+            resumed["id"]
+        );
+        assert!(!latest.has_changed().unwrap());
     }
 
     #[tokio::test]
