@@ -2,14 +2,14 @@ import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Check, Download, FileText, GitCommitHorizontal, MessageSquare, Paperclip, Send, X } from 'lucide-react'
 import type { Annotation, Preview, SessionReview } from './api'
-import { previewSourcePath } from './api'
+import { matchesAcceptance, previewSourcePath } from './api'
 import { elementName, previewName } from './names'
 import { IconButton } from '../workbench/controls'
 import { downloadFile, downloadName } from './messageFiles'
 import type { FileReceipt } from './messageFiles'
 import { attachmentLabel, canSend, draftAttachment } from './conversation'
 import type { Attachment, Draft, Message } from './conversation'
-import { AgentReplies, OperationLog, PreviewCard } from './ConversationCards'
+import { PreviewCard, SessionRun } from './ConversationCards'
 import type { Density } from './ConversationCards'
 import { isSampleWall, SampleRecessEdit } from './SampleRecessEdit'
 import { baseFor } from './geometricDiff'
@@ -114,8 +114,23 @@ export function Conversation({
     if (newest && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
   }, [newest, session?.id])
   const attempts = Object.values(session?.attempts ?? {})
-  const messageAttemptIds = new Set(messages.flatMap(message =>
-    message.source_dispatch?.status === 'accepted' ? [message.source_dispatch.attempt_id] : []))
+  // Offline first builds can have a plain message receipt. Use the API's
+  // original acceptance binding, never message text, order or the latest job.
+  const accepted = new Map<number, string>()
+  for (const event of session?.events ?? []) {
+    const attempt = session?.attempts[event.attempt_id]
+    if (attempt?.worker_job && event.payload.message_id && matchesAcceptance(event, attempt)) {
+      accepted.set(event.payload.message_id, attempt.id)
+    }
+  }
+  function acceptedAttempt(message: Message) {
+    if (!message.source_dispatch) return accepted.get(message.id)
+    return message.source_dispatch.status === 'accepted' ? message.source_dispatch.attempt_id : undefined
+  }
+  const messageAttemptIds = new Set(messages.map(acceptedAttempt))
+  const parameterRuns = attempts.filter(attempt => attempt.worker_job && attempt.parameter_edit &&
+    (attempt.id === session?.status.current_attempt_id || attempt.worker_job.phase === 'cancelled') &&
+    !messageAttemptIds.has(attempt.id) && !attempt.source_dialogue?.message_id)
   const turns = attempts.filter(attempt => !messageAttemptIds.has(attempt.id) &&
     !attempt.sample_recess_edit && !attempt.parameter_edit && !attempt.source_dialogue?.message_id)
   const otherCandidates = session?.previews.filter(preview => {
@@ -132,17 +147,15 @@ export function Conversation({
     <div className="conversation-flow">
       <div className="conversation-scroll" ref={scroll}>
         {session?.fixtureReplay && <div className="fixture-label"><MessageSquare size={13}/>公开样件回放</div>}
-        {!turns.length && !messages.length && !historyError && <div className="panel-empty">暂无对话记录</div>}
+        {!turns.length && !messages.length && !parameterRuns.length && !historyError && <div className="panel-empty">暂无对话记录</div>}
         {turns.map(attempt => {
           const { id } = attempt
           const events = session?.events.filter(event => event.attempt_id === id) ?? []
           const previews = session?.previews.filter(preview => preview.attempt_id === id) ?? []
-          const outcome = events.find(event => event.kind === 'attempt_finished')?.payload.outcome
           return <article className="turn" key={id}>
-            <div className="conversation-user">{attempt.goal}</div>
-            <AgentReplies events={events}/>
-            <OperationLog events={events} density={density}
-              summary={outcome === 'failed' ? '运行过程 · 执行失败' : '运行过程'}/>
+            {!attempt.worker_job && <div className="conversation-user">{attempt.goal}</div>}
+            <SessionRun session={session} attempt={attempt} events={events} density={density}
+              refresh={refreshProject} readError={readError}/>
             {events.map(event => {
               const preview = event.kind === 'preview' && previews.find(preview => preview.id === event.preview_id)
               return preview && <PreviewCard key={preview.id} preview={preview}
@@ -156,22 +169,20 @@ export function Conversation({
           </article>
         })}
         {messages.map(message => {
-          const acceptedId = message.source_dispatch?.status === 'accepted' ? message.source_dispatch.attempt_id : undefined
+          const acceptedId = acceptedAttempt(message)
           const sourceIds = new Set(attempts.filter(attempt => attempt.source_dialogue?.message_id === message.id ||
             attempt.id === acceptedId).map(attempt => attempt.id))
           if (acceptedId) sourceIds.add(acceptedId)
           const sourceEvents = session?.events.filter(event => sourceIds.has(event.attempt_id)) ?? []
           const sourcePreviews = session?.previews.filter(preview => sourceIds.has(preview.attempt_id)) ?? []
-          const outcome = sourceEvents.filter(event => event.kind === 'attempt_finished').at(-1)?.payload.outcome
           return <article className="turn sent-message" key={message.id} id={anchorId(message.id)} tabIndex={-1} aria-label="已发送消息">
           {message.text.trim() && <div className="conversation-user">{message.text}</div>}
           {message.attachments.length > 0 && <div className="attachment-list sent-attachments" aria-label="已发送附件">
             {message.attachments.map(item => <AttachmentChip key={item.id} item={item} reveal={reveal} origin={namePreview(item.preview_id)}/>)}
           </div>}
           {message.files?.map(item => <SentFile key={item.version} message={message} file={item}/>)}
-          <AgentReplies events={sourceEvents}/>
-          <OperationLog events={sourceEvents} density={density}
-            summary={outcome === 'failed' ? '运行过程 · 执行失败' : '运行过程'}/>
+          <SessionRun session={session} attempt={acceptedId ? session?.attempts[acceptedId] : undefined}
+            events={sourceEvents} density={density} refresh={refreshProject} readError={readError}/>
           {sourcePreviews.map(preview => <PreviewCard key={preview.id} preview={preview}
             active={preview.id === previewId} onOpen={() => open(preview)}
             materials={materials.get(preview.id)} openMaterial={openMaterial}/>)}
@@ -181,6 +192,10 @@ export function Conversation({
               density={density} previewId={previewId} open={open} openSection={openSection} openDiff={openDiff} prepareSlice={prepareSlice} refresh={refreshProject}
               readError={readError} materials={materials} openMaterial={openMaterial} answer={() => answerWith(item)}/>)}
         </article>})}
+        {parameterRuns.map(attempt => <article className="turn" key={attempt.id}>
+          <SessionRun session={session} attempt={attempt} density={density} refresh={refreshProject} readError={readError}
+            events={session?.events.filter(event => event.attempt_id === attempt.id) ?? []}/>
+        </article>)}
         {otherCandidates?.map(preview => <article className="turn" key={preview.id}>
           <PreviewCard preview={preview} active={preview.id === previewId} onOpen={() => open(preview)}
             materials={materials.get(preview.id)} openMaterial={openMaterial}/>

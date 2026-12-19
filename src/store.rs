@@ -1552,7 +1552,7 @@ pub(crate) fn finish_attempt(conn: &Connection, aid: &str, sid: &str, state: &st
     finish_attempt_as(conn, aid, sid, state, state)
 }
 
-fn finish_attempt_as(
+pub(crate) fn finish_attempt_as(
     conn: &Connection,
     aid: &str,
     sid: &str,

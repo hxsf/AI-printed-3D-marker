@@ -1,5 +1,9 @@
 import { Box, ChevronDown, Layers2, Play } from 'lucide-react'
-import type { Preview, SessionEvent } from './api'
+import { useState } from 'react'
+import { RequestError } from './api'
+import type { Preview, SessionAttempt, SessionEvent, SessionReview } from './api'
+import { cancelQueuedJob } from './modelJob'
+import type { ModelJob } from './modelJob'
 import { previewName } from './names'
 import { materialAssetUrl, sectionPlacement } from './previewMaterials'
 import type { OpenMaterialSection, PreviewMaterial } from './previewMaterials'
@@ -22,8 +26,74 @@ export function AgentReplies({ events }: { events: SessionEvent[] }) {
     <div className="conversation-reply" key={event.id}>{event.payload.message}</div>)}</>
 }
 
-export function OperationLog({ events, density, summary }: {
-  events: SessionEvent[]; density: Density; summary: string
+const phaseLabels: Record<ModelJob['phase'], string> = {
+  queued: '排队中，等待领取', reserved: '已预约，等待确认', authorized: '已授权，等待建模进展',
+  running: '正在建模', settling: '等待 Worker 确认结束', completed: '建模完成', failed: '建模失败',
+  superseded: '已被接替', cancelled: '已取消排队', unknown: '执行状态待核实',
+}
+
+// The job can arrive after the newest message has already scrolled into view.
+function revealQueuedJob(row: HTMLDivElement | null) {
+  row?.scrollIntoView({ block: 'nearest' })
+}
+
+function ModelJobState({ session, attempt, refresh, readError }: {
+  session: SessionReview; attempt: SessionAttempt; refresh: () => void; readError?: string
+}) {
+  const [stopState, setStopState] = useState<'idle' | 'pending' | 'cancelled'>('idle')
+  const [error, setError] = useState('')
+  const job = attempt.worker_job
+  const status = session.status
+  if (!job || attempt.session_id !== session.id) return null
+  const phase = stopState === 'cancelled' ? 'cancelled' : job.phase
+  const canStop = phase === 'queued' && job.can_stop === true && attempt.state === 'running' &&
+    status.state === 'running' && status.current_attempt_id === attempt.id &&
+    Number.isSafeInteger(attempt.input_revision) && status.input_revision === attempt.input_revision &&
+    status.worker_job?.phase === 'queued' && status.worker_job.can_stop === true
+  async function stop() {
+    if (!canStop || stopState !== 'idle' || readError) return
+    setStopState('pending')
+    setError('')
+    try {
+      await cancelQueuedJob(attempt)
+      setStopState('cancelled')
+    } catch (e) {
+      setError(e instanceof RequestError && e.status === 409
+        ? '作业状态已变，未取消排队。' : '未确认取消结果，请核对状态后重试。')
+      setStopState('idle')
+    } finally {
+      refresh()
+    }
+  }
+  return <>
+    <div className="sample-edit-state" role="status" ref={canStop ? revealQueuedJob : undefined}>
+      {attempt.parameter_edit?.parameter_id === 'recess_depth_mm' &&
+        <strong>孔深 {attempt.parameter_edit.value} mm</strong>}
+      <span>{phaseLabels[phase]}</span>
+      {canStop && <button type="button" className="sample-section-button" disabled={stopState === 'pending' || Boolean(readError)}
+        onClick={stop}>{stopState === 'pending' ? '正在取消…' : '取消排队'}</button>}
+    </div>
+    {canStop && error && <small className="error-text" role="alert">{error}</small>}
+  </>
+}
+
+export function SessionRun({ session, attempt, events, density, refresh, readError }: {
+  session?: SessionReview; attempt?: SessionAttempt; events: SessionEvent[]; density: Density
+  refresh: () => void; readError?: string
+}) {
+  const outcome = events.filter(event => event.kind === 'attempt_finished').at(-1)?.payload.outcome
+  const job = attempt?.worker_job
+  return <>
+    <AgentReplies events={events}/>
+    {session && attempt && job && outcome !== 'cancelled' &&
+      <ModelJobState key={attempt.id} session={session} attempt={attempt} refresh={refresh} readError={readError}/>}
+    <OperationLog events={events} density={density} modeling={Boolean(job)}
+      summary={outcome === 'failed' && !job ? '运行过程 · 执行失败' : '运行过程'}/>
+  </>
+}
+
+export function OperationLog({ events, density, summary, modeling }: {
+  events: SessionEvent[]; density: Density; summary: string; modeling?: boolean
 }) {
   const steps = events.filter(event => event.kind !== 'preview' && event.kind !== 'supplement' && !isReply(event))
   if (!steps.length) return null
@@ -32,7 +102,9 @@ export function OperationLog({ events, density, summary }: {
   return <details className="operation-log" key={density} open={density !== 'brief'}>
     <summary><ChevronDown size={14}/>{summary} · {steps.length} 步</summary>
     {visible.length > 0 && <ul>{visible.map(event => <li key={event.id}>
-      <span>{event.payload.message ?? eventLabels[event.kind] ?? event.kind}</span>
+      <span>{modeling && event.kind === 'attempt_started' ? '已接收建模请求' :
+        modeling && event.payload.outcome === 'cancelled' ? '已取消排队' :
+        event.payload.message ?? eventLabels[event.kind] ?? event.kind}</span>
       {event.payload.outcome === 'failed' && <span className="error-text">失败</span>}
       {density === 'detail' && <small>#{event.id}</small>}
     </li>)}</ul>}
