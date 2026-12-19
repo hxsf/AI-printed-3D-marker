@@ -252,8 +252,7 @@ def exercise(page, output, prepare=None, *, preview_id=None, open_source=None):
     assert api.get("/v1/print-queue?limit=20").json()["items"] == before_queue
     expect(panel.get_by_role("button", name="切片结果已确认")).to_be_disabled()
 
-    # Lose the response after the real server commits. A later explicit retry must
-    # use the same confirmation and return the original item.
+    # Lose the response after the real server commits. Recover the item by GET.
     accepted = []
 
     def lose_enqueue_reply(route):
@@ -273,12 +272,10 @@ def exercise(page, output, prepare=None, *, preview_id=None, open_source=None):
     check_path(left, 2, plates[1], 18)
     check_path(right, 2, plates[1], 1)
     expect(panel.get_by_role("button", name="切片结果已确认")).to_be_visible()
-    with page.expect_response(lambda response: response.url.endswith("/v1/print-queue") and
-                              response.request.method == "POST") as queued:
-        panel.get_by_role("button", name="加入本机待打印队列").click()
-    assert queued.value.status == 200
-    item = queued.value.json()
-    assert item["id"] == accepted[0]["id"] and writes[-1][1] == selection
+    item, = accepted
+    expect(panel).to_contain_text(f"队列 #{item['sequence']} · 待打印")
+    expect(panel.get_by_role("button", name="加入本机待打印队列")).to_have_count(0)
+    panel.get_by_role("button", name="查看待打印队列").click()
     queue = page.get_by_role("region", name="本机待打印队列", exact=True)
     row = queue.locator(f'[data-queue-id="{item["id"]}"]')
     expect(row).to_be_visible()
@@ -289,7 +286,7 @@ def exercise(page, output, prepare=None, *, preview_id=None, open_source=None):
     assert matching == [item]
     downloaded = api.get(item["artifact_base_url"] + "plate_2.gcode")
     assert downloaded.ok and sha256(downloaded.body()).hexdigest() == plates[1]["sha256"]
-    assert len(writes) == 5 and not errors, errors
+    assert len(writes) == 4 and writes[-1][1] == selection and not errors, (writes, errors)
     page.screenshot(path=str(output / "ue08-queue.png"))
 
     result = {"case": "UE-08", "status": "passed", "chromium": page.context.browser.version,
@@ -297,8 +294,8 @@ def exercise(page, output, prepare=None, *, preview_id=None, open_source=None):
               "receipt_sha256": confirmation["receipt_sha256"], "plates": plates,
               "pointer_drag_layer": dragged, "split_layers_restored_on_reload": [18, 1],
               "old_reply_delivered_after_plate_change": True, "corrupt_bytes_rejected_and_retried": True,
-              "queue_empty_for_slice_until_explicit_enqueue": True, "lost_reply_retried_after_reload": True,
-              "queue_retry_http_status": queued.value.status, "queue_plate_2_sha256_verified": True,
+              "queue_empty_for_slice_until_explicit_enqueue": True, "lost_reply_read_back_after_reload": True,
+              "queue_plate_2_sha256_verified": True,
               "theme_and_right_drag_preserved_layers": True, "shared_toolbar_follows_slice_focus": True}
     return result
 
