@@ -1,6 +1,6 @@
 import { assetUrl, json, loadVerifiedArtifact, previewSourcePath, sameIdentity } from '../review/api'
 import type { CadIdentity, Preview } from '../review/api'
-import type { QueueItem, ReadyRecord, SliceReference } from './api'
+import type { QueueItem, ReadyRecord, ReadySlice, SliceReference } from './api'
 
 type FrozenItem = NonNullable<SliceReference['queue']>
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -16,15 +16,16 @@ function matches(a: unknown, b: unknown): boolean {
     Object.entries(a).every(([key, value]) => Object.hasOwn(b, key) && matches(value, Reflect.get(b, key)))
 }
 
-export function queueProblem(item: QueueItem) {
-  if (item?.archive?.status !== 'verified' || item.archive.error !== null || item.state === 'blocked') {
-    return `归档不可用 · ${item?.archive?.error?.message || '无法核对队列记录'}`
-  }
+function queueRecordProblem(item: QueueItem) {
+  if (!item) return '缺少队列记录，无法复核'
+  const verified = item.archive?.status === 'verified' && item.archive.error === null
+  const unavailable = item.archive?.status === 'unavailable' && item.archive.error?.code === 'queue_archive_unavailable'
   const binding = item.binding
-  if (!uuid.test(item.id) || !Number.isSafeInteger(item.sequence) || item.sequence < 1 ||
+  if (!(verified || unavailable) || !uuid.test(item.id) || !Number.isSafeInteger(item.sequence) || item.sequence < 1 ||
       item.artifact_base_url !== itemPath(item.id) + '/artifacts/' ||
-      !(item.state === 'pending' && item.printable === true && item.cancelled_at === null ||
-        item.state === 'cancelled' && item.printable === false && item.cancelled_at) ||
+      !(verified && item.state === 'pending' && item.printable === true && item.cancelled_at === null ||
+        unavailable && item.state === 'blocked' && item.printable === false && item.cancelled_at === null ||
+        item.state === 'cancelled' && item.printable === false && typeof item.cancelled_at === 'string' && item.cancelled_at) ||
       !uuid.test(binding?.session_id) || !uuid.test(binding?.model_uid) || !binding.cad_identity?.version ||
       !uuid.test(binding.approval?.id) || !uuid.test(binding.approval?.preview_id) ||
       !sha256.test(binding.approval?.model_stl_sha256) || !sha256.test(binding.approval?.manifest_sha256) ||
@@ -39,6 +40,23 @@ export function queueProblem(item: QueueItem) {
         !sha256.test(file?.sha256) || !Number.isSafeInteger(file.byte_length) || file.byte_length < 0)) {
     return '队列回执、配置或文件清单缺失或不一致'
   }
+}
+
+export function queueProblem(item: QueueItem) {
+  return queueRecordProblem(item) ?? (item.archive.status === 'unavailable'
+    ? `归档不可用 · ${item.archive.error?.message || '无法核对队列记录'}` : undefined)
+}
+
+export function matchesQueueSlice(item: QueueItem, ref: SliceReference, slice: ReadySlice,
+  confirmation: NonNullable<ReadySlice['confirmation']>) {
+  const { selection } = item.binding
+  if (selection.slice_id !== ref.sliceId && selection.confirmation_id !== confirmation.id &&
+      selection.receipt_sha256 !== slice.selection.receipt_sha256) return false
+  if (queueRecordProblem(item) || item.binding.session_id !== ref.sessionId ||
+      item.binding.approval.preview_id !== ref.previewId || !matchesReceipt(item, confirmation, slice.receipt)) {
+    throw new Error('队列记录与切片确认或归档不一致')
+  }
+  return true
 }
 
 export function queueReference({ id, sequence, binding }: QueueItem): SliceReference {
@@ -105,16 +123,20 @@ export async function readQueueReview(ref: SliceReference, pin: FrozenItem, sign
   return { item, preview: await readApprovedModel(item.binding, signal) }
 }
 
-export function verifyQueueReceipt(item: QueueItem, record: ReadyRecord, receipt: ReadyRecord['result']) {
+function matchesReceipt(item: QueueItem, confirmation: ReadyRecord['confirmation'], receipt: ReadyRecord['result']) {
   const { approval, selection, artifacts } = item.binding
-  if (record.confirmation?.id !== selection.confirmation_id || record.receipt.sha256 !== selection.receipt_sha256 ||
-      record.confirmation.slice_id !== selection.slice_id || record.confirmation.receipt_sha256 !== selection.receipt_sha256 ||
-      !matches(record.job, receipt.job) || !matches(receipt.job.approval, approval) || !matches(record.result, receipt) ||
-      !matches(artifacts, { ...receipt.artifacts, 'receipt.json': artifacts['receipt.json'] })) {
+  return confirmation?.id === selection.confirmation_id && confirmation.slice_id === selection.slice_id &&
+    confirmation.receipt_sha256 === selection.receipt_sha256 && matches(receipt.job.approval, approval) &&
+    matches(artifacts, { ...receipt.artifacts, 'receipt.json': artifacts['receipt.json'] })
+}
+
+export function verifyQueueReceipt(item: QueueItem, record: ReadyRecord, receipt: ReadyRecord['result']) {
+  if (record.receipt.sha256 !== item.binding.selection.receipt_sha256 || !matches(record.job, receipt.job) ||
+      !matches(record.result, receipt) || !matchesReceipt(item, record.confirmation, receipt)) {
     throw new Error('审批、切片确认或回执与队列归档不一致')
   }
   const plates = receipt.slicer_observations.plates
-  if (plates.length !== Object.keys(artifacts).filter(name => name.endsWith('.gcode')).length ||
+  if (plates.length !== Object.keys(item.binding.artifacts).filter(name => name.endsWith('.gcode')).length ||
       plates.some((plate, index) => {
         const planned = receipt.job.plan.plates[index]
         return !planned || !matches(plate.center_mm, planned.center_mm) || plate.orientation !== planned.orientation

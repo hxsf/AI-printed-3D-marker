@@ -3,6 +3,7 @@
 python3 -B tests/worker_slice_recovery_queue_browser.py target/debug web/dist BAMBU_ROOT
 Requires a local H2C runtime. Stops at the disposable pending queue.
 """
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -17,7 +18,7 @@ from playwright.sync_api import expect, sync_playwright
 from feedback_slice_actions_browser import action_for, plate_button, plate_view
 from m4_queue_http import QUEUE, QueueHTTP, sha
 from project_sessions_http import ROOT, api, race, submit
-from queue_review_browser import review, verify_view
+from queue_review_browser import result, review, row, verify_view
 from single_host_deployment import record_web_crypto
 from worker_claim_recovery import local_page, wait
 from worker_h2c_browser import button, click_post
@@ -99,6 +100,98 @@ def queue_once(page, c, old, ready, files, actions):
     assert actions == [action_for(case, n) for n in (1, 2)]
     print("PASS explicit verified plate actions, one pending queue entry, read-only plate 2", item["id"])
     return item
+
+
+def check_queue_status(browser, tmp, bins, web, item):
+    # Keep the original pending archive. No Worker or second slice in this copy.
+    data = tmp / "queue-copy"
+    shutil.copytree(tmp / "data", data)
+    with api(bins, data, "--single-worker", "--web-dir", web, "--cad-python", sys.executable) as (get, url):
+        page = local_page(browser, url)
+        record_web_crypto(page.context)
+        writes, errors = [], []
+        page.on("request", lambda r: writes.append(r.url) if r.method != "GET" else None)
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        binding = item["binding"]
+        sid = binding["session_id"]
+        slice_id = binding["selection"]["slice_id"]
+        page.goto("/?session=" + sid)
+        with page.expect_response("**/feedback-actions") as opened:
+            page.locator(f'button[data-slice-id="{slice_id}"]').click()
+        assert opened.value.ok and writes == [opened.value.url]
+        writes.clear()
+        panel = result(page)
+        entry = row(page, item)
+        join = button(panel, "加入本机待打印队列")
+
+        def status(label):
+            text = f"#{item['sequence']} · {label}"
+            expect(panel).to_contain_text("队列 " + text)
+            expect(entry).to_contain_text(text)
+            expect(join).to_have_count(0)
+
+        expect(join).to_have_count(0)
+        button(panel, "查看待打印队列").click()
+        status("待打印")
+        refresh = button(page, "刷新队列")
+        page.route("**/v1/print-queue?*", lambda r: r.abort("failed"), times=1)
+        refresh.click()
+        expect(panel).to_contain_text("无法核对队列")
+        expect(panel).not_to_contain_text("· 待打印")
+        expect(join).to_have_count(0)
+        button(panel, "重试").click()
+        status("待打印")
+
+        # Corrupt just the 3MF. The displayed plate is still healthy.
+        path = f"/v1/slices/{slice_id}/artifacts/sliced.3mf"
+        original = get(path, raw=True)
+        with closing(sqlite3.connect(data / "state.sqlite3")) as db:
+            trigger, = db.execute("SELECT sql FROM sqlite_master WHERE name='immutable_slice_artifact_update'").fetchone()
+            for content, label in ((original[:-1], "归档异常"), (original, "待打印")):
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    db.execute("DROP TRIGGER immutable_slice_artifact_update")
+                    db.execute("UPDATE slice_artifacts SET content=? WHERE slice_id=? AND name='sliced.3mf'",
+                               (content, slice_id))
+                    db.execute(trigger)
+                refresh.click()
+                status(label)
+        assert not writes
+        # Deliver the old pending GET after cancellation even if the consumer
+        # has aborted. A stale page may not repopulate either panel.
+        page.evaluate("""() => {
+            const fetch = window.fetch.bind(window)
+            window.fetch = (url, options) => String(url).startsWith('/v1/print-queue?')
+              ? fetch(url, {...options, signal: undefined}) : fetch(url, options)
+        }""")
+        held = []
+        page.route("**/v1/print-queue?*", lambda r: held.append((r, r.fetch())), times=1)
+        with page.expect_request("**/v1/print-queue?*"):
+            refresh.click()
+        expect(panel).to_contain_text("正在核对队列")
+        expect(join).to_have_count(0)
+        refresh.click()
+        status("待打印")
+        cancel = QUEUE + "/" + item["id"] + "/cancel"
+        cancelled = click_post(page, entry, "取消待打印", cancel).json()
+        assert cancelled["state"] == "cancelled" and writes == [url + cancel]
+        writes.clear()
+        status("已取消")
+        (route, reply), = held
+        assert reply.json()["items"] == [item]
+        with page.expect_response(route.request.url):
+            route.fulfill(response=reply)
+        status("已取消")
+        refresh.click()
+        status("已取消")
+        page.reload()
+        status("已取消")
+        review(page, item, 2)
+        verify_view(page, cancelled, 2)
+        status("已取消")
+        assert not writes and not errors and get(QUEUE)["items"] == [cancelled]
+        page.close()
+        print("PASS read-only recovery, unavailable queue, 3MF damage, cancellation, reload and plate 2 review")
 
 
 def check(browser, tmp, bins, web, runtime):
@@ -217,6 +310,7 @@ def check(browser, tmp, bins, web, runtime):
         assert db.execute("SELECT id, cancelled_at FROM print_queue").fetchall() == [(item["id"], None)]
         assert db.execute("SELECT count(*) FROM local_releases").fetchone() == (0,)
         print("PASS one approval, job, submission, confirmation and pending item, zero releases")
+    check_queue_status(browser, tmp, bins, web, item)
 
 
 if __name__ == "__main__":

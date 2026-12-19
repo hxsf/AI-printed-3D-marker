@@ -2,7 +2,7 @@ import { archiveSha256, json, request } from '../review/api'
 import type { CadIdentity, Preview } from '../review/api'
 import { previewName } from '../review/names'
 import type { Toolpath } from './gcode'
-import { readQueueReview, verifyQueueReceipt } from './queueReview'
+import { matchesQueueSlice, readQueueReview, verifyQueueReceipt } from './queueReview'
 
 interface Approval {
   id: string
@@ -75,7 +75,6 @@ export async function readSliceHistory(sessionId: string, signal: AbortSignal): 
   const references: ArchivedSliceReference[] = []
   const seen = new Set<string>()
   let after: string | undefined
-  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
   do {
     const path = `/v1/sessions/${encodeURIComponent(sessionId)}/slices?limit=100${after ? `&after=${encodeURIComponent(after)}` : ''}`
     const page = await json<{ items: { slice_id: string; preview_id: string; session_id: string }[]; next_after: string | null }>(path, signal)
@@ -125,9 +124,11 @@ export interface QueueItem {
 }
 
 const sha256 = /^[a-f0-9]{64}$/
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const slicePath = (id: string) => `/v1/slices/${encodeURIComponent(id)}`
 const artifactPath = (id: string, name: string) => `${slicePath(id)}/artifacts/${name}`
 const queuePath = '/v1/print-queue'
+const queuePageSize = 10
 
 function assertArchive(valid: unknown, message = '切片记录与归档身份不一致'): asserts valid {
   if (!valid) throw new Error(message)
@@ -286,6 +287,17 @@ function validateConfirmation(confirmation: Confirmation, id: string, receipt: s
   assertArchive(confirmation.id && confirmation.slice_id === id && confirmation.receipt_sha256 === receipt, '切片确认回执与归档不符')
 }
 
+// An open Viewer can predate confirmation in another pane or browser.
+export async function readConfirmation(slice: ReadySlice, signal: AbortSignal) {
+  const { slice_id, approval } = slice.receipt.job
+  const record = await json<ReadyRecord>(slicePath(slice_id), signal)
+  assertArchive(record?.state === 'ready' && record.job?.slice_id === slice_id &&
+    record.job.approval?.id === approval.id && record.job.approval.preview_id === approval.preview_id &&
+    record.receipt?.sha256 === slice.selection.receipt_sha256)
+  if (record.confirmation !== null) validateConfirmation(record.confirmation, slice_id, slice.selection.receipt_sha256)
+  return record.confirmation
+}
+
 export async function confirmSlice(slice: ReadySlice) {
   const id = slice.receipt.job.slice_id
   const confirmation = await json<Confirmation>(`${slicePath(id)}/confirm`, undefined, slice.selection)
@@ -307,12 +319,41 @@ export async function enqueueSlice(confirmation: Confirmation) {
 }
 
 export async function readQueue(after: number, signal: AbortSignal) {
-  const page = await json<{ items: QueueItem[]; next_after: number | null }>(`${queuePath}?after=${after}&limit=10`, signal)
-  assertArchive(Array.isArray(page?.items) && page.items.every((item, i) => typeof item?.id === 'string' &&
-    Number.isSafeInteger(item.sequence) && item.sequence > (page.items[i - 1]?.sequence ?? after)) &&
+  const page = await json<{ items: QueueItem[]; next_after: number | null }>(`${queuePath}?after=${after}&limit=${queuePageSize}`, signal)
+  assertArchive(Array.isArray(page?.items) && page.items.length <= queuePageSize &&
+    (after === 0 || page.items.length > 0) && page.items.every((item, i) => uuid.test(item?.id) &&
+      uuid.test(item.binding?.selection?.slice_id) && uuid.test(item.binding.selection.confirmation_id) &&
+      sha256.test(item.binding.selection.receipt_sha256) &&
+      Number.isSafeInteger(item.sequence) && item.sequence > (page.items[i - 1]?.sequence ?? after)) &&
     new Set(page.items.map(item => item.id)).size === page.items.length &&
-    (page.next_after === null || (page.items.length > 0 && page.next_after === page.items.at(-1)?.sequence)),
+    (page.next_after === null || (page.items.length === queuePageSize && page.next_after === page.items.at(-1)?.sequence)),
     '队列记录缺失或重复，请刷新后重试')
-  return page
+  return { ...page, after }
 }
+
+// Only an exhausted, verified scan proves that a confirmed slice has never
+// been queued. Share the currently displayed page with the queue panel.
+export async function readQueuedSlice(ref: SliceReference, slice: ReadySlice, confirmation: Confirmation,
+  signal: AbortSignal, visible?: Awaited<ReturnType<typeof readQueue>>) {
+  const cursors = [0]
+  const seen = new Set<string>()
+  for (;;) {
+    const after = cursors.at(-1)!
+    const page = visible?.after === after ? visible : await readQueue(after, signal)
+    const matches = page.items.filter(item => {
+      assertArchive(!seen.has(item.id), '队列记录重复，请刷新后重试')
+      seen.add(item.id)
+      return matchesQueueSlice(item, ref, slice, confirmation)
+    })
+    assertArchive(matches.length <= 1, '切片对应多条队列记录，请刷新后重试')
+    if (matches.length) return { item: matches[0], cursors }
+    if (page.next_after === null) {
+      // An explicit first enqueue appends to the tail, possibly on a new page.
+      if (page.items.length === queuePageSize) cursors.push(page.items.at(-1)!.sequence)
+      return { item: null, cursors }
+    }
+    cursors.push(page.next_after)
+  }
+}
+
 export const cancelQueued = (id: string) => json<QueueItem>(`${queuePath}/${encodeURIComponent(id)}/cancel`, undefined, {})

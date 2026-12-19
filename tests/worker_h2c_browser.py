@@ -157,13 +157,16 @@ def review_and_queue(page, c, first, preview, output):
 
 
 def reopen(page, c, item, files, output):
+    writes = []
+    page.on("request", lambda r: writes.append(r.url) if r.method != "GET" and QUEUE in r.url else None)
     page.goto("/?session=" + item["binding"]["session_id"])
     button(page, "打开切片结果 1").click()
     panel = page.get_by_role("region", name="切片结果", exact=True)
     expect(button(panel, "切片结果已确认")).to_be_visible()
     expect(page.locator(".slice-view")).to_have_attribute("data-gcode-sha256", sha(files["plate_1.gcode"]))
-    retry = click_post(page, panel, "加入本机待打印队列", QUEUE)
-    assert retry.json() == item
+    expect(panel).to_contain_text(f"队列 #{item['sequence']} · 待打印")
+    expect(button(panel, "加入本机待打印队列")).to_have_count(0)
+    button(panel, "查看待打印队列").click()
     rows = page.locator("[data-queue-id]")
     expect(rows).to_have_count(1)
     expect(rows).to_have_attribute("data-queue-id", item["id"])
@@ -174,6 +177,7 @@ def reopen(page, c, item, files, output):
         assert download.value.suggested_filename == name
         assert download.value.path().read_bytes() == files[name]
     c.checked_downloads(item, files)
+    assert not writes and c.request("GET", QUEUE)["items"] == [item]
     page.screenshot(path=output / "04-restart.png")
 
 

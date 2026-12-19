@@ -53,7 +53,7 @@ import { DiffPanel } from './DiffPanel'
 import { PairedSections } from './PairedSections'
 import { materialTabId, previewMaterials } from './previewMaterials'
 import type { SectionMaterial } from './previewMaterials'
-import { useSliceWorkspace } from '../slice/useSliceWorkspace'
+import { useQueuePage, useSliceWorkspace } from '../slice/useSliceWorkspace'
 import { SliceViewer } from '../slice/SliceViewer'
 import { PrintQueue, SliceConversation, SliceResult, useSlicePreparation } from '../slice/SlicePanels'
 import { ReleaseHistory } from '../releases/ReleasePanels'
@@ -358,7 +358,8 @@ export function App() {
   const sliceTabs = Object.fromEntries(Object.entries(slice.tabs).filter(([id, tab]) =>
     id.startsWith('queue-') ? tab?.queue?.id && typeof tab.sliceId === 'string' && tab.sliceId &&
       id.replace(/-compare$/, '') === queuePrefix + tab.queue.id
-      : sessions.some(item => item.id === tab.sessionId)))
+      : tab?.sliceId && id.replace(/-compare$/, '') === `slice-${tab.sliceId}` &&
+        available.some(item => item.session_id === tab.sessionId && item.id === tab.previewId)))
   // The saved layout and the frozen references are separate preferences.
   // If only the layout survived, never replace an open review with the latest model.
   const missingReviews = new Set(panes.flatMap(pane => pane.tabs)
@@ -419,6 +420,12 @@ export function App() {
   const focusedId = hasView(editors.focused) ? editors.focused! : first ?? ''
   const active = views[focusedId]
   const activeSlice = sliceTabs[focusedId]
+  const queueReady = Boolean(session || data.error || directory.error || (directory.directory && !selectedSession))
+  const queuePage = useQueuePage(dock.open.includes('print-queue') && queueReady, slice.queue.revision,
+    `${queuePrefix}/${dock.open.includes('slice-result') && activeSlice ? focusedId : ''}`)
+  const selectedQueueId = activeSlice?.queue?.id ?? queuePage.data?.items.find(item =>
+    item.id === slice.queue.selected && item.binding.selection.slice_id === activeSlice?.sliceId &&
+    item.binding.session_id === activeSlice.sessionId && item.binding.approval?.preview_id === activeSlice.previewId)?.id
   const reviewing = focusedId.startsWith(queuePrefix)
   // A model can remain mounted in another pane or rebind to a new draft snapshot.
   // Invalidate its pick before a late CAD response can commit to that model.
@@ -1425,13 +1432,14 @@ export function App() {
         }}/> },
     { id: 'slice-result', railLabel: '切片', title: '切片结果', icon: Layers2, initialSide: 'right', render: () =>
       <SliceResult reference={activeSlice} info={slice.infos[focusedId]} state={slice.states[focusedId]}
+        queue={queuePage} refresh={() => slice.queueChanged()}
         select={plate => slice.selectPlate(focusedId, plate)}
         compare={() => { if (activeSlice) openSlice(activeSlice, true) }} queued={showPrintQueue}
         openSource={sliceSource ? () => openView(sliceSource, 'model') : undefined}
         sourceCommitId={sliceSource?.source_commit_id}
         published={() => setReleaseRevision(value => value + 1)}/> },
     { id: 'print-queue', railLabel: '待打印', title: '本机待打印队列', icon: ListOrdered, initialSide: 'right', render: () =>
-      <PrintQueue revision={slice.queue.revision} selected={activeSlice?.queue?.id ?? slice.queue.selected}
+      <PrintQueue queue={queuePage} selected={selectedQueueId}
         namePreview={nameArchivedPreview} refresh={() => slice.queueChanged()}
         open={session ? (reference, plate) => openSlice(reference, false, plate) : undefined}/> },
     { id: 'toolbar', railLabel: '工具栏', title: '公共工具栏', icon: Wrench, initialSide: 'bottom', render: () => toolbar() },

@@ -3,11 +3,25 @@ import { usePreference } from '../workbench/preferences'
 import type { Motion } from '../review/picking'
 import type { Preview } from '../review/api'
 import { recordViewerAction } from '../review/feedbackActions'
-import { pathKey } from './api'
+import { useResource } from '../review/useResource'
+import { pathKey, readQueue } from './api'
 import type { Plate, ReadySlice, SliceReference } from './api'
 import type { SliceViewInfo, SliceViewState } from './SliceViewer'
 
 export interface SliceOpenIntent { reference: SliceReference; plate: number }
+
+export function useQueuePage(open: boolean, revision: number, scope: string) {
+  const [after, setAfter] = useState<number[]>([0])
+  const page = after.at(-1)!
+  // Returning to A before B finishes must not reuse A's last page. The two
+  // consumers need a fresh key even for the same cursor and slice.
+  const source = JSON.stringify([scope, revision, open, page])
+  const [request, setRequest] = useState({ source, sequence: 0 })
+  if (source !== request.source) setRequest({ source, sequence: request.sequence + 1 })
+  const key = `queue/${request.sequence}`
+  const result = useResource(open ? key : undefined, signal => readQueue(page, signal))
+  return { ...result, key, open, after, setAfter }
+}
 
 const sameReference = (a: SliceReference, b: SliceReference) =>
   a.sliceId === b.sliceId && a.previewId === b.previewId && a.sessionId === b.sessionId
@@ -71,6 +85,7 @@ export function useSliceWorkspace(previews: readonly Preview[], visibleTabs: rea
       setReviews(all => ({ ...all, [id]: (all[id] ?? 0) + 1 }))
       return
     }
+    if (tabs[id]) queueChanged()
     setTabs(tabs => tabs[id] ? tabs : { ...tabs, [id]: job })
     if (plate !== undefined) setStates(states => states[id] ? states : { ...states, [id]: { plate } })
     if (!tabs[id] || sameReference(tabs[id], job)) requestOpen(id, job, states[id]?.plate ?? plate ?? 1)

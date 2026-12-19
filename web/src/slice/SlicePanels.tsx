@@ -1,14 +1,20 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ReleasePublisher } from '../releases/ReleasePanels'
 import { SliceTasks } from './SliceTasks'
 import { errorMessage } from '../review/api'
 import type { Preview, SessionReview } from '../review/api'
 import { previewName } from '../review/names'
 import { useResource } from '../review/useResource'
-import { canSlice, cancelQueued, confirmSlice, enqueueSlice, pathKey, readQueue, startSlice } from './api'
+import { canSlice, cancelQueued, confirmSlice, enqueueSlice, pathKey, readConfirmation, readQueuedSlice, startSlice } from './api'
 import type { Metric, QueueItem, ReadySlice, SlicePlan, SliceReference } from './api'
 import { queueProblem, queueReference } from './queueReview'
 import type { SliceViewInfo, SliceViewState } from './SliceViewer'
+import type { useQueuePage } from './useSliceWorkspace'
+
+interface QueueProps {
+  queue: ReturnType<typeof useQueuePage>
+  refresh: () => void
+}
 
 // ModelViewport marks the stage ready only after verifying the GLB and creating
 // its scene. Observe the focused editor, never the navigator or a cached load.
@@ -143,16 +149,34 @@ function duration(seconds: number) {
   return `${hours ? `${hours} 小时 ` : ''}${Math.floor(rounded % 3600 / 60)} 分 ${rounded % 60} 秒`
 }
 
-function SliceActions({ reference, slice, verified, queued, published, sourceCommitId }: {
+function SliceActions({ reference, slice, verified, queue, refresh, queued, published, sourceCommitId }: QueueProps & {
   reference: SliceReference; slice: ReadySlice; verified: boolean
   queued: (item?: QueueItem) => void; published: () => void; sourceCommitId?: string
 }) {
   const [confirmed, setConfirmed] = useState(slice.confirmation)
-  const confirmation = confirmed ?? slice.confirmation
-  const [item, setItem] = useState<QueueItem>()
+  const current = useResource(confirmed ? undefined : queue.key, signal => readConfirmation(slice, signal))
+  const confirmation = confirmed ?? current.data
+  const check = useResource(confirmation && (!queue.open || queue.data) ? `${queue.key}/${confirmation.id}` : undefined,
+    signal => readQueuedSlice(reference, slice, confirmation!, signal, queue.data))
+  const item = check.data?.item
+  const problem = item && queueProblem(item)
+  const readError = current.error ?? (confirmation && (queue.error ?? check.error))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const pending = useRef(false)
+  // A late write may invalidate the global list, but must never select a row
+  // or open a dock on behalf of a different Viewer.
+  const active = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    active.current = queue.key
+    return () => { active.current = null }
+  }, [queue.key])
+
+  function show(entry: QueueItem) {
+    if (active.current !== queue.key) return refresh()
+    if (check.data) queue.setAfter(check.data.cursors)
+    queued(entry)
+  }
 
   async function apply(action: () => Promise<void>) {
     if (pending.current || !verified) return
@@ -162,7 +186,8 @@ function SliceActions({ reference, slice, verified, queued, published, sourceCom
     try {
       await action()
     } catch (error) {
-      setError(errorMessage(error))
+      setError(error instanceof TypeError ? '未收到操作回执，请核对最新状态。' : errorMessage(error))
+      refresh()
     } finally {
       pending.current = false
       setBusy(false)
@@ -170,18 +195,24 @@ function SliceActions({ reference, slice, verified, queued, published, sourceCom
   }
 
   return <div className="slice-actions">
-    <button type="button" className={confirmation ? undefined : 'primary'} disabled={!verified || busy || Boolean(confirmation)}
-      onClick={() => void apply(async () => setConfirmed(await confirmSlice(slice)))}>
+    <button type="button" className={confirmation ? undefined : 'primary'} disabled={!verified || busy || confirmation !== null}
+      onClick={() => void apply(async () => {
+        setConfirmed(await confirmSlice(slice))
+        // A different client may have already confirmed and queued this job.
+        refresh()
+      })}>
       {confirmation ? '切片结果已确认' : '确认此切片结果'}
     </button>
-    {item ? <button type="button" onClick={() => queued()}>查看待打印队列</button>
-      : <button type="button" className={confirmation ? 'primary' : undefined} disabled={!verified || busy || !confirmation}
-        onClick={() => confirmation && void apply(async () => {
-          const entry = await enqueueSlice(confirmation)
-          setItem(entry)
-          queued(entry)
-        })}>加入本机待打印队列</button>}
+    {readError ? <p className="error-text" role="alert">无法核对队列 · {readError}{' '}
+      <button type="button" onClick={refresh}>重试</button></p>
+      : item ? <button type="button" onClick={() => show(item)}>{item.state === 'pending' ? '查看待打印队列' : '查看队列记录'}</button>
+      : confirmation === null || item === null ? <button type="button" className={confirmation ? 'primary' : undefined}
+        disabled={!verified || busy || !confirmation} onClick={() => confirmation && void apply(async () => {
+          show(await enqueueSlice(confirmation))
+        })}>加入本机待打印队列</button>
+      : <small role="status">正在核对队列…</small>}
     {item && <small role="status">队列 #{item.sequence} · {queueState[item.state]}</small>}
+    {problem && <p role="alert" className="error-text">{problem}</p>}
     {confirmation && <ReleasePublisher reference={reference} slice={slice} confirmation={confirmation}
       verified={verified} published={published} sourceCommitId={sourceCommitId}/>}
     {error && <p className="error-text" role="alert">{error}</p>}
@@ -221,7 +252,7 @@ function QueueReceipt({ item, preview }: NonNullable<ReadySlice['review']>) {
   </section>
 }
 
-export function SliceResult({ reference, info, state, select, compare, queued, openSource, published, sourceCommitId }: {
+export function SliceResult({ reference, info, state, select, compare, queue, refresh, queued, openSource, published, sourceCommitId }: QueueProps & {
   reference?: SliceReference; info?: SliceViewInfo; state?: SliceViewState
   select: (plate: number | 'source') => void; compare: () => void; queued: (item?: QueueItem) => void; openSource?: () => void
   published: () => void; sourceCommitId?: string
@@ -280,7 +311,8 @@ export function SliceResult({ reference, info, state, select, compare, queued, o
         </section>
       })}
       <button type="button" className="slice-secondary" disabled={!selectedPlate} onClick={compare}>并排查看切片</button>
-      {!reference.queue && <SliceActions key={archive.selection.receipt_sha256} reference={reference} slice={archive} queued={queued} published={published} sourceCommitId={sourceCommitId}
+      {!reference.queue && <SliceActions key={archive.selection.receipt_sha256} reference={reference} slice={archive}
+        queue={queue} refresh={refresh} queued={queued} published={published} sourceCommitId={sourceCommitId}
         verified={Boolean(selectedPlate && pathKey(archive, selectedPlate) === info?.verifiedKey)}/>}
     </>}
   </div>
@@ -289,13 +321,11 @@ export function SliceResult({ reference, info, state, select, compare, queued, o
 const grams = (value: number) => `${value.toFixed(2)} g`
 const queueState = { pending: '待打印', cancelled: '已取消', blocked: '归档异常' }
 
-export function PrintQueue({ revision, selected, namePreview, open, refresh }: {
-  revision: number; selected?: string; namePreview: (previewId: string) => string | undefined
-  open?: (reference: SliceReference, plate: number) => void; refresh: () => void
+export function PrintQueue({ queue, selected, namePreview, open, refresh }: QueueProps & {
+  selected?: string; namePreview: (previewId: string) => string | undefined
+  open?: (reference: SliceReference, plate: number) => void
 }) {
-  const [after, setAfter] = useState<number[]>([0])
-  const page = after.at(-1)!
-  const queue = useResource(`queue/${page}/${revision}`, signal => readQueue(page, signal))
+  const { after, setAfter } = queue
   const [busy, setBusy] = useState<string>()
   const [error, setError] = useState<string>()
   const pending = useRef(false)
@@ -306,10 +336,10 @@ export function PrintQueue({ revision, selected, namePreview, open, refresh }: {
     setError(undefined)
     try {
       await cancelQueued(id)
-      refresh()
     } catch (error) {
       setError(errorMessage(error))
     } finally {
+      refresh()
       pending.current = false
       setBusy(undefined)
     }
@@ -317,7 +347,7 @@ export function PrintQueue({ revision, selected, namePreview, open, refresh }: {
   return <div className="slice-panel">
     <button type="button" className="slice-secondary" onClick={refresh}>刷新队列</button>
     {error && <p className="error-text" role="alert">{error}</p>}
-    {queue.error ? <p className="error-text" role="alert">{queue.error}</p>
+    {queue.error ? <p className="error-text" role="alert">无法核对队列 · {queue.error}</p>
       : !queue.data ? <p role="status">正在读取本机队列…</p>
       : !queue.data.items.length ? <p>暂无待打印记录</p>
       : <ul className="queue-items">{queue.data.items.map(item => {
@@ -325,7 +355,7 @@ export function PrintQueue({ revision, selected, namePreview, open, refresh }: {
         const previewId = item.binding?.approval?.preview_id
         const sliceId = item.binding?.selection?.slice_id
         return <li key={item.id} data-queue-id={item.id} data-selected={item.id === selected || undefined}>
-          <header><strong>#{item.sequence} · {queueState[item.state]}</strong></header>
+          <header><strong>#{item.sequence} · {problem && item.state === 'pending' ? '无法核对' : queueState[item.state]}</strong></header>
           {typeof previewId === 'string' && typeof sliceId === 'string' && <small title={previewId}>
             {namePreview(previewId) ?? `${item.binding.cad_identity?.version} · ${previewId.slice(0, 8)}`}
             {' · 切片 '}{sliceId.slice(0, 8)}
