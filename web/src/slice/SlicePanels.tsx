@@ -7,6 +7,7 @@ import { previewName } from '../review/names'
 import { useResource } from '../review/useResource'
 import { canSlice, cancelQueued, confirmSlice, enqueueSlice, pathKey, readQueue, readSliceHistory, startSlice } from './api'
 import type { Metric, QueueItem, ReadySlice, SlicePlan, SliceReference } from './api'
+import { queueProblem, queueReference } from './queueReview'
 import type { SliceViewInfo, SliceViewState } from './SliceViewer'
 
 // ModelViewport marks the stage ready only after verifying the GLB and creating
@@ -195,19 +196,64 @@ function SliceActions({ reference, slice, verified, queued, published, sourceCom
   </div>
 }
 
+function QueueReceipt({ item, preview }: NonNullable<ReadySlice['review']>) {
+  const { approval, selection, cad_identity, artifacts } = item.binding
+  return <section className="slice-plate-summary" aria-label="队列复核">
+    <header><strong>队列 #{item.sequence} · {queueState[item.state]}</strong><small>只读复核</small></header>
+    <small>审批 {approval.id.slice(0, 8)} · 确认 {selection.confirmation_id.slice(0, 8)}</small>
+    <details>
+      <summary>审批与切片回执</summary>
+      <dl>
+        <dt>队列</dt><dd>{item.id}</dd>
+        <dt>会话</dt><dd>{preview.session_id}</dd>
+        <dt>模型</dt><dd>{item.binding.model_uid}</dd>
+        <dt>原预览</dt><dd>{preview.id}</dd>
+        <dt>CAD 工件</dt><dd>{cad_identity.model_uid} · {cad_identity.part_id}</dd>
+        <dt>CAD 版本</dt><dd>{cad_identity.version}</dd>
+        <dt>CAD 预览</dt><dd>{cad_identity.preview_id}</dd>
+        <dt>源提交</dt><dd>{preview.source_commit_id ?? '未登记'}</dd>
+        <dt>模型审批</dt><dd>{approval.id}</dd>
+        <dt>切片</dt><dd>{selection.slice_id}</dd>
+        <dt>切片确认</dt><dd>{selection.confirmation_id}</dd>
+      </dl>
+      <strong>归档摘要 · SHA-256</strong>
+      <dl>
+        <dt>清单</dt><dd>{approval.manifest_sha256}</dd>
+        <dt>几何</dt><dd>{cad_identity.geometry_sha256}</dd>
+        <dt>STL</dt><dd>{approval.model_stl_sha256}</dd>
+        <dt>回执</dt><dd>{selection.receipt_sha256}</dd>
+        <dt>生效配置</dt><dd>{item.binding.effective_config_sha256}</dd>
+        <dt>3MF</dt><dd>{artifacts['sliced.3mf'].sha256}</dd>
+      </dl>
+    </details>
+  </section>
+}
+
 export function SliceResult({ reference, info, state, select, compare, queued, openSource, published, sourceCommitId }: {
   reference?: SliceReference; info?: SliceViewInfo; state?: SliceViewState
-  select: (plate: number) => void; compare: () => void; queued: (item?: QueueItem) => void; openSource?: () => void
+  select: (plate: number | 'source') => void; compare: () => void; queued: (item?: QueueItem) => void; openSource?: () => void
   published: () => void; sourceCommitId?: string
 }) {
   if (!reference) return <div className="panel-empty">从对话打开切片标签</div>
   const archive = info?.archive
+  const review = archive?.state === 'ready' && archive.review
+  const plates = archive?.state === 'ready' ? archive.receipt.slicer_observations.plates : []
+  const currentPlate = reference.queue ? state?.plate : state?.plate ?? 1
+  const selectedPlate = plates.find(plate => plate.plate === currentPlate)
+  const summaries = review ? [...plates].sort((a, b) => Number(b.plate === currentPlate) - Number(a.plate === currentPlate)) : plates
   return <div className="slice-panel">
     <div className="slice-panel-heading">
-      <strong>{reference.label}</strong>
+      <strong>{review ? previewName(review.preview) : reference.label}</strong>
       <small title={reference.sliceId}>切片 {reference.sliceId.slice(0, 8)}</small>
     </div>
-    {openSource && <button type="button" className="slice-secondary" onClick={openSource}>打开来源模型</button>}
+    {review && <>
+      <QueueReceipt {...review}/>
+      <button type="button" className="slice-secondary" disabled={!selectedPlate}
+        onClick={() => selectedPlate && select(state?.source ? selectedPlate.plate : 'source')}>
+        {state?.source ? '返回切片刀路' : '打开来源模型'}
+      </button>
+    </>}
+    {!reference.queue && openSource && <button type="button" className="slice-secondary" onClick={openSource}>打开来源模型</button>}
     {archive?.state === 'failed' && <div role="alert">
       <p className="error-text">切片失败 · {archive.failure.code}</p>
       {archive.failure.log_url && <a href={archive.failure.log_url} download>下载切片日志</a>}
@@ -217,11 +263,11 @@ export function SliceResult({ reference, info, state, select, compare, queued, o
     {!archive && !info?.error && <p role="status">等待切片归档…</p>}
     {archive?.state === 'ready' && <>
       <div className="segments slice-plates" aria-label="查看打印盘">
-        {archive.receipt.slicer_observations.plates.map(plate => <button type="button" key={plate.plate}
-          aria-pressed={plate.plate === (state?.plate ?? 1)} onClick={() => select(plate.plate)}>盘 {plate.plate}</button>)}
+        {plates.map(plate => <button type="button" key={plate.plate}
+          aria-pressed={!state?.source && plate.plate === currentPlate} onClick={() => select(plate.plate)}>盘 {plate.plate}</button>)}
       </div>
-      {archive.receipt.slicer_observations.plates.map(plate => {
-        const selected = plate.plate === (state?.plate ?? 1)
+      {summaries.map(plate => {
+        const selected = !state?.source && plate.plate === currentPlate
         const { presets } = archive
         return <section key={plate.plate} aria-label={`盘 ${plate.plate} 切片数据`}
           className="slice-plate-summary" data-selected={selected || undefined}>
@@ -231,18 +277,19 @@ export function SliceResult({ reference, info, state, select, compare, queued, o
             <dt>工艺</dt><dd>{presets.print_settings_id}</dd>
             <dt>材料</dt><dd>{presets.filament_settings_id.join('、')}</dd>
             <dt>构建板</dt><dd>{presets.curr_bed_type}</dd>
+            {review && <><dt>启用支撑</dt><dd>{presets.enable_support === '1' ? '是' : '否'}</dd></>}
             <dt>预计用时</dt><dd title={plate.estimated_seconds.source}>{metric(plate.estimated_seconds, duration)}</dd>
             <dt>总用料</dt><dd title={plate.total_filament_g.source}>{metric(plate.total_filament_g, grams)}</dd>
             <dt>支撑报告</dt><dd>{plate.support_used === true ? '有支撑' : plate.support_used === false ? '无支撑' : unavailable}</dd>
             <dt>支撑用料</dt><dd title={plate.support_filament_g.source}>{metric(plate.support_filament_g, grams)}</dd>
+            {review && <><dt>G-code</dt><dd>{archive.receipt.artifacts[plate.gcode_artifact].sha256}</dd></>}
           </dl>
           {plate.warning && <p role="status">{plate.warning}</p>}
         </section>
       })}
-      <button type="button" className="slice-secondary" onClick={compare}>并排查看切片</button>
-      <SliceActions key={archive.selection.receipt_sha256} reference={reference} slice={archive} queued={queued} published={published} sourceCommitId={sourceCommitId}
-        verified={archive.receipt.slicer_observations.plates.some(plate =>
-          plate.plate === (state?.plate ?? 1) && pathKey(archive, plate) === info?.verifiedKey)}/>
+      <button type="button" className="slice-secondary" disabled={!selectedPlate} onClick={compare}>并排查看切片</button>
+      {!reference.queue && <SliceActions key={archive.selection.receipt_sha256} reference={reference} slice={archive} queued={queued} published={published} sourceCommitId={sourceCommitId}
+        verified={Boolean(selectedPlate && pathKey(archive, selectedPlate) === info?.verifiedKey)}/>}
     </>}
   </div>
 }
@@ -250,8 +297,9 @@ export function SliceResult({ reference, info, state, select, compare, queued, o
 const grams = (value: number) => `${value.toFixed(2)} g`
 const queueState = { pending: '待打印', cancelled: '已取消', blocked: '归档异常' }
 
-export function PrintQueue({ revision, selected, namePreview }: {
+export function PrintQueue({ revision, selected, namePreview, open, refresh }: {
   revision: number; selected?: string; namePreview: (previewId: string) => string | undefined
+  open?: (reference: SliceReference, plate: number) => void; refresh: () => void
 }) {
   const [after, setAfter] = useState<number[]>([0])
   const page = after.at(-1)!
@@ -266,7 +314,7 @@ export function PrintQueue({ revision, selected, namePreview }: {
     setError(undefined)
     try {
       await cancelQueued(id)
-      queue.retry()
+      refresh()
     } catch (error) {
       setError(errorMessage(error))
     } finally {
@@ -275,28 +323,37 @@ export function PrintQueue({ revision, selected, namePreview }: {
     }
   }
   return <div className="slice-panel">
-    <button type="button" className="slice-secondary" onClick={queue.retry}>刷新队列</button>
+    <button type="button" className="slice-secondary" onClick={refresh}>刷新队列</button>
     {error && <p className="error-text" role="alert">{error}</p>}
     {queue.error ? <p className="error-text" role="alert">{queue.error}</p>
       : !queue.data ? <p role="status">正在读取本机队列…</p>
       : !queue.data.items.length ? <p>暂无待打印记录</p>
-      : <ul className="queue-items">{queue.data.items.map(item => <li key={item.id}
-        data-queue-id={item.id} data-selected={item.id === selected || undefined}>
-        <header><strong>#{item.sequence} · {queueState[item.state]}</strong></header>
-        <small title={item.binding.approval.preview_id}>
-          {namePreview(item.binding.approval.preview_id) ??
-            `${item.binding.cad_identity.version} · ${item.binding.approval.preview_id.slice(0, 8)}`}
-          {' · 切片 '}{item.binding.selection.slice_id.slice(0, 8)}
-        </small>
-        {item.archive.error && <p role="alert" className="error-text">{item.archive.error.message}</p>}
-        {item.archive.status === 'verified' && <details>
-          <summary>下载归档</summary>
-          <ul>{Object.keys(item.binding.artifacts).map(name =>
-            <li key={name}><a href={item.artifact_base_url + encodeURIComponent(name)} download>{name}</a></li>)}</ul>
-        </details>}
-        {item.state !== 'cancelled' && <button type="button" className="slice-secondary" disabled={Boolean(busy)}
-          onClick={() => void cancel(item.id)}>{busy === item.id ? '正在取消…' : '取消待打印'}</button>}
-      </li>)}</ul>}
+      : <ul className="queue-items">{queue.data.items.map(item => {
+        const problem = queueProblem(item)
+        const previewId = item.binding?.approval?.preview_id
+        const sliceId = item.binding?.selection?.slice_id
+        return <li key={item.id} data-queue-id={item.id} data-selected={item.id === selected || undefined}>
+          <header><strong>#{item.sequence} · {queueState[item.state]}</strong></header>
+          {typeof previewId === 'string' && typeof sliceId === 'string' && <small title={previewId}>
+            {namePreview(previewId) ?? `${item.binding.cad_identity?.version} · ${previewId.slice(0, 8)}`}
+            {' · 切片 '}{sliceId.slice(0, 8)}
+          </small>}
+          {problem ? <p role="alert" className="error-text">{problem}</p> : <>
+            <div className="segments slice-plates">
+              {[1, 2].filter(n => item.binding.artifacts[`plate_${n}.gcode`]).map(n =>
+                <button type="button" key={n} disabled={!open || Boolean(busy)}
+                  onClick={() => open?.(queueReference(item), n)}>复核盘 {n} 刀路</button>)}
+            </div>
+            <details>
+              <summary>下载归档</summary>
+              <ul>{Object.keys(item.binding.artifacts).map(name =>
+                <li key={name}><a href={item.artifact_base_url + encodeURIComponent(name)} download>{name}</a></li>)}</ul>
+            </details>
+          </>}
+          {item.state !== 'cancelled' && <button type="button" className="slice-secondary" disabled={Boolean(busy)}
+            onClick={() => void cancel(item.id)}>{busy === item.id ? '正在取消…' : '取消待打印'}</button>}
+        </li>
+      })}</ul>}
     <div className="queue-pages">
       {after.length > 1 && <button type="button" onClick={() => setAfter(pages => pages.slice(0, -1))}>上一页</button>}
       {queue.data?.next_after != null && <button type="button" onClick={() => {
