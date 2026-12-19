@@ -17,6 +17,7 @@ import compose_provider as offline
 from compose_h2c import check_pending, check_slice, first_preview
 from http_contract import ROOT, read_line
 from m4_queue_http import QUEUE, QueueHTTP, sha
+from project_sessions_http import snapshots
 
 
 def button(node, name):
@@ -68,9 +69,55 @@ def create_first(page, c, work, access):
     return first
 
 
-def review_and_queue(page, c, first, output):
+def create_history(page, c, work, access, endpoint, calls):
+    """Reopen the first washer while the current candidate has a different bore."""
+    import worker_provider_followup as followup
+    from first_project_parameters_browser import open_history
+    from message_source_dialogue_browser import assert_dispatch, composer_send, wait_attempt
+    from single_host_deployment import record_web_crypto
+
+    record_web_crypto(page.context)
+    page.goto("/")
+    sid, _ = followup.project(page)
+    root = "/v1/sessions/" + sid
+    get = partial(c.request, "GET")
+    followup.configure(page, endpoint + followup.A, access)
+    for text in (followup.SIDE, followup.THICKNESS):
+        _, reply = composer_send(page, sid, text)
+        expect(page.locator(".sent-message").filter(has_text=text).locator(".conversation-reply")).to_contain_text(
+            "方垫片", timeout=15_000)
+        question = get("/v1/attempts/" + reply["source_dispatch"]["attempt_id"])
+        assert question["state"] == "awaiting_input" and not followup.jobs(work)
+    _, reply = composer_send(page, sid, followup.HOLE)
+    aid = reply["source_dispatch"]["attempt_id"]
+    first = followup.check_cad(page, get, work, root, aid)
     preview = first_preview(c, first)
+    assert [row[0] for row in followup.jobs(work)] == [aid]
+
+    text = "把孔径改为 8.8 mm"
+    _, edit = composer_send(page, sid, text)
+    derived = assert_dispatch(edit, preview)
+    wait_attempt(page, derived, "completed")
+    card = page.locator(".sent-message").filter(has_text=text).locator("button.preview-card")
+    expect(card).to_be_visible(timeout=25_000)
+    card.click()
+    records = snapshots(get, sid)
+    (old, _), (new, source) = records
+    assert old == preview and new["attempt_id"] == derived and new["base_preview_id"] == old["id"]
+    assert source["parent_commit_id"] == first["source"] and get(root)["current_preview_id"] == new["id"]
+    assert new["parameters"] == dict(old["parameters"], hole_diameter_mm=8.8)
+    assert new["artifact"]["sha256"] != first["hashes"]["model.stl"] and len(calls) == 3
+    expect(page.locator(".editor-pane[data-focused] .model-canvas")).to_have_attribute(
+        "data-preview-id", new["id"], timeout=25_000)
+    open_history(page, old)
+    print("PASS selected history", old["id"], "newer candidate", new["id"], "three Responses calls")
+    return first, preview, records
+
+
+def review_and_queue(page, c, first, preview, output):
     chat = page.get_by_role("region", name="对话", exact=True)
+    if not chat.is_visible():
+        button(page.locator(".tool-rail.rail-left"), "对话").click()
     chat.get_by_text("准备切片", exact=True).click()
     expect(chat.get_by_label("归档模型")).to_have_value(first["preview"])
     chat.get_by_label("摆放").select_option("one")
@@ -94,18 +141,22 @@ def review_and_queue(page, c, first, output):
     expect(view).to_have_attribute("data-gcode-sha256", sha(files["plate_1.gcode"]))
     expect(view.locator("canvas")).to_be_visible()
     page.screenshot(path=output / "02-slice.png")
+    c.reject("POST", QUEUE, c.selection(ready, "unconfirmed"), "queue_slice_unconfirmed")
+    c.reject("POST", path + "/confirm", {**ready["confirm_with"], "sliced_3mf_sha256": "0" * 64},
+             "slice_mismatch")
     confirmation = click_post(page, panel, "确认此切片结果", path + "/confirm").json()
+    selection = c.selection(ready, confirmation["id"])
+    c.reject("POST", QUEUE, {**selection, "receipt_sha256": "0" * 64}, "queue_confirmation_mismatch")
     assert c.request("GET", QUEUE)["items"] == []
     item = click_post(page, panel, "加入本机待打印队列", QUEUE, 201).json()
-    c.check_binding(item, preview, approval, ready, c.selection(ready, confirmation["id"]), plates=1)
+    c.check_binding(item, preview, approval, ready, selection, plates=1)
     check_pending(c, item, files)
     expect(page.locator(f'[data-queue-id="{item["id"]}"]')).to_contain_text("待打印")
     page.screenshot(path=output / "03-pending.png")
     return item, files
 
 
-def reopen(page, c, first, item, files, output):
-    assert offline.archive(first["root"], first["attempt"], partial(c.request, "GET")) == first
+def reopen(page, c, item, files, output):
     page.goto("/?session=" + item["binding"]["session_id"])
     button(page, "打开切片结果 1").click()
     panel = page.get_by_role("region", name="切片结果", exact=True)
@@ -131,9 +182,15 @@ def run(args, stack, work):
     access = uuid4().hex
     (work / "access").write_text(access)
     (work / "access").chmod(0o600)
-    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-                    "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
-                    "-keyout", work / "pem", "-out", work / "cert"], check=True, stderr=subprocess.PIPE)
+    if args.review_history:
+        from worker_provider_followup import loopback
+        endpoint, calls, _, _ = stack.enter_context(loopback(work))
+        cert = work / "fixture.crt"
+    else:
+        cert = work / "cert"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                        "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
+                        "-keyout", work / "pem", "-out", cert], check=True, stderr=subprocess.PIPE)
     c = QueueHTTP("runTest")
     env = dict(PATH=os.environ["PATH"], HOME=str(work), LC_ALL="C.UTF-8", PYTHONDONTWRITEBYTECODE="1")
     (work / "slice").mkdir()
@@ -147,7 +204,7 @@ def run(args, stack, work):
         c.url = read_line(api, 30).split()[1]
         return api
 
-    api = start_api(dict(shared, MARKER_PROVIDER_ACCESS_FILE=str(work / "access"), SSL_CERT_FILE=str(work / "cert")))
+    api = start_api(dict(shared, MARKER_PROVIDER_ACCESS_FILE=str(work / "access"), SSL_CERT_FILE=str(cert)))
     worker = subprocess.Popen([sys.executable, "deploy/worker-entrypoint.py", "--api", c.url,
                                "--work-dir", work / "worker", "--producer-dir", ROOT, "--poll-seconds", "0.1",
                                "--cad-agent", args.bin_dir / "cad-agent", "--python", sys.executable],
@@ -175,23 +232,34 @@ def run(args, stack, work):
         return page
 
     page = new_page()
-    first = create_first(page, c, work, access)
-    item, files = review_and_queue(page, c, first, args.output)
+    if args.review_history:
+        first, preview, records = create_history(page, c, work, access, endpoint, calls)
+    else:
+        first = create_first(page, c, work, access)
+        preview = first_preview(c, first)
+    item, files = review_and_queue(page, c, first, preview, args.output)
     page.close()
     c.stop(worker)
     c.stop(api)
     start_api(env)  # Same data, no configured provider, Worker or slice socket.
-    reopen(new_page(), c, first, item, files, args.output)
+    get = partial(c.request, "GET")
+    if args.review_history:
+        assert snapshots(get, preview["session_id"]) == records and len(calls) == 3
+    else:
+        assert offline.archive(first["root"], first["attempt"], get) == first
+    reopen(new_page(), c, item, files, args.output)
     assert not errors, errors
     for name, value in (("first", first), ("queue", item)):
         (args.output / (name + ".json")).write_text(json.dumps(value, indent=2) + "\n")
     for name in ("receipt.json", "sliced.3mf", "plate_1.gcode"):
         (args.output / name).write_bytes(files[name])
-    print("PASS browser, one offline Responses call, one preview, one slice, pending after restart", item["id"])
+    print("PASS browser, one slice, pending after restart", item["id"])
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--review-history", action="store_true",
+                        help="Create through three turns, then review the first of two archived models")
     for option in ("bin-dir", "web-dir", "bambu-root", "chromium", "output"):
         parser.add_argument("--" + option, type=lambda value: Path(value).resolve(), required=True)
     with ExitStack() as stack:

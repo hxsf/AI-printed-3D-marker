@@ -17,7 +17,9 @@
 
 ## 单机启动工作台
 
-新的 [API + Worker Compose 入口](docs/compose-deployment.md)将生产 Web/状态与 CAD 执行分成两个容器；当前支持公开 B 样件的参数修改、真实 CAD 候选及原归档读回。默认仅映射 localhost，两份独立数据卷，无 Docker socket、Bambu 或模型密钥。普通消息只保存，首件、任意源码建模、LLM 和切片未接入此模式。
+[API + Worker Compose 入口](docs/compose-deployment.md)将生产 Web 和持久状态交给 API，将 CAD 执行交给 Worker。默认仅映射 localhost，使用两份独立数据卷，无 Docker socket、Bambu 或模型密钥。
+
+本地候选支持公开 B 的参数修改和选定方垫片历史版的对话改径。空白项目的方垫片首件须另行配置[模型设置](deploy/provider.md)或离线决策。启用[本地 H2C 切片](docs/compose-deployment.md#宿主机浏览器验收)后，可以审批正在查看的归档模型，确认切片并加入本机待打印队列。队列不会向打印机发送作业。
 
 发布后使用同一完整 commit SHA 的两份镜像启动；本地源码构建使用文档中的显式 override。新增配置不表示镜像已经上传 GHCR。
 

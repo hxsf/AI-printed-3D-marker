@@ -844,6 +844,8 @@ PYTHONPATH="$PWD:$PWD/web/scripts" "$MARKER_CAD_PYTHON" \
 
 未启用本地决策程序时可单独配置 [Responses](../deploy/provider.md)。在线首件须提供 `source_context`，其中预览和提交均为空，修订为当前值。缺少上下文时只保存消息，不创建尝试或调用模型。仅在此入口，严格 schema 的三个 `number` 可以带冗余小数尾零，`6.200` 与 `6.2` 生成相同尺寸。去尾零后仍超过两位小数、指数、字符串和越界尺寸均拒绝。API 不把失败详情写进消息回执，工作台从会话 `progress` 事件的 `scripted_reply` 读取固定提示。只有 `status=incomplete` 且 `incomplete_details.reason=max_output_tokens` 才提示输出达到上限。
 
+在线补答使用新的提交 UUID 和最新输入修订，以 `source_context.clarification_of` 指向本会话当前首件追问。过期或跨会话指向返回 `409 source_clarification_stale`。过期 `x-provider-version` 返回 `409 provider_changed`。配置版本有效但追问的内存绑定已失效时，API 保留新消息，结束该次尝试并提示完整重述，旧原文不会发送给新配置。同一次保存下最多附带两条原文、共 2048 字节和固定问题。若还需继续追问且会超过该限制，工作台提示改为一次写全。`no_action` 也有明确提示且无 CAD 任务。见[回环验收](../deploy/provider.md)。
+
 用 `cargo test --locked --lib provider::` 核对精度、几何边界和决策格式。用 `cargo test --locked --test contract responses_transport_contract` 检查单次请求、HTTP 401/403、连接失败、超时、拒答、未完成和错误正文隔离。两项检查均使用合成输入，不访问外部模型。
 
 ### 单 Worker 的方垫片改径

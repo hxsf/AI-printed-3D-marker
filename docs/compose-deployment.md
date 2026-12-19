@@ -1,6 +1,12 @@
 # 单机 API + Worker 部署
 
-该入口运行两个独立容器：API 提供生产 Web、持久状态和 CAD 查询；Worker 运行受限 `cad-agent` 与真实 CadQuery。已交付的试用镜像仅支持仓库公开 B 样件的参数修改，归档和版本检查仍在 API。普通消息仅保存，不会自动建模；首件、任意源码编辑、LLM、Bambu 切片和打印尚未接入这个执行模式。原完整 launcher 与 review-only 入口保持独立。
+API 容器提供生产 Web、持久状态和 CAD 查询。Worker 容器运行受限 `cad-agent` 与真实 CadQuery。早期试用镜像仅支持公开 B 样件的参数修改。本地候选还支持[方垫片首件](../deploy/provider.md)、[选定方垫片改径](api-contract.md#单-worker-的方垫片改径)和下述可选切片。实际可用功能以两镜像共同的发布提交为准。
+
+## 配对升级与执行授权
+
+两镜像须来自**同一完整提交**。停掉两服务，成对备份 API 数据卷与 Worker 工作卷。API 启动时会在 v22 库内增加预约表，版本号保持不变。升级和回退都不能混用新旧镜像。回退须同时恢复升级前的两卷和对应镜像。
+
+`POST /v1/worker/jobs/claim` 返回的 `reserved` 只占用执行位置。Worker 先持久化 `/work/active.json` 并同步目录，再向 `/v1/worker/jobs/{id}/confirm` 提交原 Worker、输入修订和日志 UUID。核对 `claimed` 回执并同步启动前日志后，才可启动 CAD。首次领取回执丢失可由原 Worker 重领预约。API 已授权但本地日志丢失时须保留现场，不能删除工作卷、换 owner 或强行重跑。见[恢复条件与故障验收](state-machines.md#显式单-worker-的持久领取)。
 
 ## 可选的 Worker 切片（本地候选，待 Actions 构建）
 
@@ -42,6 +48,10 @@ python3 tests/worker_h2c_browser.py --bin-dir target/debug --web-dir web/dist \
 
 Chromium 在空白项目通过「模型设置」配置 HTTPS 回环替身，经「发送消息」生成首件并打开真实 3D 预览。单盘审批、切片确认和入队均点击工作台控件。停掉 Worker 后，仅用原数据重启 API，在新浏览器上下文再次入队并下载原回执、3MF 和 G-code。输出含四张截图和此次测试的归档证据。此项验证宿主机进程，容器挂载及其权限由上面的独立 Actions 检查覆盖。
 
+在上面的命令中加 `--review-history` 可用同一入口验收跨版本审批。先依次发送边长 40 mm、厚 4 mm、孔径 8 mm 三条消息，前两条只追问，第三条生成一份 CAD。普通消息将孔径改到 8.8 mm 后，从版本历史打开 8 mm 首件并审批。检查生产 Web 读到的 GLB 摘要、审批引用的 manifest 与 STL、切片输入网格和重启后的两份归档。两种模式均拒绝未确认入队、错配 3MF 和错配回执。
+
+只验证审批绑定可运行 `python3 -B tests/worker_slice_target_browser.py target/debug web/dist`。该用例通过实际 Worker 生成历史版和新候选，刻意关闭切片。审批成功后的切片请求应收到 `503 slicer_disabled`，此时没有切片作业。
+
 离线改孔测试 `tests/worker_hole_message.py` 可在原有三个参数后追加一个不存在的目标目录。成功停止测试服务后复制合成 API 数据，供后续按原提交核验审批与切片。
 
 ## 拉取已发布的同版镜像
@@ -71,7 +81,7 @@ docker compose -f deploy/compose.yml up -d --no-build --pull always --wait
 
 带[项目目录 API](project-sessions.md)的本地候选在新专用卷首次导入时，将已知的公开 A/B 放进同一个样件项目及其首会话。项目栏从目录接口恢复，原静态清单保留公开回放标记。原有卷不改清单、不重新导入，旧独立会话经 `/v1/unassigned-sessions` 找回。使用候选前须保留升级前的匹配备份，本地 STEP 候选曾将 v16 任务库升为 v17。本地[对话文件候选](api-contract.md#对话文件回执)首次启动时自动将 v18 或 v19 升级到 v20。升级前停服务并备份两个完整数据卷，v18 还需预留重建附件表及 WAL 的空间。旧程序拒开 v20，回退须用匹配的旧程序及升级前备份。独立 v15 首件开发库不在这条升级路径上。
 
-一个 API 可保存多项目、多会话，同项目只接收一个写运行。一个 Worker 仍全局串行领取任务。本地配对候选新增[只读 STEP 会话 HTTP 入口](project-sessions.md#从单实体-step-开始只读会话)，需要同版 API 与 Worker。对话中的回形针只发送附件，不调用这个转换入口。新建项目、增加会话、回看归档均不触发建模。本地候选在标题栏左上角收展[项目与会话栏](workbench-ui-ue.md#ue-12--ue-13--项目和会话)。可建空白项目，或在来源会话选定已归档的版本作为只读起点。双镜像没有任意文件导入、空白首件或跨会话可写模型继承。已发布镜像是否具有目录 API 取决于具体发布提交。
+一个 API 可保存多项目、多会话，同项目只接收一个写运行。一个 Worker 仍全局串行领取任务。本地配对候选新增[只读 STEP 会话 HTTP 入口](project-sessions.md#从单实体-step-开始只读会话)，需要同版 API 与 Worker。对话中的回形针只发送附件，不调用这个转换入口。新建项目、增加会话、回看归档均不触发建模。本地候选在标题栏左上角收展[项目与会话栏](workbench-ui-ue.md#ue-12--ue-13--项目和会话)。可建空白项目，或在来源会话选定已归档的版本作为只读起点。空白首件限显式启用的方垫片决策。双镜像没有任意文件导入或跨会话可写模型继承。已发布镜像是否具有目录 API 取决于具体发布提交。
 
 ## 首次启动与访问
 
@@ -118,6 +128,6 @@ docker compose -f deploy/compose.yml -f deploy/compose.build.yml down
 
 ### 本地候选 · 空会话首件
 
-默认仍只保存对话。管理员可在 API 服务中将可信离线决策程序只读挂载到固定位置，并设置 `MARKER_WORKER_INITIAL_PROJECT_DECISION` 为容器内可执行文件的绝对路径。Worker 无需该程序。支持固定方垫片首件及其单孔标注改径，需决策程序分别支持两种输入。不提供通用自然语言模型。请用同版本 API 和 Worker。首次启动升级到 schema 22，升级前停机备份两卷。
+未配置决策的空白会话默认只保存对话。启用[在线模型设置](../deploy/provider.md)时须关闭离线决策。使用离线决策时，管理员可在 API 服务中将可信离线决策程序只读挂载到固定位置，并设置 `MARKER_WORKER_INITIAL_PROJECT_DECISION` 为容器内可执行文件的绝对路径。Worker 无需该程序。支持固定方垫片首件及其单孔标注改径，需决策程序分别支持两种输入。不提供通用自然语言模型。请用同版本 API 和 Worker。首次启动升级到 schema 22，升级前停机备份两卷。
 
 本机验证可在构建 API、cad-agent 和 Web 后执行 `python3 tests/worker_first_message.py target/debug web/dist`。脚本使用临时目录和回环端口，分别验证默认保存和显式启用仓库离线测试决策。它实际运行 Worker、CAD 和归档下载，不验证容器或前端。

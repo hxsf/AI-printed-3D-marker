@@ -517,7 +517,11 @@ capture 可引用明确 `ready` slice job 的盘号，经批准关联验证其 p
 
 ```mermaid
 flowchart LR
-    Preview["冻结的 bound CAD 预览"] -->|"核对所选 UUID 和 manifest 摘要"| Approved["不可变模型审批"]
+    Preview["冻结的 bound CAD 预览"] -->|打开准备切片或明确选版| Target["工作台固定目标 UUID 与 manifest"]
+    Target -->|当前编辑区同版 GLB 与画布就绪| Submit["用户点击审批"]
+    Target -->|缺档、切走、加载中或失败| Blocked["禁止提交"]
+    Blocked -->|恢复原版或显式重选后重新核对| Target
+    Submit -->|"API 核对所选 UUID 和 manifest 摘要"| Approved["不可变模型审批"]
     Preview -->|"按同一预览追加"| Material["文字、图片或精确剖面，可回放"]
     Approved -->|"固定预设、摆放与支撑选项"| Running["切片作业 running"]
     Running -->|"同次 CLI 输出核对模型摆放、首层足迹及盘绑定后原子归档"| Ready["作业 ready · 凭证与资产"]
@@ -647,6 +651,20 @@ flowchart LR
 空会话普通消息 → 显式启用的本地首件决策 → 冻结计划与 queued 同事务提交 → reserved → 确认后 claimed → 生成独立源码根和预览 → settled。澄清或不执行时不入队。相同提交重读原回执，不重新决策。带文件的消息仍只绑定附件，既有模型不交给首件计划。
 
 使用 [Responses](../deploy/provider.md) 时，已保存的消息对应一次规划尝试。仅完整且通过校验的 `create` 能进入上述队列。输出达到 token 上限、其他未完成、拒答、非法决策、认证或连接失败时，API 在同一事务写入固定提示并结束为 `failed`，保留消息，不保存部分计划，不自动重试。
+
+```mermaid
+flowchart LR
+    Accepted["已受理的首件尝试"] --> Check{"新要求或有效补答"}
+    Check -->|绑定失效| Failed["failed · 固定提示，无 CAD"]
+    Check -->|通过| Request["一次 HTTPS 请求"]
+    Request -->|配置已变、响应无效或再追问超限| Failed
+    Request -->|ask| Ask["awaiting_input · 同配置保存待答绑定"]
+    Ask -->|用户以新提交补答| Accepted
+    Request -->|no_action| Done["completed · 解释未建模原因"]
+    Request -->|已验证的 create| Queue["冻结计划与 queued 同事务提交"]
+```
+
+重新保存配置、清除配置、重启或待答绑定被淘汰后，已受理的旧问题补答不会发出模型请求。HTTPS 期间更换配置时，原请求可能已经发出，迟到的结果不会进入队列。
 
 ### 单 Worker 的方垫片改径
 

@@ -149,6 +149,9 @@ def check_cad(page, get, tmp, root, aid):
     assert math.isclose(shape.Volume(), (40**2 - math.pi * 4**2) * 4, abs_tol=1e-6)
     print("PASS 40 x 40 x 4 mm, Ø8, one CAD, attempt", aid, "preview", preview["id"],
           "source", source["source_commit_id"], len(artifacts), "artifacts", artifacts["model.brep"]["sha256"])
+    return dict(root=root, attempt=aid, preview=preview["id"], source=source["source_commit_id"],
+                manifest=preview["snapshot"]["manifest_sha256"],
+                hashes={name: entry["sha256"] for name, entry in artifacts.items()})
 
 
 def browser_check(stack, bins, tmp, chromium, get, url, endpoint, calls):

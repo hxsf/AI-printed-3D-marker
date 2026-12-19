@@ -4,44 +4,49 @@ Use production Web, the single-worker API, an offline first decision and real
 cad-agent archives. Deliberately leave slicing disabled after model approval.
 """
 from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from playwright.sync_api import expect, sync_playwright
 
 from first_project_parameters_browser import history_item
 from message_source_dialogue_browser import download_archive
 from project_sessions_http import ROOT, api, submit
+from worker_claim_recovery import events, wait, worker
 from worker_project_writes import initial
 
 
 def check(page, get, url, tmp, binaries):
     project = get("/v1/projects", submit(start=dict(kind="blank")), 201)
     root = "/v1/sessions/" + project["default_session_id"]
-    worker = dict(worker_id=str(uuid4()))
 
     def build(base=None, diameter=8):
-        # Drive claim and settlement explicitly so publication happens while
-        # the form is open, independent of CPU speed or browser polling.
+        # Start the real Worker only when the test is ready for publication.
+        # Its durable journal and /confirm must precede the CAD subprocess.
         msg = initial() if not base else submit(
             text=f"孔径改为 {diameter} mm", attachments=[], source_context=dict(
                 expected_input_revision=base["input_revision"], base_preview_id=base["id"],
                 source_commit_id=base["source_commit_id"]))
         attempt = get(root + "/messages", msg, 201)["source_dispatch"]["attempt_id"]
-        job = get("/v1/worker/jobs/claim", worker)["job"]
-        assert job["id"] == attempt
-        scratch = tmp / attempt
-        scratch.mkdir()
-        subprocess.run([binaries / "cad-agent", "--api", url, "--attempt", attempt,
-                        "--workspace", scratch, "--python", sys.executable, "--worker-initial-project",
-                        "--worker-id", worker["worker_id"]], cwd=ROOT, check=True, timeout=90,
-                       stdout=subprocess.DEVNULL)
-        result = get(f"/v1/worker/jobs/{attempt}/complete", dict(worker, input_revision=job["input_revision"]))
+        history = tmp / "worker/journals" / f"{attempt}.json"
+        assert not history.exists()
+        with worker(binaries, tmp, url) as proc:
+            wait(proc, history.is_file, seconds=90)
+        journal = json.loads(history.read_bytes())
+        job = journal["job"]
+        assert job["id"] == attempt and job["state"] == "claimed"
+        assert str(UUID(journal["journal_id"])) == journal["journal_id"]
+        assert journal["phase"] == "settled" and journal["attempt_state"] == "completed"
+        assert journal["child_group_exited"] and journal["exit_code"] == 0
+        assert [e["event"] for e in events(tmp) if e.get("attempt_id") == attempt] == [
+            "cad_started", "cad_exited", "job_settled"]
+        result = get(f"/v1/worker/jobs/{attempt}/complete",
+                     dict(worker_id=job["worker_id"], input_revision=job["input_revision"]))
         assert result["released"] and result["job"]["state"] == "settled"
         preview = get(root + "/previews")[-1]
         assert preview["attempt_id"] == attempt and preview["parameters"]["hole_diameter_mm"] == diameter
