@@ -220,7 +220,8 @@ export function Conversation({
           }}/>
         })}
       </div>}
-      <form className="compose" onSubmit={event => { event.preventDefault(); send() }}>
+      {/* Keep the textarea's native undo history and the file picker scoped to this session. */}
+      <form key={session?.id} className="compose" onSubmit={event => { event.preventDefault(); send() }}>
         {draft.file && <div className="attachment-chip compose-file">
           <input type="checkbox" checked={draft.file.checked} aria-label={`附带文件 ${fileName}`}
             disabled={!file} onChange={event => selectFile(file, event.target.checked)}/>
@@ -233,7 +234,7 @@ export function Conversation({
             const textVersion = crypto.randomUUID()
             changeDraft(draft => ({ ...draft, message, textVersion }))
           }}/>
-        <input key={session?.id} hidden ref={picker} type="file" accept=".step,.stp" aria-label="选择 STEP 文件"
+        <input hidden ref={picker} type="file" accept=".step,.stp" aria-label="选择 STEP 文件"
           onChange={event => {
             const picked = event.currentTarget.files?.[0]
             event.currentTarget.value = ''

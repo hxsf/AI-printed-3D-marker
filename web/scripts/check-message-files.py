@@ -102,7 +102,7 @@ def check_names(c, page, binaries, previous):
     print("PASS bounded leaf names, pending replay, forged receipt rejected")
 
 
-def check(c, page, output):
+def check(c, page, output, *, session_undo=False):
     project = c.request("POST", "/v1/projects", dict(submission_id=str(uuid4()), name="风扇座",
                         start={"kind": "blank"}), 201)
     pid, sid = project["project_id"], project["default_session_id"]
@@ -110,10 +110,11 @@ def check(c, page, output):
                        dict(submission_id=str(uuid4()), name="安装孔方案"), 201)["session_id"]
     root = f"/v1/sessions/{sid}"
     messages = root + "/messages"
-    attempt = c.start(c.request("GET", root), 0)
-    preview = c.request("POST", f"/v1/attempts/{attempt['id']}/previews",
-                        dict(c.preview_body(attempt), complete=True), 201)
-    frozen = c.request("GET", root)
+    if not session_undo:
+        attempt = c.start(c.request("GET", root), 0)
+        preview = c.request("POST", f"/v1/attempts/{attempt['id']}/previews",
+                            dict(c.preview_body(attempt), complete=True), 201)
+        frozen = c.request("GET", root)
     a, b = [(fixture_dir(version) / "model.step").read_bytes() for version in ("v1", "v2")]
     assert a != b
     posts, puts, errors, held = [], [], [], []
@@ -178,6 +179,43 @@ def check(c, page, output):
         row.click()
         expect(row).to_have_attribute("aria-current", "page")
         expect(text).to_be_enabled()
+
+    if session_undo:
+        # Both drafts are empty at the switch, so a reused textarea keeps its native undo stack.
+        switch(second)
+        pick("mount.step", b)
+        text.press_sequentially("mount 3.2 mm")
+        text.press("Control+a")
+        text.press("Backspace")
+        expect(text).to_have_value("")
+        text.press("Control+z")
+        expect(text).to_have_value("mount 3.2 mm")
+        text.press("Control+Shift+z")
+        expect(text).to_have_value("")
+        switch(sid)
+        pick("base.step", a)
+        text.press("Control+z")
+        expect(text).to_have_value("")
+        expect(checked("base.step")).to_be_checked()
+        if output:
+            page.screenshot(path=output / "undo.png")
+        receipt = submit()
+        file, = receipt["files"]
+        assert receipt["text"] == "" and file["session_id"] == sid and file["sha256"] == sha256(a).hexdigest()
+        expect(sent).to_have_count(1)
+        text.press("5")
+        expect(text).to_have_value("5")
+        text.press("Control+z")
+        expect(text).to_have_value("")
+        switch(second)
+        text.press("Control+Shift+z")
+        expect(text).to_have_value("")
+        expect(checked("mount.step")).to_be_checked()
+        assert c.request("GET", messages) == [receipt]
+        assert c.request("GET", f"/v1/sessions/{second}/messages") == []
+        assert not errors, errors
+        print("PASS native undo/redo scoped to session, file-only message and sibling selection", receipt["id"])
+        return
 
     review.model_ready(page)
     expect(send).to_be_disabled()
@@ -312,7 +350,9 @@ def check(c, page, output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", type=Path, default=http.BIN_DIR)
-    parser.add_argument("--names-from", type=int, choices=(18, 19), help="only check copied history and filenames")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--names-from", type=int, choices=(18, 19), help="only check copied history and filenames")
+    mode.add_argument("--session-undo", action="store_true", help="only check undo/redo across sessions with STEP files")
     parser.add_argument("--previous-bin-dir", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--chromium", default="/usr/bin/chromium")
@@ -335,7 +375,7 @@ if __name__ == "__main__":
                 if args.names_from:
                     check_names(c, page, args.bin_dir.resolve(), args.names_from)
                 else:
-                    check(c, page, args.output)
+                    check(c, page, args.output, session_undo=args.session_undo)
             finally:
                 if args.output:
                     page.screenshot(path=args.output / "last.png")
