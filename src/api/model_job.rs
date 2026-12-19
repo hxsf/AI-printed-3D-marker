@@ -91,6 +91,11 @@ pub(super) fn read_session(store: &Store, sid: &str) -> Result<Value> {
     if let Some(aid) = row["current_attempt_id"].as_str()
         && let Some(job) = lookup(&tx, aid)?
     {
+        // Live queue evidence belongs to this session poll, never to the
+        // historical attempt or the authorization/cancellation decision.
+        if job.phase == "queued" && store.claim_rejections.repeated_for(aid) {
+            row["recent_worker_claim_rejection"] = json!("worker_owner_mismatch");
+        }
         row["worker_job"] = job.view();
     }
     tx.commit()?;

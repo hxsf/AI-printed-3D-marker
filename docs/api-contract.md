@@ -598,6 +598,10 @@ API 与 Worker 必须配对升级。Worker 在独立卷原子写入并同步 `ac
 
 在 `--single-worker` 模式，`GET /v1/sessions/{sid}` 对当前尝试、`GET /v1/attempts/{aid}` 对指定尝试返回可选的 `worker_job`，例如 `{"phase":"queued","can_stop":true}`。仅公开 B 手调、方垫片首件和方垫片单参数作业带此字段。等待在线决策或追问时没有作业。会话与尝试原有的 `state` 保持不变。读取阶段无需提供 Worker 身份，响应禁止缓存。
 
+仅会话 GET 可额外返回顶层 `"recent_worker_claim_rejection":"worker_owner_mismatch"`。API 在全局领取位置空闲、同一尝试排在队首期间，实际多次拒绝了身份不符的 `POST /v1/worker/jobs/claim`。这些拒绝至少跨 1 秒，相邻间隔和最近一次距今均小于 5 秒。原身份通过领取检查、离开队首、过期或 API 重启后不再返回。没有该字段时 Worker 状态未知。轮询间隔过长也可能没有提示。
+
+该字段只说明 API 拒绝过领取请求。单机接口没有 Worker 凭据认证，无法证明请求来自哪个进程、是否丢卷或 Worker 是否存活。诊断不接受客户端自报，不回传标识、路径或日志。空队列、已有预约或执行、单次拒绝、其他入口的身份错误和等待时长都不能触发提示。`GET /health` 仍只检查 API。见[排队时检查 Worker](compose-deployment.md#排队时检查-worker)。
+
 | phase | 含义 |
 | --- | --- |
 | `queued` | 当前修订已入队，尚未领取。仅此阶段 `can_stop=true`。 |

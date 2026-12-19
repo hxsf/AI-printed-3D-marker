@@ -121,6 +121,7 @@ export interface SessionState {
   current_preview_id: string | null
   state: 'idle' | 'running'
   worker_job?: ModelJob
+  recent_worker_claim_rejection?: 'worker_owner_mismatch'
   sample_recess_edit_available?: boolean
   scripted_replay?: boolean
 }
@@ -213,7 +214,9 @@ async function loadSession(source: SessionSource, signal: AbortSignal, previous?
       status.sample_recess_edit_available === previous.status.sample_recess_edit_available &&
       status.scripted_replay === previous.status.scripted_replay &&
       !Object.values(previous.attempts).some(attempt => needsRefresh(attempt) && attempt.id !== status.current_attempt_id)) {
-    return previous
+    // The live claim hint can change without an event or a job transition.
+    return status.recent_worker_claim_rejection === previous.status.recent_worker_claim_rejection
+      ? previous : { ...previous, status }
   }
   const attemptIds = new Set(updates.map(event => event.attempt_id))
   if (!previous) previews.forEach(preview => attemptIds.add(preview.attempt_id))

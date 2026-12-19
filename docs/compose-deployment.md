@@ -8,6 +8,23 @@ API 容器提供生产 Web、持久状态和 CAD 查询。Worker 容器运行受
 
 `POST /v1/worker/jobs/claim` 返回的 `reserved` 只占用执行位置。Worker 先持久化 `/work/active.json` 并同步目录，再向 `/v1/worker/jobs/{id}/confirm` 提交原 Worker、输入修订和日志 UUID。核对 `claimed` 回执并同步启动前日志后，才可启动 CAD。首次领取回执丢失可由原 Worker 重领预约。API 已授权但本地日志丢失时须保留现场，不能删除工作卷、换 owner 或强行重跑。见[恢复条件与故障验收](state-machines.md#显式单-worker-的持久领取)。
 
+### 排队时检查 Worker
+
+正常调度也会短暂显示「排队中，等待领取」。Worker 状态未知时，API 无法确认进程是否就绪。持续等待或出现「领取请求多次被拒（身份不匹配）」时，先查本次启动的服务和日志。`/health` 成功只说明 API 可用，`worker_ready` 早于首次领取检查。
+
+回到原部署目录，沿用原 `IMAGE_TAG`、项目名和启动时的 Compose 文件组合。以下以基础配置为例，`PROJECT` 取原项目名，只筛选运行服务和已知事件、原因。
+
+```sh
+docker compose -p "$PROJECT" -f deploy/compose.yml ps --services --status running
+docker compose -p "$PROJECT" -f deploy/compose.yml logs --no-color --no-log-prefix --tail 100 worker |
+  grep -Eo '"(event|code)": "(worker_ready|worker_blocked|worker_fatal|worker_stopped|worker_owner_mismatch|child_exit_unconfirmed|claimed_job_has_no_local_journal|api_unreachable|local_state_or_configuration_invalid|cad_started|job_settled)"'
+```
+
+- 两个服务都应运行。若 Worker 缺失或报 `api_unreachable`，检查 Worker 启动配置、内部网络及 API 地址。相同阻塞码可能只记录一次，尾部无输出时扩大日志范围。不要公开原始日志。
+- 提示只能证明 [API 近期拒绝过领取](api-contract.md#单-worker-建模状态与撤回)。核对当前 Worker 日志是否也有 `worker_blocked` 和 `worker_owner_mismatch`，排除旧实例或其他请求方。检查两镜像是否同一完整提交、项目名及挂载是否对应同一备份的 `api-data` 和 `worker-work`。
+- 若确认卷不配套，停两服务，保留当前两卷和日志。核对备份时间和恢复点之后的写入，确认无数据丢失风险后成对恢复原备份。原卷缺失、执行日志缺失或旧进程退出无法核实时保留现场，不删卷、不改身份、不强制解锁。仍在排队且有控制权时可显式「取消排队」。
+- 恢复后核对原任务经过预约、确认、建模、结算且项目占用解除。提示也会因证据过期或 API 重启而消失，单凭提示消失无法确认恢复。检查过程无需提交新任务，也不要手工调用领取接口。
+
 ## 可选的 Worker 切片（本地候选，待 Actions 构建）
 
 默认只用 `deploy/compose.yml`，无需 Bambu。启用须使用包含本改动的同版 API 和 Worker。原生 API 的本地切片参数不用于容器。现有 Actions 的 `worker` 目标单独安装 Debian 13 动态库，仓库及镜像均不分发 Bambu 程序和预设。

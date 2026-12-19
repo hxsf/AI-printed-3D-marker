@@ -8,10 +8,71 @@ use crate::{
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::{
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 #[derive(Clone)]
 pub(crate) struct RemoteMode {
     pub initial_decision: Option<std::path::PathBuf>,
+}
+
+// A rejected /claim proves only what the API refused. There is no authenticated
+// worker heartbeat. Keep one transient observation under the Store connection
+// lock so a late response cannot overwrite a newer, matching claim.
+#[derive(Default)]
+pub(crate) struct ClaimRejections(Mutex<Option<Rejections>>);
+
+struct Rejections {
+    head: String,
+    first: Instant,
+    last: Instant,
+}
+
+impl ClaimRejections {
+    const FRESH: Duration = Duration::from_secs(5);
+
+    fn observe(&self, conn: &Connection, check: &Result<()>) {
+        let head = match check {
+            Ok(()) => None, // Even a matching idle poll supersedes earlier refusals.
+            Err(error) if error.code == "worker_owner_mismatch" => conn
+                .query_row(
+                    "SELECT attempt_id FROM remote_worker_jobs WHERE state='queued'
+                     AND NOT EXISTS (SELECT 1 FROM remote_worker_jobs WHERE state='claimed')
+                     ORDER BY rowid LIMIT 1",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .ok(), // A missing or unreadable queue must not change the 409.
+            Err(_) => return,
+        };
+        let Ok(mut record) = self.0.lock() else {
+            return;
+        };
+        let now = Instant::now();
+        *record = head.map(|head| {
+            let first = record
+                .as_ref()
+                .filter(|r| r.head == head && now.duration_since(r.last) < Self::FRESH)
+                .map_or(now, |r| r.first);
+            Rejections {
+                head,
+                first,
+                last: now,
+            }
+        });
+    }
+
+    pub(crate) fn repeated_for(&self, aid: &str) -> bool {
+        self.0.lock().is_ok_and(|record| {
+            record.as_ref().is_some_and(|r| {
+                r.head == aid
+                    && r.last.duration_since(r.first) >= Duration::from_secs(1)
+                    && r.last.elapsed() < Self::FRESH
+            })
+        })
+    }
 }
 
 mod washer_message;
@@ -386,7 +447,9 @@ pub(crate) fn enqueue_in(
 pub(crate) fn claim(store: &Store, worker: &str) -> Result<Value> {
     let mut conn = store.connection()?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    owner(&tx, worker, true)?;
+    let check = owner(&tx, worker, true);
+    store.claim_rejections.observe(&tx, &check);
+    check?;
     let claimed: Option<String> = tx
         .query_row(
             "SELECT attempt_id FROM remote_worker_jobs WHERE state='claimed'",

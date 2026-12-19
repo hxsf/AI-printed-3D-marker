@@ -83,6 +83,11 @@ stateDiagram-v2
     Waiting --> Finished: 追问、无需建模或决策失败
     Waiting --> Interrupted: API 重启，核实未派发后结束尝试
     [*] --> Queued: 核对归属及参数、STEP 字节或方垫片计划后同事务入队
+    note right of Queued
+        身份不匹配的领取仍返回 409
+        近期多次拒绝只影响普通建模的会话提示
+        阶段、项目写锁和撤回条件不变
+    end note
     Queued --> Cancelled: 普通建模的精确 stop 先提交，原子结算并释放项目
     Cancelled --> Cancelled: 原会话、尝试和修订重试，只读原回执
     Queued --> Reserved: 固定 Worker UUID 预约
@@ -98,6 +103,8 @@ stateDiagram-v2
 ```
 
 图中 `Cancelled` 是已结算的撤回结果，`Building` 和 `Settling` 是领取期间的可见进展，数据库保留原状态集。普通建模的[会话查询和撤回](api-contract.md#单-worker-建模状态与撤回)只允许从 `Queued` 取消。撤回和领取竞争同一即时写事务，先提交的决定结果。预约一经提交，即使确认回执丢失、日志缺失、启动或退出情况不明，停止按钮和原请求都不能释放占位。等待模型决策的尝试尚无作业，STEP 始终使用单独入口。
+
+用 `python3 -B tests/worker_claim_health_browser.py target/debug web/dist /usr/bin/chromium` 在临时目录检查[单卷恢复与配对](compose-deployment.md#排队时检查-worker)。使用生产 Web、Playwright、离线决策和 CadQuery。只恢复 API 时应见重复领取被拒、写锁保留和零 CAD 启动。读取失败、证据过期或新尝试不能继承旧提示。恢复原 Worker 后在预约回执丢失处检查提示已撤除，继续确认、建模和结算一次。无需模型凭据或切片器。
 
 构建二进制和生产 Web 后，运行 `python3 -B tests/worker_model_job_http.py target/debug web/dist` 检查会话与修订绑定、重复请求、写入回滚、领取与确认竞争、迟到写入、同项目接续和 STEP 边界。再运行 `python3 -B tests/worker_model_job_browser.py target/debug web/dist`，用 Chromium、Playwright、OpenSSL、CadQuery 和回环 HTTPS 替身，从对话撤回排队首件、重新发送，核对另一项目实际领取、授权、启动、退出结算和重启后的预览。改径撤回回执丢失后须从 GET 恢复，旧版所有归档摘要保持一致。
 

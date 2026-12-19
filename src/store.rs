@@ -10,6 +10,7 @@ pub struct Store {
     connection: Mutex<Connection>,
     root: PathBuf,
     pub(crate) managed_writers: crate::projects::ManagedWriters,
+    pub(crate) claim_rejections: crate::remote_worker::ClaimRejections,
 }
 
 enum AttemptOrigin<'a> {
@@ -178,6 +179,7 @@ impl Store {
         Ok(Self {
             connection: Mutex::new(connection),
             managed_writers: Default::default(),
+            claim_rejections: Default::default(),
             root,
         })
     }

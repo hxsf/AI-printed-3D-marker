@@ -50,7 +50,9 @@ function ModelJobState({ session, attempt, refresh, readError, manual }: {
   const phase = stopState === 'cancelled' ? 'cancelled' : job.phase
   // A message can also produce parameter_edit, even without source_dialogue.
   // Only the standalone parameter run can expose draft recovery.
-  const canStop = phase === 'queued' && queued(status, attempt) && (manual || ownsSubmission(attempt))
+  const waiting = phase === 'queued' && queued(status, attempt)
+  const canStop = waiting && (manual || ownsSubmission(attempt))
+  const rejected = waiting && !readError && status.recent_worker_claim_rejection === 'worker_owner_mismatch'
   async function stop() {
     if (!canStop || stopState !== 'idle' || readError || (!manual && !ownsSubmission(attempt))) return
     setStopState('pending')
@@ -70,7 +72,10 @@ function ModelJobState({ session, attempt, refresh, readError, manual }: {
     <div className="sample-edit-state" role="status" ref={canStop ? revealQueuedJob : undefined}>
       {attempt.parameter_edit?.parameter_id === 'recess_depth_mm' &&
         <strong>孔深 {attempt.parameter_edit.value} mm</strong>}
-      <span>{phaseLabels[phase]}</span>
+      <span>{rejected ? '排队中，领取请求多次被拒（身份不匹配）' : phaseLabels[phase]}</span>
+      {waiting && <span>{rejected
+        ? '请查 Worker 日志，核对数据卷是否配套。'
+        : 'Worker 状态未知，若持续等待请查日志。'}</span>}
       {canStop && (manual
         ? !readError && <QueueWithdrawal session={session} attempt={attempt} pending={stopState === 'pending'}
             stop={stop} refresh={refresh}/>
