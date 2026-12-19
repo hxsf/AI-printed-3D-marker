@@ -299,6 +299,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Store::open_with_feedback_budget(root.clone(), feedback_limit)
             .map_err(|e| format!("Data directory {}: {}", root.display(), e.message))?,
     );
+    // Hold the local owner lock through shutdown. A second server must not
+    // mistake an in-flight provider request for an interrupted one.
+    let _worker_owner = single_worker
+        .then(|| store.start_single_worker())
+        .transpose()
+        .map_err(|e| e.message)?;
     let scratch = std::env::var_os("MARKER_SLICE_SCRATCH").filter(|_| single_worker);
     if scratch.is_some() && (bambu_studio.is_some() || bambu_profiles.is_some()) {
         return Err("Choose either Worker or local Bambu slicing".into());

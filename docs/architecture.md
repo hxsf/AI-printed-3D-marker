@@ -81,6 +81,8 @@ schema 20 在同一启动事务内向 `conversation_files` 追加可空的 `disp
 
 `--single-worker` 显式启用固定任务。单 Worker 接受已有公开 B 声明的类型化参数编辑，以及[单实体 STEP 只读会话](project-sessions.md#从单实体-step-开始只读会话)。普通消息默认只保存，可选方垫片决策见[单 Worker 首件候选](#单-worker-首件候选)。STEP 有单独的取消入口。上图及逐尝试 Docker 的监督、停止和接替规则仍属于原完整模式。
 
+单 Worker API 启动时取得专用数据目录的 `agent-supervisor.lock`，持有到服务退出，防止另一个进程把仍在等待的请求结算为中断。该锁按数据目录生效，不参与项目间的任务调度。目录里如有受管模式的 `agent-sockets/`，跳过这项恢复。API 只在启动时核对[未派发的首件尝试](state-machines.md#显式单-worker-的持久领取)，不需要恢复模型设置或访问模型服务。
+
 ```mermaid
 flowchart LR
     Bytes["独立的旧 step-sessions 实验入口"] --> Limit["API 限长、限时、计算摘要"]

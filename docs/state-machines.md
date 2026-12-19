@@ -72,16 +72,24 @@ stateDiagram-v2
 
 ## 显式单 Worker 的持久领取
 
-这一分支在 `--single-worker` 下接受公开 B 的类型化参数修改、受限 STEP 导入和[可选方垫片任务](#单-worker-的首件交接)。未启用时仍走原 `AgentSupervisor`。以下逐尝试 Docker 生命周期不适用于此分支。
+这一分支在 `--single-worker` 下接受公开 B 的类型化参数修改、受限 STEP 导入和[可选方垫片任务](#单-worker-的首件交接)。未启用时仍走原 `AgentSupervisor`。以下逐尝试 Docker 生命周期不适用于此分支。下图的等待阶段位于 API 内，此时尚无 Worker 任务。
 
 ```mermaid
 stateDiagram-v2
+    [*] --> Waiting: 已受理在线首件消息，等待模型决策
+    Waiting --> Queued: 在同一事务写入首件检查点和任务
+    Waiting --> Finished: 追问、无需建模或决策失败
+    Waiting --> Interrupted: API 重启，核实未派发后结束尝试
     [*] --> Queued: 核对归属及参数、STEP 字节或方垫片计划后同事务入队
     Queued --> Claimed: 固定 Worker UUID 领取
     Queued --> Settled: 派发前过期或用户取消 STEP
     Claimed --> Claimed: 重复领取或执行状态未知
     Claimed --> Settled: 原 owner 确认原 revision 已终态
 ```
+
+启动时，API 核对会话与当前尝试均为 `running`、输入修订一致，且首件目标、受理事件、原消息和冻结输入相符。只有尚无基准、检查点、预览和任何 Worker 任务的尝试才进入中断结算。API 在一个即时事务中追加可见的 `progress` 消息（`code=provider_interrupted`）和 `attempt_finished`，将尝试置为 `failed`、会话置为 `idle`，保留消息、尝试 ID 和输入修订。重启与原提交重试都不重发模型请求。用户可按当前修订发起新请求，同项目其他会话也可继续。已入队或已领取的任务仍走原结算流程。
+
+构建 API、cad-agent 和 Web 后，用 `python3 tests/worker_provider_recovery.py target/debug web/dist` 在临时目录复验。脚本使用本机 HTTPS 替身、OpenSSL 和 CadQuery，在等待模型回复时强制结束测试 API，检查两次重启、迟到写入拒绝、显式续发和原任务及归档读回。
 
 Store 的 owner 在首次领取时持久固定；同一 Store 仅一个 claimed，同会话的 queued/claimed 未结算时拒绝新增参数任务。job ID 等于 attempt ID，revision 仍必须精确匹配。`settled` 只表示领取已结算，业务成功或失败以 attempt 的 `completed` / `failed` / `superseded` 为准；API 终态不会自动释放 claimed。
 
