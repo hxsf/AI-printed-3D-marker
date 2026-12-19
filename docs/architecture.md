@@ -39,11 +39,12 @@ flowchart LR
     Worker --> Scratch
     CadAgent -->|"受限 Unix socket · 检查点、进度、快照与候选补充材料"| API
     API -->|"游标事件、当前候选、指定版本剖面与补充材料"| Client
-    Client -->|"审批预览清单、提交摆放、确认已查看的切片摘要"| API
+    Client -->|"审批预览清单、按提交 UUID 请求切片、确认已查看的切片摘要"| API
     Snapshots -->|"按审批取冻结 manifest 和 STL"| API
     API -->|"私有目录、CLI、固定预设与逐盘输入"| Slicer["Bambu Studio · 本机一次性 worker"]
     Slicer -->|"报告、实际配置、带作业标记的逐盘 G-code 和 3MF"| API
-    API -->|"验证同次输入输出后原子归档"| SliceStore["SQLite · 审批、作业凭证、资产和确认"]
+    API <-->|"查原受理回执或原子写入新提交与作业"| SliceStore["SQLite · 审批、切片提交、作业凭证、资产和确认"]
+    API -->|"验证同次输入输出后原子归档"| SliceStore
     SliceStore -->|"恢复读取及确认前重新核对字节"| API
     Client <-->|"按确认入队、分页查阅、取消、下载或读取完整性错误"| API
     API <-->|"SQLite 写事务内去重，冻结引用及摘要"| Queue["本机待打印队列 · 元数据和取消历史"]
@@ -330,6 +331,8 @@ flowchart LR
 候选指针和审批、切片、队列继续引用原归档。Agent 的 socket 只开放自身尝试下的追加路径，事务还校验该 UUID 对应的完整候选所有权。浏览器展示静态 PNG，精确剖面走现有查看器。 [实测记录](preview-supplements-validation.md)
 
 ## M3 切片信任边界
+
+切片 POST 在数据目录的单写者锁下处理新作业。API 先按提交 UUID 查原回执，在 Worker 预约和 SQLite 提交之间协调并发重发，预约期间不持有数据库事务。启动时在 v22 库加建只追加的 `slice_submissions`，旧行和 `user_version` 不变。一个 UUID 只关联一个作业，预设与作业在同一事务内落库，按作业的不可变计划及审批外键绑定原预览、manifest 和 STL。事务提交后才向 Worker 发送作业 ID。重放只读原受理信息，切片关闭时仍可恢复。见[提交契约](api-contract.md#m3--模型审批切片作业与确认)。
 
 工作台按会话在内存中保存切片表单。打开时取当前聚焦的归档模型，或由用户指定目标，固定预览 UUID 与 manifest 摘要。轮询出现新候选、切换分屏或重新打开对话面板都不能替换目标。提交时再次核对目录、manifest 条目、STL 条目和当前编辑区的模型身份。仅当该版 GLB 校验通过且画布就绪时，才向 API 请求审批。服务端仍独立验证审批材料。
 

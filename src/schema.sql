@@ -88,6 +88,17 @@ CREATE TABLE IF NOT EXISTS slice_jobs (
        OR (state='ready' AND failure IS NULL AND receipt_sha256 IS NOT NULL)
        OR (state='failed' AND failure IS NOT NULL AND receipt_sha256 IS NULL))
 );
+-- The job already freezes the approved preview and ordered plan. Keep the
+-- request UUID and fixed preset selection separate from legacy job archives.
+CREATE TABLE IF NOT EXISTS slice_submissions (
+    submission_id TEXT PRIMARY KEY NOT NULL,
+    slice_id TEXT NOT NULL UNIQUE REFERENCES slice_jobs(id),
+    presets TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS immutable_slice_submission_update BEFORE UPDATE ON slice_submissions
+BEGIN SELECT RAISE(ABORT,'Slice submissions are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_slice_submission_delete BEFORE DELETE ON slice_submissions
+BEGIN SELECT RAISE(ABORT,'Slice submissions are immutable'); END;
 CREATE TABLE IF NOT EXISTS slice_artifacts (
     slice_id TEXT NOT NULL REFERENCES slice_jobs(id),
     name TEXT NOT NULL,

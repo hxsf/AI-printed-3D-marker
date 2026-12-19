@@ -45,7 +45,20 @@ python3 tests/m3_slice_http.py \
 | 把 A 的 G-code 塞入 B 的 3MF，重新计算 ZIP CRC 和内嵌 MD5 | 回传重打包的 3MF 和 G-code 摘要仍返回 `409 slice_mismatch`。 |
 | 在真实 B CLI 成功退出后，同时把独立及包内 G-code 换成旧 A | 测试启动器保留本次成功报告，生成 CRC、MD5 均有效的包。适配器仍拒绝缺少本次作业标记的 G-code。API 作业失败，仅保留诊断，确认返回 `409 slice_not_ready`。 |
 | 一份隔离的数据库副本发生截断 | 归档下载与确认均返回 `409 slice_mismatch`。 |
-| API 在真实 CLI 已生成单盘结果但尚未归档时被强制终止 | 作业重启后为 `slice_interrupted`。不暴露暂存资产或确认。 |
+| API 在真实 CLI 已生成单盘结果但尚未归档时被强制终止 | 作业重启后为 `slice_interrupted`。运行中和中断后重发提交 UUID 都返回原 202，仍按原 ID 读取诊断。不暴露暂存资产或确认。 |
 | 审批、成功归档、确认、失败诊断经过重启 | A/B 的完整归档及确认 ID 相同。失败日志原字节可读。 |
 
 该验收只用仓库公开合成样件，验证一个可信本机切片进程、一个或两个盘以及固定预设。归档指标是切片器估算。实体打印时间、实际用料、成品质量、其他机型/材料/版本、正式 Web 工作台、付费模型、打印队列和实体打印均未验收。
+
+## 在生产 Web 丢弃切片 202
+
+另用 Chromium、Playwright、项目的 CAD Python 和解包的 Bambu Studio 02.09.02.62 复验。设定 `BAMBU_ROOT` 为包含 `bin/bambu-studio` 与 `resources/profiles/BBL` 的目录，按运行环境配置动态库路径。
+
+```sh
+cargo test --locked --test contract http_contract_with_separate_processes
+cargo build --locked --bins
+(cd web && npm ci && npm run build)
+python3 -B tests/worker_slice_submission_browser.py target/debug web/dist "$BAMBU_ROOT"
+```
+
+HTTP 回归覆盖 8 路并发、写入回滚、v22 增量建表、旧客户端、审批与逐盘配置冲突、失败后关闭切片重启。浏览器脚本用离线决策和真实 Worker 生成两版合成方垫片，选回旧版，丢弃 API 已提交的双盘 202。核对归档配置、3MF、逐盘 G-code 和摘要后，在同一地址重启 API、保留浏览器标签、暂不启动 Worker。更改支撑应使用独立编号，恢复原配置后应拒绝被篡改的回执，再次提交取回原作业。此时仍只有一个作业。显式再次提交相同配置产生新编号，Worker 恢复后按新编号切出第二个作业。确认、队列和发布表保持空，不连接打印机或模型服务。

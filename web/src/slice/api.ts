@@ -151,17 +151,48 @@ export function canSlice(preview: Preview) {
   return preview.binding_status === 'bound' && Boolean(preview.snapshot?.artifacts.some(item => item.name === 'manifest.json'))
 }
 
+const slicePresets = {
+  machine: 'Bambu Lab H2C 0.4 nozzle',
+  filament: 'Bambu PETG Basic @BBL H2C 0.4 nozzle',
+  process: '0.20mm Standard @BBL H2C',
+  bed: 'Textured PEI Plate',
+}
+
+function submissionBinding(approval: Approval, plan: SlicePlan, presets: typeof slicePresets) {
+  return JSON.stringify([approval.id, approval.preview_id, approval.manifest_sha256, approval.model_stl_sha256,
+    presets.machine, presets.filament, presets.process, presets.bed, plan.enable_support,
+    plan.plates.map(plate => [plate.center_mm, plate.orientation])])
+}
+
 export async function startSlice(preview: Preview, plan: SlicePlan): Promise<SliceReference> {
   const manifest = preview.snapshot?.artifacts.find(item => item.name === 'manifest.json')
   const model = preview.snapshot?.artifacts.find(item => item.name === 'model.stl')
   assertArchive(canSlice(preview) && manifest && model, '模型缺少可审批的归档快照')
   const approval = await json<Approval>(`/v1/previews/${encodeURIComponent(preview.id)}/approve`, undefined,
     { manifest_sha256: manifest.sha256 })
-  assertArchive(approval.preview_id === preview.id && approval.manifest_sha256 === manifest.sha256 &&
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+  assertArchive(uuid.test(approval.id) && approval.preview_id === preview.id && approval.manifest_sha256 === manifest.sha256 &&
     approval.model_stl_sha256 === model.sha256, '审批回执与所选模型不符')
-  const { job } = await json<Extract<SliceRecord, { state: 'running' }>>(
-    `/v1/model-approvals/${encodeURIComponent(approval.id)}/slices`, undefined, plan)
-  assertArchive(job.approval.id === approval.id && job.approval.preview_id === preview.id)
+  // Persist before sending. A dropped/malformed 202 or reload leaves just this
+  // tab's matching intent pending until an explicit, verified retry succeeds.
+  const binding = submissionBinding(approval, plan, slicePresets)
+  const key = `slice-submit-v1:${preview.session_id}:${binding}`
+  let submission_id: string
+  try {
+    const pending = sessionStorage.getItem(key)
+    submission_id = pending ?? crypto.randomUUID()
+    if (pending === null) sessionStorage.setItem(key, submission_id)
+  } catch {
+    throw new Error('浏览器无法保存请求编号，尚未提交切片')
+  }
+  const response = await request(
+    `/v1/model-approvals/${encodeURIComponent(approval.id)}/slices`, undefined, { ...plan, submission_id, presets: slicePresets })
+  assertArchive(response.status === 202, '未收到切片受理回执')
+  const accepted: { submission_id: string; presets: typeof slicePresets; state: string; job: SliceJob } = await response.json()
+  const { job } = accepted
+  assertArchive(accepted.submission_id === submission_id && accepted.state === 'running' && uuid.test(job.slice_id) &&
+    submissionBinding(job.approval, job.plan, accepted.presets) === binding, '切片回执与提交的审批或配置不符')
+  if (sessionStorage.getItem(key) === submission_id) sessionStorage.removeItem(key)
   return { sliceId: job.slice_id, previewId: preview.id, sessionId: preview.session_id, label: previewName(preview) }
 }
 

@@ -698,12 +698,12 @@ API 只为已确认 Agent 启动、已关闭私有 socket、实际执行与停�
 
 ## M3 · 模型审批、切片作业与确认
 
-在可信本机运行 `marker-api --bambu-studio PATH --bambu-profiles DIR`，两项同时配置。PATH 是已安装的 Bambu Studio CLI，DIR 是同一发行版的 `resources/profiles/BBL`。Python 3 适配器由 API 启动。未配置时提交切片返回 `503 slicer_disabled`，审批、历史读取及确认仍可用。Agent 的受限 socket 无权访问这些新入口。
+在可信本机运行 `marker-api --bambu-studio PATH --bambu-profiles DIR`，两项同时配置。PATH 是已安装的 Bambu Studio CLI，DIR 是同一发行版的 `resources/profiles/BBL`。Python 3 适配器由 API 启动。未配置时新切片返回 `503 slicer_disabled`，审批、已受理请求的回执重放、历史读取及确认仍可用。Agent 的受限 socket 无权访问这些新入口。
 
 | 方法和路径 | 请求与结果 |
 | --- | --- |
 | `POST /v1/previews/{id}/approve` | 传 `{"manifest_sha256":"<已查看的快照摘要>"}`，返回 `200` 和 `id`、`preview_id`、`manifest_sha256`、`model_stl_sha256`。重复同一审批返回原记录。未绑定的旧数据或摘要不符返回 `409 preview_mismatch`。 |
-| `POST /v1/model-approvals/{id}/slices` | 传下列摆放及支撑配置。审批 ID 必须已存在。返回 `202` 和 `{"job":{"slice_id":"…","approval":{…},"plan":{…}},"state":"running"}`。每次接受创建新 ID。正处理其他切片时返回 `503 slice_busy`。 |
+| `POST /v1/model-approvals/{id}/slices` | 审批 ID 必须已存在。传下列提交 UUID、预设、摆放及支撑配置。首次受理与同一请求重放都返回 `202` 和原受理回执，含 `submission_id`、`presets`、`job: {slice_id, approval, plan}`、`state: "running"`。其他新作业占用切片槽时返回 `503 slice_busy`。 |
 | `GET /v1/sessions/{sid}/slices?limit=100&after=<UUID>` | 只读该会话的 `ready` 切片目录，返回 `{"items":[{"slice_id":"…","preview_id":"…","session_id":"…"}],"next_after":"…"}`。`after` 可省略；无下一页时 `next_after` 为 null。通过审批关联到同会话预览，不返回其他会话、日志或刀路。 |
 | `GET /v1/slices/{id}` | `running` 可轮询。只有 `ready` 才返回 `receipt`、`result`、`confirm_with` 和 `confirmation`。已归档前 `confirm_with` 不出现，首次确认前 `confirmation` 为 null。失败返回 `failed` 和 `failure.code`，有诊断时附 `failure.log_url`。 |
 | `GET /v1/slices/{id}/artifacts/{name}` | 读取 API 原始归档字节和 SHA-256 ETag。成功作业的 `receipt.json` 提供文件清单。文件缺失返回 `404 not_found`，归档文件字节与摘要不符返回 `409 slice_mismatch`。 |
@@ -717,6 +717,13 @@ Web 的 `SliceConversation` 为当前已知 session 独立加载服务器目录�
 
 ```json
 {
+  "submission_id": "1be8b916-0b61-446c-a6c3-4c9e8c8d6839",
+  "presets": {
+    "machine": "Bambu Lab H2C 0.4 nozzle",
+    "filament": "Bambu PETG Basic @BBL H2C 0.4 nozzle",
+    "process": "0.20mm Standard @BBL H2C",
+    "bed": "Textured PEI Plate"
+  },
   "plates": [
     {"center_mm":[100,110]},
     {"center_mm":[104,130],"orientation":"flipped_x"}
@@ -724,6 +731,10 @@ Web 的 `SliceConversation` 为当前已知 session 独立加载服务器目录�
   "enable_support": false
 }
 ```
+
+每次明确发起切片生成一个新的 `submission_id`（小写带连字符的 UUID）。若 202 丢失，用原审批 ID 和原请求重发。API 在该数据目录的全部切片提交中按 UUID 查找，命中后核对原审批、预设、支撑、盘数、盘序、坐标及朝向。省略 `orientation` 等同于 `upright`，省略 `presets` 等同于上面的固定组合。换审批或更改这些值返回 `409 slice_submission_conflict`。首次提交不支持的预设、非法 UUID（包括显式 null）或未知字段返回 `422 bad_input`。兼容旧客户端省略 `submission_id`，每次受理仍创建新作业，回执只有 `job` 和 `state`，无法按请求去重。
+
+回执的 `running` 表示受理时状态。按原 `job.slice_id` 读取 `GET /v1/slices/{id}` 获取当前状态及最终归档。即使作业已完成、失败或重启后标为中断，重放也不再预约 Worker。首次未获预约的 `503` 不写回执，可用原 UUID 重试。Web 用同源标签页的 `sessionStorage` 暂存未核对的提交编号，刷新后需要用户选回原版和原配置再点击提交。换标签页、关闭标签页或清除存储后不保证恢复该编号。工作台不自动重发、确认或入队。
 
 `result` 是 API 的同次作业凭证，`receipt.sha256` 基于下载的 `receipt.json` 原字节。凭证绑定作业 ID、审批、源 STL/manifest 和摆放计划，并给出文件名到 `{sha256,byte_length}` 的映射。每盘 `observed_model_bbox_mm` 为从导出模型网格和摆放变换核对的盘内 XY 边界。`observed_bbox_mm` 保留原字段含义，记录盘回执中该对象的首层足迹。实际输出含 `sliced.3mf`、每盘独立 G-code、摆放、导出的实际配置、切片器报告、版本与日志。输入含每盘清单 `plate_N-input.json`、本次纯模型 `input.3mf`、解析继承后的三份 JSON 和预设源文件摘要。原 STL 和 manifest 通过审批的 `preview_id` 从预览资产入口下载。
 

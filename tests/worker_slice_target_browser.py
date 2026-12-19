@@ -107,7 +107,11 @@ def check(page, get, url, tmp, binaries):
         stl = get(f"/v1/previews/{receipt['preview_id']}/model.stl", raw=True)
         assert stl == files["model.stl"] and sha256(stl).hexdigest() == receipt["model_stl_sha256"]
         assert job.value.url == f"{url}/v1/model-approvals/{receipt['id']}/slices"
-        assert job.value.request.post_data_json == dict(
+        body = job.value.request.post_data_json
+        assert body == dict(
+            submission_id=str(UUID(body["submission_id"])),
+            presets=dict(machine="Bambu Lab H2C 0.4 nozzle", filament="Bambu PETG Basic @BBL H2C 0.4 nozzle",
+                         process="0.20mm Standard @BBL H2C", bed="Textured PEI Plate"),
             plates=[dict(center_mm=[100, 110], orientation="upright")], enable_support=False)
         assert job.value.status == 503 and job.value.json()["error"]["code"] == "slicer_disabled"
         assert writes == [approved.url, job.value.url], writes

@@ -535,7 +535,10 @@ flowchart LR
     Blocked -->|恢复原版或显式重选后重新核对| Target
     Submit -->|"API 核对所选 UUID 和 manifest 摘要"| Approved["不可变模型审批"]
     Preview -->|"按同一预览追加"| Material["文字、图片或精确剖面，可回放"]
-    Approved -->|"固定预设、摆放与支撑选项"| Running["切片作业 running"]
+    Approved -->|"提交 UUID、固定预设、逐盘摆放与支撑"| Request{"已有提交回执？"}
+    Request -->|"同 UUID 同请求"| Replay["返回原 202，不触发作业转换"]
+    Request -->|"同 UUID 换审批或配置"| Conflict["409，保留原作业"]
+    Request -->|"新请求获准执行，原子写入"| Running["切片作业 running"]
     Running -->|"同次 CLI 输出核对模型摆放、首层足迹及盘绑定后原子归档"| Ready["作业 ready · 凭证与资产"]
     Running -->|"执行或归档失败、服务重启发现中断"| Failed["作业 failed · 可读诊断"]
     Ready -->|"核对凭证、3MF、各盘 G-code 及归档字节"| Confirmed["不可变切片确认"]
@@ -543,7 +546,7 @@ flowchart LR
     Confirmed -->|"明确选择该 CAD 和 3MF，填写 SemVer"| Released["本地正式发布"]
 ```
 
-审批一直指向用户选定的预览。新候选与其补充材料到达后，旧候选的审批及切片确认仍引用自己的冻结归档。作业身份包含审批、逐盘计划和实际配置。重新切片创建独立作业，失败后从原审批重试也使用新 ID。旧包或摘要只允许匹配其自身的成功作业。确认记录是单独的不可变行，作业保持 `ready`，相同确认请求重复返回原确认。客户端可在确认后分别发起正式发布或入队。 [同一生产浏览器复现](combined-production-validation.md)
+审批一直指向用户选定的预览。新候选与其补充材料到达后，旧候选的审批及切片确认仍引用自己的冻结归档。作业身份包含审批、逐盘计划和实际配置。受理回执丢失时重发原 UUID，按原作业 ID 查询当前状态，包含 `ready`、`failed` 和中断诊断。明确重新切片时用新提交 UUID，允许同审批、同配置再切一次。旧包或摘要只允许匹配其自身的成功作业。确认记录是单独的不可变行，作业保持 `ready`，相同确认请求重复返回原确认。客户端可在确认后分别发起正式发布或入队。 [同一生产浏览器复现](combined-production-validation.md)
 
 已知会话的只读切片目录仅列出经审批关联到该会话预览的 `ready` 作业，不增加状态、schema 或事件；Web 从第一页按 UUID 游标恢复原结果卡，保留本机新建/运行引用，自动加载不打开 Viewer 或记动作，明确打开后仍核对原 receipt 与资产摘要。它不发现未知会话或恢复未 ready 的历史任务，也不把 UUID 顺序当作时间顺序。[目录契约](api-contract.md#m3--模型审批切片作业与确认)
 

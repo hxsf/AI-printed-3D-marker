@@ -13,7 +13,7 @@ use crate::{
     project_dialogue::ProjectDecisionInput,
     releases::{ReleasePage, ReleaseSelection},
     remote_worker::{self, CompleteInput, RemoteMode, WorkerInput},
-    slicing::{ConfirmationInput, SlicePage, SlicePlan, Slicer},
+    slicing::{ConfirmationInput, SlicePage, SliceRequest, Slicer},
     source_edit::{BuildSource, StartSourceDialogue, StartSourceEdit},
     store::{Error, Result, Store},
     supplements::{self, SupplementInput},
@@ -1236,18 +1236,11 @@ async fn start_slice(
     State(store): State<Arc<Store>>,
     Extension(slicer): Extension<Option<Arc<Slicer>>>,
     Path(id): Path<String>,
-    Body(plan): Body<SlicePlan>,
+    Body(input): Body<SliceRequest>,
 ) -> Result<impl IntoResponse> {
-    let slicer = slicer.ok_or_else(|| {
-        Error::new(
-            503,
-            "slicer_disabled",
-            "Bambu Studio slicing is not configured",
-        )
-    })?;
     Ok((
         StatusCode::ACCEPTED,
-        Json(slicer.start(store, id, plan).await?),
+        Json(Slicer::start(slicer, store, id, input).await?),
     ))
 }
 
