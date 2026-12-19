@@ -24,6 +24,7 @@ export function saveRecord<T>(key: string, id: string, previous?: T, record?: T)
     else delete current[id]
     try {
       localStorage.setItem(key, JSON.stringify(current))
+      if (key === draftKey) window.dispatchEvent(new Event(draftKey))
     } catch {
       // Storage is optional. The in-memory editor stays usable.
     }
@@ -37,10 +38,53 @@ export function saveRecord<T>(key: string, id: string, previous?: T, record?: T)
 const owners = new Map<string, string>()
 const ownerKey = (session: string) => `marker-workbench/parameter-owner-v1/${session}`
 
+export function submissionClaims(session: string) {
+  let claims = owners.get(session)
+  try {
+    claims ??= sessionStorage.getItem(ownerKey(session)) ?? undefined
+  } catch {
+    // Only the in-memory binding is available.
+  }
+  return claims?.split(' ') ?? []
+}
+
+// A page owns its lock until it leaves or the request settles. Never queue
+// a takeover behind another tab: a denied click must not take effect later.
+export function lockSubmission(id: string, lifetime: AbortSignal) {
+  return new Promise<boolean>(resolve => {
+    void navigator.locks.request(`${draftKey}/${id}`, { ifAvailable: true }, lock => {
+      if (!lock || lifetime.aborted) return resolve(false)
+      resolve(true)
+      return new Promise<void>(release => lifetime.addEventListener('abort', () => release(), { once: true }))
+    }).catch(() => resolve(false))
+  })
+}
+
+const active = new Map<string, { lifetime: AbortController; ready: Promise<boolean> }>()
+
+export function protectSubmission(id: string) {
+  if (!navigator.locks) return Promise.resolve(true)
+  const current = active.get(id)
+  if (current) return current.ready
+  const lifetime = new AbortController()
+  const ready = lockSubmission(id, lifetime.signal)
+  active.set(id, { lifetime, ready })
+  return ready
+}
+
+export function releaseSubmission(id: string) {
+  active.get(id)?.lifetime.abort()
+  active.delete(id)
+}
+
 export function rememberSubmission(session: string, submission: string, previous?: string) {
   // A correction can lose its reply or be rejected. Keep the original
   // binding until the replacement is confirmed.
   const claims = previous ? `${submission} ${previous}` : submission
+  for (const id of submissionClaims(session)) {
+    if (id !== submission && id !== previous) releaseSubmission(id)
+  }
+  void protectSubmission(submission)
   owners.set(session, claims)
   try {
     sessionStorage.setItem(ownerKey(session), claims)
@@ -51,14 +95,7 @@ export function rememberSubmission(session: string, submission: string, previous
 
 export function ownsSubmission(attempt: SessionAttempt) {
   const event = attempt.acceptance_event
-  if (!attempt.submission_id) return !event?.payload.submission_id // Legacy or non-manual attempt.
+  if (!attempt.submission_id) return !event?.payload.submission_id
   if (!matchesAcceptance(event, attempt) || event.payload.submission_id !== attempt.submission_id) return false
-  const session = attempt.session_id
-  let claims = owners.get(session)
-  try {
-    claims ??= sessionStorage.getItem(ownerKey(session)) ?? undefined
-  } catch {
-    // Only the in-memory binding is available.
-  }
-  return claims?.split(' ').includes(attempt.submission_id) ?? false
+  return submissionClaims(attempt.session_id).includes(attempt.submission_id)
 }

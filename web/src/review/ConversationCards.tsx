@@ -1,6 +1,7 @@
 import { Box, ChevronDown, Layers2, Play } from 'lucide-react'
 import { useState } from 'react'
 import { ownsSubmission } from '../parameters/draftStorage'
+import { queued, QueueWithdrawal } from '../parameters/QueueWithdrawal'
 import { RequestError } from './api'
 import type { Preview, SessionAttempt, SessionEvent, SessionReview } from './api'
 import { cancelQueuedJob } from './modelJob'
@@ -38,8 +39,8 @@ function revealQueuedJob(row: HTMLDivElement | null) {
   row?.scrollIntoView({ block: 'nearest' })
 }
 
-function ModelJobState({ session, attempt, refresh, readError }: {
-  session: SessionReview; attempt: SessionAttempt; refresh: () => void; readError?: string
+function ModelJobState({ session, attempt, refresh, readError, manual }: {
+  session: SessionReview; attempt: SessionAttempt; refresh: () => void; readError?: string; manual?: boolean
 }) {
   const [stopState, setStopState] = useState<'idle' | 'pending' | 'cancelled'>('idle')
   const [error, setError] = useState('')
@@ -47,12 +48,11 @@ function ModelJobState({ session, attempt, refresh, readError }: {
   const status = session.status
   if (!job || attempt.session_id !== session.id) return null
   const phase = stopState === 'cancelled' ? 'cancelled' : job.phase
-  const canStop = phase === 'queued' && job.can_stop === true && attempt.state === 'running' &&
-    status.state === 'running' && status.current_attempt_id === attempt.id &&
-    Number.isSafeInteger(attempt.input_revision) && status.input_revision === attempt.input_revision &&
-    status.worker_job?.phase === 'queued' && status.worker_job.can_stop === true && ownsSubmission(attempt)
+  // A message can also produce parameter_edit, even without source_dialogue.
+  // Only the standalone parameter run can expose draft recovery.
+  const canStop = phase === 'queued' && queued(status, attempt) && (manual || ownsSubmission(attempt))
   async function stop() {
-    if (!canStop || stopState !== 'idle' || readError || !ownsSubmission(attempt)) return
+    if (!canStop || stopState !== 'idle' || readError || (!manual && !ownsSubmission(attempt))) return
     setStopState('pending')
     setError('')
     try {
@@ -71,23 +71,26 @@ function ModelJobState({ session, attempt, refresh, readError }: {
       {attempt.parameter_edit?.parameter_id === 'recess_depth_mm' &&
         <strong>孔深 {attempt.parameter_edit.value} mm</strong>}
       <span>{phaseLabels[phase]}</span>
-      {canStop && <button type="button" className="sample-section-button" disabled={stopState === 'pending' || Boolean(readError)}
-        onClick={stop}>{stopState === 'pending' ? '正在取消…' : '取消排队'}</button>}
+      {canStop && (manual
+        ? !readError && <QueueWithdrawal session={session} attempt={attempt} pending={stopState === 'pending'}
+            stop={stop} refresh={refresh}/>
+        : <button type="button" className="sample-section-button" disabled={stopState === 'pending' || Boolean(readError)}
+            onClick={stop}>{stopState === 'pending' ? '正在取消…' : '取消排队'}</button>)}
     </div>
     {canStop && error && <small className="error-text" role="alert">{error}</small>}
   </>
 }
 
-export function SessionRun({ session, attempt, events, density, refresh, readError }: {
+export function SessionRun({ session, attempt, events, density, refresh, readError, manual }: {
   session?: SessionReview; attempt?: SessionAttempt; events: SessionEvent[]; density: Density
-  refresh: () => void; readError?: string
+  refresh: () => void; readError?: string; manual?: boolean
 }) {
   const outcome = events.filter(event => event.kind === 'attempt_finished').at(-1)?.payload.outcome
   const job = attempt?.worker_job
   return <>
     <AgentReplies events={events}/>
     {session && attempt && job && outcome !== 'cancelled' &&
-      <ModelJobState key={attempt.id} session={session} attempt={attempt} refresh={refresh} readError={readError}/>}
+      <ModelJobState key={attempt.id} session={session} attempt={attempt} refresh={refresh} readError={readError} manual={manual}/>}
     <OperationLog events={events} density={density} modeling={Boolean(job)}
       summary={outcome === 'failed' && !job ? '运行过程 · 执行失败' : '运行过程'}/>
   </>

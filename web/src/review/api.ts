@@ -82,7 +82,7 @@ export interface SessionEvent {
   attempt_id: string
   preview_id: string | null
   kind: string
-  payload: { input_revision?: number; submission_id?: string; message_id?: number; message?: string; outcome?: string; stage?: "cad_build" | "scripted_reply" | "scripted_tool" | "source_tool"; previous_attempt_id?: string; material?: PreviewMaterial }
+  payload: { input_revision?: number; submission_id?: string; request_sha256?: string; message_id?: number; message?: string; outcome?: string; stage?: "cad_build" | "scripted_reply" | "scripted_tool" | "source_tool"; previous_attempt_id?: string; material?: PreviewMaterial }
 }
 
 export interface SessionAttempt {
@@ -115,6 +115,7 @@ export function matchesAcceptance(event: SessionEvent | undefined, attempt: Sess
 }
 
 export interface SessionState {
+  id: string
   input_revision: number
   current_attempt_id: string | null
   current_preview_id: string | null

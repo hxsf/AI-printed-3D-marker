@@ -99,6 +99,7 @@ def check(browser, bins, tmp, get, url, endpoint, calls):
     expect(button(b, "取消排队")).to_be_enabled(timeout=10_000)
     expect(a.get_by_text("排队中，等待领取", exact=True)).to_be_visible(timeout=10_000)
     expect(button(a, "取消排队")).to_have_count(0)
+    expect(button(a, "恢复排队控制")).to_have_count(0)
     assert owners(aid) == [two] and saved("rejected")[one]["text"] == "5.62"
     assert jobs(tmp)[2:] == [(aid, "queued")] and get(members)["active_session_id"] == sid
     assert get(path, right_body) == accepted
@@ -106,6 +107,7 @@ def check(browser, bins, tmp, get, url, endpoint, calls):
 
     reopen(a, left, one, first, "5.62")
     expect(button(a, "取消排队")).to_have_count(0)
+    expect(button(a, "恢复排队控制")).to_have_count(0)
     button(left, "重试重建").click()
     expect(left.get_by_role("alert")).to_contain_text("此会话正在处理另一项工作")
     assert writes == [path, path] and owners(aid) == [two]

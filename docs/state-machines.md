@@ -269,6 +269,12 @@ stateDiagram-v2
     Submitting --> Unconfirmed: 回执丢失或下一修订属于另一请求
     Unconfirmed --> Accepted: 查询核实本次提交已受理
     Unconfirmed --> Submitting: 用户核对输入后显式重试
+    Accepted --> ReadOnly: 手调仍在排队，原提交页已关闭
+    ReadOnly --> Withdrawable: 用户主动恢复，核对原回执和排队状态并取得独占锁
+    Withdrawable --> Applied: 用户取消，复核通过且先于预约提交
+    Withdrawable --> ReadOnly: 切换会话、刷新或失去核对依据
+    ReadOnly --> Building: Worker 先预约并启动
+    Withdrawable --> Building: Worker 先预约并启动
     Accepted --> Building: Agent 写入实际 cad_build 进展
     Accepted --> Submitting: 用户提交新目标
     Building --> Submitting: 用户提交纠偏
@@ -277,9 +283,11 @@ stateDiagram-v2
     Building --> Applied: 构建失败，保留已应用归档
 ```
 
-每份草稿独立跟踪输入和尝试。标签内同会话写请求串行提交，跨标签按草稿合并记录。切换草稿会停止尚未提交的输入，已发出的请求仍由原草稿跟踪。页面重载只查询，不自动重发。即使基准、修订、参数和值都相同，也不能认领其他提交或对话的尝试。带提交 ID 的手调只有原提交标签可以纠偏或撤回。服务端自动恢复时沿提交 ID、参数和基准均匹配的 `attempt_resumed` 事件续订。原相机、切面位置及观察方向沿用。
+每份草稿独立跟踪输入和尝试。标签内同会话写请求串行提交，跨标签按草稿合并记录。切换草稿会停止尚未提交的输入，已发出的请求仍由原草稿跟踪。页面重载只查询，不自动重发。即使基准、修订、参数和值都相同，也不能认领其他提交或对话的尝试。手调纠偏限原提交标签。原页关闭后，其他页面只可显式恢复同一笔手调的排队撤销入口。服务端自动恢复时沿提交 ID、参数和基准均匹配的 `attempt_resumed` 事件续订。原相机、切面位置及观察方向沿用。
 
 用 `tests/worker_parameter_receipts.py` 核验并发重放、冲突和撤回后重启。用 `tests/worker_parameter_tabs_browser.py` 在同一浏览器的两个标签对历史 Ø8 垫片同填 5.62 mm，分别中断未送达和已受理的请求，核对唯一归属、输入保留及真实 CAD 归档。
+
+用 `python3 -B tests/worker_parameter_recovery_browser.py target/debug web/dist /usr/bin/chromium` 复验关页后同项目仍报 `project_busy`、恢复只读、撤销释放占用、错配拒绝和真实 Worker 抢先预约。只用离线决策生成两份合成方垫片归档。
 
 ## 预览与标注不变量
 

@@ -271,7 +271,7 @@ export function Conversation({
               readError={readError} materials={materials} openMaterial={openMaterial} answer={() => answerWith(item)}/>)}
         </article>})}
         {parameterRuns.map(attempt => <article className="turn" key={attempt.id}>
-          <SessionRun session={session} attempt={attempt} density={density} refresh={refreshProject} readError={readError}
+          <SessionRun manual session={session} attempt={attempt} density={density} refresh={refreshProject} readError={readError}
             events={session?.events.filter(event => event.attempt_id === attempt.id) ?? []}/>
         </article>)}
         {otherCandidates?.map(preview => <article className="turn" key={preview.id}>

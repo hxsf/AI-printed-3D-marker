@@ -611,6 +611,8 @@ API 与 Worker 必须配对升级。Worker 在独立卷原子写入并同步 `ac
 
 会话运行块的「取消排队」显式提交 `POST /v1/sessions/{sid}/attempts/{aid}/stop`，请求体只接受 `{"input_revision":N}`。成功返回 `200` 和 `{session_id,attempt_id,input_revision,status:"cancelled",event_id}`。API 同事务将作业置为 `settled`、尝试置为原有的 `failed`、会话置为 `idle`，写入带可见消息的 `progress`（`code=worker_job_cancelled`、原修订）和 `attempt_finished`（`outcome=cancelled`）。`event_id` 指向该进度事件。原消息、检查点、预览和修订均保留。原绑定在重启或新尝试开始后仍可重复 POST 读回同一回执。Web 回执丢失后只刷新 GET。
 
+关闭原提交页后，在同一浏览器、同一来源打开原会话。手调运行块的「恢复排队控制」只用 GET 核对项目成员、原归档与源码、受理事件、会话和尝试，要求同一修订仍为 `queued` 且两处 `can_stop=true`。同源独占锁可用且无人持有时，才显示「取消排队」。点击后再次核对，再按原尝试与修订提交。缺本机草稿、请求或回执不符、其他标签持锁或任务已被预约时不恢复。打开和轮询均不自动提交、纠偏或撤回。
+
 未知尝试返回 `404 not_found`，串会话返回 `422 invalid_reference`，修订不符或已失效的建模尝试返回 `409 stale_attempt`。尚无作业、非建模尝试、STEP 或已预约及执行中的建模作业返回 `409 worker_job_not_queued`。撤回与领取共用 SQLite 即时写入边界，预约先提交即禁止撤回，授权和结算仍只走原协议。详见[状态机与复验](state-machines.md#显式单-worker-的持久领取)。
 
 ## 事务、限制与错误

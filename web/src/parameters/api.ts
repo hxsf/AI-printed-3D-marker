@@ -1,5 +1,6 @@
 import { json } from '../review/api'
 import type { SessionAttempt, SessionState } from '../review/api'
+import type { FrozenStart } from '../review/projectDirectory'
 
 export interface Parameter {
   id: string
@@ -36,6 +37,8 @@ export const readParameterSession = (id: string) => json<SessionState>(sessionPa
 export const readParameterAttempt = (id: string) => json<SessionAttempt>(attemptPath(id))
 
 export interface ParameterRequest {
+  // Browser evidence only. The HTTP body still contains just the typed edit.
+  source?: FrozenStart & { draftId: string; origin: string }
   submissionId: string
   expectedRevision: number
   previous?: string
