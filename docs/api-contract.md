@@ -839,7 +839,7 @@ PYTHONPATH="$PWD:$PWD/web/scripts" "$MARKER_CAD_PYTHON" \
 
 `--single-worker --worker-initial-project-decision EXEC` 复用普通会话消息及已有首件决策契约，默认关闭。领取结果中 `kind=initial_square_washer` 带 `model_uid` 与 `frozen_project`。Worker 通过现有预览 POST 带 `X-Marker-Worker-Id` 完成归档，须与已领取任务及冻结配方一致。身份检查沿用单人可信边界。
 
-未启用本地决策程序时可单独配置 [Responses](../deploy/provider.md)。仅在此入口，严格 schema 的三个 `number` 可以带冗余小数尾零，`6.200` 与 `6.2` 生成相同尺寸。去尾零后仍超过两位小数、指数、字符串和越界尺寸均拒绝。API 不把失败详情写进消息回执，工作台从会话 `progress` 事件的 `scripted_reply` 读取固定提示。只有 `status=incomplete` 且 `incomplete_details.reason=max_output_tokens` 才提示输出达到上限。
+未启用本地决策程序时可单独配置 [Responses](../deploy/provider.md)。在线首件须提供 `source_context`，其中预览和提交均为空，修订为当前值。缺少上下文时只保存消息，不创建尝试或调用模型。仅在此入口，严格 schema 的三个 `number` 可以带冗余小数尾零，`6.200` 与 `6.2` 生成相同尺寸。去尾零后仍超过两位小数、指数、字符串和越界尺寸均拒绝。API 不把失败详情写进消息回执，工作台从会话 `progress` 事件的 `scripted_reply` 读取固定提示。只有 `status=incomplete` 且 `incomplete_details.reason=max_output_tokens` 才提示输出达到上限。
 
 用 `cargo test --locked --lib provider::` 核对精度、几何边界和决策格式。用 `cargo test --locked --test contract responses_transport_contract` 检查单次请求、HTTP 401/403、连接失败、超时、拒答、未完成和错误正文隔离。两项检查均使用合成输入，不访问外部模型。
 

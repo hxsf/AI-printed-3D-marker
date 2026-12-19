@@ -820,7 +820,9 @@ fn persist_with_remote(
         message_files::bind(&tx, &sid, submission, file)?;
     } else if let Some(context) = &input.source_context {
         message_source::accept(store, &tx, &sid, &record, context, admission, remote)?;
-    } else if admission.initial_enabled {
+    } else if admission.initial_enabled && !online {
+        // Only local decision paths can follow a legacy receipt. Online
+        // dispatch and recovery both require a frozen source_context.
         message_source::accept_legacy_initial(store, &tx, &sid, &record, admission.blocked)?;
     }
     if let Some(executable) = initial_decision {

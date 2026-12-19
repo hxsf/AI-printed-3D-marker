@@ -124,6 +124,11 @@ def check(binaries, web, tmp):
             members = f"/v1/projects/{project_a['project_id']}/sessions"
             first = "/v1/sessions/" + project_a["default_session_id"]
             second = "/v1/sessions/" + get(members, submit(), 201)["session_id"]
+            # Settings alone cannot authorize a hidden, unrecoverable attempt.
+            unbound = submit(text="missing-context", attachments=[])
+            receipt = get(second + "/messages", unbound, 201)
+            assert "source_dispatch" not in receipt and not calls
+            assert get(second)["input_revision"] == 0 and get(members)["active_session_id"] is None
             archived, claimed, queued, manual = [project()["default_session_id"] for _ in range(4)]
             get(f"/v1/sessions/{archived}/messages", message("archive"), 201)
             done = get(claim, worker)["job"]["id"]
@@ -175,6 +180,7 @@ def check(binaries, web, tmp):
             assert current["state"] == "idle" and current["input_revision"] == 1
             assert current["current_attempt_id"] == aid and current["current_preview_id"] is None
             assert get(members)["active_session_id"] is None
+            assert get(second + "/messages", unbound) == receipt and get(second + "/events") == []
             assert get(first + "/messages") == saved and get(first + "/previews") == []
             assert get("/v1/attempts/" + aid)["state"] == "failed"
             events = get(first + "/events")

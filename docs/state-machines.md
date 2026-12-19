@@ -76,6 +76,7 @@ stateDiagram-v2
 
 ```mermaid
 stateDiagram-v2
+    [*] --> Saved: 在线发送缺少 source_context，仅保存消息
     [*] --> Waiting: 已受理在线首件消息，等待模型决策
     Waiting --> Queued: 在同一事务写入首件检查点和任务
     Waiting --> Finished: 追问、无需建模或决策失败
