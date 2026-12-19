@@ -7,9 +7,11 @@ import io
 import json
 from pathlib import Path
 import sqlite3
+import struct
 import subprocess
 import time
 import unittest
+import xml.etree.ElementTree as ET
 import zipfile
 
 import http_contract
@@ -74,6 +76,26 @@ class SlicingHTTP(http_contract.HttpContract):
 
     def raw_artifact(self, path, name):
         return self.request("GET", f"{path}/artifacts/{name}", raw=True)
+
+    def exact_input_mesh(self, stl, prepared, *, plates=2):
+        """Compare every ordered triangle of each prepared plate to the frozen STL."""
+        count, = struct.unpack_from("<I", stl, 80)
+        self.assertGreater(count, 0)
+        self.assertEqual(len(stl), 84 + 50 * count)
+        triangles = [row[3:12] for row in struct.iter_unpack("<12fH", stl[84:])]
+        with zipfile.ZipFile(io.BytesIO(prepared)) as project:
+            model = ET.fromstring(project.read("3D/3dmodel.model"))
+        ns = {"c": "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"}
+        meshes = model.findall("./c:resources/c:object/c:mesh", ns)
+        self.assertEqual(model.attrib["unit"], "millimeter")
+        self.assertEqual(len(meshes), plates)
+        for mesh in meshes:
+            vertices = [tuple(float(node.attrib[key]) for key in "xyz")
+                        for node in mesh.findall("./c:vertices/c:vertex", ns)]
+            imported = [tuple(value for key in ("v1", "v2", "v3") for value in vertices[int(node.attrib[key])])
+                        for node in mesh.findall("./c:triangles/c:triangle", ns)]
+            self.assertEqual(imported, triangles)
+        return count
 
     def check_archive(self, path, job, preview, approval, enable_support=False):
         result = job["result"]

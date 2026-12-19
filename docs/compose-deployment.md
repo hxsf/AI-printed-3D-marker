@@ -27,7 +27,9 @@ docker compose -p "$PROJECT" -f deploy/compose.yml -f deploy/compose.bambu.yml l
 
 两服务仅共享专用 `slice-exchange` 临时卷，不共享数据库和 CAD 工作卷。Worker 串行处理 CAD 与切片。API 先通过卷中的 Unix socket 预约空闲 Worker，4 秒内未就绪返回 503，不建切片记录。审批仍绑定预览、manifest 和 STL，按任务 UUID 交换文件，API 验收归档后清理临时目录。异常掉电可能残留临时文件，不自动重放。需手动确认并加入本机队列，不提交打印机。
 
-手动验收用 Single-worker images 的 `verify_h2c=true` 和 `publish=false`。仅此选项在临时 runner 校验并解包官方 AppImage，复用本次已加载的两镜像。通过外部决策配置提供仓库的离线测试程序，生成 Ø8 公开方垫片，审批后切一盘，核对回执、时间、克重及唯一待打印项。无需提供模型密钥。默认 CI 不下载 Bambu。
+手动验收用 Single-worker images 的 `verify_h2c=true` 和 `publish=false`。仅此选项在临时 runner 校验并解包官方 AppImage，复用本次已加载的两镜像。API 容器内的 HTTPS 回环替身只响应一次普通发送，Worker 从空白项目生成边长 51.2 mm、厚 3.6 mm、孔径 7.4 mm 的方垫片。此检查走 HTTP，使用临时测试口令，不需要在线模型或打印机。
+
+`tests/compose_h2c.py` 直接接收该次发送的归档回执，审批同一预览，按单盘正放、关闭支撑切片。它逐面核对归档 STL 和输入 3MF，验证切片回执、配置、估时、用料及 3MF 内的 G-code。未确认、错配 3MF 或错配回执须拒绝。重复确认、重复入队及停止 Worker 后重启 API 均须保留同一项 `pending`，重启后从队列重新下载的所有文件须与切片原件逐字节相同。默认 CI 不下载 Bambu。
 
 离线改孔测试 `tests/worker_hole_message.py` 可在原有三个参数后追加一个不存在的目标目录。成功停止测试服务后复制合成 API 数据，供后续按原提交核验审批与切片。
 
