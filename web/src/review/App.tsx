@@ -55,7 +55,7 @@ import { materialTabId, previewMaterials } from './previewMaterials'
 import type { SectionMaterial } from './previewMaterials'
 import { useSliceWorkspace } from '../slice/useSliceWorkspace'
 import { SliceViewer } from '../slice/SliceViewer'
-import { PrintQueue, SliceConversation, SliceResult } from '../slice/SlicePanels'
+import { PrintQueue, SliceConversation, SliceResult, useSlicePreparation } from '../slice/SlicePanels'
 import { ReleaseHistory } from '../releases/ReleasePanels'
 import { canSlice } from '../slice/api'
 import type { QueueItem, SliceReference } from '../slice/api'
@@ -354,7 +354,7 @@ export function App() {
   const sliceTabs = Object.fromEntries(Object.entries(slice.tabs).filter(([, tab]) =>
     sessions.some(item => item.id === tab.sessionId)))
   const [releaseRevision, setReleaseRevision] = useState(0)
-  const [sliceHandoff, setSliceHandoff] = useState<{ sessionId: string; previewId: string }>()
+  const slicePreparation = useSlicePreparation(session?.id)
   const parameters = useParameterWorkspace(sessions, data.retry)
   const panes = groups(editors.tree)
   function availableViews(previews: Preview[]): [string, View][] {
@@ -711,7 +711,9 @@ export function App() {
   }
 
   function prepareSlice(preview: Preview) {
-    if (canSlice(preview)) setSliceHandoff({ sessionId: preview.session_id, previewId: preview.id })
+    if (!canSlice(preview) || preview.session_id !== session?.id) return
+    if (!plainModel(active) || active.preview !== preview) openView(preview, 'model')
+    slicePreparation.prepare(preview)
   }
 
   function openSliceDock(tool: 'slice-result' | 'print-queue') {
@@ -1319,8 +1321,8 @@ export function App() {
         historyError={conversation.historyError} retryHistory={conversation.retryHistory}
         changeDraft={update => { if (session) updateDraft(session.id, update) }}
         sliceControls={session && <SliceConversation key={session.id} session={session} created={slice.remember}
-          handoff={sliceHandoff?.sessionId === session.id ? sliceHandoff : undefined}
-          preferredPreviewId={active?.draftId && active.preview.session_id === session.id ? active.preview.id : undefined}
+          preparation={slicePreparation} select={prepareSlice}
+          model={plainModel(active) && active.preview.session_id === session.id ? active : undefined}
           open={openSlice} jobs={slice.jobs.filter(job => job.sessionId === session.id)}/>}/> },
     { id: 'history', railLabel: '版本', title: '项目版本历史', icon: HistoryIcon, initialSide: 'left', framed: true, render: () =>
       <>{frozen && <div className="panel-empty">只读起点 · 源提交 {frozen.source_commit_id.slice(0, 10)}</div>}

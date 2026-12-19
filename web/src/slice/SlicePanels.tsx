@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ReleasePublisher } from '../releases/ReleasePanels'
 import { Layers2 } from 'lucide-react'
 import { errorMessage } from '../review/api'
@@ -9,10 +9,40 @@ import { canSlice, cancelQueued, confirmSlice, enqueueSlice, pathKey, readQueue,
 import type { Metric, QueueItem, ReadySlice, SlicePlan, SliceReference } from './api'
 import type { SliceViewInfo, SliceViewState } from './SliceViewer'
 
-export function SliceConversation({ session, jobs, handoff, created, open, preferredPreviewId }: {
-  session: SessionReview; jobs: SliceReference[]; handoff?: { previewId: string }; created: (job: SliceReference) => void
+// ModelViewport marks the stage ready only after verifying the GLB and creating
+// its scene. Observe the focused editor, never the navigator or a cached load.
+function modelStage(viewId: string) {
+  return document.getElementById(`viewer-${viewId}`)?.querySelector<HTMLElement>('.model-stage')
+}
+
+interface SlicePreparation {
+  // No target means closed. Opening without a model leaves the selector empty.
+  target?: { previewId?: string; manifest?: string }
+  twoPlates: boolean
+  support: boolean
+  busy: boolean
+}
+
+// Keep one in-memory form per session across dock remounts. A previous
+// handoff must never reopen the form or override a later user selection.
+export function useSlicePreparation(sessionId?: string) {
+  const [forms, setForms] = useState<Record<string, SlicePreparation>>({})
+  const defaults = { twoPlates: true, support: true, busy: false }
+  function change(patch: Partial<SlicePreparation>) {
+    if (sessionId) setForms(all => ({ ...all, [sessionId]: { ...defaults, ...all[sessionId], ...patch } }))
+  }
+  function prepare(preview?: Preview) {
+    change({ target: { previewId: preview?.id, manifest: preview?.snapshot?.manifest_sha256 } })
+  }
+  return { ...defaults, ...(sessionId ? forms[sessionId] : undefined), change, prepare }
+}
+
+export function SliceConversation({ session, jobs, preparation, created, open, model, select }: {
+  session: SessionReview; jobs: SliceReference[]; created: (job: SliceReference) => void
+  preparation: ReturnType<typeof useSlicePreparation>
   open: (job: SliceReference) => void
-  preferredPreviewId?: string
+  model?: { id: string; preview: Preview }
+  select: (preview: Preview) => void
 }) {
   const candidates = session.previews.filter(canSlice)
   const history = useResource(session.id, signal => readSliceHistory(session.id, signal))
@@ -24,25 +54,39 @@ export function SliceConversation({ session, jobs, handoff, created, open, prefe
   // an action. Keep local newly-created/running jobs until they are archived.
   const visibleJobs = [...archived, ...jobs.filter(job => job.sessionId === session.id &&
     !archived.some(saved => saved.sliceId === job.sliceId))]
-  const [selection, setSelection] = useState<{ id: string; source: typeof handoff }>()
-  const selectedId = (selection && selection.source === handoff ? selection.id : handoff?.previewId) ?? preferredPreviewId ?? session.status.current_preview_id
-  const preview = candidates.find(item => item.id === selectedId) ?? (!handoff && !preferredPreviewId ? candidates.at(-1) : undefined)
+  // Only opening the form, an explicit handoff or changing the selector can
+  // choose a target. Polling and focus changes may only invalidate approval.
+  const { target, twoPlates, support, busy, change } = preparation
+  const preview = candidates.find(item => item.id === target?.previewId && target.manifest &&
+    item.snapshot?.manifest_sha256 === target.manifest &&
+    item.snapshot.artifacts.some(file => file.name === 'manifest.json' && file.sha256 === target.manifest) &&
+    item.snapshot.artifacts.some(file => file.name === 'model.stl'))
+  const viewId = model && model.preview === preview ? model.id : undefined
+  function ready() {
+    if (!viewId || !preview) return false
+    const stage = modelStage(viewId)
+    const canvas = stage?.querySelector<HTMLElement>('.model-canvas')
+    return stage?.dataset.state === 'ready' && canvas?.dataset.previewId === preview.id && !!canvas.querySelector('canvas')
+  }
+  const reviewed = useSyncExternalStore(notify => {
+    const stage = viewId && modelStage(viewId)
+    if (!stage) return () => {}
+    const observer = new MutationObserver(notify)
+    observer.observe(stage, { attributeFilter: ['data-state', 'data-preview-id'], childList: true, subtree: true })
+    return () => observer.disconnect()
+  }, ready)
   const form = useRef<HTMLDetailsElement>(null)
-  useEffect(() => {
-    if (!handoff || !form.current) return
-    form.current.open = true
-    form.current.scrollIntoView({ block: 'nearest' })
-  }, [handoff])
-  const [twoPlates, setTwoPlates] = useState(true)
-  const [support, setSupport] = useState(true)
-  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const pending = useRef(false)
+  useEffect(() => {
+    setError(undefined)
+    if (target) form.current?.scrollIntoView({ block: 'nearest' })
+  }, [target])
 
-  async function submit(preview: Preview) {
-    if (pending.current) return
+  async function submit() {
+    if (busy || pending.current || !form.current?.open || !preview || !reviewed || !ready()) return
     pending.current = true
-    setBusy(true)
+    change({ busy: true })
     setError(undefined)
     const plates: SlicePlan['plates'] = [{ center_mm: [100, 110], orientation: 'upright' }]
     if (twoPlates) plates.push({ center_mm: [104, 130], orientation: 'flipped_x' })
@@ -52,30 +96,38 @@ export function SliceConversation({ session, jobs, handoff, created, open, prefe
       setError(errorMessage(error))
     } finally {
       pending.current = false
-      setBusy(false)
+      change({ busy: false })
     }
   }
 
   return <section className="slice-conversation" aria-label="切片">
-    {preview && <details ref={form} className="slice-start">
-      <summary>准备切片</summary>
-      <form onSubmit={event => { event.preventDefault(); void submit(preview) }}>
+    {(candidates.length > 0 || target) && <details ref={form} className="slice-start" open={!!target}>
+      <summary onClick={event => {
+        event.preventDefault()
+        if (target) change({ target: undefined })
+        else preparation.prepare(model?.preview)
+      }}>准备切片</summary>
+      <form onSubmit={event => { event.preventDefault(); void submit() }}>
         <label>归档模型
-          <select value={preview.id} onChange={event => setSelection({ id: event.target.value, source: handoff })} disabled={busy}>
+          <select value={preview?.id ?? ''} onChange={event => {
+            const chosen = candidates.find(item => item.id === event.target.value)
+            if (chosen) select(chosen)
+          }} disabled={busy}>
+            {!preview && <option value="" disabled>请选择归档模型</option>}
             {candidates.map(candidate => <option key={candidate.id} value={candidate.id}>{previewName(candidate)}</option>)}
           </select>
         </label>
         <label>摆放
-          <select value={twoPlates ? 'two' : 'one'} onChange={event => setTwoPlates(event.target.value === 'two')} disabled={busy}>
+          <select value={twoPlates ? 'two' : 'one'} onChange={event => change({ twoPlates: event.target.value === 'two' })} disabled={busy}>
             <option value="two">双盘 · 正放 / 翻转 X</option>
             <option value="one">单盘 · 正放</option>
           </select>
         </label>
         <label className="slice-checkbox"><input type="checkbox" checked={support} disabled={busy}
-          onChange={event => setSupport(event.target.checked)}/> 启用支撑</label>
-        <small>H2C 0.4 mm · PETG Basic · 0.20 mm Standard</small>
+          onChange={event => change({ support: event.target.checked })}/> 启用支撑</label>
+        <small role="status">{reviewed ? 'H2C 0.4 mm · PETG Basic · 0.20 mm Standard' : '请先打开所选版本并等待模型加载完成'}</small>
         {error && <p className="error-text" role="alert">{error}</p>}
-        <button type="submit" className="primary" disabled={busy}>{busy ? '正在提交…' : '审批模型并切片'}</button>
+        <button type="submit" className="primary" disabled={busy || !reviewed}>{busy ? '正在提交…' : '审批模型并切片'}</button>
       </form>
     </details>}
     {history.error && <p className="error-text" role="alert">{history.error}</p>}
