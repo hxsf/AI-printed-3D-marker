@@ -26,12 +26,16 @@ export function archivedDraftCut(owner: string, section: Section): CutPlane {
 export function placeDraftViews(tree: EditorTree, model: string, sourceModel: string, focused: string | null,
   sections: { id: string; from: string; visible: boolean }[], isSection: (id: string) => boolean) {
   const panes = groups(tree)
-  if (panes.some(group => group.tabs.includes(model))) return activateTab(tree, model)
-  const modelPane = panes.find(group => group.tabs.includes(sourceModel)) ??
+  const existing = panes.find(group => group.tabs.includes(model))
+  const modelPane = existing ?? panes.find(group => group.tabs.includes(sourceModel)) ??
     panes.find(group => focused && group.tabs.includes(focused)) ?? panes[0]
-  let next = placeTab(tree, model, modelPane.id, 'tabs')
+  let next = existing ? tree : placeTab(tree, model, modelPane.id, 'tabs')
   for (const section of sections.filter(section => section.visible)) {
     const group = groups(next)
+    if (group.some(pane => pane.tabs.includes(section.id))) {
+      next = activateTab(next, section.id)
+      continue
+    }
     const neighbor = group.find(pane => pane.id !== modelPane.id && pane.tabs.includes(section.from)) ??
       group.find(pane => pane.id !== modelPane.id && pane.tabs.some(isSection))
     next = placeTab(next, section.id, neighbor?.id ?? modelPane.id, neighbor ? 'tabs' : 'right')

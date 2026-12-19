@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { writeError, matchesAcceptance, RequestError } from '../review/api'
 import type { Preview, SessionAttempt, SessionReview, SessionState } from '../review/api'
 import { usePreference } from '../workbench/preferences'
@@ -34,7 +34,28 @@ export interface ParameterInput {
   error?: string
 }
 
+type SavedInput = Pick<ParameterInput, 'parameterId' | 'text'> & { invalid?: string; unchanged?: boolean }
+
 export const draftId = (previewId: string) => `parameters-${previewId}`
+
+export interface DraftChoice {
+  draft: ParameterDraft
+  preview?: Preview
+  input?: ParameterInput
+}
+
+function indexDrafts(drafts: Record<string, ParameterDraft>) {
+  const groups = new Map<string, ParameterDraft[]>()
+  const numbers: Record<string, number> = {}
+  for (const draft of Object.values(drafts)) {
+    const key = `${draft.sessionId}/${draft.sourcePreviewId}`
+    const group = groups.get(key) ?? []
+    group.push(draft)
+    numbers[draft.id] = group.length
+    groups.set(key, group)
+  }
+  return { groups, numbers }
+}
 
 function matches(attempt: SessionAttempt, sessionId: string, build: TrackedBuild) {
   return attempt.session_id === sessionId && attempt.id === build.id && attempt.input_revision === build.revision &&
@@ -54,18 +75,22 @@ function resumeBinding(session: SessionReview, draft: ParameterDraft, initial: T
   return build
 }
 
-export function useParameterWorkspace(sessions: SessionReview[], refresh: () => void) {
+export function useParameterWorkspace(sessions: SessionReview[], refresh: () => void, focused: string | null) {
   const [drafts, setDrafts] = usePreference<Record<string, ParameterDraft>>('parameter-drafts-v1', {})
+  const { groups, numbers } = useMemo(() => indexDrafts(drafts), [drafts])
   // Only rejected/unsent text is restorable. Never persist a timer or restart
   // a submission on reload. A build with a receipt is tracked in drafts.
-  const [rejected, saveRejected] = usePreference<Record<string, Pick<ParameterInput, 'parameterId' | 'text'>>>('parameter-rejected-v1', {})
+  const [unapplied, saveUnapplied] = usePreference<Record<string, SavedInput>>('parameter-rejected-v1', {})
   const [inputs, setInputs] = useState<Record<string, ParameterInput>>(() => Object.fromEntries(
-    Object.entries(rejected).map(([id, input]) => [id, { ...input, phase: 'error', due: 0, token: crypto.randomUUID(),
-      error: '上次输入尚未应用。请核对版本后重试。' }])))
+    Object.entries(unapplied).map(([id, { text, parameterId, invalid, unchanged }]) => [id, {
+      text, parameterId, phase: unchanged ? 'held' : invalid ? 'invalid' : 'error', due: 0, token: crypto.randomUUID(),
+      error: unchanged ? undefined : invalid ?? '上次输入尚未应用。请核对版本后重试。' }])))
   const draftsRef = useRef(drafts)
   const inputsRef = useRef(inputs)
   const timers = useRef(new Map<string, number>())
-  const writes = useRef(new Set<string>())
+  // Serialize writes per session. Only the submitting draft must defer
+  // processing receipts while its request is in flight.
+  const writes = useRef(new Map<string, string>())
   const project = useRef(sessions)
   const reload = useRef(refresh)
   project.current = sessions
@@ -82,8 +107,12 @@ export function useParameterWorkspace(sessions: SessionReview[], refresh: () => 
     else delete next[id]
     inputsRef.current = next
     setInputs(next)
-    saveRejected(saved => {
-      if (input?.phase === 'error') return { ...saved, [id]: { text: input.text, parameterId: input.parameterId } }
+    saveUnapplied(saved => {
+      if (input && input.phase !== 'accepted') {
+        return { ...saved, [id]: { text: input.text, parameterId: input.parameterId,
+          unchanged: input.phase === 'held' || undefined,
+          invalid: input.phase === 'invalid' ? input.error : undefined } }
+      }
       if (!saved[id]) return saved
       const copy = { ...saved }
       delete copy[id]
@@ -95,7 +124,7 @@ export function useParameterWorkspace(sessions: SessionReview[], refresh: () => 
     for (const draft of Object.values(draftsRef.current)) {
       const initial = draft.build
       const session = sessions.find(item => item.id === draft.sessionId)
-      if (!initial || !session || writes.current.has(draft.sessionId)) continue
+      if (!initial || !session || writes.current.get(draft.sessionId) === draft.id) continue
       const build = resumeBinding(session, draft, initial)
       const attempt = session.attempts[build.id]
       if (!attempt || !matches(attempt, draft.sessionId, build)) continue
@@ -140,23 +169,42 @@ export function useParameterWorkspace(sessions: SessionReview[], refresh: () => 
     }
   }, [sessions, drafts])
 
-  // A debounced edit is a UI action, not a server job. Leaving a session
-  // cancels only unsent input, never an already accepted build.
+  // Stop an unsent edit when leaving its draft. Moving between its model and
+  // its own cuts keeps the same owner. Already submitted builds remain tracked.
   useLayoutEffect(() => {
     for (const [id, input] of Object.entries(inputsRef.current)) {
-      if (input.phase !== 'waiting' || sessions.some(s => s.id === draftsRef.current[id]?.sessionId)) continue
+      if (input.phase !== 'waiting') continue
+      const sameSession = sessions.some(s => s.id === draftsRef.current[id]?.sessionId)
+      if (sameSession && id === focused) continue
       clearTimeout(timers.current.get(id))
       timers.current.delete(id)
-      mark(id, input, 'error', '已切换会话，输入未提交。请核对版本后重试。')
+      mark(id, input, 'error', `已切换${sameSession ? '草稿' : '会话'}，输入未提交。请核对版本后重试。`)
     }
-  }, [sessions])
+  }, [sessions, focused])
 
   useEffect(() => () => { for (const timer of timers.current.values()) clearTimeout(timer) }, [])
 
-  function open(preview: Preview, parameters: Parameter[]) {
-    const id = draftId(preview.id)
+  // Keep the original shortcut stable. Additional drafts need distinct IDs
+  // even before either has a child. Cut IDs also include this prefix.
+  function newId(preview: Preview) {
+    const first = draftId(preview.id)
+    return draftsRef.current[first] ? `parameters-new-${crypto.randomUUID()}` : first
+  }
+
+  function choices(preview?: Preview): DraftChoice[] {
+    if (!preview) return []
+    const session = sessions.find(item => item.id === preview.session_id)
+    const group = groups.get(`${preview.session_id}/${preview.id}`) ?? []
+    return group.map(draft => ({
+      draft, input: inputs[draft.id],
+      preview: session?.previews.find(item => item.id === draft.previewId && item.binding_status === 'bound'),
+    }))
+  }
+
+  function open(id: string, preview: Preview, parameters: Parameter[]) {
     const existing = draftsRef.current[id]
-    if (existing) return existing
+    if (existing) return existing.id === id && existing.sourcePreviewId === preview.id &&
+      existing.sessionId === preview.session_id ? existing : undefined
     const draft: ParameterDraft = { id, sessionId: preview.session_id, sourcePreviewId: preview.id, previewId: preview.id,
       originalValues: Object.fromEntries(parameters.map(parameter => [parameter.id, parameter.value])) }
     writeDraft(draft)
@@ -174,11 +222,12 @@ export function useParameterWorkspace(sessions: SessionReview[], refresh: () => 
         !original || writes.current.has(original.sessionId)) return
     const owner = project.current.find(item => item.id === original.sessionId)
     if (!owner) return
-    writes.current.add(original.sessionId)
-    mark(id, input, 'sending')
+    writes.current.set(original.sessionId, id)
     try {
       const state = await readParameterSession(original.sessionId)
-      if (inputsRef.current[id]?.token !== input.token) return
+      // Focus can change during the read, even if the user then comes back.
+      if (inputsRef.current[id] !== input) return
+      mark(id, input, 'sending')
       const draft = draftsRef.current[id]
       const session = project.current.find(session => session.id === draft.sessionId)
       if (!session) throw new Error('已切换会话，输入未提交。请核对版本后重试。')
@@ -248,7 +297,7 @@ export function useParameterWorkspace(sessions: SessionReview[], refresh: () => 
     else timers.current.set(id, window.setTimeout(() => { timers.current.delete(id); void flush(id) }, 440))
   }
 
-  return { drafts, inputs, open, change }
+  return { drafts, inputs, choices, numbers, newId, open, change }
 }
 
 async function sendChecked(sessionId: string, state: SessionState, base: string, parameter: TrackedBuild['parameter']) {
