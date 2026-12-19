@@ -464,7 +464,7 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 
 ### 普通消息的源码执行上下文
 
-既有 `--scripted-replay` 是管理员显式启用的本地离线决策开关，仍要求 loopback、受管 Agent 镜像及 CAD Python。Web 在会话返回 `scripted_replay: true` 或当前标签已解锁模型设置时附加以下上下文。逐尝试 Docker 模式沿用本节的标注要求。单 Worker 的[方垫片改径](#单-worker-的方垫片改径)使用相同字段。
+既有 `--scripted-replay` 是管理员显式启用的本地离线决策开关，仍要求 loopback、受管 Agent 镜像及 CAD Python。Web 在会话返回 `scripted_replay: true` 或当前标签已解锁模型设置时附加以下上下文。逐尝试 Docker 模式沿用本节的标注要求。在单 Worker 模式下，用户明确打开内置方垫片的可编辑归档后，未解锁的标签也会附加上下文，供[本地改径](#单-worker-的方垫片改径)使用。仅打开队列复核、自动聚焦或刷新不构成新选择。
 
 ```json
 {
@@ -480,15 +480,16 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 
 查看旧附件只显示原引用，保留独立选择且仍打开的编辑 Viewer；用户明确点击历史版本或其普通标签则选择该版。关闭目标会明确清除选择，初始化、刷新或关闭后的自动焦点不会静默选择另一个旧标签。没有显式选择时，待答消息只能从当前可编辑 Viewer 恢复与原冻结预览/commit 完全相同的追问目标；未完成草稿不能触发此回退。整个上下文进入提交摘要与重试快照，切版不会改写已发载荷。可选 `clarification_of` 为当前待答的消息源码尝试 ID，未提供时省略。
 
-启用后的首版接收范围是原离线源码策略的明确尺寸命令，以“开口半径改为”或“通孔半径改为”开头；“请修改标注的模型”“请调整标注处”“请把孔改一下”只进入有界追问。当前追问的裸毫米值可进入补答判断；通孔回合还接受范围答复以便明确追问，但只有本轮完整确认四孔范围和半径（如「四个都改，通孔半径改为 1.9 mm」）才可授权共享通孔参数修改。普通聊天或只有附件仍不触发执行。首条建模要求至少包含一个本轮已勾选的模型标注。API 核对目标同会话、归档 commit、输入修订；源码文字限 2 KiB，序列化目标沿用尝试的 32 KiB 上限。
+逐尝试 Docker 的离线源码策略接收明确尺寸命令，以“开口半径改为”或“通孔半径改为”开头；“请修改标注的模型”“请调整标注处”“请把孔改一下”只进入有界追问。当前追问的裸毫米值可进入补答判断；通孔回合还接受范围答复以便明确追问，但只有本轮完整确认四孔范围和半径（如「四个都改，通孔半径改为 1.9 mm」）才可授权共享通孔参数修改。普通聊天或只有附件仍不触发执行。首条建模要求至少包含一个本轮已勾选的模型标注。API 核对目标同会话、归档 commit、输入修订；源码文字限 2 KiB，序列化目标沿用尝试的 32 KiB 上限。
 
 有上下文的成功消息回执及历史记录额外返回原 `source_context` 和不可变 `source_dispatch`：
 
 | `source_dispatch` | 含义 |
 | --- | --- |
-| `{status:"disabled"}` | 未启用受管本地回放，只保存。 |
-| `{status:"no_action"}` | 不属于上述建模或补答文字，只保存。 |
-| `{status:"accepted",attempt_id,base_preview_id,source_commit_id}` | 消息、冻结附件、一个源码尝试及关联在同一 SQLite 写事务接受，输入修订加一；随后由既有监督器执行。 |
+| `{status:"disabled"}` | 当前执行路径不可用，仅保存消息。例如未解锁时发送选定方垫片的自由文本厚度要求。 |
+| `{status:"no_action"}` | 此次没有受理建模尝试，例如基准不属于受支持的固定方垫片。 |
+| `{status:"accepted",attempt_id,base_preview_id,source_commit_id}` | 消息、冻结附件、尝试及关联在同一 SQLite 写事务接受，输入修订加一。受管模式随后由监督器执行。 |
+| 上述 `accepted` 另含 `decision:"provider_parameter"` | [在线单参数决策](#单-worker-的方垫片单参数编辑)的受理标记。是否进入建模队列须查询 `worker_job`。 |
 
 首发返回 `201`，相同 UUID 与相同内容重发返回 `200` 及原消息、原结果；不会按新的配置、焦点或当前修订重新分类，不新建尝试。原结果若指向尚未由监督器接管的 running 尝试，启用的监督器可跟随该同一尝试；完成或正在受管的尝试不重复启动。这一行为不代表任意 API 中断后的完整恢复保证。未传上下文的请求保持旧回执形状。
 
@@ -548,7 +549,7 @@ Compare 当前只读取候选已归档差异，不触发两版计算；缺报告
 }
 ```
 
-声明绑定冻结的预览版本。内置 profile 注册仓库中 B 版的确切 manifest SHA-256。通过此 profile 手调成功并归档的候选继承声明，值读取该快照的参数记录。旧 STL、A 样件和未注册的历史 CAD 快照返回 `profile: null` 和空参数数组。受管 Agent 未配置时仍可读取已注册声明；普通模式的 `manual_rebuild_available` 为 false，显式单 Worker 模式下公开 B profile 的例外见下文。未知预览返回 404。
+声明绑定冻结的预览版本。内置 profile 注册仓库中 B 版的确切 manifest SHA-256。通过此 profile 手调成功并归档的候选继承声明，值读取该快照的参数记录。旧 STL、A 样件和未注册的历史 CAD 快照返回 `profile: null` 和空参数数组。受管 Agent 未配置时仍可读取已注册声明；普通模式的 `manual_rebuild_available` 为 false，显式单 Worker 模式下公开 B 和内置方垫片的例外见下文。未知预览返回 404。
 
 | 请求 | 请求体 |
 | --- | --- |
@@ -563,9 +564,9 @@ Compare 当前只读取候选已归档差异，不触发两版计算；缺报告
 
 ## 显式单 Worker 领取契约
 
-`marker-api --single-worker` 显式开启此模式，须同时提供生产 Web 和 CAD Python，不能与 `--review-only`、受管 Docker、`--scripted-replay` 或 `--initial-project-decision` 混用。未启用时原完整 `AgentSupervisor` 保持原行为。这里支持受限的只读 STEP 导入和已有公开 B 声明的 `recess_depth_mm` 类型化 `POST /v1/sessions/{sid}/parameter-edits`。普通消息支持[可选首件](#单-worker-的可选首件)和[选定方垫片的改径](#单-worker-的方垫片改径)。它是可信 localhost 单人 HTTP，没有 Worker 凭据认证或多用户权限隔离。
+`marker-api --single-worker` 显式开启此模式，须同时提供生产 Web 和 CAD Python，不能与 `--review-only`、受管 Docker、`--scripted-replay` 或 `--initial-project-decision` 混用。未启用时原完整 `AgentSupervisor` 保持原行为。这里支持受限的只读 STEP 导入。`POST /v1/sessions/{sid}/parameter-edits` 支持公开 B 声明的 `recess_depth_mm` 和核验通过的内置方垫片单个声明参数。普通消息支持[可选首件](#单-worker-的可选首件)、[本地改径](#单-worker-的方垫片改径)和[在线单参数编辑](#单-worker-的方垫片单参数编辑)。它是可信 localhost 单人 HTTP，没有 Worker 凭据认证或多用户权限隔离。
 
-自 schema 14 起保存全 Store 的不可变 owner 和任务领取状态，不新增租约、凭据或自动接替记录。参数接收继续返回 `201` 和冻结 attempt，同时在同一事务保存 `queued` job。会话已有 queued/reserved/claimed 返回 `409 worker_job_pending`；不支持的生产路径返回 `422 remote_worker_unsupported`，原参数值、预览归属和修订校验继续适用。B 的 `manual_rebuild_available` 在此模式为 true，不表示源码参数或其他 CAD producer 也可执行。
+自 schema 14 起保存全 Store 的不可变 owner 和任务领取状态，不新增租约、凭据或自动接替记录。参数接收继续返回 `201` 和冻结 attempt，同时在同一事务保存 `queued` job。会话已有 queued/reserved/claimed 返回 `409 worker_job_pending`；不支持的生产路径返回 `422 remote_worker_unsupported`，原参数值、预览归属和修订校验继续适用。`manual_rebuild_available` 在此模式仅对公开 B 的孔深声明和通过 `washer_base` 核验的源码参数声明为 true。
 
 | 请求 | 输入与响应 |
 | --- | --- |
@@ -593,7 +594,7 @@ API 与 Worker 必须配对升级。Worker 在独立卷原子写入并同步 `ac
 
 ### 单 Worker 建模状态与撤回
 
-在 `--single-worker` 模式，`GET /v1/sessions/{sid}` 对当前尝试、`GET /v1/attempts/{aid}` 对指定尝试返回可选的 `worker_job`，例如 `{"phase":"queued","can_stop":true}`。仅公开 B 手调、方垫片首件和改径作业带此字段。会话与尝试原有的 `state` 保持不变。读取阶段无需提供 Worker 身份，响应禁止缓存。
+在 `--single-worker` 模式，`GET /v1/sessions/{sid}` 对当前尝试、`GET /v1/attempts/{aid}` 对指定尝试返回可选的 `worker_job`，例如 `{"phase":"queued","can_stop":true}`。仅公开 B 手调、方垫片首件和方垫片单参数作业带此字段。等待在线决策或追问时没有作业。会话与尝试原有的 `state` 保持不变。读取阶段无需提供 Worker 身份，响应禁止缓存。
 
 | phase | 含义 |
 | --- | --- |
@@ -771,6 +772,8 @@ Web 的 `SliceConversation` 为当前已知 session 独立加载服务器目录�
 
 其他错误包括已知切片未经明确确认（`409 queue_slice_unconfirmed`），确认 ID 或凭证摘要和指定切片不符（`409 queue_confirmation_mismatch`），未知切片、队列项或清单外文件（`404 not_found`）。无效分页范围、未知请求字段返回 `bad_input`。此处 `printable` 仅为本机待打印归档就绪状态。用真实 H2C 双盘从 HTTP 复现见 [M4 队列验收](m4-queue-validation.md)。
 
+工作台从队列复核只使用 GET。单项必须匹配已选择的队列 ID、序号及完整 `binding`。客户端按冻结的审批核对来源预览和源码版本，按原切片和确认核对回执，通过队列文件地址读取配置与指定盘 G-code。校验失败时清空刀路并允许重试原项，不切换到当前候选。详见[浏览器复验](compose-deployment.md#复用公开双盘归档)。
+
 ## 预览源码 Git 版本
 
 完整快照通过验证、当前尝试仍具备写权限后，API 为新候选归档源码 Git commit。预览成功响应与之后的预览查询返回 `source_commit_id`。它是本地 Git 的完整对象 ID，由 API 生成；普通消息的可选 `source_context` 回传已读取的值用于校验，不创建或指定任意 commit。顶层 `model_uid` 来自会话，仍与 producer 的 CAD 身份分开。Git 使用明确基准已有的登记 commit 作为父节点。较早的预览缺少登记时省略 `source_commit_id`。
@@ -861,7 +864,7 @@ PYTHONPATH="$PWD:$PWD/web/scripts" "$MARKER_CAD_PYTHON" \
 
 `--single-worker --worker-initial-project-decision EXEC` 复用普通会话消息及已有首件决策契约，默认关闭。领取结果中 `kind=initial_square_washer` 带 `model_uid` 与 `frozen_project`。Worker 通过现有预览 POST 带 `X-Marker-Worker-Id` 完成归档，须与已领取任务及冻结配方一致。身份检查沿用单人可信边界。
 
-未启用本地决策程序时可单独配置 [Responses](../deploy/provider.md)。在线首件须提供 `source_context`，其中预览和提交均为空，修订为当前值。缺少上下文时只保存消息，不创建尝试或调用模型。仅在此入口，严格 schema 的三个 `number` 可以带冗余小数尾零，`6.200` 与 `6.2` 生成相同尺寸。去尾零后仍超过两位小数、指数、字符串和越界尺寸均拒绝。API 不把失败详情写进消息回执，工作台从会话 `progress` 事件的 `scripted_reply` 读取固定提示。只有 `status=incomplete` 且 `incomplete_details.reason=max_output_tokens` 才提示输出达到上限。
+未启用本地决策程序时可单独配置 [Responses](../deploy/provider.md)。在线首件须提供 `source_context`，其中预览和提交均为空，修订为当前值。缺少上下文时只保存消息，不创建尝试或调用模型。在线首件的三个 `number` 和在线单参数决策的 `value` 都可以带冗余小数尾零，`6.200` 与 `6.2` 生成相同尺寸。去尾零后仍超过两位小数、指数、字符串和越界尺寸均拒绝。API 不把失败详情写进消息回执，工作台从会话 `progress` 事件的 `scripted_reply` 读取固定提示。只有 `status=incomplete` 且 `incomplete_details.reason=max_output_tokens` 才提示输出达到上限。
 
 在线补答使用新的提交 UUID 和最新输入修订，以 `source_context.clarification_of` 指向本会话当前首件追问。过期或跨会话指向返回 `409 source_clarification_stale`。过期 `x-provider-version` 返回 `409 provider_changed`。配置版本有效但追问的内存绑定已失效时，API 保留新消息，结束该次尝试并提示完整重述，旧原文不会发送给新配置。同一次保存下最多附带两条原文、共 2048 字节和固定问题。若还需继续追问且会超过该限制，工作台提示改为一次写全。`no_action` 也有明确提示且无 CAD 任务。见[回环验收](../deploy/provider.md)。
 
@@ -869,7 +872,7 @@ PYTHONPATH="$PWD:$PWD/web/scripts" "$MARKER_CAD_PYTHON" \
 
 ### 单 Worker 的方垫片改径
 
-`POST /v1/sessions/{sid}/messages` 可用原 `source_context` 选定同会话的有源方垫片，包括历史版。基准填写该版的预览 UUID 和完整源码提交，修订填写会话最新值。普通发送「把孔径改为 8.8 mm」即可。允许 `attachments: []` 或该版唯一圆柱孔壁的一条标注。服务端只接受已核对的固定三文件配方，父 BREP 的 Base64 最多 512 KiB。不会从会话当前候选或附件推断基准，也不会调用首件 Provider。网页仍需在当前标签解锁模型设置并明确打开历史版本才会发送该目标。这个本地操作不需要模型请求头。
+`POST /v1/sessions/{sid}/messages` 可用原 `source_context` 选定同会话的有源方垫片，包括历史版。基准填写该版的预览 UUID 和完整源码提交，修订填写会话最新值。普通发送「把孔径改为 8.8 mm」即可。允许 `attachments: []` 或该版唯一圆柱孔壁的一条标注。服务端只接受已核对的固定三文件配方，父 BREP 的 Base64 最多 512 KiB。不会从会话当前候选或附件推断基准，也不会调用首件 Provider。网页需明确打开要修改的归档。此本地操作无需解锁模型设置或提供模型请求头。
 
 - 「孔径改为」「孔径改成」或明确的中心通孔直径命令接受 `mm` 或「毫米」的绝对值，2 mm 至边长减 4 mm，最多两位小数。只更改 `dimensions.py` 的 `HOLE_DIAMETER_MM`。整毫米按固定配方写成整数。消息、尝试和 `washer_hole` 任务在同一事务接受，成功只新增一个以选定版为父的预览及 Git 提交。
 - 「把孔径改大一点」或缺单位、数值越界等请求只记录追问，`GET /v1/attempts/{id}` 返回 `awaiting_input` 和 `source_dialogue.clarification.need=source_washer_diameter`。原值不变时返回 `source_unchanged`。用新提交 UUID、原预览和 commit、最新修订及 `clarification_of` 指向该追问后可补答「8.8 mm」。无追问的裸数字不建模。
@@ -879,3 +882,12 @@ PYTHONPATH="$PWD:$PWD/web/scripts" "$MARKER_CAD_PYTHON" \
 验收用已构建的 `web/dist`、Chromium、Playwright 和项目 CAD Python。在仓库根运行 `cargo test --locked --test worker_washer_chat -- --ignored --nocapture`。测试用两份固定配方导入合成历史，打开工作台普通发送、追问并补答，核对唯一任务、旧档所有下载摘要、父提交以及新旧实体的布尔差异。只使用本机地址和临时测试配置。
 
 管理员配置的离线标注决策仍限制为当前版本，且返回值必须与「只改这个孔，直径改为 8.8 mm」中明确给出的声明孔径一致。已有公开 Ø8 方垫片归档（含 manifest.json 和 source 目录）可用 `python3 tests/worker_hole_message.py target/debug web/dist /path/to/root-archive` 复验离线 Ø8.8 回放。
+
+### 单 Worker 的方垫片单参数编辑
+
+明确选定同会话内置方垫片后，用户有两种单参数入口。两者都按选定归档声明校验范围、步进和原值。新版声明 `hole_diameter_mm`（2 mm 到边长减 4 mm）和 `thickness_mm`（1–30 mm），步进 0.01 mm。只声明孔径的旧版仅能改孔径。编辑只对选定源码提交派生一个子版。
+
+- 「打开参数草稿」沿用 `parameter-edits`，无需模型。撤回已确认时，面板保留最后成功的归档和参数值，只清除对应的已撤回的输入。真正失败的重建仍可重试。
+- 普通消息优先匹配本地改径。启用在线配置后，选定版的无附件纯文本可提交单参数决策。API 保存消息与带 `decision:"provider_parameter"` 的受理回执，在事务外请求模型。模型可请求追问、返回 `no_action` 或给出一项 `{parameter_id,value}`。前两种情况结束尝试，不派发作业。单参数通过校验后，API 在同一事务替换临时目标并创建 `washer_hole`。原受理回执始终不变。
+- 在线追问 `source_washer_parameter` 要求说明参数和目标绝对值。仅 `source_washer_thickness` 允许直接补答「5 mm」并锁定厚度。补答必须携带原版预览、源码提交、最新修订和当前 `clarification_of`。配置或绑定失效时不会把旧原文发往新地址，厚度补答也不会退回本地改径。
+- API 复核用户消息中唯一带单位的数值及参数声明。直接发送时，参数名和增量语义仍依赖模型判断。请明确写出目标绝对值并在审批前复核几何。配置范围、输入限制和失败处理见[模型设置](../deploy/provider.md)。

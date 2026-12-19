@@ -1,6 +1,6 @@
 # 单机 API + Worker 部署
 
-API 容器提供生产 Web、持久状态和 CAD 查询。Worker 容器运行受限 `cad-agent` 与真实 CadQuery。早期试用镜像仅支持公开 B 样件的参数修改。本地候选还支持[方垫片首件](../deploy/provider.md)、[选定方垫片改径](api-contract.md#单-worker-的方垫片改径)和下述可选切片。实际可用功能以两镜像共同的发布提交为准。
+API 容器提供生产 Web、持久状态和 CAD 查询。Worker 容器运行受限 `cad-agent` 与真实 CadQuery。早期试用镜像仅支持公开 B 样件的参数修改。本地候选还支持[方垫片首件](../deploy/provider.md)、[选定方垫片单参数编辑](api-contract.md#单-worker-的方垫片单参数编辑)、排队撤回、下述可选切片及只读队列复核。实际可用功能以两镜像共同的发布提交为准。
 
 ## 配对升级与执行授权
 
@@ -53,6 +53,29 @@ Chromium 在空白项目通过「模型设置」配置 HTTPS 回环替身，经�
 只验证审批绑定可运行 `python3 -B tests/worker_slice_target_browser.py target/debug web/dist`。该用例通过实际 Worker 生成历史版和新候选，刻意关闭切片。审批成功后的切片请求应收到 `503 slicer_disabled`，此时没有切片作业。
 
 离线改孔测试 `tests/worker_hole_message.py` 可在原有三个参数后追加一个不存在的目标目录。成功停止测试服务后复制合成 API 数据，供后续按原提交核验审批与切片。
+
+### 单参数与撤回复验
+
+使用同一套二进制、生产 Web 和 CAD Python，模型请求只发给测试创建的本地 HTTPS 替身，无需供应商凭据。
+
+```sh
+python3 -B tests/worker_provider_parameter.py target/debug web/dist /usr/bin/chromium
+python3 -B tests/worker_parameter_withdrawal.py target/debug web/dist /usr/bin/chromium
+```
+
+先核对历史 Ø8 的厚度派生、错误输入和服务重启。串联用例在同一会话完成本地改径、选中旧版、在线厚度追问与排队撤回。检查旧任务未启动 CAD，接续任务仍以 Ø8 为父。再通过参数草稿撤回一次，刷新后仍显示上次成功的厚度值，无错误重试。
+
+### 复用公开双盘归档
+
+已有完整测试夹具时仅运行第二条命令。首次准备需新的目录、Bambu 可执行文件和 BBL 预设，使用公开模型 A 的一次 H2C 双盘切片。夹具含合成 API 数据库与冻结引用，请放在仓库外，仅用于本机测试。
+
+```sh
+python3 -B tests/queue_review_replay.py --fixture "$FIXTURE" --prepare \
+  --bambu-studio "$BAMBU_STUDIO" --bambu-profiles "$BAMBU_PROFILES"
+python3 -B tests/queue_review_replay.py --fixture "$FIXTURE"
+```
+
+复验复制夹具到临时目录，启动不带切片器的 API，无需 Worker。生产 Web 只允许本机 GET。浏览器打开 A 的第 2 盘后，独立的测试客户端提交公开 B 作为新候选。检查原版、原盘、刷新后的层位、跨会话查看及业务表不变，另以 B 代替 A 或错盘字节验证拒绝及重试。
 
 ## 拉取已发布的同版镜像
 
@@ -128,6 +151,6 @@ docker compose -f deploy/compose.yml -f deploy/compose.build.yml down
 
 ### 本地候选 · 空会话首件
 
-未配置决策的空白会话默认只保存对话。启用[在线模型设置](../deploy/provider.md)时须关闭离线决策。使用离线决策时，管理员可在 API 服务中将可信离线决策程序只读挂载到固定位置，并设置 `MARKER_WORKER_INITIAL_PROJECT_DECISION` 为容器内可执行文件的绝对路径。Worker 无需该程序。支持固定方垫片首件及其单孔标注改径，需决策程序分别支持两种输入。不提供通用自然语言模型。请用同版本 API 和 Worker。首次启动升级到 schema 22，升级前停机备份两卷。
+未配置决策的空白会话默认只保存对话。启用[在线模型设置](../deploy/provider.md)时须关闭离线决策。使用离线决策时，管理员可在 API 服务中将可信离线决策程序只读挂载到固定位置，并设置 `MARKER_WORKER_INITIAL_PROJECT_DECISION` 为容器内可执行文件的绝对路径。Worker 无需该程序。离线程序用于固定方垫片首件及其单孔标注改径，需分别支持两种输入。普通本地改径与手动参数草稿无需在线模型。不提供通用自然语言模型。请用同版本 API 和 Worker。首次启动升级到 schema 22，升级前停机备份两卷。
 
 本机验证可在构建 API、cad-agent 和 Web 后执行 `python3 tests/worker_first_message.py target/debug web/dist`。脚本使用临时目录和回环端口，分别验证默认保存和显式启用仓库离线测试决策。它实际运行 Worker、CAD 和归档下载，不验证容器或前端。

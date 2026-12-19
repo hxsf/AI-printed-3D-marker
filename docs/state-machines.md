@@ -72,13 +72,14 @@ stateDiagram-v2
 
 ## 显式单 Worker 的持久领取
 
-这一分支在 `--single-worker` 下接受公开 B 的类型化参数修改、受限 STEP 导入、[可选方垫片首件](#单-worker-的首件交接)和[选定方垫片的普通消息改径](#单-worker-的方垫片改径)。未启用时仍走原 `AgentSupervisor`。以下逐尝试 Docker 生命周期不适用于此分支。下图的等待阶段位于 API 内，此时尚无 Worker 任务。
+这一分支在 `--single-worker` 下接受公开 B 与内置方垫片的类型化参数修改、受限 STEP 导入、[可选方垫片首件](#单-worker-的首件交接)、[本地改径](#单-worker-的方垫片改径)和[在线单参数编辑](#单-worker-的在线单参数编辑)。未启用时仍走原 `AgentSupervisor`。以下逐尝试 Docker 生命周期不适用于此分支。下图的等待阶段位于 API 内，此时尚无 Worker 任务。
 
 ```mermaid
 stateDiagram-v2
     [*] --> Saved: 在线发送缺少 source_context，仅保存消息
     [*] --> Waiting: 已受理在线首件消息，等待模型决策
-    Waiting --> Queued: 在同一事务写入首件检查点和任务
+    [*] --> Waiting: 选版消息已标记 provider_parameter
+    Waiting --> Queued: 原子写入首件检查点或单参数目标及对应任务
     Waiting --> Finished: 追问、无需建模或决策失败
     Waiting --> Interrupted: API 重启，核实未派发后结束尝试
     [*] --> Queued: 核对归属及参数、STEP 字节或方垫片计划后同事务入队
@@ -100,7 +101,7 @@ stateDiagram-v2
 
 构建二进制和生产 Web 后，运行 `python3 -B tests/worker_model_job_http.py target/debug web/dist` 检查会话与修订绑定、重复请求、写入回滚、领取与确认竞争、迟到写入、同项目接续和 STEP 边界。再运行 `python3 -B tests/worker_model_job_browser.py target/debug web/dist`，用 Chromium、Playwright、OpenSSL、CadQuery 和回环 HTTPS 替身，从对话撤回排队首件、重新发送，核对另一项目实际领取、授权、启动、退出结算和重启后的预览。改径撤回回执丢失后须从 GET 恢复，旧版所有归档摘要保持一致。
 
-启动时，API 核对会话与当前尝试均为 `running`、输入修订一致，且首件目标、受理事件、原消息和冻结输入相符。只有尚无基准、检查点、预览和任何 Worker 任务的尝试才进入中断结算。API 在一个即时事务中追加可见的 `progress` 消息（`code=provider_interrupted`）和 `attempt_finished`，将尝试置为 `failed`、会话置为 `idle`，保留消息、尝试 ID 和输入修订。重启与原提交重试都不重发模型请求。用户可按当前修订发起新请求，同项目其他会话也可继续。已入队或已领取的任务仍走原结算流程。
+启动时，API 核对会话与当前尝试均为 `running`、输入修订一致，且首件目标、受理事件、原消息和冻结输入相符。首件恢复只接受尚无基准、检查点、预览和任何 Worker 任务的尝试。在线改参另需有基准、`provider_parameter` 标记和匹配的原消息、提交及临时目标，同样不得有检查点、预览或任务。API 在一个即时事务中追加可见的 `progress` 消息（`code=provider_interrupted`）和 `attempt_finished`，将尝试置为 `failed`、会话置为 `idle`，保留消息、尝试 ID 和输入修订。重启与原提交重试都不重发模型请求。用户可按当前修订发起新请求，同项目其他会话也可继续。已入队或已领取的任务仍走原结算流程。
 
 构建 API、cad-agent 和 Web 后，用 `python3 tests/worker_provider_recovery.py target/debug web/dist` 在临时目录复验。脚本使用本机 HTTPS 替身、OpenSSL 和 CadQuery，在等待模型回复时强制结束测试 API，检查两次重启、迟到写入拒绝、显式续发和原任务及归档读回。
 
@@ -564,6 +565,8 @@ stateDiagram-v2
 
 持久化的是不可变队列绑定和可一次写入的取消时间。API 对未取消项按当次完整性核对派生 `pending` 或 `blocked`，不把旧的可用状态缓存成结果。取消优先显示 `cancelled`，归档状态仍独立核对。对同一次确认的重试会保留原队列项及取消时间，归档异常时返回错误。若要再次加入队列，可创建并确认新的切片作业。
 
+复核是独立的浏览器状态。选择原队列项与盘号后进入校验，核对通过才显示刀路。切盘或刷新会重新核对对应引用，迟到结果不能覆盖新选择。错误时清空画布，重试仍绑定原项。待打印及已取消的完整归档可复核，阻塞或缺失归档不能用其他模型代替。整个过程不改变上图中的持久状态。
+
 `printable` 只表示未取消且归档完整的本机待打印项。状态机止于等待、阻塞或取消。 [HTTP 契约](api-contract.md#m4--本机待打印队列)
 
 ## 本地正式发布
@@ -688,6 +691,7 @@ stateDiagram-v2
     Restate --> Bound: 单独重述改径要求
     AwaitingInput --> Bound: 新 UUID 补答绑定当前追问、原基准与最新修订
     Bound --> Queued: 已验证的直径与唯一补丁
+    Queued --> Cancelled: 预约前按尝试和修订撤回
     Queued --> Reserved: 原 Worker 预约 washer_hole
     Reserved --> Claimed: 确认执行
     Claimed --> Archived: 一次性归档子版、差异和源码提交
@@ -695,3 +699,25 @@ stateDiagram-v2
 ```
 
 两类追问沿用 `scripted-cad-clarification/v1`，原会话回到 idle。查询都显示 `awaiting_input`，不写 Worker 任务，不改变当前预览。`source_washer_diameter` 可补答带单位的目标直径，`source_washer_command` 要求单独重述修改范围。补答不沿用其他会话、其他版本或过期追问。生成时只有固定配方的孔径发生变化，旧版及当时的当前版都保留完整归档。原离线标注程序的当前版限制保留。
+
+### 单 Worker 的在线单参数编辑
+
+```mermaid
+stateDiagram-v2
+    [*] --> Selected: 用户明确选择已核验的同会话归档
+    Selected --> Local: 既有改径命令或本地追问补答
+    Selected --> Deciding: 受理纯文本并保存 provider_parameter
+    Selected --> Queued: 参数草稿提交一项合法声明值
+    Local --> Queued: 有效孔径
+    Local --> LocalAsk: 需补充孔径或重述范围
+    LocalAsk --> Local: 补答仍绑定本地追问
+    Deciding --> OnlineAsk: 询问参数或厚度
+    OnlineAsk --> Deciding: 同一配置、版本和追问的相邻补答
+    Deciding --> Finished: 无操作、校验失败或 API 重启中断
+    Deciding --> Queued: 核对目标并原子写入补丁和任务
+    Queued --> Cancelled: 撤回先提交，空闲且无新预览
+    Queued --> Reserved: 预约先提交，禁止撤回
+    Reserved --> Settled: 原 Worker 确认、建模、结算
+```
+
+两种追问都释放项目，尝试查询显示 `awaiting_input`，不会出现撤回按钮。在线追问锁定原配置和归档，厚度补答不会进入本地改径。撤回后用新消息明确提出下一项修改，重放旧撤回只读原回执。撤回只清除对应任务的跟踪和输入。参数草稿保留上次成功的值及用户后来输入的内容。见[单参数契约](api-contract.md#单-worker-的方垫片单参数编辑)和[串联复验](compose-deployment.md#单参数与撤回复验)。

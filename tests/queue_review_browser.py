@@ -87,7 +87,7 @@ class Review(QueueHTTP):
         self.check_binding(item, preview, approval, ready, selection)
         return item, files
 
-    def open_queue(self, browser, sid, current=None):
+    def open_queue(self, browser, sid, current=None, *, count=2):
         page = browser.new_page(base_url=self.url, viewport={"width": 1550, "height": 1000})
         self.addCleanup(page.close)
         record_web_crypto(page.context)
@@ -111,7 +111,7 @@ class Review(QueueHTTP):
             allowed.clear()
         button(page, "添加控件").click()
         button(page, "本机待打印队列").click()
-        expect(page.locator("[data-queue-id]")).to_have_count(2)
+        expect(page.locator("[data-queue-id]")).to_have_count(count)
         return page
 
     def test_frozen_queue(self):

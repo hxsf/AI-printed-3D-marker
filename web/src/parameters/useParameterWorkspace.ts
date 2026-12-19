@@ -125,6 +125,12 @@ export function useParameterWorkspace(sessions: SessionReview[], refresh: () => 
       }
       writeDraft({ ...draft, build: undefined, held: undefined })
       if (selected) {
+        // A queued withdrawal shares the failed attempt state, but never ran
+        // CAD. Keep the last applied preview and discard only this input.
+        if (attempt.state === 'failed' && attempt.worker_job?.phase === 'cancelled') {
+          writeInput(draft.id)
+          continue
+        }
         const detail = attempt.state === 'failed' ? 'CAD 重建失败，已保留上次成功版本'
           : attempt.state === 'superseded' ? '本次重建已被接替，已保留上次成功版本'
             : '重建回执与归档不匹配，已保留上次成功版本'

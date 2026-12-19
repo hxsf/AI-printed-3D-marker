@@ -8,7 +8,7 @@
 
 ## 显式单 Worker 的范围
 
-`--single-worker` 是与原 `AgentSupervisor` 分开的可选运行方式，未启用时原完整模式不变。它处理已有公开 B 参数声明下的 `parameter-edits` 和独立的[旧 STEP 会话转换实验](project-sessions.md#从单实体-step-开始只读会话)。普通消息中，只有通过 API 校验并入队的[可选首件](api-contract.md#单-worker-的可选首件)和[方垫片改径](api-contract.md#单-worker-的方垫片改径)进入下述领取流程。Worker 不接受任意代码或模型输出，不使用模型凭据。
+`--single-worker` 是与原 `AgentSupervisor` 分开的可选运行方式，未启用时原完整模式不变。它处理公开 B 孔深与内置方垫片的 `parameter-edits` 和独立的[旧 STEP 会话转换实验](project-sessions.md#从单实体-step-开始只读会话)。普通消息中，只有通过 API 校验并入队的[可选首件](api-contract.md#单-worker-的可选首件)、[本地改径](api-contract.md#单-worker-的方垫片改径)和[在线单参数编辑](api-contract.md#单-worker-的方垫片单参数编辑)进入下述领取流程。Worker 不接受任意代码或模型输出，不使用模型凭据。
 
 [对话文件](api-contract.md#对话文件回执)只由 API 暂存并绑定消息。上传输入为同会话字节与摘要，输出为不可变版本回执。发送输入仅包含选中回执和普通消息内容，输出为持久消息。Agent 不接收文件字节、路径或执行指令，所有模式均不从该消息自动建立尝试。文件回执不能代替 CAD 标注、源码或 Worker 领取凭据。
 
