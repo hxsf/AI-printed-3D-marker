@@ -600,7 +600,9 @@ API 与 Worker 必须配对升级。Worker 在独立卷原子写入并同步 `ac
 
 仅会话 GET 可额外返回顶层 `"recent_worker_claim_rejection":"worker_owner_mismatch"`。API 在全局领取位置空闲、同一尝试排在队首期间，实际多次拒绝了身份不符的 `POST /v1/worker/jobs/claim`。这些拒绝至少跨 1 秒，相邻间隔和最近一次距今均小于 5 秒。原身份通过领取检查、离开队首、过期或 API 重启后不再返回。没有该字段时 Worker 状态未知。轮询间隔过长也可能没有提示。
 
-该字段只说明 API 拒绝过领取请求。单机接口没有 Worker 凭据认证，无法证明请求来自哪个进程、是否丢卷或 Worker 是否存活。诊断不接受客户端自报，不回传标识、路径或日志。空队列、已有预约或执行、单次拒绝、其他入口的身份错误和等待时长都不能触发提示。`GET /health` 仍只检查 API。见[排队时检查 Worker](compose-deployment.md#排队时检查-worker)。
+原因码同时附带 `recent_worker_claim_rejection_ttl_ms`。API 将本次拒绝记录的剩余有效期向下取整到 250 毫秒，不足 250 毫秒时两个字段都省略。浏览器从发出本次会话 GET 时开始扣减有效期。即使下一次轮询卡住，到期也恢复「Worker 状态未知」。迟到的旧响应不能重新点亮提示。
+
+该提示只说明 API 拒绝过领取请求。单机接口没有 Worker 凭据认证，无法证明请求来自哪个进程、是否丢卷或 Worker 是否存活。诊断不接受客户端自报，不回传标识、路径或日志。空队列、已有预约或执行、单次拒绝、其他入口的身份错误和等待时长都不能触发提示。`GET /health` 仍只检查 API。见[排队时检查 Worker](compose-deployment.md#排队时检查-worker)。
 
 | phase | 含义 |
 | --- | --- |

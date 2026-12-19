@@ -122,11 +122,13 @@ export interface SessionState {
   state: 'idle' | 'running'
   worker_job?: ModelJob
   recent_worker_claim_rejection?: 'worker_owner_mismatch'
+  recent_worker_claim_rejection_ttl_ms?: number
   sample_recess_edit_available?: boolean
   scripted_replay?: boolean
 }
 
 export interface SessionReview extends SessionSource {
+  claimRejectionUntil?: number
   previews: Preview[]
   events: SessionEvent[]
   attempts: Record<string, SessionAttempt>
@@ -199,6 +201,9 @@ async function loadSession(source: SessionSource, signal: AbortSignal, previous?
     if (page.length < 1000) break
     cursor = page[page.length - 1].id
   }
+  // Charge the entire round trip to the hint's lifetime. A deferred response
+  // or a slow preview/attempt read cannot renew an old rejection.
+  const requested = performance.now()
   const [status, previews] = await Promise.all([
     json<SessionState>(root, signal),
     !previous || updates.some(event => event.kind === 'preview')
@@ -206,6 +211,9 @@ async function loadSession(source: SessionSource, signal: AbortSignal, previous?
         previous?.previews.find(saved => saved.id === preview.id) ?? preview))
       : Promise.resolve(previous.previews),
   ])
+  const ttl = status.recent_worker_claim_rejection_ttl_ms ?? 0
+  const claimRejectionUntil = status.recent_worker_claim_rejection === 'worker_owner_mismatch' &&
+    Number.isSafeInteger(ttl) && ttl > 0 && ttl <= 5000 ? requested + ttl : undefined
   if (previous && !updates.length &&
       status.input_revision === previous.status.input_revision && status.state === previous.status.state &&
       status.current_attempt_id === previous.status.current_attempt_id &&
@@ -215,8 +223,8 @@ async function loadSession(source: SessionSource, signal: AbortSignal, previous?
       status.scripted_replay === previous.status.scripted_replay &&
       !Object.values(previous.attempts).some(attempt => needsRefresh(attempt) && attempt.id !== status.current_attempt_id)) {
     // The live claim hint can change without an event or a job transition.
-    return status.recent_worker_claim_rejection === previous.status.recent_worker_claim_rejection
-      ? previous : { ...previous, status }
+    return claimRejectionUntil === previous.claimRejectionUntil
+      ? previous : { ...previous, status, claimRejectionUntil }
   }
   const attemptIds = new Set(updates.map(event => event.attempt_id))
   if (!previous) previews.forEach(preview => attemptIds.add(preview.attempt_id))
@@ -230,7 +238,7 @@ async function loadSession(source: SessionSource, signal: AbortSignal, previous?
     Object.entries(attempts).some(([id, attempt]) => attempt.session_id !== source.id || attempt.id !== id)) {
     throw new Error('读取到不匹配的会话或执行记录，已停止打开')
   }
-  return { ...source, status, previews, attempts, events: [...previous?.events ?? [], ...updates] }
+  return { ...source, status, claimRejectionUntil, previews, attempts, events: [...previous?.events ?? [], ...updates] }
 }
 
 // /complete can follow the final attempt event immediately before a new turn.

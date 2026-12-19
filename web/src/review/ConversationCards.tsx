@@ -1,5 +1,5 @@
 import { Box, ChevronDown, Layers2, Play } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ownsSubmission } from '../parameters/draftStorage'
 import { queued, QueueWithdrawal } from '../parameters/QueueWithdrawal'
 import { RequestError } from './api'
@@ -39,6 +39,17 @@ function revealQueuedJob(row: HTMLDivElement | null) {
   row?.scrollIntoView({ block: 'nearest' })
 }
 
+// A hung poll produces neither a replacement session nor a read error.
+function useFreshRejection(until?: number) {
+  const [expired, setExpired] = useState<number>()
+  useEffect(() => {
+    if (until === undefined) return
+    const timer = window.setTimeout(() => setExpired(until), Math.ceil(until - performance.now()))
+    return () => window.clearTimeout(timer)
+  }, [until])
+  return until !== undefined && until !== expired && performance.now() < until
+}
+
 function ModelJobState({ session, attempt, refresh, readError, manual }: {
   session: SessionReview; attempt: SessionAttempt; refresh: () => void; readError?: string; manual?: boolean
 }) {
@@ -46,13 +57,14 @@ function ModelJobState({ session, attempt, refresh, readError, manual }: {
   const [error, setError] = useState('')
   const job = attempt.worker_job
   const status = session.status
+  const fresh = useFreshRejection(status.current_attempt_id === attempt.id ? session.claimRejectionUntil : undefined)
   if (!job || attempt.session_id !== session.id) return null
   const phase = stopState === 'cancelled' ? 'cancelled' : job.phase
   // A message can also produce parameter_edit, even without source_dialogue.
   // Only the standalone parameter run can expose draft recovery.
   const waiting = phase === 'queued' && queued(status, attempt)
   const canStop = waiting && (manual || ownsSubmission(attempt))
-  const rejected = waiting && !readError && status.recent_worker_claim_rejection === 'worker_owner_mismatch'
+  const rejected = waiting && !readError && fresh
   async function stop() {
     if (!canStop || stopState !== 'idle' || readError || (!manual && !ownsSubmission(attempt))) return
     setStopState('pending')

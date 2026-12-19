@@ -93,8 +93,11 @@ pub(super) fn read_session(store: &Store, sid: &str) -> Result<Value> {
     {
         // Live queue evidence belongs to this session poll, never to the
         // historical attempt or the authorization/cancellation decision.
-        if job.phase == "queued" && store.claim_rejections.repeated_for(aid) {
+        if job.phase == "queued"
+            && let Some(ms) = store.claim_rejections.remaining_ms(aid)
+        {
             row["recent_worker_claim_rejection"] = json!("worker_owner_mismatch");
+            row["recent_worker_claim_rejection_ttl_ms"] = json!(ms);
         }
         row["worker_job"] = job.view();
     }

@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import sys
 from tempfile import TemporaryDirectory
+from time import monotonic
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -27,6 +28,7 @@ UNKNOWN = "Worker 状态未知"
 REFUSED = "领取请求多次被拒（身份不匹配）"
 MISMATCH = "worker_owner_mismatch"
 REASON = "recent_worker_claim_rejection"
+TTL = REASON + "_ttl_ms"
 QUEUED = dict(phase="queued", can_stop=True)
 
 
@@ -81,10 +83,11 @@ def check(browser, bins, web, tmp):
             assert get(members)["active_session_id"] == sid
             assert get("/v1/sessions/" + sibling + "/messages", initial(), 409)["error"]["code"] == "project_busy"
             idle = get("/v1/sessions/" + sibling)
-            assert "worker_job" not in idle and REASON not in idle
+            assert "worker_job" not in idle and REASON not in idle and TTL not in idle
             observed, attempt = get(root), get("/v1/attempts/" + aid)
             assert observed["worker_job"] == attempt["worker_job"] == QUEUED
-            assert observed[REASON] == MISMATCH and REASON not in attempt
+            assert observed[REASON] == MISMATCH and REASON not in attempt and TTL not in attempt
+            assert 0 < observed[TTL] <= 5000 and observed[TTL] % 250 == 0
             assert owner(original) == owner(live)
             private = [owner(original)[0], events(empty)[0]["worker_id"], str(tmp),
                        "worker_id", "journal_id", "workspace_path"]
@@ -131,18 +134,41 @@ def check(browser, bins, web, tmp):
         wrong = dict(other, input_revision=2, journal_id=str(uuid4()))
         assert get(path + "/confirm", wrong, 409)["error"]["code"] == MISMATCH
         assert get(root)["worker_job"] == get("/v1/attempts/" + second)["worker_job"] == QUEUED
-        assert REASON not in get(root)
+        assert REASON not in get(root) and TTL not in get(root)
         expect(status).to_contain_text("排队中，等待领取")
         expect(status).not_to_contain_text(REFUSED)
         attempt_reads.clear()
+        # Hold a *real* successful GET past expiry. Hold the next poll too so
+        # a newer response cannot mask the stale reply even for a single poll.
+        held = []
+
+        def wait_for_poll(number):
+            end = monotonic() + 8
+            while len(held) < number and monotonic() < end:
+                page.wait_for_timeout(25)
+            assert len(held) == number
+            return held[-1]
+
         with worker(bins, empty, url):
             check_refusal(second)
+            page.route(url + root, lambda route: held.append(route), times=2)
+            delayed = wait_for_poll(1)
+            reply = delayed.fetch(max_redirects=0)
+            assert reply.ok and reply.json()[REASON] == MISMATCH
+        stopped = monotonic()
         expect(status).to_contain_text(UNKNOWN, timeout=12_000)
-        assert get(root)["worker_job"] == QUEUED and REASON not in get(root)
+        while monotonic() - stopped < 5.1:
+            page.wait_for_timeout(100)
+        assert get(root)["worker_job"] == QUEUED and REASON not in get(root) and TTL not in get(root)
+        delayed.fulfill(response=reply)
+        following = wait_for_poll(2)
+        expect(status).to_contain_text(UNKNOWN)
+        expect(status).not_to_contain_text(REFUSED)
+        following.continue_()
         with worker(bins, empty, url):
             check_refusal(second)
         assert not attempt_reads  # Hint-only changes use the existing session poll.
-        print("PASS new attempt, one rejected claim, invalid diagnostics, expiry and renewed evidence")
+        print("PASS new attempt, single refusal, invalid diagnostics, stalled and late GET, expiry and renewal")
 
         # Lose the first successful reply to inspect the reservation before CAD starts.
         shutil.copytree(original / "worker", live / "worker")

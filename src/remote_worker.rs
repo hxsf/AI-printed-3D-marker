@@ -64,14 +64,16 @@ impl ClaimRejections {
         });
     }
 
-    pub(crate) fn repeated_for(&self, aid: &str) -> bool {
-        self.0.lock().is_ok_and(|record| {
-            record.as_ref().is_some_and(|r| {
-                r.head == aid
-                    && r.last.duration_since(r.first) >= Duration::from_secs(1)
-                    && r.last.elapsed() < Self::FRESH
-            })
-        })
+    pub(crate) fn remaining_ms(&self, aid: &str) -> Option<u64> {
+        let record = self.0.lock().ok()?;
+        let r = record.as_ref()?;
+        if r.head != aid || r.last.duration_since(r.first) < Duration::from_secs(1) {
+            return None;
+        }
+        // The browser needs a conservative display lifetime, not a timestamp.
+        let left = Self::FRESH.checked_sub(r.last.elapsed())?;
+        let ms = left.as_millis() as u64 / 250 * 250;
+        (ms > 0).then_some(ms)
     }
 }
 
