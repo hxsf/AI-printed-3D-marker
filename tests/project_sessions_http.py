@@ -25,8 +25,8 @@ def submit(**fields):
 
 
 @contextmanager
-def api(binaries, data):
-    proc = subprocess.Popen([str(binaries / "marker-api"), "--data-dir", str(data), "--bind", "127.0.0.1:0"],
+def api(binaries, data, *options):
+    proc = subprocess.Popen([str(binaries / "marker-api"), "--data-dir", str(data), "--bind", "127.0.0.1:0", *options],
                             stdout=subprocess.PIPE, text=True)
     try:
         with selectors.DefaultSelector() as ready:
@@ -36,9 +36,9 @@ def api(binaries, data):
         assert line.startswith("LISTENING http://127.0.0.1:"), line
         origin = line.removeprefix("LISTENING ")
 
-        def request(path, body=None, status=200, raw=False):
+        def request(path, body=None, status=200, raw=False, headers=None):
             req = Request(origin + path, data=None if body is None else json.dumps(body).encode(),
-                          headers={"Content-Type": "application/json"})
+                          headers={"Content-Type": "application/json", **(headers or {})})
             try:
                 result = build_opener(ProxyHandler({})).open(req, timeout=15)
             except HTTPError as error:
