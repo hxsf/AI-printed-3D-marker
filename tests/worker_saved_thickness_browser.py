@@ -127,6 +127,51 @@ def lost_reply(page, tmp, get, old, current, posts):
     print("PASS lost acknowledgement, explicit retry after unlock retains the original archive and no new access")
 
 
+def locked_offsets(browser, url, get, old):
+    # A fresh tab has no authorization or existing draft. Its saved offset
+    # must offer the actual ancestor, never a computed value or latest child.
+    sid = old["session_id"]
+    root = "/v1/sessions/" + sid
+    before = get(root)
+    assert before["current_preview_id"] != old["id"]
+    page = local_page(browser, url)
+    record_web_crypto(page.context)
+    posts, errors = [], []
+    page.on("request", lambda r: posts.append(urlsplit(r.url).path) if r.method == "POST" else None)
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto("/?session=" + sid)
+    open_history(page, old)
+    # Only the initial explicit history click records a viewer action.
+    assert posts == [root + "/feedback-actions"], posts
+    posts.clear()
+    commands = ("thickness_mm += 1 mm", "thickness_mm -= 0.5 mm", "厚度 += 1 mm",
+                "increase thickness by 1 mm", "thickness = 5 mm", ASK)
+    chat = ("如何加厚？", "不想加厚了", "不要把厚度改为 5 mm", "厚度改成 5 mm 合适吗？")
+    for text in (*commands, *chat):
+        body, receipt = composer_send(page, sid, text)
+        assert receipt["source_dispatch"] == dict(status="disabled")
+        assert body["source_context"] == source_context(old, before["input_revision"])
+        message = card(page, text).last  # The same ASK was accepted in the unlocked tab.
+        if text in commands:
+            expect(message.get_by_role("status")).to_contain_text(SAVED)
+            expect(button(message, "打开修订 1 的参数草稿")).to_be_enabled()
+        else:
+            expect(message).to_have_text(text)
+    page.reload()
+    expect(card(page, ASK)).to_have_count(2)
+    expect(card(page, ASK).first).not_to_contain_text(SAVED)
+    expect(card(page, ASK).last.get_by_role("status")).to_contain_text(SAVED)
+    button(card(page, commands[0]), "打开修订 1 的参数草稿").click()
+    panel = page.get_by_role("region", name="参数", exact=True)
+    expect(panel.locator(".parameter-panel")).to_have_attribute("data-parameter-preview", old["id"])
+    expect(panel.get_by_role("textbox", name="thickness_mm")).to_have_value("4")
+    expect(panel.get_by_role("textbox", name="hole_diameter_mm")).to_have_value("8")
+    assert posts == [root + "/messages"] * (len(commands) + len(chat)), posts
+    assert get(root) == before and not errors, errors
+    page.close()
+    print("PASS locked assignments and offsets reopen original values only, questions and negation stay quiet")
+
+
 def check(browser, bins, tmp, get, url, endpoint, calls):
     sid, members = seed(browser, bins, tmp, get, url, endpoint)
     root = "/v1/sessions/" + sid
@@ -248,6 +293,7 @@ def check(browser, bins, tmp, get, url, endpoint, calls):
     expect(page.get_by_text(SAVED, exact=False)).to_have_count(1)
     print("PASS no resend on unlock, accepted question, queue, cancellation, failure and no_action stay distinct")
     lost_reply(page, tmp, get, old, current, posts)
+    locked_offsets(browser, url, get, old)
     assert len(jobs(tmp)) == 4 and len(calls) == 5
     assert len([event for event in events(tmp) if event["event"] == "cad_started"]) == 3
     assert not errors, errors

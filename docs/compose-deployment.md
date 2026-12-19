@@ -60,10 +60,11 @@ Chromium 在空白项目通过「模型设置」配置 HTTPS 回环替身，经�
 
 ```sh
 python3 -B tests/worker_provider_parameter.py target/debug web/dist /usr/bin/chromium
+python3 -B tests/worker_saved_thickness_browser.py target/debug web/dist /usr/bin/chromium
 python3 -B tests/worker_parameter_withdrawal.py target/debug web/dist /usr/bin/chromium
 ```
 
-先核对历史 Ø8 的厚度派生、错误输入和服务重启。串联用例在同一会话完成本地改径、选中旧版、在线厚度追问与排队撤回。检查旧任务未启动 CAD，接续任务仍以 Ø8 为父。再通过参数草稿撤回一次，刷新后仍显示上次成功的厚度值，无错误重试。
+先核对历史 Ø8 的绝对值与增减量派生、误选参数、歧义建议和服务重启。第二项从未解锁标签明确选版，验证消息提示、原值草稿、手动建模、切换会话和回执丢失后的显式重试。串联用例在同一会话完成本地改径、选中旧版、在线厚度追问与排队撤回。检查旧任务未启动 CAD，接续任务仍以 Ø8 为父。再通过参数草稿撤回一次，刷新后仍显示上次成功的厚度值，无错误重试。
 
 ### 复用公开双盘归档
 

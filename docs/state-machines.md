@@ -706,8 +706,11 @@ stateDiagram-v2
 stateDiagram-v2
     [*] --> Selected: 用户明确选择已核验的同会话归档
     Selected --> Local: 既有改径命令或本地追问补答
+    Selected --> SavedOnly: 在线改参未启用，仅保存消息
+    SavedOnly --> Draft: 用户打开匹配原版的可编辑草稿
+    Draft --> Queued: 用户另行输入并提交合法声明值
     Selected --> Deciding: 受理纯文本并保存 provider_parameter
-    Selected --> Queued: 参数草稿提交一项合法声明值
+    Selected --> Draft: 从参数面板手动打开
     Local --> Queued: 有效孔径
     Local --> LocalAsk: 需补充孔径或重述范围
     LocalAsk --> Local: 补答仍绑定本地追问
@@ -719,5 +722,7 @@ stateDiagram-v2
     Queued --> Reserved: 预约先提交，禁止撤回
     Reserved --> Settled: 原 Worker 确认、建模、结算
 ```
+
+仅保存的 `disabled` 回执没有尝试。Web 可以在明确的厚度修改消息旁显示原版草稿入口。该入口只读取并核对原版声明，既不授权建模，也不把消息里的数值填入草稿。解锁或重新聚焦不重发旧消息。
 
 两种追问都释放项目，尝试查询显示 `awaiting_input`，不会出现撤回按钮。在线追问锁定原配置和归档，厚度补答不会进入本地改径。撤回后用新消息明确提出下一项修改，重放旧撤回只读原回执。撤回只清除对应任务的跟踪和输入。参数草稿保留上次成功的值及用户后来输入的内容。见[单参数契约](api-contract.md#单-worker-的方垫片单参数编辑)和[串联复验](compose-deployment.md#单参数与撤回复验)。

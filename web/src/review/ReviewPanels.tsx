@@ -75,10 +75,13 @@ function savedThicknessTarget(message: Message, session?: SessionReview) {
   if (message.source_dispatch?.status !== 'disabled' || !session || message.session_id !== session.id ||
       !context?.base_preview_id || !context.source_commit_id || context.clarification_of ||
       message.attachments.length || message.files?.length) return
-  const text = message.text.trim()
-  const change = /厚度\s*(?:改|调整?|设置?|变)(?:为|成|到|至|一下)|厚度(?:增加|减少)|(?:修改|调整|设置)(?:一下)?厚度|加厚|减薄/
-  const direct = /^(?:厚度?|thickness_mm)\s*[:：=]?\s*\d|\b(?:set|change|adjust)\s+(?:the\s+)?thickness/i
-  if (!change.test(text) && !direct.test(text)) return
+  const text = message.text.trim().replace(/^(?:请\s*)?(?:把|将)?\s*/, '')
+  // Include the documented assignment and offset forms. A mention inside
+  // a question or a negated sentence is not a request to open a draft.
+  const change = /(?:^|[，,]\s*)(?:我?想)?(?:厚度\s*(?:(?:改|调整?|设置?|变)(?:为|成|到|至|一下)|增加|减少)|(?:修改|调整|设置)(?:一下)?厚度|加厚|减薄)/
+  const direct = /^(?:厚度?|thickness(?:_mm)?)\s*(?:[:：]|[+-]?=)?\s*\d/i
+  const named = /^(?:set|change|adjust|increase|decrease)\s+(?:the\s+)?thickness(?:_mm)?\b/i
+  if (/[?？]$/.test(text) || !(change.test(text) || direct.test(text) || named.test(text))) return
   return session.previews.find(preview => preview.id === context.base_preview_id &&
     preview.source_commit_id === context.source_commit_id && preview.session_id === session.id &&
     preview.binding_status === 'bound' && preview.cad_identity?.part_id === 'square-washer')
