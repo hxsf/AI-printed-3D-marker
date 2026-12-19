@@ -350,13 +350,22 @@ export function App() {
     setMessage('')
   }, [selectedSession?.source.id])
   const { updateDraft } = conversation
-  const slice = useSliceWorkspace(available, groups(editors.tree).flatMap(pane => pane.active ? [pane.active] : []))
-  const sliceTabs = Object.fromEntries(Object.entries(slice.tabs).filter(([, tab]) =>
-    sessions.some(item => item.id === tab.sessionId)))
+  const panes = groups(editors.tree)
+  const slice = useSliceWorkspace(available, panes.flatMap(pane => pane.active ? [pane.active] : []))
+  // The queue is global. Read-only reviews belong to the workspace where
+  // they were opened, independent of the model's source session.
+  const queuePrefix = `queue-${directory.legacy ? 'catalog' : selectedSession?.source.id}-`
+  const sliceTabs = Object.fromEntries(Object.entries(slice.tabs).filter(([id, tab]) =>
+    id.startsWith('queue-') ? tab?.queue?.id && typeof tab.sliceId === 'string' && tab.sliceId &&
+      id.replace(/-compare$/, '') === queuePrefix + tab.queue.id
+      : sessions.some(item => item.id === tab.sessionId)))
+  // The saved layout and the frozen references are separate preferences.
+  // If only the layout survived, never replace an open review with the latest model.
+  const missingReviews = new Set(panes.flatMap(pane => pane.tabs)
+    .filter(id => id.startsWith(queuePrefix) && !sliceTabs[id]))
   const [releaseRevision, setReleaseRevision] = useState(0)
   const slicePreparation = useSlicePreparation(session?.id)
   const parameters = useParameterWorkspace(sessions, data.retry)
-  const panes = groups(editors.tree)
   function availableViews(previews: Preview[]): [string, View][] {
     const archived = previews.flatMap(preview => {
       const model = viewId(preview.id, 'model')
@@ -404,11 +413,12 @@ export function App() {
       if (prior.draftId && prior.preview.id !== views[id]?.preview.id) measurements.clear(measurementKey(prior))
     }
   })
-  const hasView = (id: string | null) => Boolean(id && (views[id] || sliceTabs[id]))
+  const hasView = (id: string | null) => Boolean(id && (views[id] || sliceTabs[id] || missingReviews.has(id)))
   const first = panes.find(pane => hasView(pane.active))?.active
   const focusedId = hasView(editors.focused) ? editors.focused! : first ?? ''
   const active = views[focusedId]
   const activeSlice = sliceTabs[focusedId]
+  const reviewing = focusedId.startsWith(queuePrefix)
   // A model can remain mounted in another pane or rebind to a new draft snapshot.
   // Invalidate its pick before a late CAD response can commit to that model.
   useLayoutEffect(() => {
@@ -444,7 +454,7 @@ export function App() {
     setEditors(layout => {
       const validIds = new Set(availableViews(project.sessions.flatMap(session => session.previews)).map(([id]) => id))
       const open = groups(layout.tree).flatMap(pane => pane.tabs)
-      const invalid = open.filter(id => !validIds.has(id) && !sliceTabs[id])
+      const invalid = open.filter(id => !validIds.has(id) && !sliceTabs[id] && !missingReviews.has(id))
       if (layout.initialized && open.length !== invalid.length) {
         if (!invalid.length) return layout
         const tree = invalid.reduce(closeTab, layout.tree)
@@ -725,13 +735,14 @@ export function App() {
     }))
   }
 
-  function openSlice(reference: SliceReference, compare = false) {
-    const id = `slice-${reference.sliceId}${compare ? '-compare' : ''}`
+  function openSlice(reference: SliceReference, compare = false, plate?: number) {
+    const prefix = reference.queue ? queuePrefix + reference.queue.id : `slice-${reference.sliceId}`
+    const id = prefix + (compare ? '-compare' : '')
     const info = slice.infos[focusedId]?.archive
     const otherPlate = compare && info?.state === 'ready'
       ? info.receipt.slicer_observations.plates.find(plate => plate.plate !== (slice.states[focusedId]?.plate ?? 1))?.plate
       : undefined
-    slice.registerTab(id, reference, otherPlate)
+    slice.registerTab(id, reference, plate ?? otherPlate)
     revealRequest.current += 1
     setMessage('')
     setEditors(layout => {
@@ -830,7 +841,7 @@ export function App() {
   }
 
   function closeView(id: string) {
-    if (sliceTabs[id]) slice.forget(id)
+    if (sliceTabs[id] || missingReviews.has(id)) slice.forget(id)
     const view = views[id]
     if (view) {
       const owner = sessions.find(session => session.id === view.preview.session_id)
@@ -1216,7 +1227,8 @@ export function App() {
   }
 
   function renderView(id: string) {
-    if (sliceTabs[id]) return <SliceViewer key={id} id={id} reference={sliceTabs[id]} state={slice.states[id]}
+    if (missingReviews.has(id)) return <ViewportMessage title="无法恢复队列复核" detail="冻结记录缺失或不一致，请从本机待打印队列重新选盘。"/>
+    if (sliceTabs[id]) return <SliceViewer key={slice.viewerKey(id)} id={id} reference={sliceTabs[id]} state={slice.states[id]}
       theme={theme} cancelToken={cancelTokens[id]}
       change={(plate, patch) => slice.changePlate(id, plate, patch)} report={slice.report}
       openIntent={slice.openIntents[id]} viewed={slice.viewed}
@@ -1391,7 +1403,9 @@ export function App() {
         sourceCommitId={sliceSource?.source_commit_id}
         published={() => setReleaseRevision(value => value + 1)}/> },
     { id: 'print-queue', railLabel: '待打印', title: '本机待打印队列', icon: ListOrdered, initialSide: 'right', render: () =>
-      <PrintQueue {...slice.queue} namePreview={nameArchivedPreview}/> },
+      <PrintQueue revision={slice.queue.revision} selected={activeSlice?.queue?.id ?? slice.queue.selected}
+        namePreview={nameArchivedPreview} refresh={() => slice.queueChanged()}
+        open={session ? (reference, plate) => openSlice(reference, false, plate) : undefined}/> },
     { id: 'toolbar', railLabel: '工具栏', title: '公共工具栏', icon: Wrench, initialSide: 'bottom', render: () => toolbar() },
   ]
 
@@ -1420,8 +1434,12 @@ export function App() {
     }
   }
 
+  for (const id of missingReviews) {
+    tabs[id] = { id, name: '队列复核', typeName: '切片', source: '冻结记录缺失', icon: Layers2 }
+  }
   for (const [id, reference] of Object.entries(sliceTabs)) {
-    tabs[id] = { id, name: `切片 ${reference.sliceId.slice(0, 8)}${id.endsWith('-compare') ? ' · 对照' : ''}`,
+    const name = reference.queue ? `队列 #${reference.queue.sequence} · 复核` : `切片 ${reference.sliceId.slice(0, 8)}`
+    tabs[id] = { id, name: name + (id.endsWith('-compare') ? ' · 对照' : ''),
       typeName: '切片', source: reference.label, icon: Layers2 }
   }
 
@@ -1495,7 +1513,7 @@ export function App() {
             detail="从左上角展开项目与会话，选择已有会话或新建项目。"/></div>
           : data.error && !data.data ? <div className="workspace-error"><ViewportMessage title="无法打开工作台" detail={data.error} action={data.retry}/></div>
           : !data.data ? <div className="workspace-error"><ViewportMessage title="正在读取评审会话…"/></div>
-          : frozen ? <section className="frozen-start" aria-label="只读归档起点">
+          : frozen && !reviewing ? <section className="frozen-start" aria-label="只读归档起点">
             <header><LockKeyhole size={14}/>只读起点 · {overview && previewName(overview.preview)}
               <small title={frozen.source_commit_id}>源提交 {frozen.source_commit_id.slice(0, 10)}</small></header>
             <div>{overview ? <ModelViewport key={overview.id} preview={overview.preview} theme={theme}
@@ -1505,7 +1523,7 @@ export function App() {
               : <ViewportMessage title={archive.error ? '无法打开冻结版本' : '正在核对归档…'} detail={archive.error}
                   action={archive.error ? archive.retry : undefined}/>}</div>
           </section>
-          : !available.length && !session?.events.length ? <div className="workspace-error"><ViewportMessage
+          : !available.length && !session?.events.length && !reviewing ? <div className="workspace-error"><ViewportMessage
             title="此会话暂无模型" detail="可以在对话中记录想法。要查看已有模型，请在左上角切回对应会话。"/></div>
           : <Editors tree={editors.tree} tabs={tabs} focused={focusedId || null} labels={labels} versionMarks={versionMarks}
             activate={focus}

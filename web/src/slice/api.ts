@@ -1,7 +1,8 @@
 import { archiveSha256, json, request } from '../review/api'
-import type { Preview } from '../review/api'
+import type { CadIdentity, Preview } from '../review/api'
 import { previewName } from '../review/names'
 import type { Toolpath } from './gcode'
+import { readQueueReview, verifyQueueReceipt } from './queueReview'
 
 interface Approval {
   id: string
@@ -26,9 +27,10 @@ interface Receipt {
   artifacts: Record<string, Artifact>
 }
 
-interface ReadyRecord {
+export interface ReadyRecord {
   state: 'ready'
   job: SliceJob
+  result: Receipt
   receipt: { download_url: string; sha256: string }
   confirm_with: ConfirmWith
   confirmation: Confirmation | null
@@ -62,9 +64,10 @@ export interface SliceReference {
   previewId: string
   sessionId: string
   label: string
+  queue?: Pick<QueueItem, 'id' | 'sequence' | 'binding'>
 }
 
-type ArchivedSliceReference = Omit<SliceReference, 'label'>
+type ArchivedSliceReference = Omit<SliceReference, 'label' | 'queue'>
 
 // Discover existing ready jobs for one known session. Each refresh starts at
 // the first page: UUID order is stable pagination, not completion chronology.
@@ -99,16 +102,22 @@ export interface ReadySlice {
   presets: Presets
   selection: ConfirmWith
   confirmation: Confirmation | null
+  review?: { item: QueueItem; preview: Preview }
 }
 
 export interface QueueItem {
   id: string
   sequence: number
   state: 'pending' | 'cancelled' | 'blocked'
+  printable: boolean
+  cancelled_at: string | null
   archive: { status: 'verified' | 'unavailable'; error: { code: string; message: string } | null }
   binding: {
     selection: { slice_id: string; confirmation_id: string; receipt_sha256: string }
-    cad_identity: { version: string }
+    session_id: string
+    model_uid: string
+    cad_identity: CadIdentity
+    effective_config_sha256: string
     approval: Approval
     artifacts: Record<string, Artifact>
   }
@@ -129,7 +138,8 @@ async function bytes(path: string, digest: string, signal: AbortSignal, length?:
   const body = await (await request(path, signal)).arrayBuffer()
   const actual = await archiveSha256(body)
   signal.throwIfAborted()
-  assertArchive(digest === actual && (length === undefined || length === body.byteLength), '下载内容与归档摘要不符')
+  const file = path.startsWith(queuePath + '/') ? ` · ${path.split('/').at(-1)}` : ''
+  assertArchive(digest === actual && (length === undefined || length === body.byteLength), '下载内容与归档摘要不符' + file)
   return body
 }
 
@@ -171,16 +181,24 @@ function nextPoll(signal: AbortSignal) {
 }
 
 export async function readSlice(ref: SliceReference, signal: AbortSignal): Promise<SliceArchive> {
+  const review = ref.queue ? await readQueueReview(ref, ref.queue, signal) : undefined
   let record: SliceRecord
   do {
     record = await json<SliceRecord>(slicePath(ref.sliceId), signal)
-    assertArchive(record.job.slice_id === ref.sliceId && record.job.approval.preview_id === ref.previewId)
+    assertArchive(!review || record?.state === 'ready', '队列中的切片已不可用')
+    assertArchive(record?.job?.slice_id === ref.sliceId && record.job.approval?.preview_id === ref.previewId)
     if (record.state === 'running') await nextPoll(signal)
   } while (record.state === 'running')
   if (record.state === 'failed') return record
   const { receipt: meta, confirm_with: selection, job, confirmation } = record
-  assertArchive(meta.download_url === artifactPath(ref.sliceId, 'receipt.json') && meta.sha256 === selection.receipt_sha256)
-  const receipt = parseJson<Receipt>(await bytes(meta.download_url, meta.sha256, signal))
+  assertArchive(meta?.download_url === artifactPath(ref.sliceId, 'receipt.json') &&
+    meta.sha256 === selection?.receipt_sha256 && Array.isArray(selection.plate_gcode_sha256))
+  // Queue downloads re-check the complete frozen archive on every GET, even
+  // when the ordinary slice URL is already in the browser's immutable cache.
+  const file = (name: string) => review ? review.item.artifact_base_url + name : artifactPath(ref.sliceId, name)
+  const receipt = parseJson<Receipt>(await bytes(file('receipt.json'), meta.sha256, signal,
+    review?.item.binding.artifacts['receipt.json'].byte_length))
+  if (review) verifyQueueReceipt(review.item, record, receipt)
   const plates = receipt.slicer_observations.plates
   const { job: archivedJob, artifacts } = receipt
   assertArchive(receipt.schema_version === 1 && archivedJob.slice_id === ref.sliceId &&
@@ -195,10 +213,10 @@ export async function readSlice(ref: SliceReference, signal: AbortSignal): Promi
   if (confirmation) validateConfirmation(confirmation, ref.sliceId, selection.receipt_sha256)
   const config = artifacts['effective-config.json']
   assertArchive(config, '切片归档缺少实际生效配置')
-  const presets = parseJson<Presets>(await bytes(artifactPath(ref.sliceId, 'effective-config.json'), config.sha256, signal, config.byte_length))
+  const presets = parseJson<Presets>(await bytes(file('effective-config.json'), config.sha256, signal, config.byte_length))
   assertArchive(presets.printer_settings_id && presets.print_settings_id && presets.filament_settings_id?.length &&
     presets.curr_bed_type && presets.enable_support === String(Number(archivedJob.plan.enable_support)), '实际生效配置无法读取')
-  return { state: 'ready', receipt, presets, selection, confirmation }
+  return { state: 'ready', receipt, presets, selection, confirmation, review }
 }
 
 export function pathKey(slice: ReadySlice, plate: Plate) {
@@ -208,8 +226,9 @@ export function pathKey(slice: ReadySlice, plate: Plate) {
 
 export async function readToolpath(slice: ReadySlice, plate: Plate, signal: AbortSignal): Promise<Toolpath> {
   const archive = slice.receipt.artifacts[plate.gcode_artifact]
-  const body = await bytes(artifactPath(slice.receipt.job.slice_id, plate.gcode_artifact), archive.sha256,
-    signal, archive.byte_length)
+  const path = slice.review ? slice.review.item.artifact_base_url + plate.gcode_artifact
+    : artifactPath(slice.receipt.job.slice_id, plate.gcode_artifact)
+  const body = await bytes(path, archive.sha256, signal, archive.byte_length)
   signal.throwIfAborted()
   const worker = new Worker(new URL('./gcode.worker.ts', import.meta.url), { type: 'module' })
   try {
@@ -256,6 +275,13 @@ export async function enqueueSlice(confirmation: Confirmation) {
   return item
 }
 
-export const readQueue = (after: number, signal: AbortSignal) =>
-  json<{ items: QueueItem[]; next_after: number | null }>(`${queuePath}?after=${after}&limit=10`, signal)
+export async function readQueue(after: number, signal: AbortSignal) {
+  const page = await json<{ items: QueueItem[]; next_after: number | null }>(`${queuePath}?after=${after}&limit=10`, signal)
+  assertArchive(Array.isArray(page?.items) && page.items.every((item, i) => typeof item?.id === 'string' &&
+    Number.isSafeInteger(item.sequence) && item.sequence > (page.items[i - 1]?.sequence ?? after)) &&
+    new Set(page.items.map(item => item.id)).size === page.items.length &&
+    (page.next_after === null || (page.items.length > 0 && page.next_after === page.items.at(-1)?.sequence)),
+    '队列记录缺失或重复，请刷新后重试')
+  return page
+}
 export const cancelQueued = (id: string) => json<QueueItem>(`${queuePath}/${encodeURIComponent(id)}/cancel`, undefined, {})

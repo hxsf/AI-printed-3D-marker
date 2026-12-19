@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Viewer } from '../workbench/Editors'
 import { ViewportMessage } from '../workbench/controls'
 import { errorMessage } from '../review/api'
+import { ModelViewport } from '../review/ModelViewport'
 import { useResource } from '../review/useResource'
 import type { Motion } from '../review/picking'
 import type { CameraPose } from '../review/modelData'
@@ -14,7 +15,7 @@ import { roles } from './gcode'
 import type { Toolpath } from './gcode'
 
 interface PlateView { layer?: number; pose?: CameraPose }
-export interface SliceViewState { plate?: number; motion?: Motion; views?: Record<number, PlateView> }
+export interface SliceViewState { plate?: number; source?: boolean; motion?: Motion; views?: Record<number, PlateView> }
 export interface SliceViewInfo { archive?: SliceArchive; verifiedKey?: string; error?: string }
 
 const roleLabels = { wall: '轮廓', fill: '填充', support: '支撑', other: '其他挤出' }
@@ -85,30 +86,48 @@ function ToolpathCanvas({ path, plate, state, motion, theme, cancelToken, change
   </>
 }
 
-export function SliceViewer({ id, reference, theme, state, cancelToken, change, report, openResult, openIntent, viewed }: {
+interface SliceViewerProps {
   id: string; reference: SliceReference; theme: Theme; state?: SliceViewState; cancelToken?: number
   change: (plate: number, state: PlateView) => void
   report: (id: string, info: SliceViewInfo) => void
   openResult: () => void
   openIntent?: SliceOpenIntent
   viewed: (id: string, intent: SliceOpenIntent, reference: SliceReference, archive: ReadySlice, plate: Plate, verifiedKey: string) => void
-}) {
+}
+
+export function SliceViewer(props: SliceViewerProps) {
+  const { reference, state } = props
   const job = useResource(reference.sliceId, signal => readSlice(reference, signal))
+  // Keep the validated receipt visible while switching plates. A new consumer
+  // cannot reuse a previous canvas, even for a quick A → B → A switch.
+  const target = reference.queue ? (state?.source ? 'source' : state?.plate) : undefined
+  return <SliceContent key={target} {...props} job={job}/>
+}
+
+function SliceContent({ id, reference, theme, state, cancelToken, change, report, openResult, openIntent, viewed, job }:
+  SliceViewerProps & { job: ReturnType<typeof useResource<SliceArchive>> }) {
   const ready = job.data?.state === 'ready' ? job.data : undefined
   const plates = ready?.receipt.slicer_observations.plates
-  const plate = plates?.find(plate => plate.plate === (state?.plate ?? 1)) ?? plates?.[0]
-  const key = ready && plate ? pathKey(ready, plate) : undefined
+  // Restoring a review without its selection must not silently open plate 1.
+  const selected = reference.queue ? state?.plate : state?.plate ?? 1
+  const plate = plates?.find(plate => plate.plate === selected)
+  const source = state?.source && ready?.review?.preview
+  const invalidPlate = ready && !plate ? '所选打印盘不在切片回执中，请重新选盘' : undefined
+  const key = ready && plate && !source ? pathKey(ready, plate) : undefined
   const path = useResource(key, signal => readToolpath(ready!, plate!, signal))
   const [renderedKey, setRenderedKey] = useState<string>()
   const verifiedKey = path.data && renderedKey === key ? key : undefined
 
-  useEffect(() => {
-    report(id, { archive: job.data, verifiedKey, error: job.error ?? path.error })
-  }, [id, job.data, job.error, path.error, report, verifiedKey])
+  useLayoutEffect(() => {
+    report(id, { archive: job.data, verifiedKey, error: job.error ?? invalidPlate ?? path.error })
+  }, [id, job.data, job.error, invalidPlate, path.error, report, verifiedKey])
 
   useEffect(() => {
     if (openIntent && ready && plate && verifiedKey) viewed(id, openIntent, reference, ready, plate, verifiedKey)
   }, [id, openIntent, reference, ready, plate, verifiedKey, viewed])
+
+  if (source && !invalidPlate) return <ModelViewport preview={source} theme={theme} selection={null}
+    tool={{ mode: 'move', motion: state?.motion ?? 'auto' }} cancelToken={cancelToken}/>
 
   return <Viewer status={<>
     <span>{plate ? `盘 ${plate.plate} · 归档 G-code` : '切片归档'}</span>
@@ -116,9 +135,10 @@ export function SliceViewer({ id, reference, theme, state, cancelToken, change, 
   </>}>
     <div className="slice-view" data-slice-id={reference.sliceId} data-preview-id={reference.previewId} data-plate={plate?.plate}
       data-gcode-sha256={plate && ready?.receipt.artifacts[plate.gcode_artifact].sha256}>
-      {job.error ? <ViewportMessage title="无法读取切片归档" detail={job.error} action={job.retry}/>
+      {job.error ? <ViewportMessage title={reference.queue ? '队列归档复核受阻' : '无法读取切片归档'} detail={job.error} action={job.retry}/>
         : job.data?.state === 'failed' ? <ViewportMessage title="切片失败" detail={job.data.failure.code}/>
         : !ready ? <ViewportMessage title="等待切片归档…"/>
+        : invalidPlate ? <ViewportMessage title={invalidPlate}/>
         : path.error ? <ViewportMessage title="无法读取该盘刀路" detail={path.error} action={path.retry}/>
         : !path.data || !plate ? <ViewportMessage title="正在校验并读取刀路…"/>
         : <ToolpathCanvas key={key} path={path.data} plate={plate} theme={theme} cancelToken={cancelToken}

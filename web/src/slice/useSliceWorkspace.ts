@@ -18,6 +18,7 @@ export function useSliceWorkspace(previews: readonly Preview[], visibleTabs: rea
   const [states, setStates] = usePreference<Record<string, SliceViewState>>('slice-view-state-v1', {})
   const [infos, setInfos] = useState<Record<string, SliceViewInfo>>({})
   const [queue, setQueue] = useState<{ revision: number; selected?: string }>({ revision: 0 })
+  const [reviews, setReviews] = useState<Record<string, number>>({})
   // In-memory intents originate only in explicit open/select handlers. Never
   // persist them with tab preferences: restoration is not a user operation.
   const pending = useRef<Record<string, SliceOpenIntent>>({})
@@ -62,6 +63,14 @@ export function useSliceWorkspace(previews: readonly Preview[], visibleTabs: rea
   }
 
   function registerTab(id: string, job: SliceReference, plate?: number) {
+    if (job.queue) {
+      // A review is a fresh read of this exact row, even when its tab is
+      // already open. It never creates a conversation job or feedback POST.
+      setTabs(tabs => ({ ...tabs, [id]: job }))
+      setStates(states => ({ ...states, [id]: { ...states[id], plate: plate ?? 1, source: false } }))
+      setReviews(all => ({ ...all, [id]: (all[id] ?? 0) + 1 }))
+      return
+    }
     setTabs(tabs => tabs[id] ? tabs : { ...tabs, [id]: job })
     if (plate !== undefined) setStates(states => states[id] ? states : { ...states, [id]: { plate } })
     if (!tabs[id] || sameReference(tabs[id], job)) requestOpen(id, job, states[id]?.plate ?? plate ?? 1)
@@ -75,11 +84,18 @@ export function useSliceWorkspace(previews: readonly Preview[], visibleTabs: rea
     setTabs(tabs => Object.fromEntries(Object.entries(tabs).filter(([key]) => key !== id)))
     setInfos(infos => Object.fromEntries(Object.entries(infos).filter(([key]) => key !== id)))
     setStates(states => Object.fromEntries(Object.entries(states).filter(([key]) => key !== id)))
+    setReviews(all => Object.fromEntries(Object.entries(all).filter(([key]) => key !== id)))
   }
 
-  function selectPlate(id: string, plate: number) {
-    if (tabs[id]) requestOpen(id, tabs[id], plate)
-    setStates(states => ({ ...states, [id]: { ...states[id], plate } }))
+  function selectPlate(id: string, plate: number | 'source') {
+    if (tabs[id] && !tabs[id].queue && plate !== 'source') requestOpen(id, tabs[id], plate)
+    setStates(states => ({ ...states, [id]: { ...states[id], source: plate === 'source',
+      plate: plate === 'source' ? states[id]?.plate : plate } }))
+  }
+
+  function viewerKey(id: string) {
+    if (!tabs[id]?.queue) return id
+    return [id, queue.revision, reviews[id]].join('/')
   }
 
   function setMotion(id: string, motion: Motion) {
@@ -99,5 +115,5 @@ export function useSliceWorkspace(previews: readonly Preview[], visibleTabs: rea
     setQueue(queue => ({ revision: queue.revision + 1, selected: selected ?? queue.selected }))
   }
 
-  return { jobs, tabs, states, infos, queue, openIntents, viewed, report, remember, registerTab, forget, selectPlate, setMotion, changePlate, queueChanged }
+  return { jobs, tabs, states, infos, queue, viewerKey, openIntents, viewed, report, remember, registerTab, forget, selectPlate, setMotion, changePlate, queueChanged }
 }
