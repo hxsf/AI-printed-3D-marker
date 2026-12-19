@@ -694,7 +694,7 @@ pub(crate) async fn send_with_remote(
     sid: String,
     input: MessageInput,
     supervisor: Option<Arc<AgentSupervisor>>,
-    initial_decision: Option<std::path::PathBuf>,
+    remote: Option<crate::remote_worker::RemoteMode>,
     online: bool,
 ) -> Result<(bool, Value)> {
     let received = crate::operation_trace::StageClock::start();
@@ -750,7 +750,7 @@ pub(crate) async fn send_with_remote(
                 prepared,
                 MessageAdmission::default(),
                 online,
-                initial_decision.as_deref(),
+                remote.as_ref(),
             )
         })
         .await
@@ -786,7 +786,7 @@ fn persist_with_remote(
     prepared: PreparedMessage,
     mut admission: MessageAdmission,
     online: bool,
-    initial_decision: Option<&std::path::Path>,
+    remote: Option<&crate::remote_worker::RemoteMode>,
 ) -> Result<(bool, Value)> {
     let PreparedMessage {
         sid,
@@ -802,6 +802,7 @@ fn persist_with_remote(
     if let Some(record) = existing(&tx, &sid, submission, &digest)? {
         return Ok((false, record));
     }
+    let initial_decision = remote.and_then(|mode| mode.initial_decision.as_deref());
     if initial_decision.is_some() || online {
         admission.initial_enabled = true;
         admission.blocked = crate::remote_worker::pending(&tx, &sid)?;
@@ -818,15 +819,7 @@ fn persist_with_remote(
         // Data only, including on managed instances with legacy initial modelling enabled.
         message_files::bind(&tx, &sid, submission, file)?;
     } else if let Some(context) = &input.source_context {
-        message_source::accept(
-            store,
-            &tx,
-            &sid,
-            &record,
-            context,
-            admission,
-            initial_decision,
-        )?;
+        message_source::accept(store, &tx, &sid, &record, context, admission, remote)?;
     } else if admission.initial_enabled {
         message_source::accept_legacy_initial(store, &tx, &sid, &record, admission.blocked)?;
     }

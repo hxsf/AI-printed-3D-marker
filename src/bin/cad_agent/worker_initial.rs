@@ -191,11 +191,16 @@ pub(super) fn run(
             .take()
             .ok_or("Missing CAD stdin")?
             .write_all(&input)?;
+        let progress = if envelope.job.kind == "washer_hole" {
+            "CAD 内核正在按选定版本重建中心通孔并计算几何差异"
+        } else {
+            "CAD 内核正在构建已确认尺寸的方垫片首件"
+        };
         api.post(
             &format!("{attempt_path}/events"),
             json!({
                 "input_revision": envelope.job.input_revision, "stage": "cad_build",
-                "message": "CAD 内核正在构建已确认尺寸的方垫片首件",
+                "message": progress,
             }),
         )?
         .error_for_status()?;

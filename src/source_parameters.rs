@@ -52,6 +52,7 @@ struct Assignment {
 struct Entry {
     declaration: Declaration,
     assignment: Assignment,
+    preserve_float: bool,
 }
 
 pub(crate) struct Profile {
@@ -126,7 +127,7 @@ impl Profile {
             ));
         }
         let mut number = parameter.value.to_string();
-        if line[literal.clone()].contains('.') && !number.contains('.') {
+        if entry.preserve_float && !number.contains('.') {
             number.push_str(".0");
         }
         let mut after = line.clone();
@@ -172,6 +173,9 @@ fn parse_profile(files: &BTreeMap<String, Vec<u8>>) -> Option<Vec<Entry>> {
     let mut ids = BTreeSet::new();
     let mut symbols = BTreeSet::new();
     let mut entries = Vec::new();
+    // The installed washer recipe uses canonical decimal literals. Preserve
+    // the original float convention for every other source producer.
+    let washer = crate::source_project::ProjectGoal::frozen_washer(files).is_some();
     for declaration in profile.parameters {
         let Binding { path, symbol } = &declaration.source;
         if !declaration.valid()
@@ -189,6 +193,7 @@ fn parse_profile(files: &BTreeMap<String, Vec<u8>>) -> Option<Vec<Entry>> {
         }
         entries.push(Entry {
             declaration,
+            preserve_float: !washer && assignment.line[assignment.literal.clone()].contains('.'),
             assignment,
         });
     }
@@ -363,6 +368,37 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn washer_edit_returns_to_the_integer_recipe_from_a_fractional_bore() {
+        let project = crate::source_project::ProjectGoal::read(
+            r#"{"command":"create_cad_source_project","side_mm":40,"hole_diameter_mm":8.8,"thickness_mm":4}"#,
+        ).unwrap();
+        let mut files: BTreeMap<_, _> = project
+            .files()
+            .into_iter()
+            .map(|(path, text)| (format!("source/{path}"), text.into_bytes()))
+            .collect();
+        files.insert(
+            "parameters.json".into(),
+            br#"{"units":"mm","side_mm":40,"thickness_mm":4,"hole_diameter_mm":8.8}"#.to_vec(),
+        );
+        files.insert(
+            "source/inventory.json".into(),
+            br#"{"dimensions.py":{},"editable_parameters.py":{},"model.py":{}}"#.to_vec(),
+        );
+        let goal = Profile {
+            commit: "a".repeat(40),
+            entries: parse_profile(&files).unwrap(),
+        }
+        .edit(project.hole_edit("9.00").unwrap())
+        .unwrap();
+        let after = project.patched_hole(&goal).unwrap().files();
+        assert_eq!(
+            after["dimensions.py"],
+            "SIDE_MM = 40\nHOLE_DIAMETER_MM = 9\nTHICKNESS_MM = 4\n"
+        );
     }
 
     #[test]

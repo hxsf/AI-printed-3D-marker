@@ -153,6 +153,61 @@ impl ProjectGoal {
         Ok(())
     }
 
+    pub(crate) fn from_parameters(mut values: Value) -> Option<Self> {
+        if values.as_object_mut()?.remove("units")? != "mm" || values.get("command").is_some() {
+            return None;
+        }
+        values["command"] = json!(COMMAND);
+        let project = Self::read(&values.to_string())?;
+        project.validate().ok()?;
+        Some(project)
+    }
+
+    // Only call with a verified Git/archive tree. The verified inventory also
+    // accounts for non-Python assets that aren't projected into Git.
+    pub(crate) fn frozen_washer(files: &BTreeMap<String, Vec<u8>>) -> Option<Self> {
+        let project =
+            Self::from_parameters(serde_json::from_slice(files.get("parameters.json")?).ok()?)?;
+        let inventory: Value = serde_json::from_slice(files.get("source/inventory.json")?).ok()?;
+        let inventory = inventory.as_object()?;
+        let expected = project.files();
+        if inventory.len() != expected.len()
+            || expected.iter().any(|(name, data)| {
+                !inventory.contains_key(name)
+                    || files.get(&format!("source/{name}")).map(Vec::as_slice)
+                        != Some(data.as_bytes())
+            })
+        {
+            return None;
+        }
+        Some(project)
+    }
+
+    pub(crate) fn hole_diameter(&self) -> f64 {
+        f64::from(self.hole_diameter_mm.0) / 100.0
+    }
+
+    // The message has already named the diameter and supplied an explicit unit.
+    // Reject signed offsets and validate the absolute value before conversion.
+    pub(crate) fn hole_edit(&self, mm: &str) -> Option<crate::contract::ParameterEdit> {
+        if mm.starts_with('+') {
+            return None;
+        }
+        let hole = Millimetres::parse(mm)?;
+        Self {
+            command: COMMAND.into(),
+            side_mm: self.side_mm,
+            thickness_mm: self.thickness_mm,
+            hole_diameter_mm: hole,
+        }
+        .validate()
+        .ok()?;
+        Some(crate::contract::ParameterEdit {
+            parameter_id: "hole_diameter_mm".into(),
+            value: f64::from(hole.0) / 100.0,
+        })
+    }
+
     // The socketless producer only executes installed code. The typed patch
     // must yield exactly the source of another valid fixed washer.
     pub fn patched_hole(&self, goal: &crate::source_edit::SourceGoal) -> Result<Self> {
@@ -271,6 +326,46 @@ mod tests {
                 .unwrap(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn frozen_washer_requires_the_installed_sources_and_exact_inventory() {
+        let project = ProjectGoal::dimensions("40", "8", "4").unwrap();
+        let mut files: BTreeMap<_, _> = project
+            .files()
+            .into_iter()
+            .map(|(name, body)| (format!("source/{name}"), body.into_bytes()))
+            .collect();
+        files.insert(
+            "parameters.json".into(),
+            br#"{"units":"mm","side_mm":40,"thickness_mm":4,"hole_diameter_mm":8}"#.to_vec(),
+        );
+        files.insert(
+            "source/inventory.json".into(),
+            br#"{"dimensions.py":{},"editable_parameters.py":{},"model.py":{}}"#.to_vec(),
+        );
+        assert!(ProjectGoal::frozen_washer(&files).is_some());
+        for (path, replacement) in [
+            ("source/model.py", "# same name, different recipe"),
+            ("source/dimensions.py", "HOLE_DIAMETER_MM = 8\n"),
+            ("source/editable_parameters.py", "# undeclared"),
+            (
+                "parameters.json",
+                r#"{"units":"mm","side_mm":40,"thickness_mm":4,"hole_diameter_mm":9}"#,
+            ),
+            (
+                "source/inventory.json",
+                r#"{"dimensions.py":{},"editable_parameters.py":{},"other.py":{}}"#,
+            ),
+            (
+                "source/inventory.json",
+                r#"{"dimensions.py":{},"editable_parameters.py":{},"model.py":{},"extra.dat":{}}"#,
+            ),
+        ] {
+            let mut altered = files.clone();
+            altered.insert(path.into(), replacement.as_bytes().to_vec());
+            assert!(ProjectGoal::frozen_washer(&altered).is_none(), "{path}");
+        }
     }
 
     #[test]

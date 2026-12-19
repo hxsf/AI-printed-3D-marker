@@ -1,4 +1,4 @@
-//! One explicitly enabled, trusted local worker for fixed public B edits and frozen STEP.
+//! One explicitly enabled, trusted local worker for fixed CAD recipes and frozen STEP.
 //! This is a durable claim, not a lease. Unknown execution is never retried by the API.
 use crate::{
     contract::{ManualRecessGoal, StartParameterEdit, manual_recess_value},
@@ -13,6 +13,9 @@ use serde_json::{Value, json};
 pub(crate) struct RemoteMode {
     pub initial_decision: Option<std::path::PathBuf>,
 }
+
+mod washer_message;
+pub(crate) use washer_message::{HoleRequest, accept_hole};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -135,16 +138,11 @@ fn receipt(conn: &Connection, id: &str) -> Result<Value> {
 }
 
 fn washer(conn: &Connection, base: &str) -> Result<crate::source_project::ProjectGoal> {
-    let mut dimensions: Value =
+    let dimensions: Value =
         conn.query_row("SELECT parameters FROM previews WHERE id=?1", [base], |r| {
             crate::store::parse(r.get(0)?)
         })?;
-    dimensions
-        .as_object_mut()
-        .ok_or_else(Error::missing)?
-        .remove("units");
-    dimensions["command"] = json!("create_cad_source_project");
-    crate::source_project::ProjectGoal::read(&dimensions.to_string())
+    crate::source_project::ProjectGoal::from_parameters(dimensions)
         .ok_or_else(|| Error::invalid("Expected a fixed square washer"))
 }
 
@@ -155,100 +153,6 @@ fn diff_base(conn: &Connection, base: &str) -> Result<crate::source_edit::Parame
         |r| crate::store::parse(r.get(0)?),
     )?;
     crate::source_edit::ParameterDiffBase::read(conn, base, &identity)
-}
-
-pub(crate) fn enqueue_hole(
-    store: &Store,
-    conn: &Connection,
-    sid: &str,
-    base: &str,
-    revision: i64,
-    source: crate::source_edit::SourceGoal,
-    executable: &std::path::Path,
-) -> Result<String> {
-    let invalid =
-        || Error::reference("Select the single bore wall on the active fixed washer revision");
-    let current = crate::store::session(conn, sid)?;
-    if current["current_preview_id"] != base
-        || current["input_revision"] != revision
-        || pending(conn, sid)?
-    {
-        return Err(invalid());
-    }
-    let message = source.message.as_ref().ok_or_else(invalid)?;
-    let [picked] = message.attachments.as_slice() else {
-        return Err(invalid());
-    };
-    let parent = diff_base(conn, base)?;
-    let reference = &picked.attachment["source"]["annotation"]["reference"];
-    if picked.attachment["preview_id"] != base
-        || picked.source_commit_id.as_ref() != Some(&source.source_commit_id)
-        || picked.cad_identity.as_ref() != Some(&parent.identity)
-        || parent.identity["part_id"] != "square-washer"
-        || parent.identity["model_uid"] != current["model_uid"]
-        || reference["kind"] != "face"
-        || reference["preview_id"] != base
-        || parent.brep_base64.len() > 512 * 1024
-    {
-        return Err(invalid());
-    }
-    let index: Vec<u8> = conn.query_row(
-        "SELECT content FROM snapshot_artifacts WHERE preview_id=?1 AND name='geometry-index.json'",
-        [base],
-        |r| r.get(0),
-    )?;
-    let index: Value = serde_json::from_slice(&index)?;
-    let mut walls = index["faces"]
-        .as_array()
-        .ok_or_else(invalid)?
-        .iter()
-        .filter(|f| f["description"]["geometry_type"] == "CYLINDER");
-    let wall = walls.next().ok_or_else(invalid)?;
-    if walls.next().is_some()
-        || reference["entity_id"]
-            != format!(
-                "square-washer/{}",
-                wall["element_id"].as_str().ok_or_else(invalid)?
-            )
-    {
-        return Err(invalid());
-    }
-    let project = washer(conn, base)?;
-    let (commit, tree) =
-        crate::source_git::verified_tree(store.root(), conn, base)?.ok_or_else(invalid)?;
-    if commit != source.source_commit_id
-        || project.files().iter().any(|(name, data)| {
-            tree.files.get(&format!("source/{name}")).map(Vec::as_slice) != Some(data.as_bytes())
-        })
-    {
-        return Err(invalid());
-    }
-    let decision = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|_| Error::internal("Decision runtime unavailable"))?
-        .block_on(crate::project_dialogue::decide_typed::<
-            crate::contract::ParameterEdit,
-        >(executable, &serde_json::to_vec(&source)?))
-        .map_err(|_| Error::invalid("No valid offline parameter decision"))?;
-    let input = store.parameter_edit_goal_in(
-        conn,
-        sid,
-        crate::contract::StartParameterEdit {
-            base_preview_id: base.into(),
-            expected_input_revision: revision,
-            parameter: decision,
-        },
-    )?;
-    project
-        .patched_hole(&crate::source_edit::SourceGoal::read(&input.goal).ok_or_else(invalid)?)?;
-    let row = store.start_attempt_in(conn, sid, input, true)?;
-    let id = row["id"].as_str().ok_or_else(Error::missing)?;
-    conn.execute(
-        "INSERT INTO remote_worker_jobs(attempt_id,kind) VALUES (?1,'washer_hole')",
-        [id],
-    )?;
-    Ok(id.into())
 }
 
 pub(crate) fn pending(conn: &Connection, sid: &str) -> Result<bool> {

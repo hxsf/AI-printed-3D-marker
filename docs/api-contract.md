@@ -464,7 +464,7 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 
 ### 普通消息的源码执行上下文
 
-既有 `--scripted-replay` 是管理员显式启用的本地离线决策开关，仍要求 loopback、受管 Agent 镜像及 CAD Python。未启用时默认保存行为不变。Web 只在会话返回 `scripted_replay: true` 时附加以下上下文，不新增对话入口或执行按钮：
+既有 `--scripted-replay` 是管理员显式启用的本地离线决策开关，仍要求 loopback、受管 Agent 镜像及 CAD Python。Web 在会话返回 `scripted_replay: true` 或当前标签已解锁模型设置时附加以下上下文。逐尝试 Docker 模式沿用本节的标注要求。单 Worker 的[方垫片改径](#单-worker-的方垫片改径)使用相同字段。
 
 ```json
 {
@@ -563,7 +563,7 @@ Compare 当前只读取候选已归档差异，不触发两版计算；缺报告
 
 ## 显式单 Worker 领取契约
 
-`marker-api --single-worker` 显式开启此模式，须同时提供生产 Web 和 CAD Python，不能与 `--review-only`、受管 Docker、`--scripted-replay` 或 `--initial-project-decision` 混用。未启用时原完整 `AgentSupervisor` 保持原行为。这里支持受限的只读 STEP 导入和已有公开 B 声明的 `recess_depth_mm` 类型化 `POST /v1/sessions/{sid}/parameter-edits`。普通消息默认只保存，方垫片决策见[单 Worker 的可选首件](#单-worker-的可选首件)。它是可信 localhost 单人 HTTP，没有 Worker 凭据认证或多用户权限隔离。
+`marker-api --single-worker` 显式开启此模式，须同时提供生产 Web 和 CAD Python，不能与 `--review-only`、受管 Docker、`--scripted-replay` 或 `--initial-project-decision` 混用。未启用时原完整 `AgentSupervisor` 保持原行为。这里支持受限的只读 STEP 导入和已有公开 B 声明的 `recess_depth_mm` 类型化 `POST /v1/sessions/{sid}/parameter-edits`。普通消息支持[可选首件](#单-worker-的可选首件)和[选定方垫片的改径](#单-worker-的方垫片改径)。它是可信 localhost 单人 HTTP，没有 Worker 凭据认证或多用户权限隔离。
 
 自 schema 14 起保存全 Store 的不可变 owner 和任务领取状态，不新增租约、凭据或自动接替记录。参数接收继续返回 `201` 和冻结 attempt，同时在同一事务保存 `queued` job。会话已有 queued/claimed 返回 `409 worker_job_pending`；不支持的生产路径返回 `422 remote_worker_unsupported`，原参数值、预览归属和修订校验继续适用。B 的 `manual_rebuild_available` 在此模式为 true，不表示源码参数或其他 CAD producer 也可执行。
 
@@ -843,4 +843,15 @@ PYTHONPATH="$PWD:$PWD/web/scripts" "$MARKER_CAD_PYTHON" \
 
 用 `cargo test --locked --lib provider::` 核对精度、几何边界和决策格式。用 `cargo test --locked --test contract responses_transport_contract` 检查单次请求、HTTP 401/403、连接失败、超时、拒答、未完成和错误正文隔离。两项检查均使用合成输入，不访问外部模型。
 
-标注改孔沿用同一消息 POST、`source_context` 和勾选的 `attachments`，无需新增 Web 字段。单 Worker 的 `washer_hole` 仅接受当前源码方垫片，父 BREP 的 Base64 最多 512 KiB。已有公开 Ø8 方垫片归档（含 manifest.json 和 source 目录）可用 `python3 tests/worker_hole_message.py target/debug web/dist /path/to/root-archive` 复验离线 Ø8.8 回放。
+### 单 Worker 的方垫片改径
+
+`POST /v1/sessions/{sid}/messages` 可用原 `source_context` 选定同会话的有源方垫片，包括历史版。基准填写该版的预览 UUID 和完整源码提交，修订填写会话最新值。普通发送「把孔径改为 8.8 mm」即可。允许 `attachments: []` 或该版唯一圆柱孔壁的一条标注。服务端只接受已核对的固定三文件配方，父 BREP 的 Base64 最多 512 KiB。不会从会话当前候选或附件推断基准，也不会调用首件 Provider。网页仍需在当前标签解锁模型设置并明确打开历史版本才会发送该目标。这个本地操作不需要模型请求头。
+
+- 「孔径改为」「孔径改成」或明确的中心通孔直径命令接受 `mm` 或「毫米」的绝对值，2 mm 至边长减 4 mm，最多两位小数。只更改 `dimensions.py` 的 `HOLE_DIAMETER_MM`。整毫米按固定配方写成整数。消息、尝试和 `washer_hole` 任务在同一事务接受，成功只新增一个以选定版为父的预览及 Git 提交。
+- 「把孔径改大一点」或缺单位、数值越界等请求只记录追问，`GET /v1/attempts/{id}` 返回 `awaiting_input` 和 `source_dialogue.clarification.need=source_washer_diameter`。原值不变时返回 `source_unchanged`。用新提交 UUID、原预览和 commit、最新修订及 `clarification_of` 指向该追问后可补答「8.8 mm」。无追问的裸数字不建模。
+- 同时要求修改厚度和孔径、给出多个孔径或补答的数值与增减方向相反时，返回 `source_washer_command`。此时仅回复「8.8 mm」仍会追问。请单独写明「孔径改为 8.8 mm」。
+- 同 UUID、同载荷重试只返回原回执。错版、错提交、过期修订、错绑追问或其他标注拒绝并回滚。未提供可信目标的消息不会发起改模。带文件消息只保存。
+
+验收用已构建的 `web/dist`、Chromium、Playwright 和项目 CAD Python。在仓库根运行 `cargo test --locked --test worker_washer_chat -- --ignored --nocapture`。测试用两份固定配方导入合成历史，打开工作台普通发送、追问并补答，核对唯一任务、旧档所有下载摘要、父提交以及新旧实体的布尔差异。只使用本机地址和临时测试配置。
+
+管理员配置的离线标注决策仍限制为当前版本，且返回值必须与「只改这个孔，直径改为 8.8 mm」中明确给出的声明孔径一致。已有公开 Ø8 方垫片归档（含 manifest.json 和 source 目录）可用 `python3 tests/worker_hole_message.py target/debug web/dist /path/to/root-archive` 复验离线 Ø8.8 回放。

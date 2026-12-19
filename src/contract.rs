@@ -40,6 +40,8 @@ pub enum ClarificationNeed {
     SourceOpeningValue,
     SourceBoreValue,
     SourceBoreScope,
+    SourceWasherDiameter,
+    SourceWasherCommand,
     SourceLayout,
     SourceUnchanged,
     InitialProjectDimensions,
@@ -57,6 +59,8 @@ impl ClarificationNeed {
                 | Self::SourceOpeningValue
                 | Self::SourceBoreValue
                 | Self::SourceBoreScope
+                | Self::SourceWasherDiameter
+                | Self::SourceWasherCommand
                 | Self::SourceLayout
                 | Self::SourceUnchanged
         )
@@ -82,6 +86,12 @@ impl ClarificationNeed {
             }
             Self::SourceBoreScope => {
                 "现有公开 B 样件的 hole_radius 会同时改变四个通孔及相连的三个锥形孔口。只勾选一个孔不代表同意改四个；当前离线流程不能可靠地只改这个孔。若确认全部修改，请在同一条消息中回复「四个都改，通孔半径改为 1.9 mm」（半径范围 1.2–2.2 mm）。"
+            }
+            Self::SourceWasherDiameter => {
+                "这次只改方垫片的中心通孔。目标直径是多少？请给出 2 mm 到边长减 4 mm 之间的绝对值，最多两位小数，例如「孔径改为 8.8 mm」。"
+            }
+            Self::SourceWasherCommand => {
+                "这次只修改方垫片的中心通孔吗？请单独写明孔径和绝对值，例如「孔径改为 8.8 mm」。只回复数字无法确认修改范围。"
             }
             Self::SourceLayout => {
                 "选定版本没有可唯一识别的样件参数。请选带开口和通孔参数的公开 B 样件预览，或补充要修改的位置。"

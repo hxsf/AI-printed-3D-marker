@@ -72,7 +72,7 @@ stateDiagram-v2
 
 ## 显式单 Worker 的持久领取
 
-这一分支在 `--single-worker` 下接受公开 B 的类型化参数修改、受限 STEP 导入和[可选方垫片任务](#单-worker-的首件交接)。未启用时仍走原 `AgentSupervisor`。以下逐尝试 Docker 生命周期不适用于此分支。下图的等待阶段位于 API 内，此时尚无 Worker 任务。
+这一分支在 `--single-worker` 下接受公开 B 的类型化参数修改、受限 STEP 导入、[可选方垫片首件](#单-worker-的首件交接)和[选定方垫片的普通消息改径](#单-worker-的方垫片改径)。未启用时仍走原 `AgentSupervisor`。以下逐尝试 Docker 生命周期不适用于此分支。下图的等待阶段位于 API 内，此时尚无 Worker 任务。
 
 ```mermaid
 stateDiagram-v2
@@ -393,7 +393,11 @@ flowchart LR
     Check -->|"已启用的建模要求"| Bound["核对目标 commit、修订与可选最新追问"]
     Bound -->|"目标缺失、错配或会话忙"| Rejected["回滚消息与执行 · 可读错误"]
     Bound --> Accepted["同事务保存消息、源码尝试与关联 · 修订加一"]
-    Accepted --> Supervisor["既有受管监督器"]
+    Accepted -->|逐尝试 Docker| Supervisor["既有受管监督器"]
+    Bound -->|单 Worker 方垫片| Washer["核对固定配方和直径"]
+    Washer -->|需补答| Asked
+    Washer -->|声明参数单行补丁| Queue["消息、尝试与 washer_hole 一起入库"]
+    Queue -->|领取并完成 CAD| Archived
     Supervisor --> Decision["源码离线策略"]
     Decision -->|"缺目标、尺寸或本轮修改范围"| Asked["追问 checkpoint + 完成事件 · 会话 idle"]
     Asked -->|"新消息 / 新 UUID / 同基准补答"| Input
@@ -629,4 +633,22 @@ flowchart LR
 
 使用 [Responses](../deploy/provider.md) 时，已保存的消息对应一次规划尝试。仅完整且通过校验的 `create` 能进入上述队列。输出达到 token 上限、其他未完成、拒答、非法决策、认证或连接失败时，API 在同一事务写入固定提示并结束为 `failed`，保留消息，不保存部分计划，不自动重试。
 
-已有方垫片 → 普通消息选中唯一圆柱孔壁 → 校验当前预览、修订、源码提交与标注 → 决策给出声明孔径 → 消息与任务同时提交 → 单 Worker 领取并生成子版本和 Diff。旧提交、非孔壁或多选拒绝，不重定向。
+### 单 Worker 的方垫片改径
+
+用户可以从同会话明确选中的历史版派生。基准预览和源码提交必须成对匹配，`expected_input_revision` 使用会话最新修订。任何错配、非孔壁标注、多选或未结算的任务都使本次写入回滚。相同提交 UUID 与相同载荷重读原回执，不再建模。
+
+```mermaid
+stateDiagram-v2
+    [*] --> Bound: 明确选版并核验固定配方
+    Bound --> AwaitingInput: 缺单位、目标不明确、越界或相同值
+    Bound --> Restate: 复合要求或补答方向冲突
+    Restate --> Restate: 仅补答数值
+    Restate --> Bound: 单独重述改径要求
+    AwaitingInput --> Bound: 新 UUID 补答绑定当前追问、原基准与最新修订
+    Bound --> Queued: 已验证的直径与唯一补丁
+    Queued --> Claimed: 原 Worker 领取 washer_hole
+    Claimed --> Archived: 一次性归档子版、差异和源码提交
+    Archived --> Settled: 原 Worker 结算
+```
+
+两类追问沿用 `scripted-cad-clarification/v1`，原会话回到 idle。查询都显示 `awaiting_input`，不写 Worker 任务，不改变当前预览。`source_washer_diameter` 可补答带单位的目标直径，`source_washer_command` 要求单独重述修改范围。补答不沿用其他会话、其他版本或过期追问。生成时只有固定配方的孔径发生变化，旧版及当时的当前版都保留完整归档。原离线标注程序的当前版限制保留。

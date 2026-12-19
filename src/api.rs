@@ -1352,22 +1352,25 @@ async fn download_queued_artifact(
     Ok(response)
 }
 
+type WorkerChat = (
+    Option<Extension<RemoteMode>>,
+    Option<Extension<crate::provider::Provider>>,
+);
+
 async fn send_message(
     State(store): State<Arc<Store>>,
     Extension(worker): Extension<Option<Arc<CadWorker>>>,
     Path(id): Path<String>,
     Extension(supervisor): Extension<Option<Arc<AgentSupervisor>>>,
-    remote: Option<Extension<RemoteMode>>,
-    provider: Option<Extension<crate::provider::Provider>>,
+    (remote, provider): WorkerChat,
     headers: axum::http::HeaderMap,
     Body(input): Body<MessageInput>,
 ) -> Result<impl IntoResponse> {
-    let decision = remote.and_then(|Extension(mode)| mode.initial_decision);
     let config = provider
         .map(|Extension(p)| p.selected(&headers))
         .transpose()?
         .flatten();
-    let (created, message) = if decision.is_some() || config.is_some() {
+    let (created, message) = if let Some(Extension(mode)) = remote {
         tokio::spawn(async move {
             let (created, record) = conversation::send_with_remote(
                 store.clone(),
@@ -1375,12 +1378,15 @@ async fn send_message(
                 id,
                 input,
                 supervisor,
-                decision,
+                Some(mode),
                 config.is_some(),
             )
             .await?;
             if created
                 && let Some(c) = config
+                // The initial planner cannot authorize an edit. A targeted
+                // message already has a local decision in its transaction.
+                && record["source_dispatch"]["base_preview_id"].is_null()
                 && let Some(aid) = record["source_dispatch"]["attempt_id"].as_str()
             {
                 crate::provider::dispatch(store, aid.to_owned(), c).await?;

@@ -85,6 +85,7 @@ fn goal(
     sid: &str,
     record: &Value,
     context: &SourceContext,
+    require_annotation: bool,
 ) -> Result<StartAttempt> {
     let base = context
         .base_preview_id
@@ -160,7 +161,8 @@ fn goal(
     let attachments = record["attachments"]
         .as_array()
         .ok_or_else(Error::missing)?;
-    if clarification.is_none()
+    if require_annotation
+        && clarification.is_none()
         && !attachments
             .iter()
             .any(|item| item["source"]["kind"] == "annotation")
@@ -198,12 +200,26 @@ pub(crate) fn accept(
     record: &Value,
     context: &SourceContext,
     admission: crate::conversation::MessageAdmission,
-    remote: Option<&std::path::Path>,
+    remote: Option<&crate::remote_worker::RemoteMode>,
 ) -> Result<()> {
-    let request = modelling_request(
-        record["text"].as_str().unwrap_or(""),
-        context.clarification_of.is_some(),
-    );
+    let text = record["text"].as_str().unwrap_or("");
+    let answering = context.clarification_of.is_some();
+    let request = modelling_request(text, answering);
+    let hole = remote
+        .filter(|_| context.base_preview_id.is_some())
+        .and_then(|mode| {
+            let tagged = record["attachments"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty());
+            use crate::remote_worker::HoleRequest;
+            let hole = HoleRequest::from_text(text, answering, tagged)?;
+            Some(match (hole, mode.initial_decision.as_deref()) {
+                (HoleRequest::Diameter(mm), Some(program)) if request && tagged => {
+                    HoleRequest::Offline(program, mm)
+                }
+                (hole, _) => hole,
+            })
+        });
     let initial = if admission.initial_enabled {
         initial_message(store, conn, sid, record, Some(context), admission.blocked)?
     } else {
@@ -219,25 +235,11 @@ pub(crate) fn accept(
             "base_preview_id":null, "source_commit_id":null}),
             Some(id),
         )
-    } else if let Some(executable) = remote.filter(|_| {
-        request
-            && context.base_preview_id.is_some()
-            && !record["attachments"].as_array().is_none_or(Vec::is_empty)
-    }) {
-        let input = goal(conn, sid, record, context)?;
-        let source = SourceGoal::read(&input.goal).ok_or_else(Error::missing)?;
-        let base = input.base_preview_id.ok_or_else(Error::missing)?;
-        let id = crate::remote_worker::enqueue_hole(
-            store,
-            conn,
-            sid,
-            &base,
-            input.expected_input_revision,
-            source,
-            executable,
-        )?;
+    } else if let Some(hole) = hole {
+        let input = goal(conn, sid, record, context, false)?;
+        let id = crate::remote_worker::accept_hole(store, conn, sid, input, hole)?;
         (
-            json!({"status":"accepted","attempt_id":id,"base_preview_id":base,"source_commit_id":context.source_commit_id}),
+            json!({"status":"accepted","attempt_id":id,"base_preview_id":context.base_preview_id,"source_commit_id":context.source_commit_id}),
             Some(id),
         )
     } else if !admission.source_enabled {
@@ -252,7 +254,7 @@ pub(crate) fn accept(
                 "Agent 正在执行或清理，请稍后重发。",
             ));
         }
-        let input = goal(conn, sid, record, context)?;
+        let input = goal(conn, sid, record, context, true)?;
         let source = SourceGoal::read(&input.goal).ok_or_else(Error::missing)?;
         let accepted = store.start_attempt_in(conn, sid, input, true)?;
         let id = accepted["id"]
