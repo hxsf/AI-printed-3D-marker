@@ -69,6 +69,7 @@ export function SliceConversation({ session, jobs, preparation, created, open, m
   }, ready)
   const form = useRef<HTMLDetailsElement>(null)
   const [error, setError] = useState<string>()
+  const [taskRefresh, setTaskRefresh] = useState(0)
   const pending = useRef(false)
   useEffect(() => {
     setError(undefined)
@@ -85,7 +86,12 @@ export function SliceConversation({ session, jobs, preparation, created, open, m
     try {
       created(await startSlice(preview, { plates, enable_support: support }))
     } catch (error) {
-      setError(errorMessage(error))
+      // The API may already have accepted a job. Re-read the directory without
+      // adopting a matching row, consuming the pending UUID or sending another POST.
+      setTaskRefresh(value => value + 1)
+      setError(error instanceof TypeError || error instanceof SyntaxError
+        ? '未收到可核对的切片回执。请查看下方任务。如需重试，请在本标签页使用原版本和原设置。'
+        : errorMessage(error))
     } finally {
       pending.current = false
       change({ busy: false })
@@ -122,7 +128,7 @@ export function SliceConversation({ session, jobs, preparation, created, open, m
         <button type="submit" className="primary" disabled={busy || !reviewed}>{busy ? '正在提交…' : '审批模型并切片'}</button>
       </form>
     </details>}
-    <SliceTasks session={session} jobs={jobs} open={open}/>
+    <SliceTasks key={taskRefresh} session={session} jobs={jobs} open={open}/>
   </section>
 }
 

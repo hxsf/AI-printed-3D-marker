@@ -707,13 +707,17 @@ API 只为已确认 Agent 启动、已关闭私有 socket、实际执行与停�
 | `POST /v1/previews/{id}/approve` | 传 `{"manifest_sha256":"<已查看的快照摘要>"}`，返回 `200` 和 `id`、`preview_id`、`manifest_sha256`、`model_stl_sha256`。重复同一审批返回原记录。未绑定的旧数据或摘要不符返回 `409 preview_mismatch`。 |
 | `POST /v1/model-approvals/{id}/slices` | 审批 ID 必须已存在。传下列提交 UUID、预设、摆放及支撑配置。首次受理与同一请求重放都返回 `202` 和原受理回执，含 `submission_id`、`presets`、`job: {slice_id, approval, plan}`、`state: "running"`。其他新作业占用切片槽时返回 `503 slice_busy`。 |
 | `GET /v1/sessions/{sid}/slices?limit=100&after=<UUID>` | 只读该会话的 `ready` 切片目录，返回 `{"items":[{"slice_id":"…","preview_id":"…","session_id":"…"}],"next_after":"…"}`。`after` 可省略；无下一页时 `next_after` 为 null。通过审批关联到同会话预览，不返回其他会话、日志或刀路。 |
+| `GET /v1/sessions/{sid}/slice-jobs` | 只读当前会话的切片任务，按同样的 UUID 游标分页。支持 `limit`、`after`、`project_id` 和 `include_ready`。默认返回全部状态，设 `include_ready=false` 只读运行中和失败项。返回 `items` 与 `next_after`。 |
+| `GET /v1/sessions/{sid}/slice-jobs/{slice_id}` | 读取单个任务的当前状态，可传 `project_id`。不属于该会话或指定项目时返回 404。 |
 | `GET /v1/slices/{id}` | `running` 可轮询。只有 `ready` 才返回 `receipt`、`result`、`confirm_with` 和 `confirmation`。已归档前 `confirm_with` 不出现，首次确认前 `confirmation` 为 null。失败返回 `failed` 和 `failure.code`，有诊断时附 `failure.log_url`。 |
 | `GET /v1/slices/{id}/artifacts/{name}` | 读取 API 原始归档字节和 SHA-256 ETag。成功作业的 `receipt.json` 提供文件清单。文件缺失返回 `404 not_found`，归档文件字节与摘要不符返回 `409 slice_mismatch`。 |
 | `POST /v1/slices/{id}/confirm` | 传查看该结果时保留的 `confirm_with`。成功返回 `200` 和 `id`、`slice_id`、`receipt_sha256`。相同请求可重复，返回原确认。未就绪返回 `409 slice_not_ready`，身份、排序、摘要或归档不符返回 `409 slice_mismatch`。 |
 
 切片目录 `limit` 默认 100，允许 1–1000；`after` 是排他的 slice UUID 游标，按 UUID 字符串升序分页，**不是创建或完成时间顺序**。非法范围或 UUID 为 `422 bad_input`，查询格式/未知字段为 `400 bad_input`，不存在的会话为 `404 not_found`；响应使用既有 `no-store` 边界。每次恢复或重新加载必须从第一页开始，不能把上次最后游标当作增量尾读位置：较小 UUID 的作业可能稍后才变为 ready。目录只返回身份引用，不证明完整归档或审批字节已通过核验；打开仍通过原 `readSlice`、receipt 与资产摘要校验后才显示 Canvas。没有新 schema、迁移或事件，也不返回路径、日志、刀路或凭据。
 
-Web 的 `SliceConversation` 为当前已知 session 独立加载服务器目录，仅将引用映射到该会话已知的 bound 预览，复用原切片结果卡片。相同 slice 的服务器引用优先，其余既有本机引用继续保留（包括新建、运行中或失败项）；自动目录加载不打开标签、不产生 `slice_plate_opened`。只有用户明确打开并满足原查看校验才报告动作。目录读取失败沿用原错误文本样式提示，不把错误当空历史；刷新或会话重新挂载时从头读取，不新增后台轮询。恢复范围仅限 URL 或会话清单已提供的 session，不发现全部会话；未 ready 的历史作业不由此目录恢复。此段是接线契约，不追加浏览器验收结论。
+两个 `slice-jobs` 入口均返回 `Cache-Control: no-store`。每行包含 `project_id`（未归属时为 null）、`session_id`、`preview_id`、`input_revision`、`slice_id`、`state` 和 `failure_code`。状态取 `running`、`failed` 或 `ready`，仅公开 `slice_worker_failed` 和 `slice_interrupted` 两种失败代码，其余为 null。无效游标或超出范围的页长返回 422，未知查询字段返回 400。指定项目时校验会话归属，单项查询也核对任务归属。读任务不会创建审批、重发请求或更新反馈。
+
+Web 先按会话读取未就绪任务，再读取原 `ready` 目录，按切片 ID 去重。两次扫描之间完成的同版任务以归档为准。任务必须匹配当前会话已绑定的预览。浏览器仅轮询已发现的运行项，手动刷新会重新从第一页读取。读取失败时显示错误，本地缓存仅用于触发刷新和排序。提交响应丢失时，原标签读一次任务列表并保留本次提交编号。列表不会替代受理回执，也不会主动打开刀路或记录查看动作。仅在用户明确打开并完成归档和盘的核验后记录 `slice_plate_opened`。
 
 切片请求示例。每个盘摆放一个同版已审批模型实例，包含归档中的全部工件，最多两盘，顺序即 3MF 盘号。中心坐标以各盘的局部毫米 XY 表示，默认 `upright`，也可绕 X 翻转 180°，实例最低点贴床。API 关闭切片器自动摆放和定向，逐盘比对导出 3MF 中的模型网格、变换及盘身份，单独校验实际首层足迹。实际模型或足迹越界、工件错配或刀路错盘时拒绝归档，诊断写入日志。机型、材料、层高及床板固定为 H2C 0.4 mm、Bambu PETG Basic、0.20 mm Standard 和 Textured PEI Plate。每次明确给出支撑开关。
 

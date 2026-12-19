@@ -62,3 +62,20 @@ python3 -B tests/worker_slice_submission_browser.py target/debug web/dist "$BAMB
 ```
 
 HTTP 回归覆盖 8 路并发、写入回滚、v22 增量建表、旧客户端、审批与逐盘配置冲突、失败后关闭切片重启。浏览器脚本用离线决策和真实 Worker 生成两版合成方垫片，选回旧版，丢弃 API 已提交的双盘 202。核对归档配置、3MF、逐盘 G-code 和摘要后，在同一地址重启 API、保留浏览器标签、暂不启动 Worker。更改支撑应使用独立编号，恢复原配置后应拒绝被篡改的回执，再次提交取回原作业。此时仍只有一个作业。显式再次提交相同配置产生新编号，Worker 恢复后按新编号切出第二个作业。确认、队列和发布表保持空，不连接打印机或模型服务。
+
+## 同一切片任务跨浏览器复验
+
+先执行前两项，无需 Bambu Studio。第一项在临时数据中检查分页、会话隔离、恢复中断、归档缺失和只读约束。第二项通过本地套接字替身保持运行态，截断真实 202 后让该任务失败。原标签和新浏览器都应显示同一个任务，从运行中转为失败。只有原标签显式重试时才发送同一请求，不能把旧受理回执当成新任务。
+
+```sh
+python3 -B tests/session_slice_tasks_browser.py target/debug web/dist
+python3 -B tests/worker_slice_lost_job_browser.py target/debug web/dist
+```
+
+下列联合入口需要解包的本机 H2C 运行时，只发起一次真实双盘切片。建议单独执行。它在临时数据库创建待打印记录，不连接设备。
+
+```sh
+python3 -B tests/worker_slice_recovery_queue_browser.py target/debug web/dist "$BAMBU_ROOT"
+```
+
+从历史 Ø8 预览提交，当前候选保留 Ø8.8。提交后丢弃 202，在干净浏览器只用 GET 查找该作业，同时用原编号重放八次。API 重启且 Worker 离线时，从原标签显式重试应得到同一回执。依次核对两盘刀路、查看反馈、用户确认和唯一的本机待打印记录，再从队列只读复核第二盘。
