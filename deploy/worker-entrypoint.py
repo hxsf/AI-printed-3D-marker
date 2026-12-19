@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Single fixed-producer Worker. API state and CAD scratch never share a volume.
 
-An unresolved claim is durable and blocks further work. Restart reconciles it;
-it never starts CAD again. Only installed fixed producers may execute.
+Only an unstarted reservation can be confirmed after restart. Once CAD may
+have started, recovery only reconciles the existing execution.
 """
 import argparse
 import base64
@@ -10,6 +10,7 @@ import hashlib
 
 from decimal import Decimal
 import fcntl
+from http.client import HTTPException
 import json
 import math
 import os
@@ -125,12 +126,12 @@ class API:
             response = self.opener.open(request, timeout=timeout or self.timeout)
         except HTTPError as error:
             response = error
-        except (URLError, TimeoutError, OSError):
+        except (URLError, TimeoutError, OSError, HTTPException):
             raise APIError(None, "api_unreachable") from None
         with response:
             try:
                 raw = response.read(MAX_RESPONSE + 1)
-            except (TimeoutError, OSError):
+            except (TimeoutError, OSError, HTTPException):
                 raise APIError(None, "api_unreachable") from None
             if len(raw) > MAX_RESPONSE:
                 raise APIError(response.status, "api_response_too_large")
@@ -138,9 +139,12 @@ class API:
                 value = json.loads(raw)
             except (ValueError, UnicodeError):
                 raise APIError(response.status, "api_response_invalid") from None
+            if not isinstance(value, dict):
+                raise APIError(response.status, "api_response_invalid")
             if not 200 <= response.status < 300:
                 # Do not log remote messages, raw tools, request data or URLs.
-                code = value.get("error", {}).get("code") if isinstance(value, dict) else None
+                error = value.get("error")
+                code = error.get("code") if isinstance(error, dict) else None
                 code = code if isinstance(code, str) and code.replace("_", "").isalnum() else "api_error"
                 raise APIError(response.status, code)
             return value
@@ -156,7 +160,7 @@ def validate_job(job, worker_id):
     revision = job.get("input_revision")
     if type(revision) is not int or not 0 < revision <= 2**63 - 1:
         raise Blocked("invalid_job_revision")
-    if job.get("state") not in {"claimed", "settled"}:
+    if job.get("state") not in {"reserved", "claimed", "settled"}:
         raise Blocked("invalid_job_state")
     if "step" in job:
         step = job["step"]
@@ -304,7 +308,12 @@ class Worker:
         if journal.get("schema") != JOURNAL_SCHEMA or journal.get("worker_id") != self.worker_id:
             raise Blocked("invalid_local_journal")
         validate_job(journal.get("job"), self.worker_id)
-        if journal.get("phase") not in {"claimed", "spawn_pending", "running", "exited", "settled"}:
+        if journal.get("phase") == "reserved":
+            canonical_uuid(journal.get("journal_id"))
+            if (journal["job"]["state"] != "reserved" or journal.get("child_group_exited") is not False
+                    or "child" in journal or "workspace" in journal):
+                raise Blocked("invalid_local_journal")
+        elif journal.get("phase") not in {"claimed", "spawn_pending", "running", "exited", "settled"}:
             raise Blocked("invalid_local_journal")
         return journal
 
@@ -331,8 +340,40 @@ class Worker:
         job = journal["job"]
         response = self.api.request("GET", f"/v1/worker/jobs/{job['id']}?" + urlencode({"worker_id": self.worker_id}))
         current = validate_job(response.get("job"), self.worker_id)
-        if job_binding(current) != job_binding(job):
+        if (job_binding(current) != job_binding(job)
+                or (current["state"] == "reserved" and job["state"] != "reserved")):
             raise Blocked("job_binding_mismatch")
+
+    def confirm(self, journal):
+        job = journal["job"]
+        if ((self.workspaces / job["id"]).exists()
+                or (self.history / f"{job['id']}.json").exists()):
+            raise Blocked("reservation_has_execution_history")
+        # Repeat the durability barrier on recovery: a previous process could
+        # have died after replacing active.json but before syncing its directory.
+        self.save(journal)
+        try:
+            response = self.api.request("POST", f"/v1/worker/jobs/{job['id']}/confirm",
+                                        {"worker_id": self.worker_id, "input_revision": job["input_revision"],
+                                         "journal_id": journal["journal_id"]})
+        except APIError as error:
+            # A reservation may have been cancelled while a receipt was lost.
+            if error.status != 409 or error.code != "stale_attempt":
+                raise
+            self.check_owner(journal)
+            if self.attempt(journal)["state"] not in TERMINAL:
+                raise
+            journal.update(child_group_exited=True, exit_reason="not_spawned")
+            return self.acknowledge(journal)
+        confirmed = validate_job(response.get("job"), self.worker_id)
+        if (response.get("journal_id") != journal["journal_id"]
+                or confirmed["state"] != "claimed" or confirmed.get("attempt_state") != "running"
+                or job_binding(confirmed) != job_binding(job)):
+            raise Blocked("invalid_confirmation_receipt")
+        # From this durable barrier onward recovery can only reconcile, never execute.
+        journal.update(phase="claimed", job=confirmed)
+        self.save(journal)
+        self.execute(journal)
 
     def acknowledge(self, journal):
         job = journal["job"]
@@ -439,6 +480,8 @@ class Worker:
         if self.child is not None:
             raise Blocked("previous_child_cleanup_pending")
         job = journal["job"]
+        if journal["phase"] != "claimed" or job["state"] != "claimed":
+            raise Blocked("execution_not_confirmed")
         self.check_owner(journal)
         if self.attempt(journal)["state"] != "running":
             return self.reconcile(journal)
@@ -551,21 +594,24 @@ class Worker:
 
     def step(self):
         if self.active.exists():
-            return self.reconcile(self.load_journal())
+            journal = self.load_journal()
+            if journal["phase"] == "reserved":
+                return self.confirm(journal)
+            return self.reconcile(journal)
         receipt = self.api.request("POST", "/v1/worker/jobs/claim", {"worker_id": self.worker_id})
         if receipt.get("job") is None:
             if receipt.get("resumed") is not False:
                 raise Blocked("invalid_empty_claim")
             return
         job = validate_job(receipt["job"], self.worker_id)
-        if receipt.get("resumed") is not False:
+        if job["state"] == "claimed":
             raise Blocked("claimed_job_has_no_local_journal")
-        if job["state"] != "claimed":
+        if job["state"] != "reserved" or type(receipt.get("resumed")) is not bool:
             raise Blocked("invalid_new_claim")
+        # Only the API's explicit reserved state permits a new journal.
         journal = {"schema": JOURNAL_SCHEMA, "worker_id": self.worker_id, "job": job,
-                   "phase": "claimed", "child_group_exited": False}
-        self.save(journal)
-        self.execute(journal)
+                   "phase": "reserved", "journal_id": str(uuid4()), "child_group_exited": False}
+        self.confirm(journal)
 
     def run(self):
         last_error = None

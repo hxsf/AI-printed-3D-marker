@@ -36,7 +36,11 @@ def check_state(data, version, *, migrated=False):
         assert f"BETWEEN 1 AND {maximum}" in definition
         if migrated:
             assert version == 22
-            # Only the two job-kind CHECKs changed from v20 to v22.
+            # No Worker ran during migration. A legacy job must never be
+            # backfilled as an unconfirmed reservation.
+            reservations = state["tables"].pop("remote_worker_reservations")
+            assert reservations["rows"] == 0
+            # Only the two job-kind CHECKs changed in the original jobs table.
             jobs, = db.execute("SELECT sql FROM sqlite_schema WHERE name='remote_worker_jobs'").fetchone()
             jobs = jobs.replace(",'initial_square_washer','washer_hole'", "").replace(
                 "kind IN ('manual_recess') AND step_sha256", "kind='manual_recess' AND step_sha256")
@@ -52,6 +56,12 @@ def check_state(data, version, *, migrated=False):
         if migrated:
             state["objects"] = [(typ, name, jobs if name == "remote_worker_jobs" else sql)
                                 for typ, name, sql in state["objects"]]
+            for number, column in enumerate(("attempt_id", "journal_id"), 1):
+                index = f"sqlite_autoindex_remote_worker_reservations_{number}"
+                assert db.execute("SELECT name FROM pragma_index_info(?)", (index,)).fetchall() == [(column,)]
+                state["objects"].remove(("index", index, None))
+            state["objects"].remove(next(obj for obj in state["objects"] if obj[:2] == (
+                "table", "remote_worker_reservations")))
             state["objects"].remove(next(obj for obj in state["objects"] if obj[:2] == (
                 "trigger", "freeze_conversation_file_name")))
         # Compare rowid bindings separately from the hash of all original fields.

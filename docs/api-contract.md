@@ -565,17 +565,20 @@ Compare 当前只读取候选已归档差异，不触发两版计算；缺报告
 
 `marker-api --single-worker` 显式开启此模式，须同时提供生产 Web 和 CAD Python，不能与 `--review-only`、受管 Docker、`--scripted-replay` 或 `--initial-project-decision` 混用。未启用时原完整 `AgentSupervisor` 保持原行为。这里支持受限的只读 STEP 导入和已有公开 B 声明的 `recess_depth_mm` 类型化 `POST /v1/sessions/{sid}/parameter-edits`。普通消息支持[可选首件](#单-worker-的可选首件)和[选定方垫片的改径](#单-worker-的方垫片改径)。它是可信 localhost 单人 HTTP，没有 Worker 凭据认证或多用户权限隔离。
 
-自 schema 14 起保存全 Store 的不可变 owner 和任务领取状态，不新增租约、凭据或自动接替记录。参数接收继续返回 `201` 和冻结 attempt，同时在同一事务保存 `queued` job。会话已有 queued/claimed 返回 `409 worker_job_pending`；不支持的生产路径返回 `422 remote_worker_unsupported`，原参数值、预览归属和修订校验继续适用。B 的 `manual_rebuild_available` 在此模式为 true，不表示源码参数或其他 CAD producer 也可执行。
+自 schema 14 起保存全 Store 的不可变 owner 和任务领取状态，不新增租约、凭据或自动接替记录。参数接收继续返回 `201` 和冻结 attempt，同时在同一事务保存 `queued` job。会话已有 queued/reserved/claimed 返回 `409 worker_job_pending`；不支持的生产路径返回 `422 remote_worker_unsupported`，原参数值、预览归属和修订校验继续适用。B 的 `manual_rebuild_available` 在此模式为 true，不表示源码参数或其他 CAD producer 也可执行。
 
 | 请求 | 输入与响应 |
 | --- | --- |
-| `POST /v1/worker/jobs/claim` | `{worker_id}`，须为规范 UUID。首次调用固定整个 Store 的 owner；返回 `{job, resumed}`。无任务为 `{job:null,resumed:false}`；已有 claimed 返回同一 job 与 `resumed:true`，即使 attempt 已终态也不会自动转交下一项。 |
-| `GET /v1/worker/jobs/{id}?worker_id=<UUID>` | 返回 `{job: ...}` 包装，不是裸 job；只能读取原 owner 已领取的任务。 |
-| `POST /v1/worker/jobs/{id}/complete` | `{worker_id,input_revision}`；原 owner、原 revision 且 attempt 为 `completed`、`failed` 或 `superseded` 才可结算。返回 `{job: ...,released:true}`，重复结算保持原结果。它本身不发布候选或将 running 强制完成。 |
+| `POST /v1/worker/jobs/claim` | `{worker_id}`。首次调用固定整个 Store 的 owner。无任务返回 `{job:null,resumed:false}`。新预约返回 `job.state="reserved"` 和 `resumed:false`。重领返回原任务和 `resumed:true`，保留当前阶段。 |
+| `POST /v1/worker/jobs/{id}/confirm` | `{worker_id,input_revision,journal_id}`。Worker 持久化预约后才能发送。API 核对 owner、原任务、当前修订和 running 状态，绑定唯一日志 UUID。成功返回 `{job,journal_id}`，其中 `job.state="claimed"`。在当前尝试仍运行时，以同一日志重试返回相同授权。 |
+| `GET /v1/worker/jobs/{id}?worker_id=<UUID>` | 返回 `{job}`，只允许原 owner 读取。查询和重领都不返回 `journal_id`。 |
+| `POST /v1/worker/jobs/{id}/complete` | `{worker_id,input_revision}`。原 owner、原 revision 且 attempt 为 `completed`、`failed` 或 `superseded` 才可结算，包括确认前已取消的预约。返回 `{job,released:true}`，重复结算保持原结果。该请求不能发布候选或结束 running 尝试。 |
 
-job 含 `id`、`attempt_id`、`session_id`、`input_revision`、`base_preview_id`、`goal`、`state`、`worker_id` 和 `attempt_state`。`id == attempt_id`，领取身份还须与冻结 revision 一同核对；不是另一种可续租 token。状态为 queued/claimed/settled，Store 级至多一个 claimed。已过期但从未派发的 queued 可被围栏跳过结算，未知 claimed 不因时间、断线或重启释放。owner 不匹配为 `409 worker_owner_mismatch`，修订不匹配为 `409 revision_conflict`，尚未终态为 `409 worker_job_running`。这三个 Worker 路由仅在显式模式注册，请求体上限 1 KiB，响应 `no-store`。
+job 含 `id`、`attempt_id`、`session_id`、`input_revision`、`base_preview_id`、`goal`、`state`、`worker_id` 和 `attempt_state`。`id == attempt_id`。Worker 和日志 ID 都须为规范 UUID。同一 Store 只有一个预约或已授权任务。重复领取的 `resumed` 只说明任务曾被领取。只有 `reserved` 证明尚未授权，允许在首次回执丢失后补建日志。已授权或旧版的 `claimed` 一律不凭重领启动 CAD。该协议没有超时接替。
 
-STEP 专用 job 增加 `step={project_id, session_id, attempt_id, sha256, byte_length}`，`base_preview_id=null`，修订固定为 1。普通参数 job 的响应不变。Worker 使用 `claim={worker_id,input_revision,step}` 原样回传绑定，两个 POST 都要求该 Worker 正在领取原任务，API 同时核对项目归属、摘要、长度、当前修订和运行状态。
+这四个路由仅在显式模式注册，请求体上限 1 KiB，响应 `no-store`。冲突返回 409。owner 不符为 `worker_owner_mismatch`，修订不符为 `revision_conflict`，旧尝试不能确认执行（`stale_attempt`），换日志或跨任务复用日志为 `worker_confirmation_mismatch`，未终态结算为 `worker_job_running`。已授权且尚未结算时，先核对原日志再报告取消。单 Worker 任务的通用进度、检查点、候选和完成写入在排队和预约期间返回 `worker_confirmation_required`，结算后返回 `stale_attempt`。STEP 沿用 `step_claim_required`。
+
+STEP 专用 job 增加 `step={project_id, session_id, attempt_id, sha256, byte_length}`，`base_preview_id=null`，修订固定为 1。Worker 使用 `claim={worker_id,input_revision,step}` 原样回传绑定。两个 POST 都要求该 Worker 已取得原任务的执行授权。仅预约时均返回 `409 step_claim_mismatch`。API 同时核对项目归属、摘要、长度、当前修订和运行状态。
 
 | 请求 | 输入与响应 |
 | --- | --- |
@@ -584,7 +587,7 @@ STEP 专用 job 增加 `step={project_id, session_id, attempt_id, sha256, byte_l
 
 专用 snapshot 使用原 `cad-sample-snapshot/v1` 校验，`source_files={}`，清单来源为 `{kind:"frozen_step",path:"origin.step",sha256,byte_length,read_only:true}`。除四项必需几何产物外只允许 `origin.step`，必须与暂存输入逐字节一致。API 在发布事务内再次检查领取和尝试资格。通用候选、检查点、进度和完成写入不能代替 STEP 结算前的结果提交。全部专用响应设为 `no-store`。Worker UUID 依旧只标识本机归属。
 
-Worker 在独立卷以 `fsync` journal 保证每次新领取只启动一次固定 CAD。恢复只对账，丢失 journal 或无法证明原 running 进程退出时阻塞；跨 namespace 的 running 也不能猜测已退出。跨 namespace 已有终态时可以结算但不再执行，只能据此确认 API 写入围栏，不能宣称资源清理已证明。进度、候选与完成/失败仍用原 HTTP 和终态围栏，旧档不改；API 与 Worker 不共享数据卷，API 不挂 Docker socket，CAD 查询仍由 API 处理。该模式不继承旧逐尝试 Docker 的故障验收结论。
+API 与 Worker 必须配对升级。Worker 在独立卷原子写入并同步 `active.json` 和父目录，收到匹配的确认后才进入执行阶段。丢失确认回执时只用原预约日志重试。日志进入 `claimed` 或更晚阶段后重启仅对账。API 已授权却缺失日志时一直阻止新启动和结算。详见[领取状态机与双项目故障验收](state-machines.md#显式单-worker-的持久领取)。
 
 通用复跑入口为 `python3 tests/compose_worker_http.py --help`：在专用空 Compose 卷运行 `--phase task --state <本机文件>`，停止 Worker、重启 API 后用同一文件运行 `--phase reopen`；脚本核对固定参数的真实结果及旧档读回，不代替其余恢复场景。
 

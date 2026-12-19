@@ -88,7 +88,7 @@ flowchart LR
     Bytes["独立的旧 step-sessions 实验入口"] --> Limit["API 限长、限时、计算摘要"]
     Limit --> Admit["事务内检查项目写入许可、新建成员和尝试"]
     Admit --> Queue["API 库内暂存 · 绑定项目、会话、尝试和摘要"]
-    Queue -->|原 Worker 领取后复核| Child["Worker 私有暂存 · 有限时的原生 OCCT 子进程"]
+    Queue -->|原 Worker 获得执行授权后复核| Child["Worker 私有暂存 · 有限时的原生 OCCT 子进程"]
     Child -->|原文件、BREP、索引、GLB、STL| Check["API 校验绑定与字节，再核对当前领取"]
     Check -->|同事务| Archive["冻结只读预览、结束尝试、清除暂存输入"]
     Queue -->|取消或失败| Fail["清除输入、保留终态回执、无预览"]
@@ -100,7 +100,26 @@ API 与 Worker 分属两个容器和两个持久卷。API 持有 SQLite、源码
 
 schema 17 在一次事务内扩展 `remote_worker_jobs` 的类型约束和 STEP 暂存列。旧表按原 rowid、尝试、状态与领取者复制，保留不可变 owner 和单个 claimed 的唯一索引。原模型归档不改写。配对升级 API 和 Worker，旧程序不能回读 v17。回退须恢复升级前的配套备份。`cargo test --locked --lib v16_worker_queue` 验证原领取与队列顺序。
 
-API 将任务持久化为 `queued → claimed → settled`。整个 Store 只绑定一个不可变 Worker UUID，最多一个 `claimed`；任务身份是 attempt ID 和冻结的 input revision。领取没有租约或超时转移，状态未知时不会自动释放、换 Worker 或重跑。Worker 在启动前以文件和目录 `fsync` 保存 journal，只为一次新领取启动一次 CAD；重启只对账。API 的终态围栏保护既有归档，不能代替对旧进程是否退出的证明。
+固定 Worker UUID、FIFO 和单个 `claimed` 的唯一索引继续生效。启动事务在 v22 库上加建 `remote_worker_reservations`，不改原表、旧行或 `user_version`。预约和已授权任务共用原领取位置及项目写锁。API 只在领取事务同时插入了预约记录且 `journal_id` 为空时对外返回 `reserved`。绑定后返回 `claimed`。升级前已领取的任务没有预约记录，可能已经启动，保持 `claimed`，不能靠补发确认解锁。升级前停机备份两卷，使用同版 API 与 Worker。
+
+```mermaid
+sequenceDiagram
+    participant W as Worker
+    participant A as API 与 SQLite
+    participant C as CAD 子进程
+    W->>A: claim 固定 owner
+    A->>A: 同事务占用唯一位置并写入预约
+    A-->>W: reserved，丢失可由原 owner 重领
+    W->>W: 生成日志 UUID，同步预约文件和目录
+    W->>A: confirm 任务 ID、修订、owner、日志 UUID
+    A->>A: 核对当前尝试并绑定唯一日志
+    A-->>W: claimed 与日志 UUID，丢失可用原日志重试
+    W->>W: 核对回执，持久化 claimed 和启动前的 spawn_pending
+    W->>C: 启动一次
+    W->>A: 对账后按原任务和修订 complete
+```
+
+确认回执丢失后，Worker 只能用仍处于 `reserved` 阶段的原日志重试确认。授权后丢失日志、进程状态不明或旧库无法证明从未授权时，原位置继续由该任务占用。没有领取租约和超时抢占。API 的终态围栏保护既有归档，不能代替对旧进程是否退出的证明。详细规则见[领取契约](api-contract.md#显式单-worker-领取契约)和[故障验收](state-machines.md#显式单-worker-的持久领取)。
 
 `tests/compose_worker_http.py` 提供专用空 Compose 卷上的通用 `task` / `reopen` 检查入口，具体参数见脚本 `--help`。该模式不能借用旧的逐尝试 Docker、API 崩溃或 Agent 接替验收来证明其隔离和恢复行为；脚本存在也不代表当前环境已运行通过。
 
@@ -382,7 +401,7 @@ flowchart LR
     Verify -->|缺值、无效或与原值相同| Ask["追问并结束尝试 · 无 CAD 任务"]
     Verify -->|明确目标直径| Patch["声明绑定 dimensions.py · 精确替换一行"]
     Patch -->|同事务写入消息、尝试和任务| Worker["单 Worker · 仅固定方垫片配方"]
-    Worker -->|重建并与所选 BREP 求差| Archive["API 核对领取和修订 · 归档子预览及 Git 父子关系"]
+    Worker -->|确认执行后重建并与所选 BREP 求差| Archive["API 核对领取和修订 · 归档子预览及 Git 父子关系"]
 ```
 
 补丁沿用声明参数的 `SourceGoal`、唯一片段替换和 `ParameterDiffBase`。Worker 只对内置方垫片源码应用补丁，结果必须等于新尺寸的固定配方。原始 BREP 与重建实体按同一坐标求差，归档沿用参数 Diff 校验。

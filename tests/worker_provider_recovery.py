@@ -132,6 +132,7 @@ def check(binaries, web, tmp):
             archived, claimed, queued, manual = [project()["default_session_id"] for _ in range(4)]
             get(f"/v1/sessions/{archived}/messages", message("archive"), 201)
             done = get(claim, worker)["job"]["id"]
+            get(f"/v1/worker/jobs/{done}/confirm", dict(worker, input_revision=1, journal_id=str(uuid4())))
             scratch = tmp / "cad"
             scratch.mkdir()
             subprocess.run([binaries / "cad-agent", "--api", url, "--attempt", done, "--workspace", scratch,
@@ -142,6 +143,9 @@ def check(binaries, web, tmp):
             get(f"/v1/worker/jobs/{done}/complete", dict(worker, input_revision=1))
             get(f"/v1/sessions/{claimed}/messages", message("claim"), 201)
             taken = get(claim, worker)["job"]
+            taken = get(f"/v1/worker/jobs/{taken['id']}/confirm",
+                        dict(worker, input_revision=1, journal_id=str(uuid4())))["job"]
+            assert taken["state"] == "claimed"
             assert taken["session_id"] == claimed
             plain = get(f"/v1/sessions/{manual}/attempts",
                         dict(expected_input_revision=0, base_preview_id=None, goal="manual control"), 201)

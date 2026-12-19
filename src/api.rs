@@ -123,6 +123,7 @@ pub fn router_with_remote_initial(
         )
         .route("/v1/worker/jobs/claim", post(claim_worker_job))
         .route("/v1/worker/jobs/{id}", get(read_worker_job))
+        .route("/v1/worker/jobs/{id}/confirm", post(confirm_worker_job))
         .route("/v1/worker/jobs/{id}/complete", post(complete_worker_job))
         .layer(DefaultBodyLimit::max(1024))
         .merge(crate::step_import::routes())
@@ -155,6 +156,16 @@ async fn read_worker_job(
             remote_worker::read(s, &id, &input.worker_id)
         })
         .await?,
+    ))
+}
+
+async fn confirm_worker_job(
+    State(store): State<Arc<Store>>,
+    Path(id): Path<String>,
+    Body(input): Body<remote_worker::ConfirmInput>,
+) -> Result<Json<Value>> {
+    Ok(Json(
+        run(store, move |s| remote_worker::confirm(s, &id, input)).await?,
     ))
 }
 

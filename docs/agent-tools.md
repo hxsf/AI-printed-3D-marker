@@ -8,13 +8,13 @@
 
 ## 显式单 Worker 的范围
 
-`--single-worker` 是与原 `AgentSupervisor` 分开的可选运行方式，未启用时原完整模式不变。它处理已有公开 B 参数声明下的 `parameter-edits` 和独立的[旧 STEP 会话转换实验](project-sessions.md#从单实体-step-开始只读会话)。普通消息只保存，不执行本节之后的源码对话、首件、用户停止或替换 Agent。Worker 不接受任意代码或模型输出，不使用模型凭据。
+`--single-worker` 是与原 `AgentSupervisor` 分开的可选运行方式，未启用时原完整模式不变。它处理已有公开 B 参数声明下的 `parameter-edits` 和独立的[旧 STEP 会话转换实验](project-sessions.md#从单实体-step-开始只读会话)。普通消息中，只有通过 API 校验并入队的[可选首件](api-contract.md#单-worker-的可选首件)和[方垫片改径](api-contract.md#单-worker-的方垫片改径)进入下述领取流程。Worker 不接受任意代码或模型输出，不使用模型凭据。
 
 [对话文件](api-contract.md#对话文件回执)只由 API 暂存并绑定消息。上传输入为同会话字节与摘要，输出为不可变版本回执。发送输入仅包含选中回执和普通消息内容，输出为持久消息。Agent 不接收文件字节、路径或执行指令，所有模式均不从该消息自动建立尝试。文件回执不能代替 CAD 标注、源码或 Worker 领取凭据。
 
-领取、读取和结算是应用调度 HTTP，不新增 Agent 建模工具。Worker 使用原进度、候选和 finish 接口回报结果，沿用 attempt/revision 围栏与归档校验。它有独立容器和工作卷，API 无 Docker socket，API 的只读 CAD 查询不迁到 Worker。Worker UUID 在整个 Store 固定，不是身份认证；仅适用于可信 localhost 单人环境。
+预约、确认执行、读取和结算都是应用调度 HTTP。Worker 使用原进度、候选和 finish 接口回报结果，沿用 attempt/revision 围栏与归档校验。它有独立容器和工作卷，API 无 Docker socket，API 的只读 CAD 查询不迁到 Worker。Worker UUID 在整个 Store 固定，仅标识归属，适用于可信 localhost 单人环境。
 
-每个领取持久绑定 attempt 和 revision；本地 journal 经 `fsync` 后才启动一次 CAD。重启只核对原任务，未知运行或跨 namespace 的 running 尝试保持阻塞，不自动重跑或超时放行。结算必须先有 API 终态，终态只保证写入围栏，不替代旧进程资源退出证据。完整状态及 HTTP 形状见[单 Worker 状态](state-machines.md#显式单-worker-的持久领取)和[领取契约](api-contract.md#显式单-worker-领取契约)。通用复跑入口是 `tests/compose_worker_http.py`；原逐尝试 Docker 验收不适用于这一模式。
+每个预约持久绑定 attempt 和 revision。Worker 同步本地预约日志和父目录后，以日志 UUID 请求执行授权。领取回执丢失时，只有 `reserved` 可以补建日志。确认回执丢失时，只能用原预约日志重试。进入本地 `claimed` 阶段后，重启只核对原任务。未知运行或跨 namespace 的 running 尝试保持阻塞，不自动重跑或超时放行。结算必须先有 API 终态，终态只保证写入围栏，不替代旧进程资源退出证据。完整状态及 HTTP 形状见[单 Worker 状态](state-machines.md#显式单-worker-的持久领取)和[领取契约](api-contract.md#显式单-worker-领取契约)。通用复跑入口是 `tests/compose_worker_http.py`，原逐尝试 Docker 验收不适用于这一模式。
 
 ## 固定风扇座回放
 

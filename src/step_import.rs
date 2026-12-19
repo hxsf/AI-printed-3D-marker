@@ -70,14 +70,28 @@ pub(crate) fn binding(conn: &Connection, aid: &str) -> Result<Option<Binding>> {
 }
 
 pub(crate) fn reject_generic(conn: &Connection, aid: &str) -> Result<()> {
-    if conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM remote_worker_jobs WHERE attempt_id=?1 AND kind='frozen_step')",
-        [aid], |row| row.get::<_,bool>(0),
-    )? {
+    let Some(job) = remote_worker::dispatch(conn, aid)? else {
+        return Ok(());
+    };
+    if job.kind == "frozen_step" {
         return Err(Error::new(
             409,
             "step_claim_required",
             "Only the claimed STEP worker can finish this attempt",
+        ));
+    }
+    if matches!(job.state.as_str(), "queued" | "reserved") {
+        return Err(Error::new(
+            409,
+            "worker_confirmation_required",
+            "Worker execution has not been confirmed",
+        ));
+    }
+    if job.state == "settled" {
+        return Err(Error::new(
+            409,
+            "stale_attempt",
+            "This Worker job has already been settled",
         ));
     }
     Ok(())
@@ -269,12 +283,11 @@ struct Claim {
 impl Claim {
     fn check(&self, conn: &Connection, aid: &str) -> Result<()> {
         remote_worker::owner(conn, &self.worker_id, false)?;
-        let claimed: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM remote_worker_jobs
-            WHERE attempt_id=?1 AND worker_id=?2 AND state='claimed' AND kind='frozen_step')",
-            params![aid, self.worker_id],
-            |r| r.get(0),
-        )?;
+        let claimed = remote_worker::dispatch(conn, aid)?.is_some_and(|job| {
+            job.state == "claimed"
+                && job.kind == "frozen_step"
+                && job.worker.as_ref() == Some(&self.worker_id)
+        });
         if !claimed || binding(conn, aid)?.as_ref() != Some(&self.step) {
             return Err(Error::new(
                 409,

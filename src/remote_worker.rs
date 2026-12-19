@@ -30,11 +30,21 @@ pub(crate) struct CompleteInput {
     pub input_revision: i64,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ConfirmInput {
+    worker_id: String,
+    input_revision: i64,
+    journal_id: String,
+}
+
 fn canonical_id(value: &str) -> Result<()> {
     if uuid::Uuid::parse_str(value).is_ok_and(|id| id.to_string() == value) {
         Ok(())
     } else {
-        Err(Error::invalid("Worker and job IDs must be canonical UUIDs"))
+        Err(Error::invalid(
+            "Worker, job and journal IDs must be canonical UUIDs",
+        ))
     }
 }
 
@@ -103,16 +113,41 @@ fn supported(conn: &Connection, row: &Value) -> Result<()> {
     Ok(())
 }
 
+pub(crate) struct Dispatch {
+    pub kind: String,
+    pub state: String,
+    pub worker: Option<String>,
+}
+
+// Both phases occupy the same unique slot and project write lock. Only an
+// explicit unconfirmed reservation proves CAD has never been authorized.
+pub(crate) fn dispatch(conn: &Connection, id: &str) -> Result<Option<Dispatch>> {
+    Ok(conn
+        .query_row(
+            "SELECT j.kind,
+                CASE WHEN j.state='claimed' AND r.attempt_id IS NOT NULL AND r.journal_id IS NULL
+                     THEN 'reserved' ELSE j.state END, j.worker_id
+             FROM remote_worker_jobs j LEFT JOIN remote_worker_reservations r USING(attempt_id)
+             WHERE j.attempt_id=?1",
+            [id],
+            |row| {
+                Ok(Dispatch {
+                    kind: row.get(0)?,
+                    state: row.get(1)?,
+                    worker: row.get(2)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
 fn receipt(conn: &Connection, id: &str) -> Result<Value> {
     let row = attempt(conn, id)?;
-    let (kind, state, worker): (String, String, Option<String>) = conn
-        .query_row(
-            "SELECT kind,state,worker_id FROM remote_worker_jobs WHERE attempt_id=?1",
-            [id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()?
-        .ok_or_else(Error::missing)?;
+    let Dispatch {
+        kind,
+        state,
+        worker,
+    } = dispatch(conn, id)?.ok_or_else(Error::missing)?;
     let mut result = json!({"id":id,"attempt_id":id,"session_id":row["session_id"],
         "input_revision":row["input_revision"],"base_preview_id":row["base_preview_id"],
         "goal":row["goal"],"state":state,"worker_id":worker,"attempt_state":row["state"]});
@@ -372,6 +407,10 @@ pub(crate) fn claim(store: &Store, worker: &str) -> Result<Value> {
             supported(&tx, &row)?;
         }
         tx.execute("UPDATE remote_worker_jobs SET state='claimed',worker_id=?2 WHERE attempt_id=?1 AND state='queued'", params![id, worker])?;
+        tx.execute(
+            "INSERT INTO remote_worker_reservations(attempt_id) VALUES (?1)",
+            [&id],
+        )?;
         let response = json!({"job":receipt(&tx, &id)?,"resumed":false});
         tx.commit()?;
         return Ok(response);
@@ -380,11 +419,10 @@ pub(crate) fn claim(store: &Store, worker: &str) -> Result<Value> {
     Ok(json!({"job":null,"resumed":false}))
 }
 
-pub(crate) fn read(store: &Store, id: &str, worker: &str) -> Result<Value> {
+fn owned_job(conn: &Connection, id: &str, worker: &str) -> Result<Value> {
     canonical_id(id)?;
-    let conn = store.connection()?;
-    owner(&conn, worker, false)?;
-    let job = receipt(&conn, id)?;
+    owner(conn, worker, false)?;
+    let job = receipt(conn, id)?;
     if job["worker_id"] != worker {
         return Err(Error::new(
             409,
@@ -392,29 +430,72 @@ pub(crate) fn read(store: &Store, id: &str, worker: &str) -> Result<Value> {
             "This job has not been claimed by this worker",
         ));
     }
-    Ok(json!({"job":job}))
+    Ok(job)
 }
 
-pub(crate) fn complete(store: &Store, id: &str, input: CompleteInput) -> Result<Value> {
-    canonical_id(id)?;
-    let mut conn = store.connection()?;
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    owner(&tx, &input.worker_id, false)?;
-    let job = receipt(&tx, id)?;
-    if job["worker_id"] != input.worker_id {
-        return Err(Error::new(
-            409,
-            "worker_owner_mismatch",
-            "This job has not been claimed by this worker",
-        ));
-    }
-    if job["input_revision"].as_i64() != Some(input.input_revision) {
+pub(crate) fn read(store: &Store, id: &str, worker: &str) -> Result<Value> {
+    let conn = store.connection()?;
+    Ok(json!({"job":owned_job(&conn, id, worker)?}))
+}
+
+fn matching_job(conn: &Connection, id: &str, worker: &str, revision: i64) -> Result<Value> {
+    let job = owned_job(conn, id, worker)?;
+    if job["input_revision"].as_i64() != Some(revision) {
         return Err(Error::new(
             409,
             "revision_conflict",
-            "Worker completion must use the claimed revision",
+            "Worker must use the claimed revision",
         ));
     }
+    Ok(job)
+}
+
+pub(crate) fn confirm(store: &Store, id: &str, input: ConfirmInput) -> Result<Value> {
+    canonical_id(&input.journal_id)?;
+    let mut conn = store.connection()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut job = matching_job(&tx, id, &input.worker_id, input.input_revision)?;
+    let mismatch = || {
+        Error::new(
+            409,
+            "worker_confirmation_mismatch",
+            "This reservation cannot be confirmed by this journal",
+        )
+    };
+    // Check the original journal before reporting a cancellation: only that
+    // journal can prove it never spawned after losing a confirmation reply.
+    if job["state"] == "claimed" {
+        let same: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM remote_worker_reservations
+             WHERE attempt_id=?1 AND journal_id=?2)",
+            params![id, input.journal_id],
+            |row| row.get(0),
+        )?;
+        if !same {
+            return Err(mismatch());
+        }
+    }
+    fence(&tx, id, input.input_revision, true)?;
+    if job["state"] != "claimed" {
+        if job["state"] != "reserved"
+            || tx.execute(
+                "UPDATE OR IGNORE remote_worker_reservations SET journal_id=?2
+                 WHERE attempt_id=?1 AND journal_id IS NULL",
+                params![id, input.journal_id],
+            )? != 1
+        {
+            return Err(mismatch());
+        }
+        job["state"] = json!("claimed");
+    }
+    tx.commit()?;
+    Ok(json!({"job":job, "journal_id":input.journal_id}))
+}
+
+pub(crate) fn complete(store: &Store, id: &str, input: CompleteInput) -> Result<Value> {
+    let mut conn = store.connection()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let job = matching_job(&tx, id, &input.worker_id, input.input_revision)?;
     if !matches!(
         job["attempt_state"].as_str(),
         Some("completed" | "failed" | "superseded")
@@ -444,6 +525,7 @@ mod tests {
 
     const WORKER: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     const OTHER: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const JOURNAL: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 
     // Storage-only fixture: use the shipped B identity/profile, without running CAD.
     fn base(store: &Store) -> (String, String) {
@@ -508,6 +590,14 @@ mod tests {
         }
     }
 
+    fn confirmation(journal: &str) -> ConfirmInput {
+        ConfirmInput {
+            worker_id: WORKER.into(),
+            input_revision: 2,
+            journal_id: journal.into(),
+        }
+    }
+
     #[test]
     fn remote_enqueue_is_atomic_and_checks_selected_public_profile() {
         let dir = tempfile::tempdir().unwrap();
@@ -565,11 +655,13 @@ mod tests {
             let row = enqueue(&store, &sid, input(&pid)).unwrap();
             ids.push(row["id"].as_str().unwrap().to_owned());
         }
-        let claimed = claim(&store, WORKER).unwrap();
+        assert_eq!(claim(&store, WORKER).unwrap()["job"]["state"], "reserved");
+        let claimed = confirm(&store, &ids[0], confirmation(JOURNAL)).unwrap();
         // Recreate the old job shape in this disposable fixture, including
         // non-contiguous rowids. The attachment table did not exist in v16.
         store.connection().unwrap().execute_batch(
-            "DROP INDEX one_claimed_remote_worker_job;
+            "DROP TABLE remote_worker_reservations;
+             DROP INDEX one_claimed_remote_worker_job;
              ALTER TABLE remote_worker_jobs RENAME TO initial_jobs;
              CREATE TABLE remote_worker_jobs(
                 attempt_id TEXT PRIMARY KEY REFERENCES attempts(id),
@@ -592,6 +684,12 @@ mod tests {
             "worker_owner_mismatch"
         );
         assert_eq!(claim(&store, WORKER).unwrap()["job"], claimed["job"]);
+        assert_eq!(
+            confirm(&store, &ids[0], confirmation(JOURNAL))
+                .unwrap_err()
+                .code,
+            "worker_confirmation_mismatch"
+        );
         let rows: Vec<i64> = store
             .connection()
             .unwrap()
@@ -607,6 +705,10 @@ mod tests {
             assert_eq!(receipt["resumed"], i == 0);
             assert_eq!(receipt["job"]["id"], *id);
             assert!(receipt["job"].get("step").is_none());
+            if i > 0 {
+                assert_eq!(receipt["job"]["state"], "reserved");
+                confirm(&store, id, confirmation(&uuid::Uuid::new_v4().to_string())).unwrap();
+            }
             store
                 .finish(
                     id,
@@ -646,6 +748,13 @@ mod tests {
             complete(&store, aid, acknowledge(1)).unwrap_err().code,
             "revision_conflict"
         );
+        assert_eq!(fresh["job"]["state"], "reserved");
+        let authorized = confirm(&store, aid, confirmation(JOURNAL)).unwrap();
+        assert_eq!(authorized["job"]["state"], "claimed");
+        assert_eq!(
+            authorized,
+            confirm(&store, aid, confirmation(JOURNAL)).unwrap()
+        );
         store
             .finish(
                 aid,
@@ -656,6 +765,18 @@ mod tests {
             )
             .unwrap();
         assert_eq!(claim(&store, WORKER).unwrap()["job"]["id"], aid);
+        // Recovery uses stale_attempt to settle a cancelled reservation. A
+        // different journal must never enter that path for an active claim.
+        assert_eq!(
+            confirm(&store, aid, confirmation(OTHER)).unwrap_err().code,
+            "worker_confirmation_mismatch"
+        );
+        assert_eq!(
+            confirm(&store, aid, confirmation(JOURNAL))
+                .unwrap_err()
+                .code,
+            "stale_attempt"
+        );
         drop(store);
         let store = Store::open(dir.path().into()).unwrap();
         let replay = claim(&store, WORKER).unwrap();
@@ -677,7 +798,53 @@ mod tests {
         assert_eq!(receipt["released"], true);
         assert_eq!(receipt["job"]["state"], "settled");
         assert_eq!(complete(&store, aid, acknowledge(2)).unwrap(), receipt);
-        assert_eq!(claim(&store, WORKER).unwrap()["job"]["id"], second["id"]);
+        let next = claim(&store, WORKER).unwrap();
+        assert_eq!(next["job"]["id"], second["id"]);
+        // Neither a late confirmation for the old attempt nor reuse of the
+        // same journal on a different job can authorize the next launch.
+        assert_eq!(
+            confirm(&store, aid, confirmation(JOURNAL))
+                .unwrap_err()
+                .code,
+            "stale_attempt"
+        );
+        assert_eq!(
+            confirm(
+                &store,
+                second["id"].as_str().unwrap(),
+                confirmation(JOURNAL)
+            )
+            .unwrap_err()
+            .code,
+            "worker_confirmation_mismatch"
+        );
+        assert_eq!(claim(&store, WORKER).unwrap()["job"], next["job"]);
+    }
+
+    #[test]
+    fn remote_failed_reservation_rolls_back_slot_and_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().into()).unwrap();
+        let (sid, pid) = base(&store);
+        let job = enqueue(&store, &sid, input(&pid)).unwrap();
+        store
+            .connection()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER reject_reservation BEFORE INSERT ON remote_worker_reservations
+             BEGIN SELECT RAISE(ABORT,'test rollback'); END;",
+            )
+            .unwrap();
+        assert!(claim(&store, WORKER).is_err());
+        store
+            .connection()
+            .unwrap()
+            .execute_batch("DROP TRIGGER reject_reservation")
+            .unwrap();
+        let fresh = claim(&store, OTHER).unwrap();
+        assert_eq!(fresh["resumed"], false);
+        assert_eq!(fresh["job"]["state"], "reserved");
+        assert_eq!(fresh["job"]["id"], job["id"]);
     }
 
     #[test]
@@ -706,6 +873,11 @@ mod tests {
             .map(|thread| thread.join().unwrap())
             .collect::<Vec<_>>();
         assert!(responses.iter().all(|item| item["job"]["id"] == row["id"]));
+        assert!(
+            responses
+                .iter()
+                .all(|item| item["job"]["state"] == "reserved")
+        );
         assert_eq!(
             responses
                 .iter()
@@ -732,6 +904,30 @@ mod tests {
                 .unwrap(),
             1
         );
+        let aid = row["id"].as_str().unwrap();
+        let grants = std::thread::scope(|scope| {
+            let handles = [JOURNAL, OTHER].map(|journal| {
+                let connection = Store::open(dir.path().into()).unwrap();
+                let gate = barrier.clone();
+                scope.spawn(move || {
+                    gate.wait();
+                    confirm(&connection, aid, confirmation(journal))
+                })
+            });
+            handles.map(|h| h.join().unwrap())
+        });
+        assert_eq!(grants.iter().filter(|grant| grant.is_ok()).count(), 1);
+        assert_eq!(
+            grants
+                .iter()
+                .find_map(|grant| grant.as_ref().err())
+                .unwrap()
+                .code,
+            "worker_confirmation_mismatch"
+        );
+        let winner = grants.into_iter().find_map(Result::ok).unwrap();
+        let matching = confirmation(winner["journal_id"].as_str().unwrap());
+        assert_eq!(confirm(&store, aid, matching).unwrap(), winner);
     }
 
     #[test]

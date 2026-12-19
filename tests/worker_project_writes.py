@@ -65,6 +65,9 @@ def check(binaries, web, tmp):
 
     def build(get, url, job):
         # Drive claim and settlement separately so the post-archive window is deterministic.
+        assert job["state"] == "reserved"
+        confirmation = dict(worker, input_revision=job["input_revision"], journal_id=str(uuid4()))
+        assert get(f"/v1/worker/jobs/{job['id']}/confirm", confirmation)["job"]["state"] == "claimed"
         scratch = tmp / job["id"]
         scratch.mkdir()
         subprocess.run([binaries / "cad-agent", "--api", url, "--attempt", job["id"],

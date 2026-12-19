@@ -484,3 +484,11 @@ CREATE TABLE IF NOT EXISTS remote_worker_jobs (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS one_claimed_remote_worker_job
     ON remote_worker_jobs(state) WHERE state='claimed';
+
+-- Reserve the existing single slot and insert this row in the same transaction.
+-- NULL means no permission to start. A pre-protocol claim has no row at all
+-- and must be treated as potentially executing, never as a fresh reservation.
+CREATE TABLE IF NOT EXISTS remote_worker_reservations (
+    attempt_id TEXT NOT NULL PRIMARY KEY REFERENCES remote_worker_jobs(attempt_id),
+    journal_id TEXT UNIQUE
+);

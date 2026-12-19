@@ -82,9 +82,12 @@ stateDiagram-v2
     Waiting --> Finished: 追问、无需建模或决策失败
     Waiting --> Interrupted: API 重启，核实未派发后结束尝试
     [*] --> Queued: 核对归属及参数、STEP 字节或方垫片计划后同事务入队
-    Queued --> Claimed: 固定 Worker UUID 领取
+    Queued --> Reserved: 固定 Worker UUID 预约
+    Reserved --> Reserved: 领取回执丢失，原 owner 重领
+    Reserved --> Claimed: 本地预约日志已同步，API 绑定日志 UUID
+    Reserved --> Settled: 确认前已终态，原 owner 核实后结算
     Queued --> Settled: 派发前过期或用户取消 STEP
-    Claimed --> Claimed: 重复领取或执行状态未知
+    Claimed --> Claimed: 原日志重试确认，或执行状态未知
     Claimed --> Settled: 原 owner 确认原 revision 已终态
 ```
 
@@ -92,9 +95,20 @@ stateDiagram-v2
 
 构建 API、cad-agent 和 Web 后，用 `python3 tests/worker_provider_recovery.py target/debug web/dist` 在临时目录复验。脚本使用本机 HTTPS 替身、OpenSSL 和 CadQuery，在等待模型回复时强制结束测试 API，检查两次重启、迟到写入拒绝、显式续发和原任务及归档读回。
 
-Store 的 owner 在首次领取时持久固定；同一 Store 仅一个 claimed，同会话的 queued/claimed 未结算时拒绝新增参数任务。job ID 等于 attempt ID，revision 仍必须精确匹配。`settled` 只表示领取已结算，业务成功或失败以 attempt 的 `completed` / `failed` / `superseded` 为准；API 终态不会自动释放 claimed。
+Store 的 owner 在首次领取时持久固定。预约和授权共占一个全局位置，任务结算前保留同项目的写入限制。job ID 等于 attempt ID，revision 必须精确匹配。`settled` 表示领取已结算，业务结果以 attempt 的 `completed` / `failed` / `superseded` 为准。API 终态不会自动释放位置。
 
-Worker journal 经原子替换及文件、目录 `fsync` 保存 `claimed → spawn_pending → running → exited → settled`。仅新领取且没有旧 journal 的任务可启动一次；恢复 journal 或收到 resumed claim 都不能再次运行 CAD。丢失本地 journal、进程身份未知，或跨 PID namespace 且 API attempt 仍 running 时保持阻塞，不从超时或空进程列表猜测可接替。同 namespace 中须核对进程身份和组退出；只有已确认退出才能把未完成尝试报 failed，再请求结算。任务执行超时会先终止并确认本地进程组，不是领取租约到期。
+Worker 以原子替换及文件、目录 `fsync` 保存 `reserved → claimed → spawn_pending → running → exited → settled`。每次都核对任务归属和冻结输入。
+
+| 中断位置 | 原 owner 的恢复动作 |
+| --- | --- |
+| 预约已提交，领取回执或本地日志丢失 | API 仍返回 `reserved`。Worker 为原任务创建日志并确认，继续按 FIFO 处理。 |
+| 已持久化 `reserved`，确认请求或回执丢失 | 仅以原日志 UUID 重试确认。核对回执后先写 `claimed`，启动前再写 `spawn_pending`。若确认前已取消，核对终态并结算，不启动。 |
+| API 返回 `claimed`，本地没有日志 | 保持 `claimed_job_has_no_local_journal`。旧版本的未知领取同样处理。 |
+| 本地已写 `claimed` 或之后阶段 | 只对账。若尚未写 `spawn_pending` 可证明没有启动。进程身份未知、组仍存活，或跨 PID namespace 且尝试仍 running 时保持阻塞。确认未启动或进程组已退出后才可把未完成尝试报 failed 并结算。 |
+
+同 namespace 中须核对进程身份和组退出。执行超时先终止并确认本地进程组，不允许另一 Worker 按时间接管。
+
+构建 `marker-api`、`cad-agent` 和生产 Web 后，运行 `python3 tests/worker_claim_recovery.py target/debug web/dist`。需要 Linux、Chromium、Playwright、OpenSSL 和 CadQuery。脚本在临时目录用 HTTPS 回环替身，从工作台创建两个项目并发送消息。代理在 API 提交后分别丢弃领取与确认回执，检查重启后每个任务只启动一次 CAD、归档摘要一致、浏览器可打开对应预览。另一组在 CAD 构建后阻断发布，移走测试日志验证阻塞，恢复原始退出证据后 A 失败且不重跑，B 正常完成。脚本还核对结算后迟到进度被拒绝，以及 STEP 在两种回执丢失后均可取消且不启动 CAD。此验收不调用真实模型或打印机。
 
 跨 namespace 时，API 已有终态可用于结算且不再执行该任务，但只证明旧写入已被围栏拒绝，不证明旧 namespace 的资源已经退出。已有归档不因失败或结算改写；新任务必须使用正常入口的明确版本和新修订。本模式没有自动接替，旧 Docker 故障验收不能覆盖这些转换。通用入口为 `python3 tests/compose_worker_http.py --help`。
 
@@ -105,7 +119,7 @@ Worker journal 经原子替换及文件、目录 `fsync` 保存 `claimed → spa
 ```mermaid
 stateDiagram-v2
     [*] --> queued: 建立新会话和修订 1
-    queued --> claimed: 固定 Worker 领取
+    queued --> claimed: 固定 Worker 占位，包含预约和授权阶段
     queued --> cancelled: 清除输入并结算
     claimed --> cancelled: 写入终态并阻止结果发布
     claimed --> failed: 原生转换失败或超时后确认退出
@@ -630,7 +644,7 @@ flowchart LR
 
 ### 单 Worker 的首件交接
 
-空会话普通消息 → 显式启用的本地首件决策 → 冻结计划与 queued 同事务提交 → claimed → 生成独立源码根和预览 → settled。澄清或不执行时不入队。相同提交重读原回执，不重新决策。带文件的消息仍只绑定附件，既有模型不交给首件计划。
+空会话普通消息 → 显式启用的本地首件决策 → 冻结计划与 queued 同事务提交 → reserved → 确认后 claimed → 生成独立源码根和预览 → settled。澄清或不执行时不入队。相同提交重读原回执，不重新决策。带文件的消息仍只绑定附件，既有模型不交给首件计划。
 
 使用 [Responses](../deploy/provider.md) 时，已保存的消息对应一次规划尝试。仅完整且通过校验的 `create` 能进入上述队列。输出达到 token 上限、其他未完成、拒答、非法决策、认证或连接失败时，API 在同一事务写入固定提示并结束为 `failed`，保留消息，不保存部分计划，不自动重试。
 
@@ -647,7 +661,8 @@ stateDiagram-v2
     Restate --> Bound: 单独重述改径要求
     AwaitingInput --> Bound: 新 UUID 补答绑定当前追问、原基准与最新修订
     Bound --> Queued: 已验证的直径与唯一补丁
-    Queued --> Claimed: 原 Worker 领取 washer_hole
+    Queued --> Reserved: 原 Worker 预约 washer_hole
+    Reserved --> Claimed: 确认执行
     Claimed --> Archived: 一次性归档子版、差异和源码提交
     Archived --> Settled: 原 Worker 结算
 ```
