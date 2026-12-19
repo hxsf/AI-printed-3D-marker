@@ -96,6 +96,10 @@ impl Declaration {
 }
 
 impl Profile {
+    pub(crate) fn from_verified(commit: String, files: &BTreeMap<String, Vec<u8>>) -> Option<Self> {
+        parse_profile(files).map(|entries| Self { commit, entries })
+    }
+
     pub(crate) fn entries(&self) -> Vec<Value> {
         self.entries
             .iter()
@@ -156,7 +160,7 @@ pub(crate) fn read(root: &Path, conn: &Connection, preview: &str) -> Result<Opti
     let Some((commit, tree)) = verified_tree(root, conn, preview)? else {
         return Ok(None);
     };
-    Ok(parse_profile(&tree.files).map(|entries| Profile { commit, entries }))
+    Ok(Profile::from_verified(commit, &tree.files))
 }
 
 fn parse_profile(files: &BTreeMap<String, Vec<u8>>) -> Option<Vec<Entry>> {
@@ -306,7 +310,7 @@ mod tests {
     }
 
     #[test]
-    fn initial_project_files_bind_only_the_declared_hole_literal() {
+    fn initial_project_files_bind_one_declared_literal_per_edit() {
         for (side, maximum) in [("40", 36.0), ("40.5", 36.5)] {
             let project = crate::source_project::ProjectGoal::read(&format!(
                 r#"{{"command":"create_cad_source_project","side_mm":{side},"hole_diameter_mm":4,"thickness_mm":4}}"#,
@@ -324,11 +328,37 @@ mod tests {
             };
             assert_eq!(
                 profile().entries(),
-                vec![json!({
-                    "id": "hole_diameter_mm", "type": "number", "unit": "mm",
-                    "value": 4.0, "minimum": 2.0, "maximum": maximum, "step": 0.01,
-                })],
+                vec![
+                    json!({
+                        "id": "hole_diameter_mm", "type": "number", "unit": "mm",
+                        "value": 4.0, "minimum": 2.0, "maximum": maximum, "step": 0.01,
+                    }),
+                    json!({
+                        "id": "thickness_mm", "type": "number", "unit": "mm",
+                        "value": 4.0, "minimum": 1.0, "maximum": 30.0, "step": 0.01,
+                    })
+                ],
             );
+            let thickness = |value| ParameterEdit {
+                parameter_id: "thickness_mm".into(),
+                value,
+            };
+            for value in [1.0, 5.25, 30.0] {
+                let goal = profile().edit(thickness(value)).unwrap();
+                let mut expected = files.clone();
+                expected.insert(
+                    "dimensions.py".into(),
+                    files["dimensions.py"]
+                        .replace("THICKNESS_MM = 4\n", &format!("THICKNESS_MM = {value}\n")),
+                );
+                assert_eq!(project.patched_parameter(&goal).unwrap().files(), expected);
+            }
+            for invalid in [0.99, 5.001, 30.01] {
+                assert_eq!(
+                    profile().edit(thickness(invalid)).err().unwrap().code,
+                    "invalid_parameter"
+                );
+            }
             let parameter = |value| ParameterEdit {
                 parameter_id: "hole_diameter_mm".into(),
                 value,
@@ -353,10 +383,10 @@ mod tests {
                 ),
             );
             assert_eq!(candidate["model.py"], files["model.py"]);
-            assert_eq!(project.patched_hole(&goal).unwrap().files(), candidate);
+            assert_eq!(project.patched_parameter(&goal).unwrap().files(), candidate);
             let mut wrong = profile().edit(parameter(5.2)).unwrap();
             wrong.edits = goal.edits;
-            assert!(project.patched_hole(&wrong).is_err());
+            assert!(project.patched_parameter(&wrong).is_err());
             assert_eq!(
                 candidate["editable_parameters.py"],
                 files["editable_parameters.py"]
@@ -394,7 +424,7 @@ mod tests {
         }
         .edit(project.hole_edit("9.00").unwrap())
         .unwrap();
-        let after = project.patched_hole(&goal).unwrap().files();
+        let after = project.patched_parameter(&goal).unwrap().files();
         assert_eq!(
             after["dimensions.py"],
             "SIDE_MM = 40\nHOLE_DIAMETER_MM = 9\nTHICKNESS_MM = 4\n"

@@ -58,7 +58,7 @@ export function ProviderSettings() {
       if (access.current) access.current.value = ''
     }}>
       <strong>模型设置 · Responses</strong>
-      <p>解锁并配置后，空白会话发送纯文本会请求模型，可能计费。仅支持方垫片首件。刷新需重新解锁，服务重启需重新配置。</p>
+      <p>解锁并配置后，在空白会话或选定方垫片时发送的纯文本可能连同可改参数发给模型并计费。无 Key 时可在「参数」手动改一项。刷新需重新解锁，服务重启需重新配置。</p>
       {token ? <>
         <label>API Base URL<input value={base} onChange={e => {
           setBase(e.target.value)

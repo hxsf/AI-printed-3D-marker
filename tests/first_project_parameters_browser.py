@@ -116,7 +116,9 @@ def declaration(page, preview, diameter):
     value = api(page, f"/v1/previews/{preview['id']}/editable-parameters")
     assert value == {'preview_id': preview['id'], 'profile': PROFILE,
         'manual_rebuild_available': True, 'parameters': [{'id': PARAMETER, 'type': 'number',
-            'unit': 'mm', 'minimum': 2, 'maximum': 36, 'step': .01, 'value': diameter}]}, value
+            'unit': 'mm', 'minimum': 2, 'maximum': 36, 'step': .01, 'value': diameter},
+            {'id': 'thickness_mm', 'type': 'number', 'unit': 'mm', 'minimum': 1, 'maximum': 30,
+             'step': .01, 'value': 4}]}, value
     return value
 
 

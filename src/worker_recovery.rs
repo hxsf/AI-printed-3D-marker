@@ -86,7 +86,8 @@ impl Store {
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
-        for (aid, sid, revision) in pending.into_iter().flatten() {
+        let edits = crate::provider::interrupted_edits(&tx)?;
+        for (aid, sid, revision) in pending.into_iter().flatten().chain(edits) {
             event(
                 &tx,
                 &sid,

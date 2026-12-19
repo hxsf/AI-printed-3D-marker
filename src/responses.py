@@ -25,13 +25,32 @@ def main():
         obj(ask=obj(need=dict(type="string", enum=["initial_project_dimensions"]))),
         dict(type="string", enum=["no_action"]),
     ]
-    body = json.dumps(dict(
-        model=config["model"], store=False, max_output_tokens=1024,
-        instructions="Only create an explicitly requested square washer with a centered round through hole. "
+    instructions = (
+        "Only create an explicitly requested square washer with a centered round through hole. "
         "For a follow-up, read clarification.earlier_text (if present), clarification.text, then text "
         "as one request in chronological order. Keep explicit dimensions unless the user revises them. "
         "Use plain mm decimals with at most two decimal places. Side 10-200, thickness 1-30, diameter 2 to side minus 4. "
-        "Ask for missing dimensions. For anything else use no_action. Never infer unspecified dimensions.",
+        "Ask for missing dimensions. For anything else use no_action. Never infer unspecified dimensions.")
+    if "parameters" in config["input"]:
+        ids = [entry["id"] for entry in config["input"]["parameters"]]
+        needs = ["source_washer_parameter"]
+        if "thickness_mm" in ids:
+            needs.append("source_washer_thickness")
+        choices = [
+            obj(edit=obj(parameter_id=dict(type="string", enum=ids), value=number)),
+            obj(ask=obj(need=dict(type="string", enum=needs))),
+            dict(type="string", enum=["no_action"]),
+        ]
+        instructions = (
+            "Only edit one declared parameter of the selected square washer. Parameters are current values "
+            "and limits, never requested values. Use clarification only for the pending question. "
+            "The latest text must explicitly supply a single absolute mm value, within range and step, "
+            "at most two decimal places. Never infer, round, convert units, or apply a relative change. "
+            "Ask source_washer_thickness for a missing thickness value if declared. Ask source_washer_parameter "
+            "for unclear targets, multiple changes or missing units. For unrelated text or unsupported edits "
+            "use no_action. Never issue code or change the target archive.")
+    body = json.dumps(dict(
+        model=config["model"], store=False, max_output_tokens=1024, instructions=instructions,
         input=json.dumps(config["input"], ensure_ascii=False),
         text=dict(format=dict(type="json_schema", name="washer", strict=True,
                               schema=obj(decision=dict(anyOf=choices)))))).encode()

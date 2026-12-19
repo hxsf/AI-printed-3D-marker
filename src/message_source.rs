@@ -86,7 +86,7 @@ fn goal(
     record: &Value,
     context: &SourceContext,
     require_annotation: bool,
-) -> Result<StartAttempt> {
+) -> Result<(StartAttempt, SourceGoal)> {
     let base = context
         .base_preview_id
         .as_deref()
@@ -141,11 +141,12 @@ fn goal(
             }
             let previous = prior_goal.ok_or_else(Error::missing)?;
             let mut text = previous.text.ok_or_else(Error::missing)?;
-            if text
-                .trim()
-                .trim_end_matches(['。', '.'])
-                .strip_suffix("mm")
-                .is_some_and(|value| value.trim().parse::<f64>().is_ok_and(f64::is_finite))
+            if !need.is_some_and(crate::contract::ClarificationNeed::is_parameter_question)
+                && text
+                    .trim()
+                    .trim_end_matches(['。', '.'])
+                    .strip_suffix("mm")
+                    .is_some_and(|value| value.trim().parse::<f64>().is_ok_and(f64::is_finite))
                 && let Some(original) = previous.message.and_then(|message| message.clarification)
                 && Some(original.need) == need
             {
@@ -186,11 +187,12 @@ fn goal(
         }),
     };
     source.validate()?;
-    Ok(StartAttempt {
+    let input = StartAttempt {
         expected_input_revision: context.expected_input_revision,
         base_preview_id: Some(base.into()),
         goal: serde_json::to_string(&source)?,
-    })
+    };
+    Ok((input, source))
 }
 
 pub(crate) fn accept(
@@ -205,12 +207,17 @@ pub(crate) fn accept(
     let text = record["text"].as_str().unwrap_or("");
     let answering = context.clarification_of.is_some();
     let request = modelling_request(text, answering);
+    let tagged = record["attachments"]
+        .as_array()
+        .is_some_and(|items| !items.is_empty());
+    let online = remote.is_some()
+        && admission.source_enabled
+        && !tagged
+        && context.base_preview_id.is_some()
+        && text.len() <= 2048;
     let hole = remote
         .filter(|_| context.base_preview_id.is_some())
         .and_then(|mode| {
-            let tagged = record["attachments"]
-                .as_array()
-                .is_some_and(|items| !items.is_empty());
             use crate::remote_worker::HoleRequest;
             let hole = HoleRequest::from_text(text, answering, tagged)?;
             Some(match (hole, mode.initial_decision.as_deref()) {
@@ -235,14 +242,48 @@ pub(crate) fn accept(
             "base_preview_id":null, "source_commit_id":null}),
             Some(id),
         )
-    } else if let Some(hole) = hole {
-        let input = goal(conn, sid, record, context, false)?;
-        let id = crate::remote_worker::accept_hole(store, conn, sid, input, hole)?;
-        (
-            json!({"status":"accepted","attempt_id":id,"base_preview_id":context.base_preview_id,"source_commit_id":context.source_commit_id}),
-            Some(id),
-        )
-    } else if !admission.source_enabled {
+    } else if hole.is_some() || online {
+        let (input, source) = goal(conn, sid, record, context, false)?;
+        let prior = source
+            .message
+            .as_ref()
+            .and_then(|m| m.clarification.as_ref());
+        let answering_provider = prior.is_some_and(|q| q.need.is_parameter_question());
+        let base = input
+            .base_preview_id
+            .as_deref()
+            .ok_or_else(Error::missing)?;
+        let selected = crate::remote_worker::washer_base(store, conn, base, Some(&source))?;
+        // An answer to a thickness question must never be taken as a local
+        // diameter, even if the current browser no longer has model access.
+        match (selected, hole.filter(|_| !answering_provider)) {
+            (Some((project, _)), Some(hole)) => {
+                let id = crate::remote_worker::accept_hole(
+                    store, conn, sid, input, source, project, hole,
+                )?;
+                (
+                    json!({"status":"accepted","attempt_id":id,"base_preview_id":context.base_preview_id,"source_commit_id":context.source_commit_id}),
+                    Some(id),
+                )
+            }
+            (Some(_), None) if online && (prior.is_none() || answering_provider) => {
+                if admission.blocked {
+                    return Err(Error::new(409, "agent_busy", "请等待当前任务结束。"));
+                }
+                let accepted = store.start_attempt_in(conn, sid, input, true)?;
+                let id = accepted["id"]
+                    .as_str()
+                    .ok_or_else(Error::missing)?
+                    .to_owned();
+                (
+                    json!({"status":"accepted", "attempt_id":id, "decision":"provider_parameter",
+                    "base_preview_id":context.base_preview_id, "source_commit_id":context.source_commit_id}),
+                    Some(id),
+                )
+            }
+            _ => (json!({"status":"no_action"}), None),
+        }
+    } else if remote.is_some() || !admission.source_enabled {
         (json!({"status":"disabled"}), None)
     } else if !request {
         (json!({"status":"no_action"}), None)
@@ -254,8 +295,7 @@ pub(crate) fn accept(
                 "Agent 正在执行或清理，请稍后重发。",
             ));
         }
-        let input = goal(conn, sid, record, context, true)?;
-        let source = SourceGoal::read(&input.goal).ok_or_else(Error::missing)?;
+        let (input, source) = goal(conn, sid, record, context, true)?;
         let accepted = store.start_attempt_in(conn, sid, input, true)?;
         let id = accepted["id"]
             .as_str()

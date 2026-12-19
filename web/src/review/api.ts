@@ -96,7 +96,7 @@ export interface SessionAttempt {
   source_dialogue?: {
     message_id?: number
     clarification_of?: string
-    clarification?: { need: 'source_targets' | 'source_opening_value' | 'source_bore_value' | 'source_washer_diameter' | 'source_washer_command' | 'source_layout' | 'source_unchanged'; message: string }
+    clarification?: { need: 'source_targets' | 'source_opening_value' | 'source_bore_value' | 'source_washer_diameter' | 'source_washer_command' | 'source_washer_parameter' | 'source_washer_thickness' | 'source_layout' | 'source_unchanged'; message: string }
   }
   sample_recess_edit?: {
     message_id: number; attachment_id: string; depth_mm: number | null; scripted_replay?: boolean; archived_preview_id?: string

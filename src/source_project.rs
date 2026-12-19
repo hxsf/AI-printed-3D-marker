@@ -9,13 +9,16 @@ pub const ENTRYPOINT: &str = "model.py";
 const PART: &str = "square-washer";
 const VARIANT: &str = "v1";
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectGoal {
     command: String,
     side_mm: Millimetres,
     hole_diameter_mm: Millimetres,
     thickness_mm: Millimetres,
+    // Keep the original declaration byte-for-byte on old diameter-only archives.
+    #[serde(skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
+    diameter_only: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -90,13 +93,8 @@ impl ProjectDimensions {
             &mut self.hole_diameter_mm,
             &mut self.thickness_mm,
         ] {
-            let raw = token.get();
-            if let Some((_, fraction)) = raw.split_once('.')
-                && fraction.len() > 2
-                && fraction.ends_with('0')
-                && fraction.bytes().all(|b| b.is_ascii_digit())
-            {
-                let number = raw.trim_end_matches('0').trim_end_matches('.');
+            let number = trim_padding(token.get());
+            if number.len() < token.get().len() {
                 *token = RawValue::from_string(number.to_owned())?;
             }
         }
@@ -112,6 +110,20 @@ impl ProjectDimensions {
     }
 }
 
+fn trim_padding(raw: &str) -> &str {
+    if let Some((_, fraction)) = raw.split_once('.')
+        && fraction.len() > 2
+        && fraction.bytes().all(|b| b.is_ascii_digit())
+    {
+        return raw.trim_end_matches('0').trim_end_matches('.');
+    }
+    raw
+}
+
+pub(crate) fn provider_mm(raw: &str) -> Option<f64> {
+    Millimetres::parse(trim_padding(raw)).map(|mm| f64::from(mm.0) / 100.0)
+}
+
 impl ProjectGoal {
     pub(crate) fn reserved(goal: &str) -> bool {
         serde_json::from_str::<Value>(goal).is_ok_and(|value| value["command"] == COMMAND)
@@ -121,6 +133,7 @@ impl ProjectGoal {
         let number = |value| Millimetres::parse(value).ok_or_else(Self::invalid_dimensions);
         let goal = Self {
             command: COMMAND.into(),
+            diameter_only: false,
             side_mm: number(side)?,
             hole_diameter_mm: number(diameter)?,
             thickness_mm: number(thickness)?,
@@ -143,6 +156,19 @@ impl ProjectGoal {
             .filter(|goal| goal.command == COMMAND)
     }
 
+    // Only an edit job may carry the API's frozen legacy-declaration flag.
+    // Neither a new project nor a provider can opt into a different template.
+    pub fn read_frozen_parent(mut parent: Value) -> Option<Self> {
+        let diameter_only = match parent.as_object_mut()?.remove("diameter_only") {
+            None => false,
+            Some(Value::Bool(true)) => true,
+            _ => return None,
+        };
+        let mut project = Self::read(&parent.to_string())?;
+        project.diameter_only = diameter_only;
+        Some(project)
+    }
+
     pub fn validate(&self) -> Result<()> {
         if !(1000..=20000).contains(&self.side_mm.0)
             || !(200..=self.side_mm.0 - 400).contains(&self.hole_diameter_mm.0)
@@ -154,7 +180,7 @@ impl ProjectGoal {
     }
 
     pub(crate) fn from_parameters(mut values: Value) -> Option<Self> {
-        if values.as_object_mut()?.remove("units")? != "mm" || values.get("command").is_some() {
+        if values.as_object_mut()?.remove("units")? != "mm" || values.as_object()?.len() != 3 {
             return None;
         }
         values["command"] = json!(COMMAND);
@@ -167,7 +193,8 @@ impl ProjectGoal {
     // accounts for non-Python assets that aren't projected into Git.
     pub(crate) fn frozen_washer(files: &BTreeMap<String, Vec<u8>>) -> Option<Self> {
         let project =
-            Self::from_parameters(serde_json::from_slice(files.get("parameters.json")?).ok()?)?;
+            Self::from_parameters(serde_json::from_slice(files.get("parameters.json")?).ok()?)?
+                .with_declaration(files.get("source/editable_parameters.py")?)?;
         let inventory: Value = serde_json::from_slice(files.get("source/inventory.json")?).ok()?;
         let inventory = inventory.as_object()?;
         let expected = project.files();
@@ -187,6 +214,16 @@ impl ProjectGoal {
         f64::from(self.hole_diameter_mm.0) / 100.0
     }
 
+    pub(crate) fn with_declaration(mut self, bytes: &[u8]) -> Option<Self> {
+        if bytes != self.declaration().as_bytes() {
+            self.diameter_only = true;
+            if bytes != self.declaration().as_bytes() {
+                return None;
+            }
+        }
+        Some(self)
+    }
+
     // The message has already named the diameter and supplied an explicit unit.
     // Reject signed offsets and validate the absolute value before conversion.
     pub(crate) fn hole_edit(&self, mm: &str) -> Option<crate::contract::ParameterEdit> {
@@ -196,6 +233,7 @@ impl ProjectGoal {
         let hole = Millimetres::parse(mm)?;
         Self {
             command: COMMAND.into(),
+            diameter_only: self.diameter_only,
             side_mm: self.side_mm,
             thickness_mm: self.thickness_mm,
             hole_diameter_mm: hole,
@@ -210,16 +248,20 @@ impl ProjectGoal {
 
     // The socketless producer only executes installed code. The typed patch
     // must yield exactly the source of another valid fixed washer.
-    pub fn patched_hole(&self, goal: &crate::source_edit::SourceGoal) -> Result<Self> {
+    pub fn patched_parameter(&self, goal: &crate::source_edit::SourceGoal) -> Result<Self> {
         goal.validate()?;
         let parameter = goal
             .parameter
             .as_ref()
-            .filter(|p| p.parameter_id == "hole_diameter_mm")
             .ok_or_else(Self::invalid_dimensions)?;
-        let mut target = serde_json::to_value(self)?;
-        target["hole_diameter_mm"] = json!(parameter.value);
-        let next = Self::read(&target.to_string()).ok_or_else(Self::invalid_dimensions)?;
+        let value = Millimetres::parse(&parameter.value.to_string())
+            .ok_or_else(Self::invalid_dimensions)?;
+        let mut next = self.clone();
+        match parameter.parameter_id.as_str() {
+            "hole_diameter_mm" => next.hole_diameter_mm = value,
+            "thickness_mm" if !self.diameter_only => next.thickness_mm = value,
+            _ => return Err(Self::invalid_dimensions()),
+        }
         next.validate()?;
         let mut files = self.files();
         let edit = &goal.edits[0];
@@ -231,8 +273,8 @@ impl ProjectGoal {
         Ok(next)
     }
 
-    pub fn files(&self) -> BTreeMap<String, String> {
-        let declaration = json!({
+    fn declaration(&self) -> String {
+        let mut declaration = json!({
             "schema": crate::source_parameters::PROFILE,
             "parameters": [{
                 "id": "hole_diameter_mm", "unit": "mm",
@@ -241,6 +283,20 @@ impl ProjectGoal {
                 "source": {"path": "dimensions.py", "symbol": "HOLE_DIAMETER_MM"},
             }],
         });
+        if !self.diameter_only {
+            declaration["parameters"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({
+                    "id": "thickness_mm", "unit": "mm",
+                    "minimum": 1, "maximum": 30, "step": 0.01,
+                    "source": {"path": "dimensions.py", "symbol": "THICKNESS_MM"},
+                }));
+        }
+        format!("r\"\"\"\n{declaration}\n\"\"\"\n")
+    }
+
+    pub fn files(&self) -> BTreeMap<String, String> {
         BTreeMap::from([
             (
                 "dimensions.py".into(),
@@ -249,10 +305,7 @@ impl ProjectGoal {
                     self.side_mm, self.hole_diameter_mm, self.thickness_mm,
                 ),
             ),
-            (
-                "editable_parameters.py".into(),
-                format!("r\"\"\"\n{declaration}\n\"\"\"\n"),
-            ),
+            ("editable_parameters.py".into(), self.declaration()),
             (
                 ENTRYPOINT.into(),
                 r#"import cadquery as cq
@@ -369,7 +422,7 @@ mod tests {
     }
 
     #[test]
-    fn declaration_exposes_only_hole_diameter_with_side_bound() {
+    fn declaration_exposes_diameter_and_thickness_but_never_side() {
         for (side, maximum) in [("10", 6.0), ("40.50", 36.5), ("200", 196.0)] {
             let goal = ProjectGoal::dimensions(side, "4", "3").unwrap();
             let files = goal.files();
@@ -380,7 +433,7 @@ mod tests {
             let profile = declaration(&files);
             assert_eq!(profile["schema"], crate::source_parameters::PROFILE);
             let entries = profile["parameters"].as_array().unwrap();
-            assert_eq!(entries.len(), 1);
+            assert_eq!(entries.len(), 2);
             let entry = &entries[0];
             assert_eq!(entry["id"], "hole_diameter_mm");
             assert_eq!(entry["unit"], "mm");
@@ -390,6 +443,13 @@ mod tests {
             assert_eq!(
                 entry["source"],
                 json!({"path":"dimensions.py", "symbol":"HOLE_DIAMETER_MM"}),
+            );
+            assert_eq!(
+                entries[1],
+                json!({
+                    "id": "thickness_mm", "unit": "mm", "minimum": 1, "maximum": 30, "step": 0.01,
+                    "source": {"path": "dimensions.py", "symbol": "THICKNESS_MM"},
+                })
             );
         }
     }

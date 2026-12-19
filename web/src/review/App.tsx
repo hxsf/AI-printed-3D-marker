@@ -581,7 +581,7 @@ export function App() {
   }
 
   function messageSourceContext(): SourceContext | undefined {
-    if (!session || (!session.status.scripted_replay && !activeProvider())) return undefined
+    if (!session) return undefined
     const latest = session.status.current_attempt_id ? session.attempts[session.status.current_attempt_id] : undefined
     const question = latest?.state === 'awaiting_input' && latest.input_revision === session.status.input_revision &&
       latest.source_dialogue?.clarification ? latest : undefined
@@ -603,6 +603,10 @@ export function App() {
       const restored = resolvedSourceTarget(current)
       if (restored?.base_preview_id === previous.base_preview_id && restored.source_commit_id === previous.source_commit_id) target = restored
     }
+    // A deliberately opened washer can use the local diameter shortcut even
+    // without an unlocked model. Initialization and fallback focus never opt in.
+    if (!session.status.scripted_replay && !activeProvider() &&
+        (!target || current?.preview.cad_identity?.part_id !== 'square-washer')) return undefined
     const context: SourceContext = {
       base_preview_id: target?.base_preview_id ?? null,
       source_commit_id: target?.source_commit_id ?? null,

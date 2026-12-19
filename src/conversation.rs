@@ -805,6 +805,7 @@ fn persist_with_remote(
     let initial_decision = remote.and_then(|mode| mode.initial_decision.as_deref());
     if initial_decision.is_some() || online {
         admission.initial_enabled = true;
+        admission.source_enabled = online;
         admission.blocked = crate::remote_worker::pending(&tx, &sid)?;
     }
     ensure_previews(&tx, &sid, &input)?;

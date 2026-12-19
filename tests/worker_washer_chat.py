@@ -5,13 +5,11 @@ The production edit runs through the composer, API, worker-entrypoint and cad-ag
 """
 import json
 import math
-import os
 from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import time
 from uuid import uuid4
 
@@ -43,24 +41,7 @@ def history(c, recipes):
     return root, req("GET", root + "/previews")
 
 
-def select(page, token, base):
-    # The production Web attaches the selected source context only in an
-    # unlocked tab. No model service runs, and there is no external endpoint.
-    page.get_by_role("button", name="模型设置", exact=True).click()
-    dialog = page.get_by_role("dialog", name="模型设置")
-    dialog.get_by_label("工作台访问口令").fill(token)
-    dialog.get_by_role("button", name="解锁").click()
-    dialog.get_by_label("API Base URL").fill("https://127.0.0.1:1/offline")
-    dialog.get_by_label("模型 ID").fill("offline-only")
-    dialog.get_by_label("API Key").fill("synthetic")
-    dialog.get_by_role("button", name="保存设置").click()
-    expect(dialog.get_by_text("API Key · 已配置", exact=True)).to_be_visible()
-    dialog.get_by_role("button", name="关闭").click()
-    history_item(page, base).locator("button.preview-card").click()
-    expect(page.locator(f'[role="tab"][aria-controls="viewer-model-{base["id"]}"]')).to_have_attribute("aria-selected", "true")
-
-
-def check(c, page, root, previews, token):
+def check(c, page, root, previews):
     req = c.request
     base, current = previews
     sid = base["session_id"]
@@ -71,7 +52,15 @@ def check(c, page, root, previews, token):
             return db.execute("SELECT attempt_id,kind,state FROM remote_worker_jobs").fetchall()
 
     page.goto("/?session=" + sid)
-    select(page, token, base)
+    page.reload()
+    history_item(page, base).locator("button.preview-card").click()
+    expect(page.locator(f'[role="tab"][aria-controls="viewer-model-{base["id"]}"]')).to_have_attribute(
+        "aria-selected", "true")
+    declarations = req("GET", f"/v1/previews/{base['id']}/editable-parameters")
+    assert declarations["manual_rebuild_available"]
+    assert [p["id"] for p in declarations["parameters"]] == ["hole_diameter_mm"]
+    c.reject("POST", root + "/parameter-edits", dict(expected_input_revision=req("GET", root)["input_revision"],
+             base_preview_id=base["id"], parameter=dict(parameter_id="thickness_mm", value=5)), "invalid_parameter", 422)
     originals = [download_archive(page, p)[0] for p in previews]
     questions = []
     ask_id = None
@@ -133,6 +122,7 @@ def check(c, page, root, previews, token):
     assert source["parent_commit_id"] == base["source_commit_id"] != current["source_commit_id"]
     expect(page.locator(".sent-message").filter(has_text=payload["text"]).locator("button.preview-card")).to_be_visible(timeout=10000)
     _, bodies = download_archive(page, child)
+    assert bodies["source/editable_parameters.py"] == download_archive(page, base)[1]["source/editable_parameters.py"]
     diff = json.loads(bodies["diff/diff.json"])
     assert diff["before"] == first["cad_identity"] and diff["after"] == child["cad_identity"]
     change, = diff["changes"]
@@ -151,30 +141,31 @@ def check(c, page, root, previews, token):
 
 if __name__ == "__main__":
     http.BIN_DIR = Path(sys.argv[1]).resolve().parent
-    with tempfile.TemporaryDirectory() as tmp:
-        token = uuid4().hex
-        access = Path(tmp) / "access"
-        access.write_text(token)
-        access.chmod(0o600)
-        client = http.HttpContract("runTest")
-        try:
-            # Seed public history with the fixture API. The production Worker
-            # API never needs to permit arbitrary attempt or preview writes.
-            client.setUp()
-            root, previews = history(client, json.load(sys.stdin))
-            client.stop_all()
-            client.processes.clear()
-            client.api_args = ("--single-worker", "--web-dir", str(http.ROOT / "web/dist"), "--cad-python", sys.executable)
-            os.environ["MARKER_PROVIDER_ACCESS_FILE"] = str(access)
-            client.start_api()
-            del os.environ["MARKER_PROVIDER_ACCESS_FILE"]
-            with sync_playwright() as pw:
-                browser = pw.chromium.launch(executable_path=shutil.which("chromium"), args=[
-                    "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--disable-dev-shm-usage",
-                    "--no-proxy-server", "--disable-background-networking", "--disable-sync"])
-                page = browser.new_page(base_url=client.url, viewport={"width": 1600, "height": 1000})
-                page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(client.url + "/") else r.abort())
-                check(client, page, root, previews, token)
-                browser.close()
-        finally:
-            client.doCleanups()
+    client = http.HttpContract("runTest")
+    try:
+        # Seed public history with the fixture API. The production Worker
+        # API never needs to permit arbitrary attempt or preview writes.
+        client.setUp()
+        recipes = json.load(sys.stdin)
+        # The earlier installed recipe exposed the diameter alone. Preserve
+        # its declaration across a local edit without any provider settings.
+        declaration = json.loads(recipes[0]["editable_parameters.py"].splitlines()[1])
+        declaration["parameters"] = declaration["parameters"][:1]
+        legacy = json.dumps(declaration, sort_keys=True, separators=(",", ":"))
+        recipes[0]["editable_parameters.py"] = f'r"""\n{legacy}\n"""\n'
+        root, previews = history(client, recipes)
+        client.stop_all()
+        client.processes.clear()
+        client.api_args = ("--single-worker", "--web-dir", str(http.ROOT / "web/dist"), "--cad-python", sys.executable,
+                           "--worker-initial-project-decision", str(http.ROOT / "tests/fixtures/initial_project_decision.py"))
+        client.start_api()
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=shutil.which("chromium"), args=[
+                "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--disable-dev-shm-usage",
+                "--no-proxy-server", "--disable-background-networking", "--disable-sync"])
+            page = browser.new_page(base_url=client.url, viewport={"width": 1600, "height": 1000})
+            page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(client.url + "/") else r.abort())
+            check(client, page, root, previews)
+            browser.close()
+    finally:
+        client.doCleanups()

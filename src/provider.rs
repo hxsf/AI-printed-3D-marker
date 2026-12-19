@@ -15,6 +15,8 @@ use std::{
     time::Duration,
 };
 use tokio::io::AsyncWriteExt;
+mod parameter;
+pub(crate) use parameter::interrupted_edits;
 
 #[derive(Clone)]
 pub(crate) struct Provider {
@@ -41,6 +43,7 @@ pub(crate) struct Selection {
 // inputs needed to supply three dimensions separately. No transcript scan.
 struct Question {
     session_id: String,
+    target: Value,
     attempt_id: String,
     revision: i64,
     message_id: i64,
@@ -50,7 +53,7 @@ struct Question {
 
 const MAX_QUESTIONS: usize = 64;
 const MAX_PRIOR_BYTES: usize = 2048;
-const RESTART: &str = "模型设置已更改或首件追问已失效，请重新发送完整的方垫片要求";
+const RESTART: &str = "模型设置已更改或追问已失效，请重新发送完整的方垫片要求";
 const LIMIT: &str = "首件追问已达轮数或长度上限，请在新消息中写明方垫片边长、厚度和中心通孔直径";
 
 impl Provider {
@@ -191,8 +194,13 @@ pub(crate) async fn settings(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Envelope {
-    decision: ProjectAction,
+struct Envelope<T = ProjectAction> {
+    decision: T,
+}
+
+enum Decision {
+    Initial(ProjectAction),
+    Parameter(parameter::Decision),
 }
 
 fn parse_decision(raw: &[u8]) -> std::result::Result<ProjectAction, &'static str> {
@@ -235,16 +243,20 @@ impl Selection {
         let message_id = obs["message_id"].as_i64().ok_or(RESTART)?;
         let prior = &obs["clarification"];
         let mut input = json!({"text":text,"clarification":null});
+        if let Some(parameters) = obs.get("parameters") {
+            input["parameters"] = parameters.clone();
+        }
         let previous = if prior.is_null() {
             None
         } else {
-            // project_observation checked the persisted link and question.
+            // The observation checked the persisted link and question.
             // Only our own committed ask can authorize forwarding its input.
             let q = config
                 .pending
                 .iter()
                 .find(|q| {
                     q.session_id == sid
+                        && q.target == obs["target"]
                         && prior["attempt_id"] == q.attempt_id
                         && prior["message_id"] == q.message_id
                         && prior["text"] == q.text
@@ -262,6 +274,7 @@ impl Selection {
             && text.len() + previous.map_or(0, |q| q.text.len()) <= MAX_PRIOR_BYTES)
             .then(|| Question {
                 session_id: sid.into(),
+                target: obs["target"].clone(),
                 attempt_id: id.into(),
                 revision,
                 message_id,
@@ -276,7 +289,7 @@ impl Selection {
     }
 }
 
-async fn decide(payload: Vec<u8>) -> std::result::Result<ProjectAction, &'static str> {
+async fn decide(payload: Vec<u8>) -> std::result::Result<Vec<u8>, &'static str> {
     let mut cmd = tokio::process::Command::new("python3");
     cmd.env_clear().env("PATH", "/usr/local/bin:/usr/bin:/bin");
     if let Some(ca) = std::env::var_os("SSL_CERT_FILE") {
@@ -298,7 +311,7 @@ async fn decide(payload: Vec<u8>) -> std::result::Result<ProjectAction, &'static
         .map_err(|_| "模型请求超时")?
         .map_err(|_| "无法启动 HTTPS 客户端")?;
     match out.status.code() {
-        Some(0) => parse_decision(&out.stdout),
+        Some(0) => Ok(out.stdout),
         Some(1) => Err("HTTPS 连接失败，请检查地址和证书"),
         Some(2) => Err("模型请求超时"),
         Some(3) => Err("模型服务拒绝请求，请检查地址和模型 ID"),
@@ -311,10 +324,21 @@ async fn decide(payload: Vec<u8>) -> std::result::Result<ProjectAction, &'static
     }
 }
 
-pub(crate) async fn dispatch(store: Arc<Store>, id: String, selected: Selection) -> Result<()> {
+pub(crate) async fn dispatch(
+    store: Arc<Store>,
+    id: String,
+    selected: Selection,
+    editing: bool,
+) -> Result<()> {
     let obs = crate::api::run(store.clone(), {
         let id = id.clone();
-        move |s| s.project_observation(&id)
+        move |s| {
+            if editing {
+                parameter::observation(s, &id)
+            } else {
+                s.project_observation(&id)
+            }
+        }
     })
     .await;
     // Admission has already committed. A broken binding also needs to finish
@@ -330,26 +354,41 @@ pub(crate) async fn dispatch(store: Arc<Store>, id: String, selected: Selection)
     crate::api::run(store, move |s| {
         let mut conn = s.connection()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let revision = match obs {
+        let revision = match &obs {
             Ok(obs) => obs["input_revision"].as_i64(),
             Err(_) => store::attempt(&tx, &id)?["input_revision"].as_i64(),
         }
         .ok_or_else(Error::missing)?;
         let row = store::fence(&tx, &id, revision, true)?;
         if !row["checkpoint"].is_null() {
-            return Err(Error::invalid("首件已有决策"));
+            return Err(Error::invalid("已有决策"));
         }
         let sid = row["session_id"].as_str().ok_or_else(Error::missing)?;
+        let decision = decision.and_then(|raw| {
+            if editing {
+                parameter::resolve(s, &tx, &row, obs.as_ref().map_err(|_| RESTART)?, &raw)
+                    .map(Decision::Parameter)
+            } else {
+                parse_decision(&raw).map(Decision::Initial)
+            }
+        });
         // Recheck after HTTPS. Publish a pending binding only with a committed
         // ask, while settings and the next reader are still excluded.
         let mut state = selected.config.lock().unwrap();
         let current = state.as_mut().filter(|c| c.version == selected.version);
         let decision = match decision {
             _ if current.is_none() => Err(RESTART),
-            Ok(ProjectAction::Ask { .. }) if next.is_none() => Err(LIMIT),
+            Ok(Decision::Initial(ProjectAction::Ask { .. })) if next.is_none() => Err(LIMIT),
+            Ok(Decision::Parameter(parameter::Decision::Ask(_))) if next.is_none() => {
+                Err("改参追问已达上限，请重新写明一项参数和带 mm 的目标值")
+            }
             other => other,
         };
-        let asked = matches!(decision, Ok(ProjectAction::Ask { .. }));
+        let asked = matches!(
+            decision,
+            Ok(Decision::Initial(ProjectAction::Ask { .. })
+                | Decision::Parameter(parameter::Decision::Ask(_)))
+        );
         let reply = |reason: &str| {
             let event = json!({
                 "input_revision": revision, "stage": "scripted_reply",
@@ -358,7 +397,13 @@ pub(crate) async fn dispatch(store: Arc<Store>, id: String, selected: Selection)
             store::event(&tx, sid, &id, None, "progress", event)
         };
         match decision {
-            Ok(action) => {
+            Ok(Decision::Parameter(action)) => {
+                if matches!(action, parameter::Decision::NoAction) {
+                    reply("未识别出单项改参要求，可在「参数」中手动调整")?;
+                }
+                parameter::apply(s, &tx, &row, action)?;
+            }
+            Ok(Decision::Initial(action)) => {
                 if matches!(action, ProjectAction::NoAction) {
                     reply("模型未识别出可执行的中心通孔方垫片要求")?;
                 }

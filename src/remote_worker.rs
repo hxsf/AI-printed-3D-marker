@@ -15,7 +15,7 @@ pub(crate) struct RemoteMode {
 }
 
 mod washer_message;
-pub(crate) use washer_message::{HoleRequest, accept_hole};
+pub(crate) use washer_message::{HoleRequest, accept_hole, washer_base};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -83,7 +83,7 @@ fn supported(conn: &Connection, row: &Value) -> Result<()> {
             conn,
             row["base_preview_id"].as_str().ok_or_else(Error::missing)?,
         )?
-        .patched_hole(&goal)
+        .patched_parameter(&goal)
         .map(|_| ());
     }
     if row["base_preview_id"].is_null()
@@ -173,11 +173,13 @@ fn receipt(conn: &Connection, id: &str) -> Result<Value> {
 }
 
 fn washer(conn: &Connection, base: &str) -> Result<crate::source_project::ProjectGoal> {
-    let dimensions: Value =
-        conn.query_row("SELECT parameters FROM previews WHERE id=?1", [base], |r| {
-            crate::store::parse(r.get(0)?)
+    let (dimensions, declaration): (Value, Vec<u8>) = conn.query_row(
+        "SELECT p.parameters,a.content FROM previews p JOIN snapshot_artifacts a ON p.id=a.preview_id
+         WHERE p.id=?1 AND a.name='source/editable_parameters.py'", [base], |r| {
+            Ok((crate::store::parse(r.get(0)?)?, r.get(1)?))
         })?;
     crate::source_project::ProjectGoal::from_parameters(dimensions)
+        .and_then(|project| project.with_declaration(&declaration))
         .ok_or_else(|| Error::invalid("Expected a fixed square washer"))
 }
 
@@ -290,7 +292,7 @@ pub(crate) fn validate_initial_archive(
         let goal =
             crate::source_edit::SourceGoal::read(row["goal"].as_str().ok_or_else(Error::missing)?)
                 .ok_or_else(Error::missing)?;
-        washer(conn, base)?.patched_hole(&goal)?
+        washer(conn, base)?.patched_parameter(&goal)?
     } else {
         let exists: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM previews WHERE session_id=?1)",
@@ -341,19 +343,27 @@ pub(crate) fn enqueue(store: &Store, sid: &str, input: StartParameterEdit) -> Re
         ));
     }
     let goal = store.parameter_edit_goal_in(&tx, sid, input)?;
-    if ManualRecessGoal::read(&goal.goal).is_none() {
-        return Err(Error::new(
-            422,
-            "remote_worker_unsupported",
-            "The remote worker does not execute source edits or initial projects",
-        ));
-    }
+    let kind = if ManualRecessGoal::read(&goal.goal).is_some() {
+        "manual_recess"
+    } else {
+        let base = goal.base_preview_id.as_deref().ok_or_else(Error::missing)?;
+        let source = crate::source_edit::SourceGoal::read(&goal.goal).ok_or_else(Error::missing)?;
+        let (project, _) = washer_base(store, &tx, base, Some(&source))?.ok_or_else(|| {
+            Error::new(
+                422,
+                "remote_worker_unsupported",
+                "仅支持内置方垫片和公开 B 样件的声明参数。",
+            )
+        })?;
+        project.patched_parameter(&source)?;
+        "washer_hole"
+    };
     let row = store.start_attempt_in(&tx, sid, goal, false)?;
     supported(&tx, &row)?;
     let aid = row["id"].as_str().ok_or_else(Error::missing)?;
     tx.execute(
-        "INSERT INTO remote_worker_jobs(attempt_id,kind) VALUES (?1,'manual_recess')",
-        [aid],
+        "INSERT INTO remote_worker_jobs(attempt_id,kind) VALUES (?1,?2)",
+        [aid, kind],
     )?;
     tx.commit()?;
     Ok(row)

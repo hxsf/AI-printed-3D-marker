@@ -51,7 +51,7 @@ export interface SourceContext {
 }
 
 export type SourceDispatch =
-  | { status: 'accepted'; attempt_id: string; base_preview_id: string; source_commit_id: string }
+  | { status: 'accepted'; attempt_id: string; base_preview_id: string | null; source_commit_id: string | null; decision?: 'provider_parameter' }
   | { status: 'disabled' | 'no_action' }
 
 export interface Message {
@@ -154,7 +154,7 @@ function prepare(draft: Draft, sourceContext?: SourceContext): Pending {
   const versions = Object.fromEntries(attachments.map((item, index) => [item.id, selected[index].version ?? null]))
   return { payload: { submission_id: crypto.randomUUID(), text: draft.message, attachments,
     ...(sourceContext && !draft.file?.checked ? { source_context: { ...sourceContext } } : {}) },
-    providerVersion: sourceContext?.base_preview_id === null && !attachments.length && !draft.file?.checked
+    providerVersion: sourceContext && !attachments.length && !draft.file?.checked
       ? activeProvider()?.version : undefined,
     textVersion: draft.textVersion, versions }
 }

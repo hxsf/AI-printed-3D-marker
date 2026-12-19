@@ -557,17 +557,22 @@ async fn read_editable_parameters(
     remote: Option<Extension<RemoteMode>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>> {
-    let mut result = run(store, move |s| s.editable_parameters(&id)).await?;
-    result["manual_rebuild_available"] = json!(if remote.is_some() {
-        result["profile"] == RECESS_PARAMETER_PROFILE
-    } else {
-        supervisor.is_some_and(|manager| {
-            !result["profile"].is_null()
-                && (result["profile"] != crate::source_parameters::PROFILE
-                    || manager.scripted_replay())
-        })
-    });
-    Ok(Json(result))
+    run(store, move |s| {
+        let mut result = s.editable_parameters(&id)?;
+        result["manual_rebuild_available"] = json!(if remote.is_some() {
+            result["profile"] == RECESS_PARAMETER_PROFILE
+                || (result["profile"] == crate::source_parameters::PROFILE
+                    && remote_worker::washer_base(s, &*s.connection()?, &id, None)?.is_some())
+        } else {
+            supervisor.is_some_and(|manager| {
+                !result["profile"].is_null()
+                    && (result["profile"] != crate::source_parameters::PROFILE
+                        || manager.scripted_replay())
+            })
+        });
+        Ok(Json(result))
+    })
+    .await
 }
 
 async fn start_parameter_edit(
@@ -1395,12 +1400,17 @@ async fn send_message(
             .await?;
             if created
                 && let Some(c) = config
-                // The initial planner cannot authorize an edit. A targeted
-                // message already has a local decision in its transaction.
-                && record["source_dispatch"]["base_preview_id"].is_null()
+                && (record["source_dispatch"]["base_preview_id"].is_null()
+                    || record["source_dispatch"]["decision"] == "provider_parameter")
                 && let Some(aid) = record["source_dispatch"]["attempt_id"].as_str()
             {
-                crate::provider::dispatch(store, aid.to_owned(), c).await?;
+                crate::provider::dispatch(
+                    store,
+                    aid.to_owned(),
+                    c,
+                    !record["source_dispatch"]["base_preview_id"].is_null(),
+                )
+                .await?;
             }
             Ok::<_, Error>((created, record))
         })

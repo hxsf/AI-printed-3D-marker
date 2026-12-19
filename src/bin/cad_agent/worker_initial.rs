@@ -92,12 +92,14 @@ fn validated_project(job: &Job, attempt: &Value, aid: &str, worker: &str) -> Res
         {
             return Err("Different parent".into());
         }
-        let project =
-            ProjectGoal::read(&job.frozen_project.to_string()).ok_or("Missing fixed recipe")?;
+        let project = ProjectGoal::read_frozen_parent(job.frozen_project.clone())
+            .ok_or("Missing fixed recipe")?;
         project.validate().map_err(|e| e.message)?;
         let goal =
             marker_m1::source_edit::SourceGoal::read(&job.goal).ok_or("Missing typed patch")?;
-        return project.patched_hole(&goal).map_err(|e| e.message.into());
+        return project
+            .patched_parameter(&goal)
+            .map_err(|e| e.message.into());
     }
     if job.parameter_diff_base.is_some() {
         return Err("Unexpected parent".into());
@@ -192,7 +194,7 @@ pub(super) fn run(
             .ok_or("Missing CAD stdin")?
             .write_all(&input)?;
         let progress = if envelope.job.kind == "washer_hole" {
-            "CAD 内核正在按选定版本重建中心通孔并计算几何差异"
+            "CAD 内核正在按选定版本重建方垫片并计算几何差异"
         } else {
             "CAD 内核正在构建已确认尺寸的方垫片首件"
         };
@@ -301,6 +303,7 @@ mod tests {
     fn arbitrary_source_and_non_fixed_dimensions_are_rejected() {
         for extra in [
             json!({"files":{"model.py":"arbitrary"}}),
+            json!({"diameter_only":true}),
             json!({"side_mm":201}),
             json!({"hole_diameter_mm":4.001}),
             json!({"command":"other"}),

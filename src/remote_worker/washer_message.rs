@@ -5,7 +5,8 @@ use crate::{
         ClarificationNeed, EventInput, ParameterEdit, ProgressStage, StartAttempt,
         StartParameterEdit,
     },
-    source_edit::{SourceGoal, SourceMessage},
+    source_edit::SourceGoal,
+    source_parameters::Profile,
     source_project::ProjectGoal,
     store::{Error, Result, Store, session},
 };
@@ -83,18 +84,33 @@ fn invalid_target() -> Error {
     Error::reference("请明确选择同一归档方垫片及其唯一的中心通孔。")
 }
 
-fn verify_base(
+// The parameter panel, local diameter shortcut and online planner all use the
+// same installed-recipe and archive checks. A generic Python profile is insufficient.
+pub(crate) fn washer_base(
     store: &Store,
     conn: &Connection,
     base: &str,
-    current: &Value,
-    source: &SourceGoal,
-    message: &SourceMessage,
-) -> Result<ProjectGoal> {
+    source: Option<&SourceGoal>,
+) -> Result<Option<(ProjectGoal, Profile)>> {
+    let Some((commit, tree)) = crate::source_git::verified_tree(store.root(), conn, base)? else {
+        return Ok(None);
+    };
+    if source.is_some_and(|source| source.source_commit_id != commit) {
+        return Err(invalid_target());
+    }
+    let Some(project) = ProjectGoal::frozen_washer(&tree.files) else {
+        return Ok(None);
+    };
+    let profile = Profile::from_verified(commit, &tree.files).ok_or_else(invalid_target)?;
+    let model: String = conn.query_row(
+        "SELECT s.model_uid FROM sessions s JOIN previews p ON s.id=p.session_id WHERE p.id=?1",
+        [base],
+        |row| row.get(0),
+    )?;
     let parent = diff_base(conn, base)?;
     if parent.identity["part_id"] != "square-washer"
         || parent.identity["version"] != "v1"
-        || parent.identity["model_uid"] != current["model_uid"]
+        || parent.identity["model_uid"] != model
         || parent.brep_base64.len() > 512 * 1024
     {
         return Err(invalid_target());
@@ -114,12 +130,15 @@ fn verify_base(
     if walls.next().is_some() {
         return Err(invalid_target());
     }
-    match message.attachments.as_slice() {
+    let attachments = source
+        .and_then(|goal| goal.message.as_ref())
+        .map_or(&[][..], |message| message.attachments.as_slice());
+    match attachments {
         [] => (),
         [picked] => {
             let reference = &picked.attachment["source"]["annotation"]["reference"];
             if picked.attachment["preview_id"] != base
-                || picked.source_commit_id.as_ref() != Some(&source.source_commit_id)
+                || picked.source_commit_id.as_ref() != source.map(|s| &s.source_commit_id)
                 || picked.cad_identity.as_ref() != Some(&parent.identity)
                 || reference["kind"] != "face"
                 || reference["preview_id"] != base
@@ -134,12 +153,7 @@ fn verify_base(
         }
         _ => return Err(invalid_target()),
     }
-    let (commit, tree) =
-        crate::source_git::verified_tree(store.root(), conn, base)?.ok_or_else(invalid_target)?;
-    if commit != source.source_commit_id {
-        return Err(invalid_target());
-    }
-    ProjectGoal::frozen_washer(&tree.files).ok_or_else(invalid_target)
+    Ok(Some((project, profile)))
 }
 
 fn ask(
@@ -172,13 +186,14 @@ pub(crate) fn accept_hole(
     conn: &Connection,
     sid: &str,
     input: StartAttempt,
+    source: SourceGoal,
+    project: ProjectGoal,
     request: HoleRequest<'_>,
 ) -> Result<String> {
     let base = input
         .base_preview_id
         .as_deref()
         .ok_or_else(invalid_target)?;
-    let source = SourceGoal::read(&input.goal).ok_or_else(invalid_target)?;
     let revision = input.expected_input_revision;
     let current = session(conn, sid)?;
     if current["input_revision"] != revision {
@@ -192,7 +207,6 @@ pub(crate) fn accept_hole(
         return Err(Error::new(409, "agent_busy", "请等待当前任务结束。"));
     }
     let message = source.message.as_ref().ok_or_else(invalid_target)?;
-    let project = verify_base(store, conn, base, &current, &source, message)?;
     let clarify = |input, need| ask(store, conn, sid, input, need);
     let decision = match request {
         HoleRequest::Offline(executable, mm) => {
@@ -260,7 +274,7 @@ pub(crate) fn accept_hole(
         }
         result => result?,
     };
-    project.patched_hole(&SourceGoal::read(&input.goal).ok_or_else(invalid_target)?)?;
+    project.patched_parameter(&SourceGoal::read(&input.goal).ok_or_else(invalid_target)?)?;
     let row = store.start_attempt_in(conn, sid, input, true)?;
     let id = row["id"].as_str().ok_or_else(Error::missing)?;
     conn.execute(

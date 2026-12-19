@@ -36,7 +36,7 @@ A, B = "/a/v1", "/b/v1"
 
 
 @contextmanager
-def loopback(tmp):
+def loopback(tmp, decide=None):
     calls, waiting, release = [], Event(), Event()
 
     class Responses(BaseHTTPRequestHandler):
@@ -48,7 +48,9 @@ def loopback(tmp):
             expected = "fixture-B" if self.path == B + "/responses" else "fixture-only"
             assert self.headers["Authorization"] == "Bearer " + expected
             action = ASK
-            if data["text"] == HOLE:
+            if decide is not None:
+                action = decide(data, body["text"]["format"]["schema"], waiting, release)
+            elif data["text"] == HOLE:
                 # Only produce CAD when the actual third request has all three inputs.
                 prior = data["clarification"] or {}
                 if prior.get("earlier_text") == SIDE and prior.get("text") == THICKNESS:

@@ -42,6 +42,8 @@ pub enum ClarificationNeed {
     SourceBoreScope,
     SourceWasherDiameter,
     SourceWasherCommand,
+    SourceWasherParameter,
+    SourceWasherThickness,
     SourceLayout,
     SourceUnchanged,
     InitialProjectDimensions,
@@ -61,8 +63,17 @@ impl ClarificationNeed {
                 | Self::SourceBoreScope
                 | Self::SourceWasherDiameter
                 | Self::SourceWasherCommand
+                | Self::SourceWasherParameter
+                | Self::SourceWasherThickness
                 | Self::SourceLayout
                 | Self::SourceUnchanged
+        )
+    }
+
+    pub(crate) fn is_parameter_question(self) -> bool {
+        matches!(
+            self,
+            Self::SourceWasherParameter | Self::SourceWasherThickness
         )
     }
 
@@ -92,6 +103,12 @@ impl ClarificationNeed {
             }
             Self::SourceWasherCommand => {
                 "这次只修改方垫片的中心通孔吗？请单独写明孔径和绝对值，例如「孔径改为 8.8 mm」。只回复数字无法确认修改范围。"
+            }
+            Self::SourceWasherParameter => {
+                "请从所选版本的参数面板中指定一项，写明参数名称和带 mm 的目标绝对值。"
+            }
+            Self::SourceWasherThickness => {
+                "要把所选方垫片的厚度改到多少？请给出 1–30 mm 的绝对值，最多两位小数，例如「5 mm」。"
             }
             Self::SourceLayout => {
                 "选定版本没有可唯一识别的样件参数。请选带开口和通孔参数的公开 B 样件预览，或补充要修改的位置。"
