@@ -321,8 +321,8 @@ flowchart LR
     E --> Verify
     Verify --> Fenced["早期核对修订 · 登记到尝试 CAD scope"]
     Fenced --> B["一次性离线 CAD runner 完整重算"]
-    B -->|模型生成的 FreeCAD 首件 · 可定位的首次错误| Repair["已清理 runner · 消耗一次修正机会"]
-    Repair -->|同配置和修订 · 唯一单行替换| B
+    B -->|模型首件或受管续改触及行 · 可定位的 FreeCAD 首次错误| Repair["已清理 runner · 消耗一次修正机会"]
+    Repair -->|预算内同配置与修订 · 唯一单行替换 · 续改不越过原补丁| B
     Repair -->|未得到有效补丁| F
     B -->|FreeCAD| Native["核对可编辑特征与重开后 BREP"]
     Native -->|单件归档一致，续改保留父版引擎| A

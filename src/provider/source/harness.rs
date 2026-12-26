@@ -10,7 +10,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, Read, Write},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -54,6 +57,8 @@ pub(super) struct Host<'a> {
     pub live: &'a Turn,
     pub cad: Option<&'a CadWorker>,
     pub work: &'a Work,
+    // Count permits at the API for both local and project planning.
+    pub permits: AtomicUsize,
 }
 
 impl Host<'_> {
@@ -98,6 +103,14 @@ impl Host<'_> {
             };
             match &req {
                 Request::Permit => {
+                    let limit = if matches!(self.work.task, super::Task::Repair) {
+                        1
+                    } else {
+                        MAX_CALLS
+                    };
+                    if self.permits.fetch_add(1, Ordering::Relaxed) >= limit {
+                        return Err(INVALID);
+                    }
                     return Ok(json!({"base":config.base,"key":config.key,"model":config.model}));
                 }
                 Request::Comment(text) => {
@@ -185,7 +198,6 @@ impl Host<'_> {
             }
             out.push(b'\n');
             io.get_mut().write_all(&out).await.map_err(|_| BROKEN)?;
-            let mut calls = 0;
             let mut exchanges = 0;
             let mut buf = Vec::new();
             loop {
@@ -205,10 +217,7 @@ impl Host<'_> {
                     }
                     Frame::Request(req) => {
                         exchanges += 1;
-                        if matches!(req, Request::Permit) {
-                            calls += 1;
-                        }
-                        if calls > MAX_CALLS || exchanges > MAX_CALLS * 3 {
+                        if exchanges > MAX_CALLS * 3 {
                             return Err(INVALID.into());
                         }
                         let data = self.call(req, Some(scope)).await?;
@@ -218,7 +227,7 @@ impl Host<'_> {
                     }
                     Frame::Done(result) => {
                         // No partial decision can create a revision.
-                        if calls == 0
+                        if self.permits.load(Ordering::Relaxed) == 0
                             || !matches!(io.read_u8().await, Err(e) if e.kind()==std::io::ErrorKind::UnexpectedEof)
                         {
                             return Err(BROKEN.into());

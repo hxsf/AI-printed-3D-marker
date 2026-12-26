@@ -296,7 +296,7 @@ struct AttemptBuilds {
     cancel: watch::Sender<bool>,
     state: Mutex<BuildState>,
     // Single-use, in memory on the API side. Never sent to the coordinator or runner.
-    repair: Mutex<Option<crate::provider::Selection>>,
+    repair: Mutex<Option<crate::provider::source::RepairGrant>>,
 }
 
 impl AttemptBuilds {
@@ -1407,14 +1407,13 @@ impl AgentSupervisor {
                         let Some(fault) = observation.draft_error else {
                             break (snapshot, cleanup, observation);
                         };
-                        let Some(selected) = scope.repair.lock().await.take() else {
+                        let Some(grant) = scope.repair.lock().await.take() else {
                             break (snapshot, cleanup, observation);
                         };
-                        let source = &job.files[crate::source_project::ENTRYPOINT];
                         let patch = tokio::select! {
                             biased;
                             _ = cancelled(&mut cancel) => return (Err(cancelled_build()), cleanup),
-                            result = fault.repair(&self.store, &id, revision, source, selected, scope.project.as_ref()) => result,
+                            result = fault.repair(&self.store, &id, revision, &job, grant, scope.project.as_ref()) => result,
                         };
                         if let Ok(corrected) = patch {
                             // The first container has been removed. Keep the same
@@ -1724,9 +1723,6 @@ impl AgentSupervisor {
                 }
                 attempt
             };
-            // Only a model-created native root can spend one correction.
-            // A file import, edit or restarted coordinator never gets one.
-            let mut repair = None;
             if planning
                 .as_ref()
                 .is_some_and(|(id, _)| attempt["id"] != *id)
@@ -1753,11 +1749,15 @@ impl AgentSupervisor {
                     biased;
                     _=shutdown.changed()=>Ok(None),
                     _=latest.changed()=>Ok(None),
-                    result=crate::provider::source::plan(self.store.clone(),&attempt,selected.clone(),
+                    result=crate::provider::source::plan(self.store.clone(),&attempt,selected,
                         self.cad_worker(),builds.project.as_ref())=>result,
                 };
                 planned = match result {
-                    Ok(value) => value,
+                    Ok(Some(plan)) => {
+                        *builds.repair.get_mut() = plan.repair;
+                        Some(plan.job)
+                    }
+                    Ok(None) => None,
                     Err(error) => {
                         eprintln!("Agent plan failed: {}", error.code);
                         self.fail_target(&attempt);
@@ -1765,13 +1765,7 @@ impl AgentSupervisor {
                     }
                 };
                 job = planned.as_ref();
-                if job.is_some_and(|a| {
-                    a["base_preview_id"].is_null() && a["checkpoint"]["engine"] == "freecad"
-                }) {
-                    repair = Some(selected);
-                }
             }
-            *builds.repair.get_mut() = repair;
             let builds = Arc::new(builds);
             let exit = match job {
                 None => Exit::NoCoordinator,

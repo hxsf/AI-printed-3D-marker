@@ -23,7 +23,7 @@ pub use harness::worker_main;
 use harness::{Host, Request, Worker};
 mod measurement;
 mod repair;
-pub(crate) use repair::{DraftError, repair_failed};
+pub(crate) use repair::{DraftError, RepairGrant, repair_failed};
 
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
@@ -557,12 +557,19 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
         return propose_root(worker, &work.input).await;
     }
     if matches!(work.task, Task::Repair) {
-        let Wire::Call { tool, arguments } = worker.request(&work.input, false, true).await? else {
-            return Err(INVALID);
+        return match worker.request(&work.input, false, true).await? {
+            Wire::Call { tool, arguments } if tool == "patch_and_build" => {
+                Ok(Outcome::Repair(arguments))
+            }
+            Wire::Reply { reply } if !reply.trim().is_empty() => {
+                // Keep the explanation separate from the measured build result.
+                worker
+                    .call(Request::Comment(reply.trim().chars().take(320).collect()))
+                    .await?;
+                Err(INVALID)
+            }
+            _ => Err(INVALID),
         };
-        return (tool == "patch_and_build")
-            .then_some(Outcome::Repair(arguments))
-            .ok_or(INVALID);
     }
     let mut input = work.input.clone();
     let project = work.project.as_ref().ok_or(INVALID)?;
@@ -763,6 +770,13 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
     Err(EXHAUSTED)
 }
 
+pub(crate) struct Planned {
+    pub job: Value,
+    // This permission stays in the API. No file import, replay or restarted
+    // coordinator can recreate it from a saved goal.
+    pub repair: Option<RepairGrant>,
+}
+
 // Resolve the provisional text attempt once. The original message and parent
 // stay in SQLite. No provider selection or source excerpt is a Worker secret.
 pub(crate) async fn plan(
@@ -771,7 +785,7 @@ pub(crate) async fn plan(
     selected: Selection,
     cad: Option<Arc<CadWorker>>,
     scope: Option<&crate::project_runtime::Scope>,
-) -> Result<Option<Value>> {
+) -> Result<Option<Planned>> {
     let id = row["id"].as_str().ok_or_else(Error::missing)?;
     let sid = row["session_id"].as_str().ok_or_else(Error::missing)?;
     let rev = row["input_revision"].as_i64().ok_or_else(Error::missing)?;
@@ -781,6 +795,8 @@ pub(crate) async fn plan(
         return Err(Error::missing());
     }
     let mut binding = None;
+    let mut repair = None;
+    let mut may_repair = false;
     let result = match prepare(&store, row, &selected, cad.is_some()) {
         Ok((work, question)) => {
             binding = Some(question);
@@ -791,8 +807,16 @@ pub(crate) async fn plan(
                 live: &live,
                 cad: cad.as_deref(),
                 work: &work,
+                permits: Default::default(),
             };
-            host.execute(scope).await
+            let result = host.execute(scope).await;
+            may_repair = host.permits.load(std::sync::atomic::Ordering::Relaxed) < MAX_CALLS
+                && (root
+                    || work
+                        .project
+                        .as_ref()
+                        .is_some_and(|p| p.native_parameters.is_some()));
+            result
         }
         Err(reason) => Err(reason.to_string()),
     };
@@ -844,7 +868,11 @@ pub(crate) async fn plan(
             let project =
                 ManagedRoot::read(&serde_json::to_value(&project)?).ok_or_else(Error::missing)?;
             project.freeze(&tx, id)?;
-            Some(store::attempt(&tx, id)?)
+            let job = store::attempt(&tx, id)?;
+            if may_repair && job["checkpoint"]["engine"] == "freecad" {
+                repair = Some(RepairGrant::root(selected.clone()));
+            }
+            Some(job)
         }
         Ok(Outcome::Build {
             edit,
@@ -878,9 +906,13 @@ pub(crate) async fn plan(
                 .and_then(|b| std::str::from_utf8(b).ok())
                 .ok_or_else(Error::missing)?;
             let patched = edit.apply(Some(before))?;
+            let frozen_goal = serde_json::to_string(&goal)?;
+            if may_repair {
+                repair = RepairGrant::edit(&selected, base, &frozen_goal, edit, before, &patched);
+            }
             if tx.execute(
                 "UPDATE attempts SET goal=?1 WHERE id=?2 AND goal=?3 AND checkpoint IS NULL",
-                params![serde_json::to_string(&goal)?, id, row["goal"].as_str()],
+                params![frozen_goal, id, row["goal"].as_str()],
             )? != 1
             {
                 return Err(Error::missing());
@@ -933,5 +965,5 @@ pub(crate) async fn plan(
         }
     };
     tx.commit()?;
-    Ok(next)
+    Ok(next.map(|job| Planned { job, repair }))
 }

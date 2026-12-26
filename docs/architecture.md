@@ -125,8 +125,8 @@ flowchart LR
     V -->|"早期修订围栏 · 登记本次 build"| Scope["API · 按尝试持有 CAD 运行 scope"]
     Scope -->|"stdin · 完整可运行源码"| C["独立 rootless CAD runner · 无挂载、无网络"]
     C -->|FreeCAD| N["系统 Python 写入 FCStd · 新进程重开并导出 BREP"]
-    N -->|模型生成的首件报错且容器已移除| Fix["API 从检查点读取出错行 · 原模型最多修正一次"]
-    Fix -->|仍为原配置和输入修订 · 更新同一检查点| Scope
+    N -->|模型首件或受管续改触及行报错 · 容器已移除且有预算| Fix["API 从冻结草稿读取出错行 · 原模型最多修正一次"]
+    Fix -->|原配置、修订与目标 · 更新同一检查点或冻结补丁| Scope
     N -->|单件| M["同一 BREP 导出网格、索引及 STEP"]
     N -->|多件工程| Parts["逐件核对重开实体 · 按声明顺序组成 BREP compound"]
     Parts -->|每个面和边归属唯一的 FreeCAD Name| M
