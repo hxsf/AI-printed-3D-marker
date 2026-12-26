@@ -1,11 +1,12 @@
 import { Box, ChevronDown, Layers2, Play } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ownsSubmission } from '../parameters/draftStorage'
 import { queued, QueueWithdrawal } from '../parameters/QueueWithdrawal'
 import { RequestError } from './api'
 import type { Preview, SessionAttempt, SessionEvent, SessionReview } from './api'
 import { cancelQueuedJob } from './modelJob'
 import type { ModelJob } from './modelJob'
+import type { LiveFeed } from './sessionStream'
 import { previewName } from './names'
 import { materialAssetUrl, sectionPlacement } from './previewMaterials'
 import type { OpenMaterialSection, PreviewMaterial } from './previewMaterials'
@@ -19,13 +20,46 @@ const eventLabels: Record<string, string> = {
 }
 
 function isReply(event: SessionEvent) {
-  return event.payload.stage === 'scripted_reply' ||
+  return event.payload.stage === 'scripted_reply' || event.payload.stage === 'model_comment' ||
     (event.kind === 'progress' && !event.payload.stage && Boolean(event.payload.message))
 }
 
 export function AgentReplies({ events }: { events: SessionEvent[] }) {
   return <>{events.filter(isReply).map(event =>
     <div className="conversation-reply" key={event.id}>{event.payload.message}</div>)}</>
+}
+
+const toolLabels = new Map([
+  ['ask', '补充提问'], ['read_source', '读取源码'], ['inspect_pick', '查看选区几何'],
+  ['create_square_washer', '生成方垫片'], ['create_pocket_plate', '生成带槽板'],
+  ['edit_pocket_depth', '调整槽深'], ['add_through_holes', '添加通孔'],
+  ['check_interference', '检查干涉'], ['create_and_build', '创建并构建模型'],
+  ['patch_and_build', '修改源码并构建'], ['set_box_dimension', '调整长方体尺寸'],
+])
+
+export function LiveReply({ feed, attempt }: { feed: LiveFeed; attempt: SessionAttempt }) {
+  const frame = useSyncExternalStore(feed.subscribe, feed.read)
+  const line = useRef<HTMLDivElement>(null)
+  const height = useRef(0)
+  useLayoutEffect(() => {
+    const node = line.current
+    const pane = node?.closest('.conversation-scroll')
+    const growth = (node?.offsetHeight ?? 0) - height.current
+    height.current = node?.offsetHeight ?? 0
+    // Follow growing replies without pulling a reader away from older turns.
+    if (pane && pane.scrollHeight - pane.clientHeight - pane.scrollTop <= Math.max(0, growth) + 32)
+      pane.scrollTop = pane.scrollHeight
+  }, [frame])
+  if (!frame || frame.phase === 'clear' || frame.session_id !== attempt.session_id ||
+      frame.attempt_id !== attempt.id || frame.input_revision !== attempt.input_revision) return null
+  const tool = frame.tool && toolLabels.get(frame.tool)
+  const label = frame.phase === 'thinking' ? '模型正在思考…' : frame.phase === 'text' ? '正在回复…'
+    : (frame.phase === 'preparing' ? '准备调用' : '正在执行') + (tool ? ' · ' + tool : '工具…')
+  return <div ref={line} className="conversation-reply" data-model-live={frame.phase} data-tool={frame.tool}
+    data-session-id={frame.session_id} data-attempt-id={attempt.id} data-input-revision={attempt.input_revision}>
+    <small className="compose-status" role="status">{label}</small>
+    {frame.text && <span data-live-text="" style={{ whiteSpace: 'pre-wrap' }}>{frame.text}</span>}
+  </div>
 }
 
 const phaseLabels: Record<ModelJob['phase'], string> = {

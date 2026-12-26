@@ -110,7 +110,7 @@ export interface SessionEvent {
   attempt_id: string
   preview_id: string | null
   kind: string
-  payload: { input_revision?: number; submission_id?: string; request_sha256?: string; message_id?: number; message?: string; outcome?: string; stage?: "cad_build" | "scripted_reply" | "scripted_tool" | "source_tool"; previous_attempt_id?: string; material?: PreviewMaterial
+  payload: { input_revision?: number; submission_id?: string; request_sha256?: string; message_id?: number; message?: string; outcome?: string; stage?: "cad_build" | "model_comment" | "scripted_reply" | "scripted_tool" | "source_tool"; previous_attempt_id?: string; material?: PreviewMaterial
     source_edit?: { base_preview_id: string; target_part: string; target_pick?: number | null
       model_intent?: string | null; added_mm3?: number | null; removed_mm3?: number | null }
   }

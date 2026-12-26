@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { errorMessage, loadProject } from './api'
 import type { ReviewProject, SessionEvent } from './api'
 import type { Selection } from './projectDirectory'
-import { followSession } from './sessionStream'
+import { createLiveFeed, followSession } from './sessionStream'
 
 // Undefined uses an older server's static catalog. Null means no session is open.
 export function useReviewProject(target?: Selection | null) {
@@ -10,6 +10,7 @@ export function useReviewProject(target?: Selection | null) {
   const last = useRef<{ key: string; data: ReviewProject }>(undefined)
   const [result, setResult] = useState<{ key: string; data?: ReviewProject; error?: string }>()
   const refreshNow = useRef<() => void>(undefined)
+  const [modelLive] = useState(createLiveFeed)
   const retry = useCallback(() => refreshNow.current?.(), [])
 
   useEffect(() => {
@@ -59,11 +60,32 @@ export function useReviewProject(target?: Selection | null) {
         if (!pushed) fetched = performance.now()
         const loaded = { key: scope, data: next }
         last.current = loaded
+        const snapshot = modelLive.read()
+        const session = next.sessions[0]
+        if (snapshot && session && snapshot.input_revision <= session.status.input_revision &&
+            (session.status.state !== 'running' || session.status.current_attempt_id !== snapshot.attempt_id ||
+            session.status.input_revision !== snapshot.input_revision ||
+            session.attempts[snapshot.attempt_id]?.state !== 'running')) modelLive.set()
         setResult(old => old?.key === scope && old.data === next && !old.error ? old : loaded)
         // A GET may already have returned frames that arrived during its read.
         if (queued.length) queued = queued.filter(event => event.id > cursor())
         if (!stop && next.sessions.length === 1) {
           stop = followSession(next.sessions[0].id, cursor, frame => {
+            if ('type' in frame && frame.type === 'model_live') {
+              const current = previous()?.sessions[0]?.status
+              if (!current || frame.input_revision < current.input_revision) return
+              if (frame.phase === 'clear') {
+                const prior = modelLive.read()
+                if (prior?.attempt_id === frame.attempt_id && prior.input_revision === frame.input_revision)
+                  modelLive.set()
+              } else if (frame.input_revision > current.input_revision ||
+                  (current.current_attempt_id === frame.attempt_id && current.state === 'running')) {
+                // A snapshot may beat the POST receipt and attempt read. The
+                // chat shows it only once its authoritative attempt matches.
+                modelLive.set(frame)
+              }
+              return
+            }
             if (catchUp) return
             if ('type' in frame || queued.length >= 128) return invalidate()
             if (frame.id <= (queued.at(-1)?.id ?? cursor())) return
@@ -71,7 +93,7 @@ export function useReviewProject(target?: Selection | null) {
             schedule(32)
           }, connected => {
             live = connected
-            if (!live) invalidate()
+            if (!live) { modelLive.set(); invalidate() }
           })
         }
       } catch (error) {
@@ -98,8 +120,9 @@ export function useReviewProject(target?: Selection | null) {
       abort.abort()
       clearTimeout(timer)
       stop?.()
+      modelLive.set()
     }
   }, [key])
 
-  return { data: result?.key === key ? result.data : undefined, error: result?.key === key ? result.error : undefined, retry }
+  return { data: result?.key === key ? result.data : undefined, error: result?.key === key ? result.error : undefined, retry, modelLive }
 }

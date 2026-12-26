@@ -17,7 +17,8 @@ import { addedPicks, answerProblem, attachmentLabel, candidateOrigin, canSend, c
   checkedReferences, localInitialReceipt, workerPocket, pocketQuestion, reviewedNative, sameOrigin, trialPath } from './conversation'
 import type { Attachment, Draft, Message, SourceAsk, SourceContext, TrialConfirmation, TrialState, TrialStates } from './conversation'
 import { ParameterProposal, proposalForMessage } from './ParameterProposal'
-import { PreviewCard, SessionRun } from './ConversationCards'
+import { LiveReply, PreviewCard, SessionRun } from './ConversationCards'
+import type { LiveFeed } from './sessionStream'
 import { StepDownload } from './StepDownload'
 import { boundRoot, canCreate, livePocket, pocketGenerationLimit } from './selectedImport'
 import type { SelectedRoot } from './selectedImport'
@@ -603,6 +604,7 @@ function CreatedRoot({ preview, root }: { preview: Preview; root: SelectedRoot }
 }
 
 export function Conversation({
+  modelLive,
   trials, allowImport, importScope, creation, retrieval, rememberConfirmation, pins, continuationView, localInitial, sourceAsk,
   session, sessions, switchSession, previewId, density, open, reveal, draft, changeDraft, file, fileError, selectFile, messages, send, status, historyError, retryHistory, namePreview, openSection, openDiff, prepareSlice, refreshProject, readError, sliceControls, materials, openMaterial, draftFor, proposalContext,
 }: {
@@ -617,6 +619,7 @@ export function Conversation({
   allowImport: boolean; importScope: boolean; creation?: CreationHistory
   localInitial?: SourceContext
   sourceAsk?: SourceAsk
+  modelLive: LiveFeed
   retrieval?: NativeTarget; rememberConfirmation: RememberConfirmation
   pins?: Record<string, string>; continuationView: boolean
   trials: TrialStates
@@ -793,10 +796,22 @@ export function Conversation({
     return message.source_dispatch.status === 'accepted' ? message.source_dispatch.attempt_id : undefined
   }
   const messageAttemptIds = new Set(messages.map(acceptedAttempt))
+  const current = session?.status.state === 'running' && session.status.current_attempt_id
+    ? session.attempts[session.status.current_attempt_id] : undefined
+  const running = session && current?.state === 'running' && current.session_id === session.id &&
+    current.input_revision === session.status.input_revision && !session.events.some(event =>
+      event.attempt_id === current.id && event.kind === 'attempt_finished')
+    ? current : undefined
+  // An active attempt can be visible before its POST receipt. Never guess
+  // that the latest message owns it. Until matched, show one line at the end.
+  const liveMessage = running && messages.find(message => acceptedAttempt(message) === running.id ||
+    (!message.source_dispatch && message.id === running.source_dialogue?.message_id))
+  const progress = running && <LiveReply key={running.id} feed={modelLive} attempt={running}/>
   const parameterRuns = attempts.filter(attempt => attempt.worker_job && attempt.parameter_edit &&
     (attempt.id === session?.status.current_attempt_id || attempt.worker_job.phase === 'cancelled') &&
     !messageAttemptIds.has(attempt.id) && !attempt.source_dialogue?.message_id)
   const turns = attempts.filter(attempt => !messageAttemptIds.has(attempt.id) &&
+    !(running?.id === attempt.id && draft.pending?.providerVersion && !draft.pending.selectedAgentMode) &&
     !((draft.pending?.create || draft.create || draft.createdBy || creation) && attempt.id === session?.status.current_attempt_id) &&
     !attempt.sample_recess_edit && !attempt.parameter_edit && !attempt.source_dialogue?.message_id)
   const otherCandidates = session?.previews.filter(preview => {
@@ -813,7 +828,7 @@ export function Conversation({
     <div className="conversation-flow">
       <div className="conversation-scroll" ref={scroll}>
         {session?.fixtureReplay && <div className="fixture-label"><MessageSquare size={13}/>公开样件回放</div>}
-        {!turns.length && !messages.length && !parameterRuns.length && !historyError && <div className="panel-empty">暂无对话记录</div>}
+        {!running && !turns.length && !messages.length && !parameterRuns.length && !historyError && <div className="panel-empty">暂无对话记录</div>}
         {turns.map(attempt => {
           const { id } = attempt
           const events = session?.events.filter(event => event.attempt_id === id) ?? []
@@ -932,6 +947,7 @@ export function Conversation({
             events={bound || ask ? sourceEvents.filter(e => e.attempt_id !== acceptedId ||
               (e.payload.stage !== 'scripted_reply' && !(ask && e.kind === 'progress' && !e.payload.stage))) : sourceEvents}
             density={density} refresh={refreshProject} readError={readError}/>
+          {message === liveMessage && progress}
           {sourcePreviews.map(preview => <PreviewCard key={preview.id} preview={preview}
             caption={nativeSource(preview) && activeProvider() ? `打开修订 ${preview.input_revision} 并选为修改起点` : undefined}
             active={preview.id === previewId} onOpen={() => open(preview)}
@@ -958,6 +974,7 @@ export function Conversation({
               density={density} previewId={previewId} open={open} openSection={openSection} openDiff={openDiff} prepareSlice={prepareSlice} refresh={refreshProject}
               readError={readError} materials={materials} openMaterial={openMaterial} answer={() => answerWith(item)}/>)}
         </article>})}
+        {!liveMessage && progress}
         {parameterRuns.map(attempt => <article className="turn" key={attempt.id}>
           <SessionRun manual session={session} attempt={attempt} density={density} refresh={refreshProject} readError={readError}
             events={session?.events.filter(event => event.attempt_id === attempt.id) ?? []}/>

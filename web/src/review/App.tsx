@@ -1551,7 +1551,7 @@ export function App() {
         retrieval={retrieval} rememberConfirmation={conversation.rememberConfirmation}
         continuationView={continuationView} pins={conversation.pins}
         draft={conversation.draft} messages={conversation.messages} status={conversation.status} trials={conversation.trials}
-        localInitial={conversation.localInitial} sourceAsk={conversation.sourceAsk}
+        localInitial={conversation.localInitial} sourceAsk={conversation.sourceAsk} modelLive={data.modelLive}
         send={sendMessage} draftFor={draftForMessage} namePreview={id => nameArchivedPreview(id) ?? '原预览不可用'}
         historyError={conversation.historyError} retryHistory={conversation.retryHistory}
         changeDraft={update => { if (session) updateDraft(session.id, update) }}
