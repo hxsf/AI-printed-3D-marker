@@ -24,7 +24,9 @@ pub use harness::worker_main;
 use harness::{Host, Request, Worker};
 mod measurement;
 mod repair;
+mod review;
 pub(crate) use repair::{DraftError, RepairGrant, repair_failed};
+pub(crate) use review::{Decision, ReviewGrant};
 
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
@@ -497,6 +499,7 @@ enum Task {
     Create,
     Source,
     Imported,
+    Review { remaining: usize },
     Repair,
 }
 
@@ -506,6 +509,16 @@ struct Work {
     task: Task,
     project: Option<Project>,
     input: Value,
+}
+
+impl Work {
+    fn limit(&self) -> usize {
+        match self.task {
+            Task::Repair | Task::Create => 1,
+            Task::Review { remaining } => remaining.min(MAX_CALLS),
+            _ => MAX_CALLS,
+        }
+    }
 }
 
 fn prepare(
@@ -628,7 +641,8 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
     let picks = &project.picks;
     let elements = measurement::eligible_elements(picks);
     dialogue::restore_reads(project, &mut input)?;
-    for remaining in (0..MAX_CALLS).rev() {
+    let reviewing = matches!(work.task, Task::Review { .. });
+    for remaining in (0..work.limit()).rev() {
         input["calls_after_this"] = json!(remaining);
         let wire = worker.request(&input, false, freecad).await?;
         input.as_object_mut().unwrap().remove("error");
@@ -643,8 +657,15 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
             Wire::Call { tool, arguments }
                 if tool == "check_interference" && input["can_measure"] == true =>
             {
-                let Some(parts) = measurement::owners(picks, &arguments) else {
-                    let retry = if picks.owners.len() == 2 {
+                let pair = if reviewing {
+                    review::pair(picks.part_names(), &arguments)
+                } else {
+                    measurement::owners(picks, &arguments)
+                };
+                let Some(parts) = pair else {
+                    let retry = if reviewing {
+                        "Use first_part and second_part from model.parts, or {} for two parts."
+                    } else if picks.owners.len() == 2 {
                         "Both parts are bound. Use {}."
                     } else {
                         "Choose first_pick and second_pick on different parts."
@@ -665,7 +686,12 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                     continue;
                 }
                 worker.publish("running", "", Some(&tool))?;
-                if picks.owners.len() == 2 {
+                if (if reviewing {
+                    picks.part_names().len()
+                } else {
+                    picks.owners.len()
+                }) == 2
+                {
                     input.as_object_mut().unwrap().remove("can_measure");
                 }
                 if input["measurement"].is_object() {
@@ -823,7 +849,11 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                     target_pick,
                     intent,
                 } = serde_json::from_str(&arguments).map_err(|_| INVALID)?;
-                if picks.target(target_pick).is_err() {
+                // A draft has no live parent picks. Its authorized scope stays
+                // on the server, including the exact target of a part edit.
+                if (reviewing && target_pick.is_some())
+                    || (!reviewing && picks.target(target_pick).is_err())
+                {
                     input["error"] = json!({"tool":tool,"ok":false,"code":"unknown_target",
                         "retry":"Use a pick on the requested part, or clarify the target."});
                     continue;
@@ -836,7 +866,7 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                         "retry":"Quote unique non-overlapping fragments from the visible reads. All changes use the original file."});
                     continue;
                 };
-                if !matches!(work.task, Task::Source) {
+                if !matches!(work.task, Task::Source | Task::Review { .. }) {
                     return Err(INVALID);
                 }
                 let intent = intent.trim();
@@ -862,6 +892,7 @@ pub(crate) struct Planned {
     // This permission stays in the API. No file import, replay or restarted
     // coordinator can recreate it from a saved goal.
     pub repair: Option<RepairGrant>,
+    pub review: Option<ReviewGrant>,
 }
 
 // Resolve the provisional text attempt once. The original message and parent
@@ -884,20 +915,31 @@ pub(crate) async fn plan(
     let mut binding = None;
     let mut repair = None;
     let mut may_repair = false;
+    let mut review = None;
     let result = match prepare(&store, row, &selected, cad.is_some()) {
         Ok((work, question)) => {
-            binding = Some(question);
             let host = Host {
                 store: &store,
                 row,
                 selected: &selected,
                 live: &live,
                 cad: cad.as_deref(),
+                candidate: None,
                 work: &work,
                 permits: Default::default(),
             };
             let result = host.execute(scope).await;
-            may_repair = host.permits.load(std::sync::atomic::Ordering::Relaxed) < MAX_CALLS
+            let used = host.permits.load(std::sync::atomic::Ordering::Relaxed);
+            if matches!(result, Ok(Outcome::Build { .. } | Outcome::Create(_))) {
+                review = Some(ReviewGrant::start(
+                    selected.clone(),
+                    question.clone(),
+                    &work.input,
+                    MAX_CALLS.saturating_sub(used),
+                ));
+            }
+            binding = Some(question);
+            may_repair = used < MAX_CALLS
                 && (root
                     || work
                         .project
@@ -1056,5 +1098,9 @@ pub(crate) async fn plan(
         }
     };
     tx.commit()?;
-    Ok(next.map(|job| Planned { job, repair }))
+    Ok(next.map(|job| Planned {
+        job,
+        repair,
+        review,
+    }))
 }

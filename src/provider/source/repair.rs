@@ -229,6 +229,7 @@ impl DraftError {
             selected: &selected,
             live: &live,
             cad: None,
+            candidate: None,
             work: &work,
             permits: Default::default(),
         };

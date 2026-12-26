@@ -5,8 +5,8 @@ use crate::{
     api::agent_socket_router,
     cad_review::CadWorker,
     contract::{
-        CorrectParameterEdit, FinishAttempt, Outcome, ParameterSubmission, PreviewInput,
-        ResumeAttempt, SnapshotInput, StartParameterEdit,
+        CorrectParameterEdit, FinishAttempt, Outcome, ParameterSubmission, ResumeAttempt,
+        SnapshotInput, StartParameterEdit,
     },
     operation_trace::{self, StageClock},
     source_edit::{BuildSource, is_source_goal},
@@ -297,6 +297,7 @@ struct AttemptBuilds {
     state: Mutex<BuildState>,
     // Single-use, in memory on the API side. Never sent to the coordinator or runner.
     repair: Mutex<Option<crate::provider::source::RepairGrant>>,
+    review: Mutex<Option<crate::provider::source::ReviewGrant>>,
 }
 
 impl AttemptBuilds {
@@ -309,6 +310,7 @@ impl AttemptBuilds {
             cancel,
             state: Mutex::new(BuildState::default()),
             repair: Mutex::new(None),
+            review: Mutex::new(None),
         }
     }
 
@@ -1364,52 +1366,51 @@ impl AgentSupervisor {
         let name = format!("marker-cad-source-{}", uuid::Uuid::new_v4());
         let scope = builds.clone();
         let mut cancel = builds.cancel.subscribe();
-        let response = builds
-            .register(name.clone(), async move {
-                let mut retried = false;
-                let (snapshot, cleanup, observation) = loop {
-                    record_cad_trace(
-                        self.store.clone(),
-                        &id,
-                        revision,
-                        trace.record(
-                            "requested",
-                            &CadRunnerObservation::default(),
-                            None,
-                            None,
-                            None,
-                        ),
-                    )
+        let owner = name.clone();
+        let work = async move {
+            use crate::provider::source::Decision;
+            let mut review = scope.review.lock().await.take();
+            let mut retried = false;
+            loop {
+                record_cad_trace(
+                    self.store.clone(),
+                    &id,
+                    revision,
+                    trace.record(
+                        "requested",
+                        &CadRunnerObservation::default(),
+                        None,
+                        None,
+                        None,
+                    ),
+                )
+                .await;
+                let (snapshot, cleanup, observation) = self
+                    .runtime
+                    .build_source(&job, &name, &scope, cancel.clone())
                     .await;
-                    let (snapshot, cleanup, observation) =
-                        self.runtime
-                            .build_source(&job, &name, &scope, cancel.clone())
-                            .await;
-                    // Finished means the runner/cleanup phase only; validation and
-                    // archive ownership still pass through the original fences.
-                    record_cad_trace(
-                        self.store.clone(),
-                        &id,
-                        revision,
-                        trace.record(
-                            "finished",
-                            &observation,
-                            Some(cleanup.is_ok()),
-                            cleanup.as_ref().err().or(snapshot.as_ref().err()),
-                            None,
-                        ),
-                    )
-                    .await;
-                    if snapshot.is_ok() || cleanup.is_err() || *scope.cancel.borrow() {
-                        break (snapshot, cleanup, observation);
-                    }
-                    if !retried {
-                        let Some(fault) = observation.draft_error else {
-                            break (snapshot, cleanup, observation);
-                        };
-                        let Some(grant) = scope.repair.lock().await.take() else {
-                            break (snapshot, cleanup, observation);
-                        };
+                // Finished means the runner/cleanup phase only; validation and
+                // archive ownership still pass through the original fences.
+                record_cad_trace(
+                    self.store.clone(),
+                    &id,
+                    revision,
+                    trace.record(
+                        "finished",
+                        &observation,
+                        Some(cleanup.is_ok()),
+                        cleanup.as_ref().err().or(snapshot.as_ref().err()),
+                        None,
+                    ),
+                )
+                .await;
+                if snapshot.is_err() && cleanup.is_ok() && !*scope.cancel.borrow() {
+                    let permission = scope.repair.lock().await.take();
+                    if let (Some(fault), Some(grant)) = (observation.draft_error, permission) {
+                        retried = true;
+                        if let Some(model) = &mut review {
+                            model.count_repair();
+                        }
                         let patch = tokio::select! {
                             biased;
                             _ = cancelled(&mut cancel) => return (Err(cancelled_build()), cleanup),
@@ -1421,17 +1422,19 @@ impl AgentSupervisor {
                             job.files
                                 .insert(crate::source_project::ENTRYPOINT.into(), corrected);
                             trace.clock = StageClock::start();
-                            retried = true;
                             continue;
                         }
                     }
-                    let _ = crate::provider::source::repair_failed(
-                        &self.store, &id, revision, observation.draft_error,
-                    );
-                    break (snapshot, cleanup, observation);
-                };
-                let archive_attempt = id.clone();
-                let result = async {
+                    if retried {
+                        let _ = crate::provider::source::repair_failed(
+                            &self.store,
+                            &id,
+                            revision,
+                            observation.draft_error,
+                        );
+                    }
+                }
+                let checked = async {
                     if let Err(error) = &cleanup {
                         return Err(copy_error(error));
                     }
@@ -1449,25 +1452,54 @@ impl AgentSupervisor {
                             "CAD runner did not return the exact edited source",
                         ));
                     }
-                    crate::api::run(self.store.clone(), move |s| {
-                        // The supervisor also installs the durable write fence
-                        // before cancellation; this check catches a closed scope
-                        // before doing the more expensive snapshot validation.
-                        if *scope.cancel.borrow() {
-                            return Err(cancelled_build());
-                        }
-                        s.archive_preview(
-                            &archive_attempt,
-                            PreviewInput {
-                                input_revision: revision,
-                                snapshot,
-                                complete: true,
-                            },
-                            true,
-                        )
+                    crate::api::run(self.store.clone(), move |_| {
+                        crate::snapshot::validate(snapshot).map(Arc::new)
                     })
                     .await
                 }
+                .await;
+                let draft = match checked {
+                    Ok(snapshot) => snapshot,
+                    Err(error) => return (Err(error), cleanup),
+                };
+                let completion = if let Some(model) = &mut review {
+                    // A repair grant covers exactly the original proposal. It
+                    // cannot be spent against a subsequent successful draft.
+                    scope.repair.lock().await.take();
+                    let decision = tokio::select! {
+                        biased;
+                        _ = cancelled(&mut cancel)=>return (Err(cancelled_build()),cleanup),
+                        next=model.advance(&self.store,draft.clone(),&mut job,self.cad_worker(),scope.project.as_ref())=>next,
+                    };
+                    match decision {
+                        Ok(Decision::Rebuild) => {
+                            trace.clock = StageClock::start();
+                            retried = false;
+                            continue;
+                        }
+                        Ok(Decision::Finish(done)) => Some(done),
+                        Err(error) => return (Err(error), cleanup),
+                    }
+                } else {
+                    None
+                };
+                let archive_attempt = id.clone();
+                let result = crate::api::run(self.store.clone(), move |s| {
+                    if *scope.cancel.borrow() {
+                        return Err(cancelled_build());
+                    }
+                    if let Some((model, done)) = review.zip(completion) {
+                        return model.archive(s, &draft, done);
+                    }
+                    let mut db = s.connection()?;
+                    let tx =
+                        db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                    crate::step_import::reject_generic(&tx, &archive_attempt)?;
+                    let preview =
+                        s.archive_validated(&tx, &archive_attempt, revision, true, true, &draft)?;
+                    tx.commit()?;
+                    Ok(preview)
+                })
                 .await;
                 if let Ok(preview) = &result {
                     record_cad_trace(
@@ -1478,9 +1510,10 @@ impl AgentSupervisor {
                     )
                     .await;
                 }
-                (result, cleanup)
-            })
-            .await?;
+                return (result, cleanup);
+            }
+        };
+        let response = builds.register(owner, work).await?;
         response
             .await
             .map_err(|_| cleanup_pending("CAD build task did not return a result"))?
@@ -1755,6 +1788,7 @@ impl AgentSupervisor {
                 planned = match result {
                     Ok(Some(plan)) => {
                         *builds.repair.get_mut() = plan.repair;
+                        *builds.review.get_mut() = plan.review;
                         Some(plan.job)
                     }
                     Ok(None) => None,

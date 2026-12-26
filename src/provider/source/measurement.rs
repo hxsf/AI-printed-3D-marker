@@ -129,6 +129,15 @@ pub(super) async fn interference(
     if checked["cad_identity"] != project.identity || checked["preview_id"] != base {
         return Err(RESTART);
     }
+    let (message, receipt) = describe(&checked, project, &parts)?;
+    record(store, row, message, receipt)
+}
+
+pub(super) fn describe(
+    checked: &Value,
+    project: &Project,
+    parts: &[String; 2],
+) -> std::result::Result<(String, Value), &'static str> {
     let volume = checked["result"]["volume_mm3"].as_f64().ok_or(RESTART)?;
     let gap = checked["result"]["minimum_gap_mm"].as_f64();
     let verdict = match gap {
@@ -143,7 +152,7 @@ pub(super) async fn interference(
     );
     let receipt = json!({"tool":"check_interference","ok":true,"revision":project.revision,
         "parts":parts,"volume_mm3":volume,"minimum_gap_mm":gap,"overlap":volume > 0.0});
-    record(store, row, message, receipt)
+    Ok((message, receipt))
 }
 
 // Measurements are receipts for the selected parent. They never retarget

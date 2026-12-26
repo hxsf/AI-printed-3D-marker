@@ -59,6 +59,7 @@ pub(super) struct Host<'a> {
     pub live: &'a Turn,
     pub cad: Option<&'a CadWorker>,
     pub work: &'a Work,
+    pub candidate: Option<&'a super::review::Candidate>,
     // Count permits at the API for both local and project planning.
     pub permits: AtomicUsize,
 }
@@ -90,6 +91,7 @@ impl Host<'_> {
             if frozen["session_id"] != sid
                 || frozen["base_preview_id"] != self.row["base_preview_id"]
                 || frozen["goal"] != self.row["goal"]
+                || frozen["checkpoint"] != self.row["checkpoint"]
             {
                 return Err(RESTART);
             }
@@ -105,11 +107,7 @@ impl Host<'_> {
             };
             match &req {
                 Request::Permit => {
-                    let limit = if matches!(self.work.task, super::Task::Repair) {
-                        1
-                    } else {
-                        MAX_CALLS
-                    };
+                    let limit = self.work.limit();
                     if self.permits.fetch_add(1, Ordering::Relaxed) >= limit {
                         return Err(INVALID);
                     }
@@ -166,7 +164,14 @@ impl Host<'_> {
                     progress(
                         &db,
                         self.row,
-                        &format!("读取所选版本 {path} 第 {first_line}–{last_line} 行"),
+                        &format!(
+                            "读取{} {path} 第 {first_line}–{last_line} 行",
+                            if self.candidate.is_some() {
+                                "本轮草稿"
+                            } else {
+                                "所选版本"
+                            }
+                        ),
                         SourceObservation::ReadSource {
                             path: path.clone(),
                             first_line: *first_line,
@@ -191,6 +196,12 @@ impl Host<'_> {
                         .all(|n| measurement::eligible_elements(&project.picks).contains(n)) =>
             {
                 measurement::gap(self.store, self.row, project, cad, pair, scope).await
+            }
+            Request::Interference(parts) if self.candidate.is_some() => {
+                self.candidate
+                    .ok_or(RESTART)?
+                    .measure(self.store, self.row, project, cad, parts, scope)
+                    .await
             }
             Request::Interference(parts)
                 if parts[0] != parts[1]

@@ -8,7 +8,7 @@
 
 模型生成 FreeCAD 首件时，若 `make_model` 在 `model.py` 内抛出 `AttributeError`、`TypeError`、`ValueError` 或 `NameError`，原配置最多收到一次 `build_error`（类别、行号）与 `read`（文件名、首行号、出错行）。这次只开放 `patch_and_build`，`changes` 必须恰有一项。`before` 必须逐字引用该行且唯一，`after` 为非空单行，前后各不超过 384 字节。修正后源码仍限 4 KiB。只有通过隔离构建和回读的根版会归档。
 
-导入的 FCStd 可用同版标注查询归档几何。按选区提供 `inspect_pick`、`measure_gap` 和 `check_interference`，可用 `ask` 续问，不提供源码工具。仅当全档可核对为独立内置长方体，且全部标注指向同一件，才额外提供 `set_box_dimension(field, expected_mm, value_mm)`。模型可直接答复或追问。字段只接受 `Length`、`Width`、`Height`，值必须为数值。工件和父档由 API 绑定，工具不接收路径、对象选择器、表达式或源码。执行结果为独立副本。
+选定已导入的 FCStd 后，无标注也可以查整体与零件。按选区提供 `inspect_pick`、`measure_gap` 和 `check_interference`，可用 `ask` 续问，不提供源码工具。仅当全档可核对为独立内置长方体，且全部标注指向同一件，才额外提供 `set_box_dimension(field, expected_mm, value_mm)`。模型可直接答复或追问。字段只接受 `Length`、`Width`、`Height`，值必须为数值。工件和父档由 API 绑定，工具不接收路径、对象选择器、表达式或源码。执行结果为独立副本。
 
 ### 受管对话的工具粒度
 
@@ -34,14 +34,23 @@
   - 一条闭合边环占一个 `pick`。API 对照归档索引复核同一工件的每条成员边、相邻边界面和环摘要。默认仅给 `kind=edge_loop`、所属工件和边数。按需读取周长、包围盒及边界类型，最多列出 12 条边和 6 个面，超出标记 `truncated`。完整解析圆可给直径。不能把环上任一条边当成整圈调用 `measure_gap`。
   - `section_contour` 返回剖面局部边号和修订，端点附 `point_mm`。按需读取剖切平面的原点、法向、曲线起止点和长度。宿主复核原模型、剖切平面与剖面 BREP 摘要。此编号不能当原模型边测距。多件剖面不能单独指定修改对象，需另选目标工件。
   - `view_ink` 标为 `hint_only`。仅按需返回左上角为原点的屏幕百分比方位和视向提示，不发送笔迹文字或完整轨迹。它不能提供 CAD 尺寸、归属工件或编辑权限。
+- `inspect_model()` 读取宿主绑定版本的 CAD 全局 XYZ 包络、体积（若有）、工件编号和名称。随后 `inspect_part(part)` 读取该编号的包络、几何统计。工件编号只用于观察，不能替代用户选定的编辑范围。
 - `read_source(first_line, last_line)` 读取首尾都包含的 1–64 行。多个文件才传 `path`。FreeCAD 另传 `find`，空串按行读，非空在 `model.py` 指定范围内查第一个字面匹配（至多 96 字节），返回附近完整行。`model.py` 每次最多 4 KiB，其他源码最多 12 KiB。FreeCAD 同一文件最多保留两个不同窗口，最新片段在 `read`，较早的片段在 `earlier_read`。追问仅持久化位置，补答从原提交重读。`lengths_mm` 至多列出 12 项片段提到的原生长度。
 - `patch_and_build(changes)` 只在读到源码且目标可编辑时出现。一次提交 1–4 组 `{before, after}`。每项 `before` 必须逐字出现在一个可见窗口内，并在原文件中唯一。各项按同一原文匹配、不能重叠，顺序无关。全部匹配才构建一个子版。FreeCAD 续改时用 `intent` 简述打算做的修改，无明确目标填空串。只有用户主动纠偏时，`redo` 才附带原请求、原标注引用和可核实的候选变化。旧标注仅供理解，以当前 `picks` 和父版源码为准。跨工件参考时多传一个 `target_pick` 编号，只有该工件可变。无须抄录 UUID 或 Git 提交。
 - `measure_gap` 仅在复核服务可用且勾选至少两个不同面或边时提供，同件和跨件均可。恰好两个时传 `{}`，更多时从 `gap_picks` 选两个不同的标注编号传 `first_pick` 和 `second_pick`。结果在 `gaps`，含 `revision`、`picks`、`distance_mm` 和依次对应两处的 `points_mm`。点击位置仅用于定位元素。距离为零时需另查实体交集才能判断是否干涉。
-- `check_interference` 是按需的内核计算。复核服务可用且选区覆盖至少两件时提供。仅两件时传 `{}`，三件及以上传 `first_pick`、`second_pick`，指向两个不同工件的标注。宿主只用所选父版 BREP 计算一次。`measurement` 包含 `revision`、`parts`、`volume_mm3`、`overlap` 和 `minimum_gap_mm`。间隙为零可能是接触或重叠，后者以正交集体积为据。距离求解失败时为 `null`。结果只说明本次选定的父版。
+- `check_interference` 是按需的内核计算。复核服务可用且选区覆盖至少两件时提供。仅两件时传 `{}`，三件及以上传 `first_pick`、`second_pick`，指向两个不同工件的标注。宿主使用该版 BREP；同一轮可以继续核对其他工件对。`measurement` 包含 `revision`、`parts`、`volume_mm3`、`overlap` 和 `minimum_gap_mm`。间隙为零可能是接触或重叠，后者以正交集体积为据。距离求解失败时为 `null`。结果只说明本次选定的父版。
 
 `last_tool` 标出最近的调用。真实回执保存在 `geometry`、`read`、`earlier_read`、`gaps` 和 `measurement`，带 `tool` 和 `ok`。可恢复错误带 `code` 和 `retry`。模型可以依据实测继续读取、答复、调用 `ask` 或按要求修改。工作台单独展示内核回执，模型无需转录数值或内部 ID。
 
-`calls_after_this` 表示本次响应后剩余请求数。一次消息最多五次模型请求。查询几何、读取源码和修正补丁共用这份预算，顺序由模型决定。源码未命中清除旧片段，补丁冲突返回原因。最后一轮仍可答复、追问、取得独立测量回执或根据已读片段构建。申请构建后以独立子版和父子 Diff 为准。
+`calls_after_this` 表示本次响应后剩余请求数。一次消息最多五次模型请求。查询几何、读取源码和修正补丁共用这份预算，顺序由模型决定。源码未命中清除旧片段，补丁冲突返回原因。最后一轮仍可答复、追问、取得独立测量回执或根据已读片段构建。受管源码的构建和后续观察共用同一预算。到限会明确提示未经模型完成复核。
+
+### 构建回执和继续决策
+
+对话发起的 `create_and_build` 或 `patch_and_build` 先返回经执行器核验的 `built` 和 `model`。其中 `draft` 只在本条消息内计数，`from_parent` 是相对于发送时父版的实际变化。源码、测量及零件编号均绑定到当前草稿。旧版标注只作历史参考，不能沿用为新面的引用。
+
+有预算时模型可读取草稿局部源码后继续精确替换、查单件、直接回复，或调 `ask`。草稿有两个工件时 `check_interference({})` 直接测量，更多时用 `first_part` 和 `second_part` 选本次 `model.parts` 编号。草稿测量单独标明次数，上一稿的结果不能证明当前稿已达标。
+
+同一轮只发布一个预览。构建后追问会先将该版本归档，回答时绑定这个新版本和源码提交。用户可以重新指认几何。提交文件构建、手动改参和无源码的 FCStd 操作不取得受管源码循环权限。
 
 ### 执行与归档
 
