@@ -418,14 +418,12 @@ impl ReviewGrant {
             )?;
             RepairGrant::edit(base, &frozen_goal, &edit, draft, &next)
         } else {
-            if path != "model.py"
-                || row["checkpoint"]["model_py"] != *draft
-                || next.len() > ManagedRoot::MAX_GENERATED_BYTES
-            {
-                return Err(Error::invalid("首件草稿超过生成上限或已失效"));
+            if path != "model.py" || row["checkpoint"]["model_py"] != *draft {
+                return Err(Error::missing());
             }
             let engine: SourceEngine = serde_json::from_value(row["checkpoint"]["engine"].clone())?;
-            let root = ManagedRoot::new(engine, next.clone()).ok_or_else(Error::missing)?;
+            let root = ManagedRoot::new(engine, next.clone())
+                .ok_or_else(|| Error::invalid("首件源码无效或超过 64 KiB"))?;
             tx.execute(
                 "UPDATE attempts SET checkpoint=?1 WHERE id=?2",
                 params![serde_json::to_string(&root)?, id],

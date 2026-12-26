@@ -469,9 +469,6 @@ async fn propose_root(
         Wire::Call { tool, arguments } if tool == "create_and_build" => {
             let Create { engine, model_py } =
                 serde_json::from_str(&arguments).map_err(|_| INVALID)?;
-            if model_py.len() > ManagedRoot::MAX_GENERATED_BYTES {
-                return Err(INVALID);
-            }
             Ok(Outcome::Create(
                 ManagedRoot::new(engine, model_py).ok_or(INVALID)?,
             ))

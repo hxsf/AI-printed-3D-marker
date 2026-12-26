@@ -42,7 +42,7 @@ def source_root_request(data):
                       "Use mm. Prefer FreeCAD make_model(doc): editable native Part primitives and linked booleans. "
                       "Return one final object or 2-8 independent objects in place, one solid each, "
                       "unique ASCII Names other than model. No static shape wrappers, expressions, proxies or macros. "
-                      "CadQuery make_model(variant) returns one solid. Python only, <=4096 UTF-8 bytes. "
+                      "CadQuery make_model(variant) returns one solid. Python only, up to 64 KiB UTF-8. "
                       "No files, processes, network, GUI or export. Do not claim execution."),
         input=json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")))
 
@@ -328,7 +328,7 @@ def main():
         name, arguments = call["name"], call["arguments"]
         if (call.get("status") != "completed" or name not in {t["name"] for t in request.get("tools", [])}
                 or (announced is not None and name != announced)
-                or not isinstance(arguments, str) or len(arguments) > (8192 if root else 4096)
+                or not isinstance(arguments, str)
                 or not isinstance(decode(arguments), dict)):
             return INVALID
         if announced is None:

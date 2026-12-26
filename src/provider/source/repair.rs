@@ -311,9 +311,6 @@ impl DraftError {
             )?;
             ("子版", Some(next))
         } else {
-            if corrected.len() > ManagedRoot::MAX_GENERATED_BYTES {
-                return Err(invalid());
-            }
             let checkpoint =
                 ManagedRoot::new(SourceEngine::Freecad, corrected.clone()).ok_or_else(invalid)?;
             tx.execute(

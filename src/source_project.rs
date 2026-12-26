@@ -28,18 +28,12 @@ pub struct ManagedRoot {
 }
 
 impl ManagedRoot {
-    // The existing checkpoint is local. Larger attachments must not raise
-    // the one-call generation budget or the limit for CadQuery roots.
+    // The same managed checkpoint is used for generated and imported source.
     pub(crate) const MAX_FILE_BYTES: usize = 64 * 1024;
-    pub(crate) const MAX_GENERATED_BYTES: usize = 4096;
 
     pub(crate) fn new(engine: SourceEngine, model_py: String) -> Option<Self> {
         (!model_py.trim().is_empty()
-            && model_py.len()
-                <= match engine {
-                    SourceEngine::Freecad => Self::MAX_FILE_BYTES,
-                    SourceEngine::Cadquery => Self::MAX_GENERATED_BYTES,
-                }
+            && model_py.len() <= Self::MAX_FILE_BYTES
             && !model_py.contains('\0'))
         .then(|| Self {
             schema: MANAGED_ROOT.into(),
