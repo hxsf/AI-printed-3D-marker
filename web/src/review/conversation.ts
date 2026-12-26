@@ -52,7 +52,11 @@ export interface SourceContext {
 }
 
 export type SourceDispatch =
-  | { status: 'accepted'; attempt_id: string; base_preview_id: string | null; source_commit_id: string | null; decision?: 'provider_source' | 'freecad_file' | 'fcstd_import' | 'fcstd_parameter' }
+  | {
+      status: 'accepted'; attempt_id: string; base_preview_id: string | null; source_commit_id: string | null
+      decision?: 'provider_source' | 'freecad_file' | 'fcstd_import' | 'fcstd_parameter'
+      context_sources?: { project_note: boolean; preferences: boolean }
+    }
   | { status: 'disabled' | 'no_action' }
 
 export interface Message {

@@ -322,7 +322,14 @@
 }
 .provider-settings::backdrop { background: #0006; }
 .provider-settings label { display: block; margin: 10px 0; }
-.provider-settings input { display: block; width: 100%; padding: 7px; color: inherit;
+.provider-settings input, .provider-settings textarea { display: block; width: 100%; padding: 7px; color: inherit;
   background: var(--surface); border: 1px solid var(--line); border-radius: 5px; }
-.provider-settings > div { display: flex; justify-content: end; gap: 8px; }
+.provider-settings > div { display: flex; flex-wrap: wrap; justify-content: end; gap: 8px; }
 .provider-settings button { border: 1px solid var(--line); padding: 5px 9px; border-radius: 5px; }
+
+.modeling-context { padding: 8px 0; margin-bottom: 10px; border-block: 1px solid var(--line); overflow-wrap: anywhere; }
+.modeling-context summary { cursor: pointer; font-weight: 600; }
+.modeling-context p { margin: 6px 0; color: var(--muted); }
+.modeling-context textarea { resize: vertical; }
+.modeling-context textarea[aria-invalid="true"], .modeling-context [role="alert"] { color: var(--warning); }
+.modeling-context input[type="checkbox"] { display: inline-block; width: auto; vertical-align: middle; margin: 0 6px 0 0; accent-color: var(--accent); }

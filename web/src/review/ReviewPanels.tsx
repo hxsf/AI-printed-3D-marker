@@ -381,6 +381,7 @@ export function Conversation({
           if (acceptedId) sourceIds.add(acceptedId)
           const sourceEvents = session?.events.filter(event => sourceIds.has(event.attempt_id)) ?? []
           const dispatch = message.source_dispatch
+          const defaults = dispatch?.status === 'accepted' && dispatch.context_sources
           const sourcePreviews = session?.previews.filter(preview => sourceIds.has(preview.attempt_id)) ?? []
           const corrected = message.source_context?.correction_of && session?.previews.find(p =>
             p.id === message.source_context?.correction_of && p.base_preview_id === message.source_context.base_preview_id)
@@ -389,6 +390,8 @@ export function Conversation({
             aria-label="已发送消息">
           {message.text.trim() && <div className="conversation-user">{message.text}</div>}
           {corrected && <small>纠正修订 {corrected.input_revision}</small>}
+          {defaults && <small>本轮上下文 · {[defaults.project_note && '项目约定', defaults.preferences && '通用偏好']
+            .filter(Boolean).join('、')}</small>}
           {message.attachments.length > 0 && <div className="attachment-list sent-attachments" aria-label="已发送附件">
             {message.attachments.map(item => <AttachmentChip key={item.id} item={item} reveal={reveal} origin={namePreview(item.preview_id)}/>)}
           </div>}

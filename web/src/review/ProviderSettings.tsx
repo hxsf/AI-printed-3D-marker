@@ -1,10 +1,12 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { Settings } from 'lucide-react'
-import { activeProvider, revokeProvider, unlock } from './providerAccess'
+import { activeProvider, managedFileToken, revokeProvider, unlock } from './providerAccess'
+import { ModelingContext } from './ModelingContext'
+import type { Project } from './projectDirectory'
 
 const official = 'https://api.openai.com/v1'
 
-export function ProviderSettings() {
+export function ProviderSettings({ project }: { project?: Project }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const access = useRef<HTMLInputElement>(null)
   const key = useRef<HTMLInputElement>(null)
@@ -84,8 +86,8 @@ export function ProviderSettings() {
       setError('')
       setToken('')
       dialog.current!.showModal()
-      const current = activeProvider()
-      if (current) void apply('read', current.token)
+      const current = managedFileToken()
+      if (current) void apply('read', current)
     }}><Settings size={17}/>{activeProvider() && '已配置'}</button>
     <dialog ref={dialog} className="provider-settings" aria-label="模型设置" onCancel={event => {
       if (busy) event.preventDefault()
@@ -106,6 +108,7 @@ export function ProviderSettings() {
         <label>API Key · {saved ? '已配置' : '未配置'}<input ref={key} type="password" autoComplete="new-password"
           placeholder={saved && saved === base ? '留空保留，输入替换' : '请输入此地址的 Key'} disabled={busy}/></label>
       </> : <label>工作台访问口令<input type="password" autoComplete="new-password" ref={access} disabled={busy}/></label>}
+      {token && project && <ModelingContext key={project.project_id} project={project} token={token}/>}
       {error && <p role="alert">{error}</p>}
       <div>
         {token ? <>

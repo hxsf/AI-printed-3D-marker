@@ -1514,7 +1514,7 @@ export function App() {
         <h1><Box size={27} strokeWidth={1.45}/><span title={projectName}>{projectName}</span></h1>
       </div>
       <div className="top-actions">
-        <ProviderSettings/>
+        <ProviderSettings project={memberScope && !directory.error && !data.error ? selectedSession?.project : undefined}/>
         <ThemeSwitch value={theme} change={setTheme}/>
         <div className="header-divider"/>
         <Menu label="布局" align="end" trigger={<><LayoutTemplate size={17}/>布局<ChevronDown size={14}/></>}>
