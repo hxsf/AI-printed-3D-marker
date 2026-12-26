@@ -2,6 +2,7 @@ import { Box, ChevronDown, Layers2, Play } from 'lucide-react'
 import { useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import type { Preview, SessionAttempt, SessionEvent } from './api'
 import type { LiveFeed } from './sessionStream'
+import { stopStatus } from './useAttemptStop'
 import { previewName } from './names'
 import { materialAssetUrl, sectionPlacement } from './previewMaterials'
 import type { OpenMaterialSection, PreviewMaterial } from './previewMaterials'
@@ -11,7 +12,8 @@ export type Density = 'brief' | 'summary' | 'detail'
 const eventLabels: Record<string, string> = {
   attempt_started: '开始执行', attempt_resumed: '恢复保存的计划', attempt_corrected: '接收修正',
   checkpoint: '保存检查点', preview: '归档模型预览', attempt_finished: '执行结束',
-  progress: '进展',
+  progress: '进展', attempt_stop_requested: '用户请求停止', attempt_stop_recovery_ready: '已准备清理',
+  attempt_stop_cleanup: '核对清理状态',
 }
 
 function isReply(event: SessionEvent) {
@@ -57,16 +59,19 @@ export function LiveReply({ feed, attempt }: { feed: LiveFeed; attempt: SessionA
 }
 
 export function SessionRun({ events, density }: { events: SessionEvent[]; density: Density }) {
+  const stopped = stopStatus(events)
   const outcome = events.filter(event => event.kind === 'attempt_finished').at(-1)?.payload.outcome
   return <>
     <AgentReplies events={events}/>
-    <OperationLog events={events} density={density}
-      summary={outcome === 'failed' ? '运行过程 · 执行失败' : '运行过程'}/>
+    {stopped && <small role="status" className="compose-status">{stopped === 'cleaned' ? '本轮已停止，清理完成。'
+      : stopped === 'blocked' ? '本轮已停止，清理受阻。' : '已接受停止，正在清理本轮任务。'}</small>}
+    <OperationLog events={events} density={density} stopped={!!stopped}
+      summary={stopped ? '运行过程 · 用户停止' : outcome === 'failed' ? '运行过程 · 执行失败' : '运行过程'}/>
   </>
 }
 
-function OperationLog({ events, density, summary }: {
-  events: SessionEvent[]; density: Density; summary: string
+function OperationLog({ events, density, summary, stopped }: {
+  events: SessionEvent[]; density: Density; summary: string; stopped: boolean
 }) {
   const steps = events.filter(event => event.kind !== 'preview' && event.kind !== 'supplement' && !isReply(event))
   if (!steps.length) return null
@@ -76,7 +81,7 @@ function OperationLog({ events, density, summary }: {
     <summary><ChevronDown size={14}/>{summary} · {steps.length} 步</summary>
     {visible.length > 0 && <ul>{visible.map(event => <li key={event.id}>
       <span>{event.payload.message ?? eventLabels[event.kind] ?? event.kind}</span>
-      {event.payload.outcome === 'failed' && <span className="error-text">失败</span>}
+      {event.payload.outcome === 'failed' && !stopped && <span className="error-text">失败</span>}
       {density === 'detail' && <small>#{event.id}</small>}
     </li>)}</ul>}
   </details>

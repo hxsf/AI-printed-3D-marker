@@ -6,6 +6,7 @@ import { assetUrl, matchesAcceptance, previewSourcePath } from './api'
 import { elementName, previewName } from './names'
 import { IconButton } from '../workbench/controls'
 import { modelingHint, useRuntime } from './runtime'
+import { useAttemptStop } from './useAttemptStop'
 import { activeProvider, managedFilesEnabled, subscribeAccess } from './providerAccess'
 import { downloadFile, downloadName, fcstdFile, fcstdType, freecadFile, sameFiles } from './messageFiles'
 import type { FileAction, FileReceipt } from './messageFiles'
@@ -307,7 +308,8 @@ export function Conversation({
   const chooseTarget = ordinary && !session?.readOnlyStep && !sourceAsk && !draft.correction &&
     !draft.pending && !draft.file?.checked && !status?.sending && !waitingForTarget &&
     session?.previews.some(canTarget) && (!target || target.id !== viewed?.id)
-  const waiting = waitingForTarget || chooseTarget ||
+  const stop = useAttemptStop(session, runtime?.mode === 'projects' || runtime?.mode === 'managed', refreshProject)
+  const waiting = waitingForTarget || chooseTarget || stop.busy ||
     sourceAsk && (!onOriginal || replyLocked || resume?.state !== 'ready' || Boolean(answerError))
   const nativeBase = editContext && session?.previews.find(p => p.id === editContext.base_preview_id &&
     p.source_commit_id === editContext.source_commit_id && p.session_id === session.id && nativeSource(p))
@@ -400,7 +402,7 @@ export function Conversation({
   // that the latest message owns it. Until matched, show one line at the end.
   const liveMessage = running && messages.find(message => acceptedAttempt(message) === running.id ||
     (!message.source_dispatch && message.id === running.source_dialogue?.message_id))
-  const progress = running && <LiveReply key={running.id} feed={modelLive} attempt={running}/>
+  const progress = running && !stop.accepted && <LiveReply key={running.id} feed={modelLive} attempt={running}/>
   const turns = attempts.filter(attempt => !messageAttemptIds.has(attempt.id) &&
     !(running?.id === attempt.id && draft.pending?.providerVersion) &&
     !attempt.parameter_edit && !attempt.source_dialogue?.message_id)
@@ -526,6 +528,7 @@ export function Conversation({
       {hint && hint.session === session?.id && <div className="message-tick-hint" role="tooltip">{hint.text}</div>}
     </div>
     <div className="conversation-draft">
+      {stop.control}
       {draft.attachments.length > 0 && <div className="attachment-list" aria-label="标注附件">
         {draft.attachments.map(item => {
           const attachment = draftAttachment(item)
@@ -544,7 +547,7 @@ export function Conversation({
       {copy && <small className="compose-status">
         来源修订 {copy.binding.preview_id.slice(0, 8)} · 源提交 {copy.binding.source_commit_id.slice(0, 10)}。
         {!managedFiles ? '请在模型设置解锁工作台。' : !draft.pending && <>
-          <button type="button" className="review-action" disabled={Boolean(status?.sending || historyError || readError)}
+          <button type="button" className="review-action" disabled={Boolean(status?.sending || stop.busy || historyError || readError)}
             onClick={() => void send('build_freecad')}>构建独立首版</button>
           在隔离环境执行该版 model.py，原会话不变。
         </>}
@@ -593,7 +596,7 @@ export function Conversation({
         {!managedFiles ? '请在模型设置解锁受管工作台，无需模型 Key。' :
           !emptyTarget ? '要导入或构建首版，请新建空白会话。' : <>
             <button type="button" className="review-action"
-              disabled={Boolean(status?.sending || historyError || readError || checked.length || draft.message.trim())}
+              disabled={Boolean(status?.sending || stop.busy || historyError || readError || checked.length || draft.message.trim())}
               onClick={() => void send(frozenFile ? 'import_fcstd' : 'build_freecad')}>
               {frozenFile ? '只读导入 FCStd' : '构建 FreeCAD 首版'}</button>
             {checked.length || draft.message.trim() ? '请先移除文字和标注。'
