@@ -275,8 +275,9 @@ export function Conversation({
   const onOriginal = binding && sourceContext()?.clarification_of === sourceAsk?.id
   const ordinary = useSyncExternalStore(subscribeAccess, activeProvider)
   const replyLocked = sourceAsk && !ordinary
+  const resume = sourceAsk?.resume
   const answerError = binding && answerProblem(binding, draft)
-  const waiting = sourceAsk && (!onOriginal || replyLocked || Boolean(answerError))
+  const waiting = sourceAsk && (!onOriginal || replyLocked || resume?.state !== 'ready' || Boolean(answerError))
   const editContext = !draft.pending && !status?.sending && !historyError && !readError && !draft.file?.checked &&
     ordinary && sourceContext()
   const nativeBase = editContext && session?.previews.find(p => p.id === editContext.base_preview_id &&
@@ -562,16 +563,27 @@ export function Conversation({
             (i + 1) + ' ' + pickName(item, multipart)).join('、')}</>}
           {!answerError && added.length > 0 && <> · 新增标注 {added.map((item, i) =>
             (binding.original.attachments.length + i + 1) + ' ' + pickName(item, multipart)).join('、')}</>}
-          {!onOriginal && (parent ? <> · 当前视图与原版不符，已暂停发送。
-            <button type="button" onClick={() => open(parent)}>回到原版</button></>
-            : ' · 请先核对原会话，已暂停发送。')}
-          {onOriginal && (checked.length > 0 || draft.file?.checked) && answerError}
+          {!replyLocked && (!resume || resume.state === 'stale'
+            ? ' · 追问已失效，或模型地址和模型 ID 与原配置不符。请另发新要求。'
+            : <>
+              {!onOriginal && (parent ? <> · 当前视图与原版不符，已暂停发送。
+                <button type="button" onClick={() => open(parent)}>回到原版</button></>
+                : ' · 请先核对原会话，已暂停发送。')}
+              {resume.state === 'checking' && ' · 正在核对追问…'}
+              {resume.state === 'error' && <> · 暂时无法核对追问，已保留草稿。
+                <button type="button" onClick={resume.refresh}>重新核对</button></>}
+              {resume.state === 'authorization_required' && <> · 已核对模型地址和模型 ID。恢复后可沿用原请求与工具结果，不会自动发送。
+                <button type="button" disabled={!onOriginal || status?.sending} onClick={resume.authorize}>恢复这条追问</button></>}
+              {resume.state === 'authorizing' && ' · 正在恢复追问…'}
+              {onOriginal && (checked.length > 0 || draft.file?.checked) && answerError}
+            </>)}
         </> : <>尚未核对原追问或版本已变化，已保留草稿。<button type="button" onClick={retryHistory}>刷新历史</button></>}
         {replyLocked && ' 请先在「模型设置」中解锁原配置。'}
-        {!draft.pending && <button type="button" disabled={status?.sending} onClick={() => {
-          changeDraft(value => ({ ...value, replyingTo: undefined, separateRequest: true }))
+        {draft.pending && !status?.sending && ' 上次补答尚未核实。另发新要求将放弃重试原提交。'}
+        <button type="button" disabled={status?.sending} onClick={() => {
+          changeDraft(value => ({ ...value, replyingTo: undefined, separateRequest: true, pending: undefined }))
           composer.current?.focus({ preventScroll: true })
-        }}>另发新要求</button>}
+        }}>另发新要求</button>
       </small>}
       {draft.separateRequest && !draft.pending && !correction && <small className="compose-status">
         已退出补答，不沿用原追问和标注。

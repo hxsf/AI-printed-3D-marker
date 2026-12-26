@@ -10,6 +10,7 @@ import type { SectionViewState } from './sectionDrawing'
 import { discardUpload, fcstdFile, fcstdType, fileProblem, freecadFile, sameFiles, uploadFile, validFile } from './messageFiles'
 import type { FileAction, FileReceipt } from './messageFiles'
 import { useResource } from './useResource'
+import { useQuestionResume } from './useQuestionResume'
 import type { InkCapture, InkSource } from './ReviewInk'
 
 export interface ModelAttachmentView { pose?: CameraPose; point?: Point }
@@ -111,6 +112,7 @@ export const emptyDraft: Draft = { message: '', attachments: [] }
 
 export interface SourceAsk {
   id: string
+  resume?: ReturnType<typeof useQuestionResume>
   binding?: {
     base: Preview | null; original: Message; context: SourceContext; question: string
     decision: NonNullable<Pending['sourceAnswer']>['decision']
@@ -398,7 +400,14 @@ export function useConversation(session?: SessionReview, projectId?: string) {
   const draft = sessionId ? drafts[sessionId] ?? emptyDraft : emptyDraft
   const records = [...(history.data ?? []), ...(sessionId ? received[sessionId] ?? [] : [])]
   const messages = [...new Map(records.map(item => [item.id, item])).values()].sort((a, b) => a.id - b.id)
-  const sourceAsk = resolveSourceAsk(session, messages, draft, !!history.data && !history.error, asking)
+  // A lost answer receipt may already be in history after the question
+  // closed. Let the retry collect it locally without reauthorizing or posting.
+  const knownAnswer = draft.pending?.sourceAnswer && messages.some(message =>
+    message.session_id === sessionId && message.submission_id === draft.pending?.payload.submission_id)
+  const sourceAsk = knownAnswer ? undefined : resolveSourceAsk(session, messages, draft, !!history.data && !history.error, asking)
+  const resumable = sourceAsk?.binding && sourceAsk.id === asking && session?.projectId === projectId
+  const resume = useQuestionResume(sessionId, resumable ? asking : undefined)
+  if (sourceAsk && resumable) sourceAsk.resume = resume
   const selection = sessionId ? local.current.get(sessionId) : undefined
   const file = selection && selection.id === draft.file?.id ? selection.file : undefined
   const pendingFile = draft.pending?.payload.files?.[0]
@@ -455,9 +464,9 @@ export function useConversation(session?: SessionReview, projectId?: string) {
     const reply = sourceAsk?.binding
     if (draft.separateRequest && !draft.pending && !grant)
       return stop('请先在「模型设置」中解锁工作台，再发送新要求。草稿已保留。')
-    if (sourceAsk || draft.pending?.sourceAnswer) {
-      if (!grant || (draft.pending && grant.version !== draft.pending.providerVersion && !known))
-        return stop('请在「模型设置」中解锁原配置再补答，草稿已保留。')
+    if (!known && (sourceAsk || draft.pending?.sourceAnswer)) {
+      if (!grant) return stop('请在「模型设置」中解锁原配置再补答，草稿已保留。')
+      if (!sourceAsk?.resume?.ready()) return stop('请先核对并恢复原追问，或另发新要求。草稿已保留。')
       if (!reply || !sourceContext || sourceContext.clarification_of !== sourceAsk?.id ||
           sourceContext.base_preview_id !== reply.context.base_preview_id || fileAction)
         return stop('请核对原会话的追问，或另发新要求。草稿已保留。')
@@ -479,7 +488,10 @@ export function useConversation(session?: SessionReview, projectId?: string) {
       }
       sourceContext = { ...sourceContext, correction_of: pin.candidate }
     }
-    const pending = draft.pending ?? prepare(draft, sourceContext)
+    // Only an API-confirmed resume can rebind an outstanding answer to a
+    // new provider generation. Its submission ID and frozen payload stay intact.
+    const pending = draft.pending?.sourceAnswer && !known
+      ? { ...draft.pending, providerVersion: grant?.version } : draft.pending ?? prepare(draft, sourceContext)
     const { payload, textVersion, versions } = pending
     if (reply && !draft.pending) {
       // Preserve the original pick numbers and camera snapshots. Rechecking
@@ -596,7 +608,8 @@ export function useConversation(session?: SessionReview, projectId?: string) {
       }
       let detail: string
       if (pending.sourceAnswer && error instanceof RequestError && error.code === 'source_clarification_stale') {
-        detail = '追问或模型配置已失效，请核对会话后点「另发新要求」。草稿已保留。'
+        sourceAsk?.resume?.invalidate()
+        detail = '请核对原追问和模型设置，草稿已保留。'
       } else if (pending.sourceAnswer && error instanceof RequestError &&
           ['provider_off', 'provider_locked', 'provider_changed'].includes(error.code)) {
         revokeProvider(grant)
