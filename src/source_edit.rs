@@ -1,6 +1,6 @@
 //! Bounded source mutations shared by the trusted Agent and the API.
 use crate::{
-    contract::{ClarificationNeed, ParameterEdit, StartAttempt},
+    contract::{ClarificationNeed, GeometryReference, ParameterEdit, StartAttempt},
     snapshot::safe_name,
     source_checkpoint::{MAX_SOURCE_BYTES, SourceCheckpoint},
     source_git::{source_commit, verified_tree},
@@ -521,6 +521,8 @@ fn unresolved_pick() -> Error {
 }
 
 pub(crate) struct Pick {
+    // Original session-scoped locator. Never expose it as a model argument.
+    pub reference: GeometryReference,
     pub part: String,
     pub summary: Value,
     pub detail: Value,
@@ -772,6 +774,7 @@ fn resolve_pick(
         detail["part_length_mm"] = json!({(driver):value});
     }
     Ok(Pick {
+        reference: serde_json::from_value(reference.clone()).map_err(|_| unresolved_pick())?,
         part: part.into(),
         summary,
         detail,

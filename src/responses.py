@@ -274,6 +274,15 @@ def source_request(data, can_read, freecad):
             tools.append(dict(type="function", name="inspect_pick", strict=True,
                               description="Read one pick: bounds, direction and round geometry when known. CAD XYZ in mm.",
                               parameters=obj(pick=ordinal)))
+    if data.get("gap_picks"):
+        eligible = data["gap_picks"]
+        pick = dict(type="integer", enum=eligible)
+        choose = len(eligible) > 2
+        tools.append(dict(type="function", name="measure_gap", strict=True,
+                          description=("Shortest distance (mm) between two trimmed faces or edges. "
+                                       "Zero alone does not prove solid overlap. " +
+                                       ("Choose two different gap_picks." if choose else "Both picks are bound.")),
+                          parameters=obj(first_pick=pick, second_pick=pick) if choose else obj()))
     if data.get("can_measure"):
         choose = len({p["part"] for p in picks}) > 2
         tools.append(dict(type="function", name="check_interference", strict=True,
@@ -306,6 +315,8 @@ def source_request(data, can_read, freecad):
     if "redo" in data:
         entry += ("Redo from the pinned parent. redo describes the previous candidate, not the base. "
                   "Apply the user's correction to the original request. Only current picks are editable. ")
+    if "gaps" in data:
+        entry += "gaps are parent measurements. points_mm is one closest pair in pick order. "
     if "measurement" in data:
         entry += "Measurement is on the parent. A null gap is unknown. Zero gap alone does not prove overlap. "
     request = dict(

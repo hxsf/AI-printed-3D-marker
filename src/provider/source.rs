@@ -3,7 +3,6 @@
 use super::{RESTART, Selection, creation::Wire, live::Turn, transport, transport_message};
 use crate::{
     cad_review::CadWorker,
-    contract::CadReviewInput,
     project_dialogue::ProjectDialogue,
     snapshot::hash,
     source_edit::{
@@ -19,6 +18,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 
 mod dialogue;
+mod measurement;
 mod repair;
 pub(crate) use repair::{DraftError, repair_failed};
 
@@ -463,9 +463,15 @@ async fn request(
             return Err(RESTART);
         }
         let sid = frozen["session_id"].as_str().ok_or(RESTART)?;
-        store::event(&db, sid, id, None, "progress",
-            json!({"input_revision": rev, "stage": "model_comment","message":text}))
-            .map_err(|_| RESTART)?;
+        store::event(
+            &db,
+            sid,
+            id,
+            None,
+            "progress",
+            json!({"input_revision": rev, "stage": "model_comment","message":text}),
+        )
+        .map_err(|_| RESTART)?;
     }
     Ok(wire)
 }
@@ -498,83 +504,6 @@ async fn propose_box(
         }
         _ => Err(INVALID),
     }
-}
-
-// Two distinct owners need no model-supplied identifiers. With more
-// references the model names only the two numbered picks it needs.
-fn measurement_pair(picks: &Picks, arguments: &str) -> Option<[String; 2]> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Pair {
-        first_pick: usize,
-        second_pick: usize,
-    }
-    if let [a, b] = picks.owners.as_slice() {
-        return (serde_json::from_str::<Value>(arguments).ok()? == json!({}))
-            .then(|| [a.clone(), b.clone()]);
-    }
-    let pair: Pair = serde_json::from_str(arguments).ok()?;
-    let a = &picks.get(pair.first_pick)?.part;
-    let b = &picks.get(pair.second_pick)?.part;
-    (a != b).then(|| [a.clone(), b.clone()])
-}
-
-// Keep the kernel receipt visible even if the following model call fails.
-// Only the compact result, never the preview ID or BREP, goes to the model.
-async fn measure(
-    store: &Arc<Store>,
-    row: &Value,
-    project: &Project,
-    cad: &CadWorker,
-    parts: [String; 2],
-) -> std::result::Result<Value, &'static str> {
-    let base = row["base_preview_id"].as_str().ok_or(RESTART)?;
-    let checked = cad
-        .query(
-            store.clone(),
-            base.to_owned(),
-            CadReviewInput::PartInterference {
-                parts: parts.clone(),
-            },
-        )
-        .await
-        .map_err(|_| "未能计算同版实体交集，请重新选择两件后重试。")?;
-    if checked["cad_identity"] != project.identity || checked["preview_id"] != base {
-        return Err(RESTART);
-    }
-    let volume = checked["result"]["volume_mm3"].as_f64().ok_or(RESTART)?;
-    let gap = checked["result"]["minimum_gap_mm"].as_f64();
-    let verdict = match gap {
-        _ if volume > 0.0 => "存在体积干涉，最小间隙 0 mm".to_string(),
-        Some(0.0) => "无体积干涉，内核容差内最小间隙 0 mm".to_string(),
-        Some(mm) => format!("无体积干涉，最小间隙 {mm} mm"),
-        None => "未检出体积干涉，最小间隙未知".to_string(),
-    };
-    let message = format!(
-        "FreeCAD 修订 {} · {} 与 {} · {verdict}，交集体积 {volume} mm³。",
-        project.revision, parts[0], parts[1]
-    );
-    let receipt = json!({"tool":"check_interference","ok":true,"revision":project.revision,
-        "parts":parts,"volume_mm3":volume,"minimum_gap_mm":gap,"overlap":volume > 0.0});
-    let id = row["id"].as_str().ok_or(RESTART)?;
-    let sid = row["session_id"].as_str().ok_or(RESTART)?;
-    let rev = row["input_revision"].as_i64().ok_or(RESTART)?;
-    let mut db = store.connection().map_err(|_| RESTART)?;
-    let tx = db
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(|_| RESTART)?;
-    let frozen = store::fence(&tx, id, rev, true).map_err(|_| RESTART)?;
-    if frozen["goal"] != row["goal"]
-        || frozen["base_preview_id"] != base
-        || !authorized(&tx, id, &frozen)
-    {
-        return Err(RESTART);
-    }
-    store::event(&tx, sid, id, None, "progress", json!({"input_revision":rev,
-        "stage":"scripted_reply","message":message,"measured_preview_id":base,"measurement":receipt}))
-        .map_err(|_| RESTART)?;
-    tx.commit().map_err(|_| RESTART)?;
-    Ok(receipt)
 }
 
 async fn propose(
@@ -619,6 +548,10 @@ async fn propose(
         }
     }
     let turn = dialogue::open(store, row, selected, &mut input)?;
+    let elements = measurement::eligible_elements(picks);
+    if cad.is_some() && elements.len() >= 2 && !(elements.len() == 2 && input["gaps"].is_array()) {
+        input["gap_picks"] = json!(elements);
+    }
     goal.message = None;
     // Restore the previous read only from the same verified source tree.
     let mut observed = dialogue::restore_read(&project, &mut input)?;
@@ -651,7 +584,7 @@ async fn propose(
             Wire::Call { tool, arguments }
                 if tool == "check_interference" && input["can_measure"] == true =>
             {
-                let Some(parts) = measurement_pair(picks, &arguments) else {
+                let Some(parts) = measurement::owners(picks, &arguments) else {
                     let retry = if picks.owners.len() == 2 {
                         "Both parts are bound. Use {}."
                     } else {
@@ -663,12 +596,61 @@ async fn propose(
                 };
                 live.running(&tool);
                 input.as_object_mut().unwrap().remove("can_measure");
-                input["measurement"] =
-                    measure(store, row, &project, cad.as_deref().ok_or(RESTART)?, parts).await?;
+                input["measurement"] = measurement::interference(
+                    store,
+                    row,
+                    &project,
+                    cad.as_deref().ok_or(RESTART)?,
+                    parts,
+                )
+                .await?;
                 // A measurement is evidence about the parent, not a request to
                 // edit it. The next action remains the model's choice.
                 if remaining == 0 {
                     return Ok(Outcome::Reported);
+                }
+            }
+            Wire::Call { tool, arguments }
+                if tool == "measure_gap" && input.get("gap_picks").is_some() =>
+            {
+                let Some(pair) = measurement::pair(&elements, &arguments) else {
+                    let retry = if elements.len() == 2 {
+                        "Both elements are bound. Use {}."
+                    } else {
+                        "Use two different numbers from gap_picks."
+                    };
+                    input["error"] =
+                        json!({"tool":tool,"ok":false,"code":"invalid_pair","retry":retry});
+                    continue;
+                };
+                if input["gaps"].as_array().is_some_and(|gaps| {
+                    gaps.iter().any(|data| {
+                        data["picks"] == json!(pair) || data["picks"] == json!([pair[1], pair[0]])
+                    })
+                }) {
+                    input["error"] = json!({"tool":tool,"ok":false,"code":"already_measured","retry":"Use the existing result in gaps."});
+                    continue;
+                }
+                live.running(&tool);
+                let receipt =
+                    measurement::gap(store, row, &project, cad.as_deref().ok_or(RESTART)?, pair)
+                        .await?;
+                if remaining == 0 {
+                    return Ok(Outcome::Reported);
+                }
+                if elements.len() == 2 {
+                    input.as_object_mut().unwrap().remove("gap_picks");
+                }
+                let gaps = input
+                    .as_object_mut()
+                    .unwrap()
+                    .entry("gaps")
+                    .or_insert_with(|| json!([]))
+                    .as_array_mut()
+                    .ok_or(RESTART)?;
+                gaps.push(receipt);
+                if gaps.len() > MAX_CALLS {
+                    gaps.remove(0);
                 }
             }
             Wire::Call { tool, arguments }

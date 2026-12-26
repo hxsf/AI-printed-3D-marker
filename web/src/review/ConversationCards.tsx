@@ -33,7 +33,7 @@ const toolLabels = new Map([
   ['ask', '补充提问'], ['read_source', '读取源码'], ['inspect_pick', '查看选区几何'],
   ['create_square_washer', '生成方垫片'], ['create_pocket_plate', '生成带槽板'],
   ['edit_pocket_depth', '调整槽深'], ['add_through_holes', '添加通孔'],
-  ['check_interference', '检查干涉'], ['create_and_build', '创建并构建模型'],
+  ['measure_gap', '测量最短距离'], ['check_interference', '检查干涉'], ['create_and_build', '创建并构建模型'],
   ['patch_and_build', '修改源码并构建'], ['set_box_dimension', '调整长方体尺寸'],
 ])
 

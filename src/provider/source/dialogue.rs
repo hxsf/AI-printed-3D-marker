@@ -64,7 +64,14 @@ pub(super) fn open(
             .and_then(|q| q.resume.as_ref())
             .ok_or(RESTART)?;
         // Recompute capabilities from the live archive. Only the past evidence travels.
-        for key in ["clarification", "redo", "geometry", "measurement", "read"] {
+        for key in [
+            "clarification",
+            "redo",
+            "geometry",
+            "measurement",
+            "gaps",
+            "read",
+        ] {
             if let Some(v) = saved.get(key) {
                 input[key] = v.clone();
             }
@@ -126,7 +133,7 @@ pub(super) fn pause(arguments: &str, mut turn: Question, input: &Value) -> Plan<
     }
     let mut resume = json!({"clarification":clarification,
         "pick_count": input["picks"].as_array().map_or(0, Vec::len)});
-    for k in ["redo", "geometry", "measurement"] {
+    for k in ["redo", "geometry", "measurement", "gaps"] {
         if let Some(v) = input.get(k) {
             resume[k] = v.clone();
         }
