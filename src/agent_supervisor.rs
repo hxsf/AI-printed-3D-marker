@@ -312,6 +312,33 @@ impl AttemptBuilds {
         }
     }
 
+    // Both source and document refinements can fail after a successful
+    // build. The old draft is private to this attempt. Only publish it
+    // after confirmed cleanup, under the same cancellation and DB fences.
+    async fn retain_on_error(
+        &self,
+        store: Arc<Store>,
+        review: Option<crate::provider::source::ReviewGrant>,
+        failure: Error,
+        cleanup: Result<()>,
+    ) -> (Result<Value>, Result<()>) {
+        let Some(model) = review.filter(|r| r.has_draft()) else {
+            return (Err(failure), cleanup);
+        };
+        if cleanup.is_err() || *self.cancel.borrow() {
+            return (Err(failure), cleanup);
+        }
+        let cancelled = self.cancel.subscribe();
+        let result = crate::api::run(store, move |s| {
+            if *cancelled.borrow() {
+                return Err(cancelled_build());
+            }
+            model.retain(s, failure, None)
+        })
+        .await;
+        (result, cleanup)
+    }
+
     async fn register<F>(&self, name: String, work: F) -> Result<oneshot::Receiver<Result<Value>>>
     where
         F: Future<Output = (Result<Value>, Result<()>)> + Send + 'static,
@@ -1423,7 +1450,7 @@ impl AgentSupervisor {
                             continue;
                         }
                     }
-                    if retried {
+                    if retried && !review.as_ref().is_some_and(|m| m.has_draft()) {
                         let _ = crate::provider::source::repair_failed(
                             &self.store,
                             &id,
@@ -1458,7 +1485,11 @@ impl AgentSupervisor {
                 .await;
                 let draft = match checked {
                     Ok(snapshot) => snapshot,
-                    Err(error) => return (Err(error), cleanup),
+                    Err(error) => {
+                        return scope
+                            .retain_on_error(self.store.clone(), review, error, cleanup)
+                            .await;
+                    }
                 };
                 let completion = if let Some(model) = &mut review {
                     let decision = tokio::select! {
@@ -1474,7 +1505,11 @@ impl AgentSupervisor {
                             continue;
                         }
                         Ok(Decision::Finish(done)) => Some(done),
-                        Err(error) => return (Err(error), cleanup),
+                        Err(error) => {
+                            return scope
+                                .retain_on_error(self.store.clone(), review, error, cleanup)
+                                .await;
+                        }
                     }
                 } else {
                     None
@@ -1485,7 +1520,7 @@ impl AgentSupervisor {
                         return Err(cancelled_build());
                     }
                     if let Some((model, done)) = review.zip(completion) {
-                        return model.archive(s, &draft, done);
+                        return model.archive(s, done);
                     }
                     let mut db = s.connection()?;
                     let tx =
@@ -1559,7 +1594,11 @@ impl AgentSupervisor {
                 let snapshot = match result {
                     Ok(snapshot) if cleanup.is_ok() && !*scope.cancel.borrow() => snapshot,
                     Ok(_) => return (Err(cancelled_build()), cleanup),
-                    Err(error) => return (Err(error), cleanup),
+                    Err(error) => {
+                        return scope
+                            .retain_on_error(manager.store.clone(), grant, error, cleanup)
+                            .await;
+                    }
                 };
                 // An explicit file import is never a model session. Only a
                 // live typed edit can observe or refine its checked document.
@@ -1586,7 +1625,11 @@ impl AgentSupervisor {
                 .await;
                 let draft = match checked {
                     Ok(snapshot) => snapshot,
-                    Err(error) => return (Err(error), cleanup),
+                    Err(error) => {
+                        return scope
+                            .retain_on_error(manager.store.clone(), grant, error, cleanup)
+                            .await;
+                    }
                 };
                 let decision = tokio::select! {
                     biased;
@@ -1601,12 +1644,16 @@ impl AgentSupervisor {
                             if *scope.cancel.borrow() {
                                 return Err(cancelled_build());
                             }
-                            grant.ok_or_else(Error::missing)?.archive(s, &draft, done)
+                            grant.ok_or_else(Error::missing)?.archive(s, done)
                         })
                         .await;
                         return (value, cleanup);
                     }
-                    Err(error) => return (Err(error), cleanup),
+                    Err(error) => {
+                        return scope
+                            .retain_on_error(manager.store.clone(), grant, error, cleanup)
+                            .await;
+                    }
                 }
             }
         };

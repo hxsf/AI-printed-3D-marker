@@ -20,10 +20,28 @@ use std::sync::Arc;
 
 pub(crate) struct ReviewGrant {
     pub(super) selected: Selection,
-    binding: Question,
+    pub(super) binding: Question,
     pub(super) context: Value,
     pub(super) repair: Option<RepairGrant>,
     round: usize,
+    last_valid: Option<ValidDraft>,
+}
+
+// One checked result per live attempt. A later patch replaces the active
+// goal/checkpoint before CAD runs. The older bytes are only meaningful with
+// their own input, source intent, part selection and measured receipts.
+struct ValidDraft {
+    snapshot: Arc<ValidatedSnapshot>,
+    base: Value,
+    goal: String,
+    checkpoint: Option<String>,
+    measurements: Vec<Value>,
+    round: usize,
+}
+
+enum Closing {
+    Reviewed(Completion),
+    Retained(Option<Completion>),
 }
 
 /// The host chooses one authorization domain before preparing a model request.
@@ -40,8 +58,8 @@ pub(crate) enum Decision {
 }
 
 pub(crate) struct Completion {
-    result: std::result::Result<Outcome, String>,
-    measurements: Vec<Value>,
+    pub(super) result: std::result::Result<Outcome, String>,
+    pub(super) measurements: Vec<Value>,
 }
 
 pub(super) struct Candidate {
@@ -175,6 +193,7 @@ impl ReviewGrant {
             context,
             repair: None,
             round: 0,
+            last_valid: None,
         }
     }
 
@@ -221,6 +240,16 @@ impl ReviewGrant {
             )?;
             (row, delta)
         };
+        // Replace only after the full archive checks, never merely because
+        // a CAD process exited successfully or returned a plausible manifest.
+        self.last_valid = Some(ValidDraft {
+            snapshot: snapshot.clone(),
+            base: row["base_preview_id"].clone(),
+            goal: row["goal"].as_str().ok_or_else(Error::missing)?.to_owned(),
+            checkpoint: (!row["checkpoint"].is_null()).then(|| row["checkpoint"].to_string()),
+            measurements: Vec::new(),
+            round: self.round,
+        });
         let native = snapshot.identity["version"] == NATIVE_VERSION;
         let index: Value = serde_json::from_slice(
             &snapshot
@@ -313,6 +342,9 @@ impl ReviewGrant {
         let result = host.execute(scope).await;
         let prior = host.observations();
         let measurements = host.measurements.into_inner().unwrap();
+        if let Some(draft) = &mut self.last_valid {
+            draft.measurements.clone_from(&measurements);
+        }
         match (subject, result) {
             (
                 Subject::Source(job),
@@ -453,18 +485,56 @@ impl ReviewGrant {
         Ok(repair)
     }
 
-    pub(crate) fn archive(
+    pub(crate) fn has_draft(&self) -> bool {
+        self.last_valid.is_some()
+    }
+
+    pub(crate) fn archive(self, store: &Store, completion: Completion) -> Result<Value> {
+        self.close(store, Closing::Reviewed(completion))
+    }
+
+    // A failed refinement can never authorize a different attempt, upload,
+    // source branch or part. Cancellation and stale writes are terminal.
+    pub(crate) fn retain(
         self,
         store: &Store,
-        snapshot: &ValidatedSnapshot,
-        completion: Completion,
+        failure: Error,
+        answer: Option<Completion>,
     ) -> Result<Value> {
+        if !self.has_draft() || matches!(failure.status, 401 | 403 | 404 | 409) {
+            return Err(failure);
+        }
+        self.close(store, Closing::Retained(answer))
+    }
+
+    fn close(self, store: &Store, closing: Closing) -> Result<Value> {
+        let saved = self.last_valid.ok_or_else(Error::missing)?;
+        let snapshot = &saved.snapshot;
         let id = &self.binding.attempt_id;
         let sid = &self.binding.session_id;
         let rev = self.binding.revision;
         let mut db = store.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let row = store::fence(&tx, id, rev, true)?;
+        let mut row = store::fence(&tx, id, rev, true)?;
+        let retained = matches!(closing, Closing::Retained(_));
+        if row["session_id"] != *sid || row["base_preview_id"] != saved.base {
+            return Err(Error::missing());
+        }
+        if retained {
+            // This transaction also writes the preview, its source commit,
+            // review outcome and terminal event. No intermediate rollback
+            // can become visible, even if a later archive check fails.
+            if !super::may_observe(&tx, id, &row)
+                || (row["goal"] == crate::fcstd::GOAL) != (saved.goal == crate::fcstd::GOAL)
+            {
+                return Err(Error::missing());
+            }
+            tx.execute(
+                "UPDATE attempts SET goal=?1, checkpoint=?2 WHERE id=?3",
+                params![saved.goal, saved.checkpoint, id],
+            )?;
+            row = store::fence(&tx, id, rev, true)?;
+        }
         let source = row["goal"] != crate::fcstd::GOAL;
         if source {
             if !authorized(&tx, id, &row) {
@@ -479,7 +549,15 @@ impl ReviewGrant {
         crate::step_import::reject_generic(&tx, id)?;
         let preview = store.archive_validated(&tx, id, rev, false, source, snapshot)?;
         let pid = preview["id"].as_str().ok_or_else(Error::missing)?;
-        for mut receipt in completion.measurements {
+        let (response, measurements) = match closing {
+            Closing::Reviewed(done) => (done.result, done.measurements),
+            Closing::Retained(done) => (
+                done.map(|d| d.result)
+                    .unwrap_or_else(|| Err(INTERRUPTED.to_owned())),
+                saved.measurements,
+            ),
+        };
+        for mut receipt in measurements {
             receipt.as_object_mut().unwrap().remove("draft");
             let parts = &receipt["parts"];
             let message = format!(
@@ -506,10 +584,24 @@ impl ReviewGrant {
             .as_ref()
             .filter(|c| c.version == self.selected.version);
         let result = if active.is_some() {
-            completion.result
+            response
         } else {
             Err(RESTART.to_string())
         };
+        if retained {
+            store::event(
+                &tx,
+                sid,
+                id,
+                Some(pid),
+                "progress",
+                json!({
+                    "input_revision": rev, "stage": "model_reply", "build_review": "draft",
+                    "draft": saved.round,
+                    "message": format!("后续修改未完成，已保留通过校验的第 {} 稿。可查看、下载或选此版继续修改。", saved.round),
+                }),
+            )?;
+        }
         match result {
             Ok(Outcome::Ask(question, mut resume)) => {
                 // Draft reads refer to the precise bytes just archived. Parent
@@ -544,32 +636,28 @@ impl ReviewGrant {
                     Ok(Outcome::Reply(text)) if !text.trim().is_empty() => (text, true),
                     _ => (INTERRUPTED.into(), false),
                 };
-                let event = store::event(
-                    &tx,
-                    sid,
-                    id,
-                    Some(pid),
-                    "progress",
-                    json!({"input_revision":rev,
-                    "stage":"model_reply","message":message,"build_review":if reply {"reply"} else {"incomplete"}}),
-                )?;
-                if reply {
-                    tx.execute(
-                        "UPDATE model_turns SET reply_event_id=?1 WHERE attempt_id=?2",
-                        params![event["id"].as_i64().ok_or_else(Error::missing)?, id],
-                    )?;
-                }
-                store::finish_attempt_as(
-                    &tx,
-                    id,
-                    sid,
-                    "completed",
+                if !retained || reply {
+                    let mut body =
+                        json!({"input_revision":rev,"stage":"model_reply","message":message});
+                    if !retained {
+                        body["build_review"] = json!(if reply { "reply" } else { "incomplete" });
+                    }
+                    let event = store::event(&tx, sid, id, Some(pid), "progress", body)?;
                     if reply {
-                        "completed"
-                    } else {
-                        "review_incomplete"
-                    },
-                )?;
+                        tx.execute(
+                            "UPDATE model_turns SET reply_event_id=?1 WHERE attempt_id=?2",
+                            params![event["id"].as_i64().ok_or_else(Error::missing)?, id],
+                        )?;
+                    }
+                }
+                let outcome = if retained {
+                    "draft"
+                } else if reply {
+                    "completed"
+                } else {
+                    "review_incomplete"
+                };
+                store::finish_attempt_as(&tx, id, sid, "completed", outcome)?;
             }
         }
         tx.commit()?;

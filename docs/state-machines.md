@@ -41,7 +41,8 @@ stateDiagram-v2
     running --> superseded: 同一会话接受新目标或接替请求
     running --> completed: ask，结果标记为 awaiting_input
     running --> completed: 显式完成或原子提交最终候选
-    running --> completed: 已有已核验预览，模型复核中断，标记 review_incomplete
+    running --> completed: 构建有效但模型复核中断，标记 review_incomplete
+    running --> completed: 后续修改失败，保留最近有效稿，标记 draft
     running --> failed: 显式失败或接受用户停止
     completed --> completed: 仍是当前尝试时追加文字
     superseded --> [*]

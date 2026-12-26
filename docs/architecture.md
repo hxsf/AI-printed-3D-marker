@@ -15,6 +15,8 @@ flowchart LR
     M <-->|独立容器和网络| B["项目 B 容器"]
     A <-->|plan 逐次获得 permit 后调用| L["HTTPS Responses"]
     M <-->|build · 每次新建| CAD["离线 CAD runner · 执行用户源码"]
+    API -->|按尝试覆盖| Last["本轮最近有效快照 · 已验证输入与测量"]
+    Last -->|终结时核对修订与授权| DB
 ```
 
 Compose 在 `--single-worker` 上显式启用 `--project-manager-socket`。API 按尝试和会话查询 `project_sessions`，独立会话以自身 ID 隔离。浏览器不能指定容器。每个项目按需保留一个容器，同项目各会话复用容器，各轮独立启动进程。源码、对话记忆和标注按本次会话与冻结版本提供，不跨项目共享。空闲约 10 分钟后回收容器及专属网络，历史仍由 API 保存。
