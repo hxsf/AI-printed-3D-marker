@@ -133,6 +133,8 @@ export interface SessionReview extends SessionSource {
   events: SessionEvent[]
   attempts: Record<string, SessionAttempt>
   status: SessionState
+  beforeRevision?: number
+  eventCursor: number
 }
 
 export interface ReviewProject { project: string; sessions: SessionReview[] }
@@ -178,7 +180,7 @@ export async function writeError(error: unknown, projectId?: string) {
 }
 
 export async function loadProject(signal: AbortSignal, previous?: ReviewProject,
-  target?: { project: string; sessions: SessionSource[] }, pushed?: SessionEvent[]): Promise<ReviewProject> {
+  target?: { project: string; sessions: SessionSource[] }, pushed?: SessionEvent[], older = false): Promise<ReviewProject> {
   const session = new URLSearchParams(location.search).get('session')
   const catalog = previous ?? target ?? (session
     ? { project: 'AI-printed-3D-marker', sessions: [{ id: session, name: '模型评审' }] }
@@ -186,55 +188,84 @@ export async function loadProject(signal: AbortSignal, previous?: ReviewProject,
   if (!Array.isArray(catalog.sessions)) throw new Error('找不到工作台会话配置')
   const sessions = await Promise.all(catalog.sessions.map(source =>
     loadSession(source, signal, previous?.sessions.find(item => item.id === source.id),
-      catalog.sessions.length === 1 ? pushed : undefined)))
+      catalog.sessions.length === 1 ? pushed : undefined, older)))
   return previous && sessions.every((session, i) => session === previous.sessions[i])
     ? previous : { project: catalog.project, sessions }
 }
 
-async function loadSession(source: SessionSource, signal: AbortSignal, previous?: SessionReview,
-  pushed?: SessionEvent[]): Promise<SessionReview> {
-  const root = `/v1/sessions/${encodeURIComponent(source.id)}`
-  const updates = pushed ?? []
-  let cursor = previous?.events.at(-1)?.id ?? 0
-  while (!pushed) {
-    const page = await json<SessionEvent[]>(`${root}/events?after=${cursor}`, signal)
-    updates.push(...page)
-    if (page.length < 1000) break
-    cursor = page[page.length - 1].id
+interface ReviewPage {
+  status: SessionState
+  attempts: SessionAttempt[]
+  previews: Preview[]
+  events: SessionEvent[]
+  before_revision: number | null
+  event_cursor: number
+  has_more_events: boolean
+}
+
+function checkEvents(session: string, events: SessionEvent[], after: number) {
+  if (events.some((event, i) => event.session_id !== session || !Number.isSafeInteger(event.id) ||
+      event.id <= (i ? events[i - 1].id : after))) throw new Error('会话事件顺序或来源不符')
+}
+
+function mergeEvents(prior: SessionEvent[], events: SessionEvent[]) {
+  if (!events.length) return prior
+  if ((prior.at(-1)?.id ?? 0) < events[0].id) return prior.concat(events)
+  // Pinned parents and late events may also appear in an earlier page.
+  return [...new Map([...events, ...prior].map(e => [e.id, e])).values()].sort((a, b) => a.id - b.id)
+}
+
+async function loadSession(source: SessionSource, signal: AbortSignal, previous: SessionReview | undefined,
+  pushed: SessionEvent[] | undefined, older: boolean): Promise<SessionReview> {
+  if (older && previous && !previous.beforeRevision) return previous
+  // Progress already comes from the durable stream. Changes to ownership or
+  // state go through a single batch read with their authoritative receipts.
+  if (previous && pushed?.length && pushed.every(e =>
+    e.kind === 'progress' && previous.attempts[e.attempt_id]?.state === 'running')) {
+    checkEvents(source.id, pushed, previous.eventCursor)
+    return { ...previous, events: mergeEvents(previous.events, pushed), eventCursor: pushed.at(-1)!.id }
   }
-  if (updates.some((event, i) => event.session_id !== source.id || !Number.isSafeInteger(event.id) ||
-      event.id <= (i ? updates[i - 1].id : previous?.events.at(-1)?.id ?? 0))) {
-    throw new Error('会话事件顺序或来源不符')
+
+  const path = `/v1/sessions/${encodeURIComponent(source.id)}/review-history`
+  let current = previous
+  while (true) {
+    const query = !current ? '' : older ? `?before_revision=${current.beforeRevision}` : `?after=${current.eventCursor}`
+    const page = await json<ReviewPage>(path + query, signal)
+    const { status, before_revision: before, event_cursor: cursor } = page
+    const after = !older && current ? current.eventCursor : 0
+    if (status.id !== source.id || page.previews.some(p => p.session_id !== source.id) ||
+        page.attempts.some(a => a.session_id !== source.id) ||
+        !Number.isSafeInteger(cursor) || cursor < after || (page.events.at(-1)?.id ?? 0) > cursor ||
+        (page.has_more_events && (older || cursor <= after)) ||
+        (before !== null && (!Number.isSafeInteger(before) || before < 1 ||
+          (current?.beforeRevision && before >= current.beforeRevision)))) {
+      throw new Error('会话历史来源或游标不符，已停止打开')
+    }
+    checkEvents(source.id, page.events, after)
+    if (current && !older && !page.events.length && !page.previews.length &&
+        status.input_revision === current.status.input_revision && status.state === current.status.state &&
+        status.current_attempt_id === current.status.current_attempt_id &&
+        status.current_preview_id === current.status.current_preview_id &&
+        page.attempts.every(a => current!.attempts[a.id]?.state === a.state &&
+          current!.attempts[a.id]?.archived_worker_build === a.archived_worker_build)) return current
+
+    const prior = current
+    const byId = new Map(prior?.previews.map(p => [p.id, p]))
+    const incoming = page.previews.map(p => byId.get(p.id) ?? p)
+    const previews = !incoming.length && prior ? prior.previews
+      : [...new Map([...incoming, ...byId.values()].map(p => [p.id, p])).values()]
+        .sort((a, b) => a.input_revision - b.input_revision)
+    const updates = Object.fromEntries(page.attempts.map(a => [a.id, a]))
+    const combined = older ? { ...updates, ...prior?.attempts } : { ...prior?.attempts, ...updates }
+    const attempts = Object.fromEntries(Object.values(combined)
+      .sort((a, b) => a.input_revision - b.input_revision).map(a => [a.id, a]))
+    const readOnlyStep = source.readOnlyStep || previews.some(p => p.input_revision === 1 &&
+      !p.source_commit_id && p.cad_identity?.version === 'step-frozen-v1')
+    current = { ...source, readOnlyStep, previews, attempts, events: mergeEvents(prior?.events ?? [], page.events),
+      status: older && prior ? prior.status : status, eventCursor: older && prior ? prior.eventCursor : cursor,
+      beforeRevision: !prior || older ? before ?? undefined : prior.beforeRevision }
+    if (!page.has_more_events) return current
   }
-  const [status, previews] = await Promise.all([
-    json<SessionState>(root, signal),
-    !previous || updates.some(event => event.kind === 'preview')
-      ? json<Preview[]>(`${root}/previews`, signal).then(fresh => fresh.map(preview =>
-        previous?.previews.find(saved => saved.id === preview.id) ?? preview))
-      : Promise.resolve(previous.previews),
-  ])
-  if (status.id !== source.id) throw new Error('会话状态与当前会话不符')
-  if (previous && !updates.length &&
-      status.input_revision === previous.status.input_revision && status.state === previous.status.state &&
-      status.current_attempt_id === previous.status.current_attempt_id &&
-      status.current_preview_id === previous.status.current_preview_id &&
-      !Object.values(previous.attempts).some(attempt => attempt.state === 'running' && attempt.id !== status.current_attempt_id)) return previous
-  const attemptIds = new Set(updates.map(event => event.attempt_id))
-  if (!previous) previews.forEach(preview => attemptIds.add(preview.attempt_id))
-  for (const attempt of Object.values(previous?.attempts ?? {})) {
-    if (attempt.state === 'running') attemptIds.add(attempt.id)
-  }
-  if (status.current_attempt_id) attemptIds.add(status.current_attempt_id)
-  const attempts = { ...previous?.attempts, ...Object.fromEntries(await Promise.all([...attemptIds].map(async id =>
-    [id, await json<SessionAttempt>(`/v1/attempts/${encodeURIComponent(id)}`, signal)] as const))) }
-  if (previews.some(preview => preview.session_id !== source.id) ||
-    Object.entries(attempts).some(([id, attempt]) => attempt.session_id !== source.id || attempt.id !== id)) {
-    throw new Error('读取到不匹配的会话或执行记录，已停止打开')
-  }
-  // The project directory covers queued imports, while archive-only links have no directory metadata.
-  const readOnlyStep = source.readOnlyStep || previews.some(p => p.input_revision === 1 &&
-    !p.source_commit_id && p.cad_identity?.version === 'step-frozen-v1')
-  return { ...source, readOnlyStep, status, previews, attempts, events: [...previous?.events ?? [], ...updates] }
 }
 
 function previewPath(id: string) {

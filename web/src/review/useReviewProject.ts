@@ -27,7 +27,8 @@ export function useReviewProject(target?: Selection | null) {
     let fetched = 0
     let queued: SessionEvent[] = []
     const previous = () => last.current?.key === scope ? last.current.data : undefined
-    const cursor = () => previous()?.sessions[0]?.events.at(-1)?.id ?? 0
+    const cursor = () => previous()?.sessions[0]?.eventCursor ?? 0
+    const hasEarlier = () => previous()?.sessions.some(session => session.beforeRevision !== undefined)
 
     function schedule(ms: number) {
       const at = performance.now() + ms
@@ -49,15 +50,17 @@ export function useReviewProject(target?: Selection | null) {
       busy = true
       due = Infinity
       let failed = false
-      const pushed = live && !catchUp && (queued.length || performance.now() - fetched < 12_000)
-        ? queued : undefined
+      // Drain one older page between updates. Live frames and explicit
+      // refreshes always take priority, including on a reconnect.
+      const older = !catchUp && !queued.length && hasEarlier() && performance.now() - fetched < (live ? 12_000 : 1800)
+      const pushed = live && !catchUp && queued.length ? queued : undefined
       queued = []
       catchUp = false
       try {
         const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(30_000)])
-        const next = await loadProject(signal, previous(), catalog, pushed)
+        const next = await loadProject(signal, previous(), catalog, pushed, older)
         signal.throwIfAborted()
-        if (!pushed) fetched = performance.now()
+        if (!older && !pushed) fetched = performance.now()
         const loaded = { key: scope, data: next }
         last.current = loaded
         const snapshot = modelLive.read()
@@ -107,6 +110,7 @@ export function useReviewProject(target?: Selection | null) {
       const sessions = previous()?.sessions
       const active = sessions?.some(({ status }) => status.state === 'running')
       if (!failed && (catchUp || queued.length)) schedule(32)
+      else if (!failed && hasEarlier()) schedule(60)
       else if (failed || sessions?.length) schedule(active ? 500 : live && !failed ? 12_000 : 1800)
     }
 

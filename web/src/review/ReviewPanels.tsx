@@ -244,7 +244,7 @@ function ArchiveFiles({ preview }: { preview: Preview }) {
 
 export function Conversation({
   theme, modelLive,
-  sourceAsk,
+  sourceAsk, waitingForTarget,
   session, sessions, switchSession, previewId, density, open, reveal, draft, changeDraft, file, fileError, selectFile, messages, send, status, historyError, retryHistory, namePreview, openDiff, refreshProject, readError, sliceControls, materials, openMaterial, sourceContext,
 }: {
   theme: string
@@ -257,6 +257,7 @@ export function Conversation({
   messages: Message[]; send: (fileAction?: FileAction) => Promise<Message | undefined>
   status?: { sending?: boolean; error?: string }
   sourceAsk?: SourceAsk
+  waitingForTarget?: boolean
   modelLive: LiveFeed
   sourceContext: () => SourceContext | undefined
   historyError?: string; retryHistory: () => void
@@ -286,7 +287,7 @@ export function Conversation({
   const replyLocked = sourceAsk && !ordinary
   const resume = sourceAsk?.resume
   const answerError = binding && answerProblem(binding, draft)
-  const waiting = sourceAsk && (!onOriginal || replyLocked || resume?.state !== 'ready' || Boolean(answerError))
+  const waiting = waitingForTarget || sourceAsk && (!onOriginal || replyLocked || resume?.state !== 'ready' || Boolean(answerError))
   const editContext = !draft.pending && !status?.sending && !historyError && !readError && !draft.file?.checked &&
     ordinary && sourceContext()
   const nativeBase = editContext && session?.previews.find(p => p.id === editContext.base_preview_id &&
@@ -389,7 +390,8 @@ export function Conversation({
     </label>}
     <div className="conversation-flow">
       <div className="conversation-scroll" ref={scroll}>
-        {!running && !turns.length && !messages.length && !otherCandidates?.length && !historyError && <div className="panel-empty">暂无对话记录</div>}
+        {session?.beforeRevision && <small role="status">正在加载更早的修订…</small>}
+        {!session?.beforeRevision && !running && !turns.length && !messages.length && !otherCandidates?.length && !historyError && <div className="panel-empty">暂无对话记录</div>}
         {turns.map(attempt => {
           const { id } = attempt
           const events = session?.events.filter(event => event.attempt_id === id) ?? []
@@ -566,6 +568,7 @@ export function Conversation({
               : '隔离执行原文件，不发给模型。普通发送仅保存附件。'}
           </>}
       </small>}
+      {waitingForTarget && <small className="compose-status" role="status">正在恢复所选版本，草稿已保留。</small>}
       {sourceAsk && <small className="compose-status" role="status">
         {binding ? <>
           {parent ? '补答修订 ' + parent.input_revision : '补答新建模型'}
@@ -654,7 +657,7 @@ export function History({ sessions, current, open, materials, openMaterial }: {
           <summary>{session.name} · {previewName(preview)}</summary>
           <dl>
             <dt>预览 ID</dt><dd>{preview.id}</dd>
-            {preview.base_preview_id && <><dt>基准</dt><dd>{base ? previewName(base) : '基准预览不可用'}</dd></>}
+            {preview.base_preview_id && <><dt>基准</dt><dd>{base ? previewName(base) : session.beforeRevision ? '正在加载基准预览' : '基准预览不可用'}</dd></>}
             <dt>源 Commit ID</dt><dd>{preview.source_commit_id ?? '未记录'}</dd>
           </dl>
           {preview.source_commit_id && <a href={previewSourcePath(preview.id)} target="_blank" rel="noreferrer">查看源码清单</a>}
@@ -662,6 +665,7 @@ export function History({ sessions, current, open, materials, openMaterial }: {
         </details>
       </div>
     }))}
+    {sessions.some(session => session.beforeRevision) && <small role="status">正在加载更早的修订…</small>}
   </div>
 }
 

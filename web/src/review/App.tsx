@@ -46,7 +46,7 @@ import type { ModelCutTools } from './ModelCutTools'
 import { edgeLoops, pickDirection } from './cadReview'
 import type { EdgeLoop } from './cadReview'
 import type { InkCapture, InkInput, InkSource, ShowInk } from './ReviewInk'
-import { inkLabel, useConversation, validLoop } from './conversation'
+import { draftAttachment, inkLabel, useConversation, validLoop } from './conversation'
 import type { Attachment, AttachmentSource, ModelAttachmentView, SectionCapture, SourceContext } from './conversation'
 import { comparisonCut, diffFocus, diffSideName } from './geometricDiff'
 import type { DiffHighlight, DiffPair } from './geometricDiff'
@@ -430,7 +430,15 @@ export function App() {
   })
   const hasView = (id: string | null) => Boolean(id && (views[id] || sliceTabs[id] || missingReviews.has(id)))
   const first = panes.find(pane => hasView(pane.active))?.active
-  const focusedId = hasView(editors.focused) ? editors.focused! : first ?? ''
+  // A saved tab or draft can refer to an older page. Never send it against
+  // another visible pane or interpret it as a request to start from scratch.
+  const waitingForFocus = Boolean(session?.beforeRevision && editors.focused && !hasView(editors.focused))
+  const waitingForTarget = waitingForFocus || Boolean(session?.beforeRevision && (
+    conversation.draft.attachments.some(item => item.checked &&
+      !session.previews.some(p => p.id === draftAttachment(item).preview_id)) ||
+    (conversation.draft.correction && [conversation.draft.correction.candidate, conversation.draft.correction.parent]
+      .some(id => !session.previews.some(p => p.id === id)))))
+  const focusedId = hasView(editors.focused) ? editors.focused! : waitingForFocus ? '' : first ?? ''
   const active = views[focusedId]
   const activeSlice = sliceTabs[focusedId]
   const queueReady = Boolean(session || data.error || directory.error || (directory.directory && !selectedSession))
@@ -480,6 +488,7 @@ export function App() {
       const validIds = new Set(availableViews(project.sessions.flatMap(session => session.previews)).map(([id]) => id))
       const open = groups(layout.tree).flatMap(pane => pane.tabs)
       const invalid = open.filter(id => !validIds.has(id) && !sliceTabs[id] && !missingReviews.has(id))
+      if (invalid.length && project.sessions.some(s => s.beforeRevision)) return layout
       if (layout.initialized && open.length !== invalid.length) {
         if (!invalid.length) return layout
         const tree = invalid.reduce(closeTab, layout.tree)
@@ -487,7 +496,8 @@ export function App() {
       }
       if (layout.initialized && !open.length) return layout
       const first = project.sessions[0]
-      const preview = first?.previews.find(preview => preview.binding_status === 'bound') ?? first?.previews[0]
+      const preview = first?.previews.find(p => p.id === first.status.current_preview_id)
+        ?? first?.previews.find(preview => preview.binding_status === 'bound') ?? first?.previews[0]
       if (!preview) return { ...emptyLayout, initialized: true }
       const model = viewId(preview.id, 'model')
       const left = group('primary', [model])
@@ -661,6 +671,7 @@ export function App() {
   }
 
   async function sendMessage(fileAction?: FileAction) {
+    if (waitingForTarget) return
     const receipt = await conversation.send(messageSourceContext(), fileAction)
     // useConversation records the receipt on its original draft. Refresh only the chat still on screen.
     if (receipt && receipt.session_id === visibleChat.current) {
@@ -1013,7 +1024,7 @@ export function App() {
 
   function revealAttachment(item: Attachment) {
     const preview = available.find(preview => preview.id === item.preview_id)
-    if (!preview) { setMessage('原标注的预览不可用'); return }
+    if (!preview) { setMessage(session?.beforeRevision ? '正在加载原标注的预览' : '原标注的预览不可用'); return }
     const source = item.source
     if (source.kind === 'annotation') {
       if (source.annotation.reference.preview_id !== preview.id) { setMessage('标注引用与原预览不匹配'); return }
@@ -1375,7 +1386,8 @@ export function App() {
         file={conversation.file} fileError={conversation.problem} selectFile={conversation.selectFile}
         draft={conversation.draft} messages={conversation.messages} status={conversation.status}
         sourceAsk={conversation.sourceAsk} modelLive={data.modelLive}
-        send={sendMessage} namePreview={id => nameArchivedPreview(id) ?? '原预览不可用'}
+        send={sendMessage} waitingForTarget={waitingForTarget}
+        namePreview={id => nameArchivedPreview(id) ?? (session?.beforeRevision ? '正在加载原预览' : '原预览不可用')}
         historyError={conversation.historyError} retryHistory={conversation.retryHistory}
         changeDraft={update => { if (session) updateDraft(session.id, update) }}
         sliceControls={session && <SliceConversation key={session.id} session={session} created={slice.remember}
