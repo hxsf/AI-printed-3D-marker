@@ -1,13 +1,198 @@
-//! The first local design recipe: structured dimensions from the managed decision boundary.
+//! First-part projects from frozen model source or an installed dimensioned recipe.
 use crate::store::{Error, Result};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use serde_json::{Value, json, value::RawValue};
 use std::{collections::BTreeMap, fmt};
 
+pub(crate) mod drilling;
+use drilling::Hole;
+
 const COMMAND: &str = "create_cad_source_project";
 pub const ENTRYPOINT: &str = "model.py";
+pub const MANAGED_ROOT: &str = "managed-source-root/v1";
+
+pub(crate) const NATIVE_VERSION: &str = "managed-freecad-v1";
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum SourceEngine {
+    Freecad,
+    #[default]
+    Cadquery,
+}
+
+/// Frozen by the API after an explicit tool call or a confirmed source import. The coordinator writes
+/// these bytes without importing them. Only the disposable runner imports.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedRoot {
+    schema: String,
+    #[serde(default)]
+    engine: SourceEngine,
+    model_py: String,
+}
+
+impl ManagedRoot {
+    // The existing checkpoint is local. Larger attachments must not raise
+    // the one-call generation budget or the limit for CadQuery roots.
+    pub(crate) const MAX_FILE_BYTES: usize = 64 * 1024;
+    pub(crate) const MAX_GENERATED_BYTES: usize = 4096;
+
+    pub(crate) fn new(engine: SourceEngine, model_py: String) -> Option<Self> {
+        (!model_py.trim().is_empty()
+            && model_py.len()
+                <= match engine {
+                    SourceEngine::Freecad => Self::MAX_FILE_BYTES,
+                    SourceEngine::Cadquery => Self::MAX_GENERATED_BYTES,
+                }
+            && !model_py.contains('\0'))
+        .then(|| Self {
+            schema: MANAGED_ROOT.into(),
+            engine,
+            model_py,
+        })
+    }
+
+    pub(crate) fn freeze(&self, db: &rusqlite::Connection, id: &str) -> Result<()> {
+        if db.execute(
+            "UPDATE attempts SET checkpoint=?1 WHERE id=?2 AND checkpoint IS NULL AND base_preview_id IS NULL",
+            rusqlite::params![serde_json::to_string(self)?, id],
+        )? != 1 {
+            return Err(Error::missing());
+        }
+        Ok(())
+    }
+
+    pub fn read(checkpoint: &Value) -> Option<Self> {
+        if checkpoint["schema"] != MANAGED_ROOT {
+            return None;
+        }
+        let saved: Self = serde_json::from_value(checkpoint.clone()).ok()?;
+        Self::new(saved.engine, saved.model_py)
+    }
+
+    pub(crate) fn for_attempt(row: &Value) -> Option<Self> {
+        crate::project_dialogue::ProjectDialogue::read(row["goal"].as_str()?)?;
+        row["base_preview_id"].is_null().then_some(())?;
+        Self::read(&row["checkpoint"])
+    }
+
+    pub fn files(self) -> BTreeMap<String, String> {
+        BTreeMap::from([(ENTRYPOINT.into(), self.model_py)])
+    }
+
+    pub(crate) fn identity(&self, model_uid: &Value) -> Value {
+        let version = match self.engine {
+            SourceEngine::Freecad => NATIVE_VERSION,
+            SourceEngine::Cadquery => "v1",
+        };
+        json!({"model_uid":model_uid,"part_id":"model","version":version})
+    }
+
+    pub(crate) fn verify_result(
+        &self,
+        model_uid: &Value,
+        snapshot: &crate::snapshot::ValidatedSnapshot,
+    ) -> Result<()> {
+        let expected = self.identity(model_uid);
+        if snapshot.source_python != self.model_py
+            || expected
+                .as_object()
+                .unwrap()
+                .iter()
+                .any(|(k, v)| snapshot.identity[k] != *v)
+        {
+            return Err(Error::invalid(
+                "Root snapshot must match the accepted source and session",
+            ));
+        }
+        Ok(())
+    }
+}
+
+// Snapshot decoding already verified inventory sizes and digests. Require
+// the native producer's reopened document and that exact preview BREP.
+pub(crate) fn verify_native(
+    snapshot: &crate::snapshot::ValidatedSnapshot,
+    target: Option<&crate::source_edit::SelectedPart>,
+) -> Result<()> {
+    let invalid = || Error::invalid("Missing native FreeCAD feature tree or mismatched readback");
+    let file = snapshot
+        .artifacts
+        .iter()
+        .find(|a| a.name == "model.FCStd")
+        .ok_or_else(invalid)?;
+    let readback = &snapshot.manifest["native"];
+    if !file.bytes.starts_with(b"PK\x03\x04")
+        || readback["sha256"] != file.sha256
+        || readback["geometry_sha256"] != snapshot.identity["geometry_sha256"]
+        || !snapshot.manifest["kernel"]["FreeCAD"].is_string()
+    {
+        return Err(invalid());
+    }
+    // The geometry index already binds each face and edge to a part in
+    // the GLB. Match its ordered inventory to the reopened FCStd tips.
+    let index: Value = serde_json::from_slice(
+        &snapshot
+            .artifacts
+            .iter()
+            .find(|a| a.name == "geometry-index.json")
+            .ok_or_else(invalid)?
+            .bytes,
+    )
+    .map_err(|_| invalid())?;
+    if let Some(parts) = index.get("parts") {
+        let parts = parts.as_array().ok_or_else(invalid)?;
+        let tips = readback["parts"].as_array().ok_or_else(invalid)?;
+        if !snapshot.manifest["base_preview_id"].is_null() {
+            let expected = target.ok_or_else(invalid)?;
+            if parts.len() != expected.parts.len()
+                || parts
+                    .iter()
+                    .zip(&expected.parts)
+                    .any(|(part, id)| part != id)
+            {
+                return Err(invalid());
+            }
+        }
+        if !(2..=8).contains(&parts.len())
+            || tips.len() != parts.len()
+            || readback.get("tip").is_some()
+            || readback.get("driver").is_some()
+        {
+            return Err(invalid());
+        }
+        let mut drivers = std::collections::BTreeSet::new();
+        for (part, tip) in parts.iter().zip(tips) {
+            let driver = tip["driver"].as_str().ok_or_else(invalid)?;
+            if tip["tip"] != *part
+                || !snapshot.parameters[driver].is_number()
+                || !drivers.insert(driver)
+            {
+                return Err(invalid());
+            }
+        }
+    } else if target.is_some()
+        || readback.get("parts").is_some()
+        || readback["tip"].as_str().is_none_or(str::is_empty)
+        || readback["driver"].as_str().is_none_or(str::is_empty)
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+pub(crate) fn initial_files(row: &Value) -> Option<BTreeMap<String, String>> {
+    ManagedRoot::for_attempt(row)
+        .map(ManagedRoot::files)
+        .or_else(|| ProjectGoal::for_attempt(row).map(|project| project.files()))
+}
+
 const PART: &str = "square-washer";
 const VARIANT: &str = "v1";
+// Version of the installed source declaration, independent of CAD identity
+// and the public, resolved parameter list. Only the API can freeze this.
+pub const WASHER_PROFILE: &str = "cad-source-parameters/v2";
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -19,6 +204,10 @@ pub struct ProjectGoal {
     // Keep the original declaration byte-for-byte on old diameter-only archives.
     #[serde(skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
     diameter_only: bool,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    parameter_schema: Option<&'static str>,
+    #[serde(skip_deserializing, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) through_holes_mm: Vec<Hole>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -108,6 +297,12 @@ impl ProjectDimensions {
             self.thickness_mm.get(),
         )
     }
+
+    pub(crate) fn worker_goal(&self) -> Result<ProjectGoal> {
+        let mut project = self.goal()?;
+        project.parameter_schema = Some(WASHER_PROFILE);
+        Ok(project)
+    }
 }
 
 fn trim_padding(raw: &str) -> &str {
@@ -134,6 +329,8 @@ impl ProjectGoal {
         let goal = Self {
             command: COMMAND.into(),
             diameter_only: false,
+            parameter_schema: None,
+            through_holes_mm: Vec::new(),
             side_mm: number(side)?,
             hole_diameter_mm: number(diameter)?,
             thickness_mm: number(thickness)?,
@@ -156,17 +353,39 @@ impl ProjectGoal {
             .filter(|goal| goal.command == COMMAND)
     }
 
-    // Only an edit job may carry the API's frozen legacy-declaration flag.
-    // Neither a new project nor a provider can opt into a different template.
-    pub fn read_frozen_parent(mut parent: Value) -> Option<Self> {
-        let diameter_only = match parent.as_object_mut()?.remove("diameter_only") {
-            None => false,
-            Some(Value::Bool(true)) => true,
+    // The marker is metadata on an accepted Worker job, never on a model
+    // decision. An unmarked checkpoint retains its exact two-parameter recipe.
+    pub(crate) fn read_frozen_initial(mut frozen: Value) -> Option<Self> {
+        let schema = match frozen.as_object_mut()?.remove("parameter_schema") {
+            None => None,
+            Some(Value::String(schema)) if schema == WASHER_PROFILE => Some(WASHER_PROFILE),
             _ => return None,
         };
-        let mut project = Self::read(&parent.to_string())?;
-        project.diameter_only = diameter_only;
+        let mut project = Self::read(&frozen.to_string())?;
+        project.parameter_schema = schema;
         Some(project)
+    }
+
+    // Only an edit job may carry the original diameter-only declaration.
+    pub fn read_frozen_parent(mut parent: Value) -> Option<Self> {
+        if let Some(holes) = parent.as_object_mut()?.remove("through_holes_mm") {
+            let mut project = Self::read_frozen_initial(parent)?;
+            if project.parameter_schema != Some(WASHER_PROFILE) {
+                return None;
+            }
+            project.through_holes_mm = serde_json::from_value(holes).ok()?;
+            project.validate().ok()?;
+            return Some(project);
+        }
+        match parent.as_object_mut()?.remove("diameter_only") {
+            None => Self::read_frozen_initial(parent),
+            Some(Value::Bool(true)) => {
+                let mut project = Self::read(&parent.to_string())?;
+                project.diameter_only = true;
+                Some(project)
+            }
+            _ => None,
+        }
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -176,15 +395,19 @@ impl ProjectGoal {
         {
             return Err(Self::invalid_dimensions());
         }
-        Ok(())
+        self.check_holes()
     }
 
     pub(crate) fn from_parameters(mut values: Value) -> Option<Self> {
+        let holes = values.as_object_mut()?.remove("through_holes_mm");
         if values.as_object_mut()?.remove("units")? != "mm" || values.as_object()?.len() != 3 {
             return None;
         }
         values["command"] = json!(COMMAND);
-        let project = Self::read(&values.to_string())?;
+        let mut project = Self::read(&values.to_string())?;
+        if let Some(holes) = holes {
+            project.through_holes_mm = serde_json::from_value(holes).ok()?;
+        }
         project.validate().ok()?;
         Some(project)
     }
@@ -214,14 +437,28 @@ impl ProjectGoal {
         f64::from(self.hole_diameter_mm.0) / 100.0
     }
 
+    // Compute bounds in hundredths before converting to display values.
+    pub(crate) fn side_minimum_and_hole_maximum(&self) -> (f64, f64) {
+        (
+            f64::from((self.hole_diameter_mm.0 + 400).max(1000)) / 100.0,
+            f64::from(self.side_mm.0 - 400) / 100.0,
+        )
+    }
+
     pub(crate) fn with_declaration(mut self, bytes: &[u8]) -> Option<Self> {
-        if bytes != self.declaration().as_bytes() {
-            self.diameter_only = true;
-            if bytes != self.declaration().as_bytes() {
-                return None;
+        // Match the complete declaration, never infer permissions from the
+        // presence of SIDE_MM (which all historical models already contain).
+        for (diameter_only, schema) in [(false, Some(WASHER_PROFILE)), (false, None), (true, None)]
+        {
+            self.diameter_only = diameter_only;
+            self.parameter_schema = schema;
+            if (self.through_holes_mm.is_empty() || schema.is_some())
+                && bytes == self.declaration().as_bytes()
+            {
+                return Some(self);
             }
         }
-        Some(self)
+        None
     }
 
     // The message has already named the diameter and supplied an explicit unit.
@@ -232,11 +469,8 @@ impl ProjectGoal {
         }
         let hole = Millimetres::parse(mm)?;
         Self {
-            command: COMMAND.into(),
-            diameter_only: self.diameter_only,
-            side_mm: self.side_mm,
-            thickness_mm: self.thickness_mm,
             hole_diameter_mm: hole,
+            ..self.clone()
         }
         .validate()
         .ok()?;
@@ -260,6 +494,7 @@ impl ProjectGoal {
         match parameter.parameter_id.as_str() {
             "hole_diameter_mm" => next.hole_diameter_mm = value,
             "thickness_mm" if !self.diameter_only => next.thickness_mm = value,
+            "side_mm" if self.parameter_schema == Some(WASHER_PROFILE) => next.side_mm = value,
             _ => return Err(Self::invalid_dimensions()),
         }
         next.validate()?;
@@ -274,11 +509,19 @@ impl ProjectGoal {
     }
 
     fn declaration(&self) -> String {
+        // v2 declares static outer limits. Profile::from_verified intersects
+        // them with the other dimension on every read, so one edit changes
+        // exactly one literal without rewriting the declaration or model.
+        let hole_limit = if self.parameter_schema.is_some() {
+            Millimetres(19600)
+        } else {
+            Millimetres(self.side_mm.0.saturating_sub(400))
+        };
         let mut declaration = json!({
-            "schema": crate::source_parameters::PROFILE,
+            "schema": self.parameter_schema.unwrap_or(crate::source_parameters::PROFILE),
             "parameters": [{
                 "id": "hole_diameter_mm", "unit": "mm",
-                "minimum": 2, "maximum": Millimetres(self.side_mm.0.saturating_sub(400)),
+                "minimum": 2, "maximum": hole_limit,
                 "step": 0.01,
                 "source": {"path": "dimensions.py", "symbol": "HOLE_DIAMETER_MM"},
             }],
@@ -293,11 +536,21 @@ impl ProjectGoal {
                     "source": {"path": "dimensions.py", "symbol": "THICKNESS_MM"},
                 }));
         }
+        if self.parameter_schema.is_some() {
+            declaration["parameters"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({
+                    "id": "side_mm", "unit": "mm",
+                    "minimum": 10, "maximum": 200, "step": 0.01,
+                    "source": {"path": "dimensions.py", "symbol": "SIDE_MM"},
+                }));
+        }
         format!("r\"\"\"\n{declaration}\n\"\"\"\n")
     }
 
     pub fn files(&self) -> BTreeMap<String, String> {
-        BTreeMap::from([
+        let mut files: BTreeMap<String, String> = BTreeMap::from([
             (
                 "dimensions.py".into(),
                 format!(
@@ -326,7 +579,11 @@ def make_model(_variant):
 "#
                 .into(),
             ),
-        ])
+        ]);
+        if !self.through_holes_mm.is_empty() {
+            files.insert(ENTRYPOINT.into(), self.model_source(&files[ENTRYPOINT]));
+        }
+        files
     }
 
     pub(crate) fn identity(model_uid: &Value) -> Value {
@@ -339,13 +596,16 @@ def make_model(_variant):
         snapshot: &crate::snapshot::ValidatedSnapshot,
     ) -> Result<()> {
         let expected = Self::identity(model_uid);
+        let mut parameters = json!({"side_mm": self.side_mm, "hole_diameter_mm": self.hole_diameter_mm, "thickness_mm": self.thickness_mm, "units": "mm"});
+        if !self.through_holes_mm.is_empty() {
+            parameters["through_holes_mm"] = json!(self.through_holes_mm);
+        }
         if expected
             .as_object()
             .unwrap()
             .iter()
             .any(|(key, value)| snapshot.identity[key] != *value)
-            || snapshot.parameters
-                != json!({"side_mm": self.side_mm, "hole_diameter_mm": self.hole_diameter_mm, "thickness_mm": self.thickness_mm, "units": "mm"})
+            || snapshot.parameters != parameters
         {
             return Err(Error::new(
                 422,
@@ -422,7 +682,7 @@ mod tests {
     }
 
     #[test]
-    fn declaration_exposes_diameter_and_thickness_but_never_side() {
+    fn unmarked_declaration_preserves_diameter_and_thickness_only() {
         for (side, maximum) in [("10", 6.0), ("40.50", 36.5), ("200", 196.0)] {
             let goal = ProjectGoal::dimensions(side, "4", "3").unwrap();
             let files = goal.files();

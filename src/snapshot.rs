@@ -228,10 +228,38 @@ pub(crate) fn validate_step(
     if !input.source_files.is_empty() {
         return Err(invalid("Frozen STEP must not include program source"));
     }
-    validate_inner(input, Some(staged.0))
+    validate_inner(input, Some(Frozen::Step(staged.0)))
 }
 
-fn validate_inner(input: SnapshotInput, step: Option<&[u8]>) -> Result<ValidatedSnapshot> {
+enum Frozen<'a> {
+    Step(&'a [u8]),
+    Fcstd(&'a [u8]),
+    BoxCopy(&'a Value),
+}
+
+pub(crate) fn validate_box_copy(
+    input: SnapshotInput,
+    parent: &crate::fcstd_box::Target,
+    edit: &Value,
+) -> Result<ValidatedSnapshot> {
+    if !input.source_files.is_empty() {
+        return Err(invalid("Imported FCStd has no program source"));
+    }
+    let snapshot = validate_inner(input, Some(Frozen::BoxCopy(edit)))?;
+    if snapshot.parameters != parent.expected_parameters(edit)? {
+        return Err(mismatch("Only the selected box dimension may change"));
+    }
+    Ok(snapshot)
+}
+
+pub(crate) fn validate_fcstd(input: SnapshotInput, staged: &[u8]) -> Result<ValidatedSnapshot> {
+    if !input.source_files.is_empty() || staged.is_empty() || staged.len() > 1024 * 1024 {
+        return Err(invalid("FCStd requires an immutable data-only origin"));
+    }
+    validate_inner(input, Some(Frozen::Fcstd(staged)))
+}
+
+fn validate_inner(input: SnapshotInput, frozen: Option<Frozen<'_>>) -> Result<ValidatedSnapshot> {
     if input.artifacts.len() + input.source_files.len() + 1 > 128 {
         return Err(invalid("Snapshot has more than 128 files"));
     }
@@ -273,9 +301,13 @@ fn validate_inner(input: SnapshotInput, step: Option<&[u8]>) -> Result<Validated
             "This snapshot profile requires CAD/STL mm and GLB m",
         ));
     }
-    if step.is_none()
+    if frozen.is_none()
         && (manifest["source"]["path"] != "../source"
-            || manifest["source"]["kind"] == "frozen_step")
+            || matches!(
+                manifest["source"]["kind"].as_str(),
+                Some("frozen_step" | "frozen_fcstd")
+            )
+            || identity["version"] == "fcstd-frozen-v1")
     {
         return Err(invalid("Unsupported source bundle location"));
     }
@@ -329,7 +361,7 @@ fn validate_inner(input: SnapshotInput, step: Option<&[u8]>) -> Result<Validated
         let bytes = decode(&encoded, SOURCE_LIMIT, &mut total)?;
         sources.insert(name, bytes);
     }
-    let source_python = if let Some(staged) = step {
+    let source_python = if let Some(Frozen::Step(staged)) = frozen {
         let digest = hash(staged);
         let source = serde_json::json!({
             "kind":"frozen_step", "path":"origin.step", "sha256":digest,
@@ -348,6 +380,42 @@ fn validate_inner(input: SnapshotInput, step: Option<&[u8]>) -> Result<Validated
             return Err(mismatch("Frozen STEP does not match its staged origin"));
         }
         String::new()
+    } else if let Some(Frozen::Fcstd(staged)) = frozen {
+        let source = serde_json::json!({
+            "kind":"frozen_fcstd", "path":"origin.FCStd", "sha256":hash(staged),
+            "byte_length":staged.len(), "read_only":true
+        });
+        if !manifest["base_preview_id"].is_null()
+            || manifest.get("box_edit").is_some()
+            || manifest["source"] != source
+            || identity["version"] != "fcstd-frozen-v1"
+            || identity["preview_id"] != format!("fcstd-{}", hash(&files["model.brep"]))
+            || files.len() != 5
+            || files.get("origin.FCStd").map(Vec::as_slice) != Some(staged)
+        {
+            return Err(mismatch("FCStd does not match its frozen attachment"));
+        }
+        String::new()
+    } else if let Some(Frozen::BoxCopy(edit)) = frozen {
+        let bytes = files
+            .get("model.FCStd")
+            .ok_or_else(|| mismatch("Missing box copy"))?;
+        let digest = hash(bytes);
+        let source = serde_json::json!({"kind":"frozen_fcstd", "path":"model.FCStd","sha256":digest,
+            "byte_length":bytes.len(), "read_only":true});
+        if files.len() != 5
+            || bytes.is_empty()
+            || bytes.len() > 1024 * 1024
+            || identity["version"] != "fcstd-frozen-v1"
+            || identity["preview_id"] != format!("fcstd-{digest}")
+            || manifest["source"] != source
+            || manifest["box_edit"] != *edit
+            || manifest["base_preview_id"] != edit["base"]
+            || digest == edit["parent_sha256"]
+        {
+            return Err(mismatch("Unbound FCStd copy"));
+        }
+        String::new()
     } else {
         verify_source_inventory(&sources, &manifest["source"]["sha256"])?;
         let source_python = String::from_utf8(
@@ -364,7 +432,41 @@ fn validate_inner(input: SnapshotInput, step: Option<&[u8]>) -> Result<Validated
     };
     let index = json(&files["geometry-index.json"], "geometry index")?;
     let parts = indexed_parts(&index, part_id)?;
-    if step.is_some() && index.get("parts").is_some() {
+    if let Some(Frozen::Fcstd(_) | Frozen::BoxCopy(_)) = frozen {
+        let labels = object(&parameters["part_labels"], "part labels")?;
+        if let Some(boxes) = parameters.get("boxes") {
+            let boxes = object(boxes, "box dimensions")?;
+            if boxes.keys().map(String::as_str).collect::<BTreeSet<_>>() != parts
+                || boxes.values().any(|b| {
+                    b.as_object().is_none_or(|o| o.len() != 4)
+                        || ["Length", "Width", "Height"]
+                            .iter()
+                            .any(|k| b[*k].as_f64().is_none_or(|n| !(0.1..=1000.).contains(&n)))
+                        || b["xyz_mm"].as_array().is_none_or(|xyz| {
+                            xyz.len() != 3
+                                || xyz
+                                    .iter()
+                                    .any(|n| n.as_f64().is_none_or(|n| n.abs() > 10000.))
+                        })
+                })
+            {
+                return Err(mismatch("Invalid FCStd box parameters"));
+            }
+        }
+        if parts.len() > 8
+            || parameters.as_object().unwrap().len()
+                != 2 + usize::from(parameters.get("boxes").is_some())
+            || labels.keys().map(String::as_str).collect::<BTreeSet<_>>() != parts
+            || labels.values().any(|v| {
+                v.as_str().is_none_or(|s| {
+                    s.is_empty() || s.chars().count() > 100 || s.chars().any(char::is_control)
+                })
+            })
+        {
+            return Err(mismatch("FCStd names do not match the saved solids"));
+        }
+    }
+    if matches!(frozen, Some(Frozen::Step(_))) && index.get("parts").is_some() {
         return Err(invalid("A STEP origin must contain one solid"));
     }
     let entries = validate_index(&index, &identity, &files["model.stl"], &parts)?;
@@ -446,6 +548,49 @@ fn indexed_parts<'a>(index: &'a Value, root: &'a str) -> Result<BTreeSet<&'a str
         }
     }
     Ok(parts)
+}
+
+// Check a host preview with the same mesh, face ownership and CAD references
+// as a formal snapshot. No source, document or user-supplied program is imported.
+#[cfg(feature = "pcb-inspect")]
+pub(crate) fn validate_trial_mesh(
+    identity: &Value,
+    index: &[u8],
+    stl: &[u8],
+    glb: &[u8],
+    imported_parent: Option<&Value>,
+) -> Result<Value> {
+    let index = json(index, "geometry index")?;
+    let (root, expected): (&str, &[&str]) = match identity["model_uid"].as_str() {
+        Some("public-freecad-pcb") => ("pcb-assembly", &["Board", "Panel", "Housing"]),
+        Some("public-review-fixture-r1") => ("fixture-assembly", &["base", "left", "right"]),
+        Some("public-freecad-partdesign")
+            if identity["version"] == "partdesign-v2" && index.get("parts").is_none() =>
+        {
+            ("Body", &["Body"])
+        }
+        Some(uid)
+            if imported_parent.is_some_and(|root| {
+                root["model_uid"] == uid
+                    && root["version"] == "rect-pocket-v1"
+                    && root["part_id"] == "Body"
+                    && root["preview_id"] != identity["preview_id"]
+                    && root["geometry_sha256"] != identity["geometry_sha256"]
+            }) && identity["version"] == "rect-pocket-v2"
+                && index.get("parts").is_none() =>
+        {
+            ("Body", &["Body"])
+        }
+        _ => return Err(invalid("Unsupported trial model")),
+    };
+    let parts = indexed_parts(&index, root)?;
+    if identity["part_id"] != root || parts != expected.iter().copied().collect() {
+        return Err(invalid("Unexpected fixture parts"));
+    }
+    crate::store::validate_stl(stl)?;
+    let entries = validate_index(&index, identity, stl, &parts)?;
+    validate_glb(glb, identity, &entries)?;
+    Ok(index)
 }
 
 fn validate_index(

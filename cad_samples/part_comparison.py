@@ -50,6 +50,15 @@ def _placement_changed(before, after):
                for row in range(3) for column in range(4))
 
 
+def verify_unchanged_part(before, after):
+    """No alignment: check original placement and material in both directions."""
+    if _placement_changed(_matrix(before), _matrix(after)):
+        raise ValueError("An unselected part moved")
+    for delta in (before.cut(after), after.cut(before)):
+        if not delta.isValid() or sum(s.Volume() for s in delta.Solids()) > VOLUME_TOLERANCE_MM3:
+            raise ValueError("An unselected part changed shape")
+
+
 def _declared_parts(index, shape):
     names = index.get("parts")
     if names is None:

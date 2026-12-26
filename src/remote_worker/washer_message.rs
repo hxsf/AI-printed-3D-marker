@@ -13,21 +13,22 @@ use crate::{
 use rusqlite::Connection;
 use serde_json::Value;
 
-pub(crate) enum HoleRequest<'a> {
+pub(crate) enum WasherRequest<'a> {
     Offline(&'a std::path::Path, &'a str),
     Diameter(&'a str),
+    Side(f64),
     Answer(&'a str),
     Ask,
     Restate,
 }
 
-impl<'a> HoleRequest<'a> {
+impl<'a> WasherRequest<'a> {
     // Local prompts also accept unfinished numbers (including an empty
     // value before "mm"). Only a complete named command can switch away
     // from a pending parameter question. The recipe still checks the range.
-    pub(crate) fn is_diameter_command(&self) -> bool {
+    pub(crate) fn is_named_command(&self) -> bool {
         let Self::Diameter(value) = self else {
-            return false;
+            return matches!(self, Self::Side(_));
         };
         let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
         match value.split_once('.') {
@@ -38,7 +39,7 @@ impl<'a> HoleRequest<'a> {
 
     // Only the one declared diameter. Never scan prose for a plausible number,
     // infer a radius, or turn an arbitrary scalar into an unbound edit.
-    pub(crate) fn from_text(text: &'a str, answering: bool, tagged: bool) -> Option<Self> {
+    pub(crate) fn from_diameter_text(text: &'a str, answering: bool, tagged: bool) -> Option<Self> {
         let text = sentence(text);
         let command = text.strip_prefix(['把', '将']).unwrap_or(text);
         let named = ["孔径", "中心孔径", "中心孔直径", "中心通孔直径", "通孔直径"]
@@ -98,7 +99,7 @@ fn invalid_target() -> Error {
     Error::reference("请明确选择同一归档方垫片及其唯一的中心通孔。")
 }
 
-// The parameter panel, local diameter shortcut and online planner all use the
+// The parameter panel, local commands and online planner all use the
 // same installed-recipe and archive checks. A generic Python profile is insufficient.
 pub(crate) fn washer_base(
     store: &Store,
@@ -141,7 +142,7 @@ pub(crate) fn washer_base(
         .iter()
         .filter(|f| f["description"]["geometry_type"] == "CYLINDER");
     let wall = walls.next().ok_or_else(invalid_target)?;
-    if walls.next().is_some() {
+    if walls.count() != project.through_holes_mm.len() {
         return Err(invalid_target());
     }
     let attachments = source
@@ -149,7 +150,8 @@ pub(crate) fn washer_base(
         .map_or(&[][..], |message| message.attachments.as_slice());
     match attachments {
         [] => (),
-        [picked] => {
+        // Multiple cylindrical walls cannot authorize the old single-wall shortcut.
+        [picked] if project.through_holes_mm.is_empty() => {
             let reference = &picked.attachment["source"]["annotation"]["reference"];
             if picked.attachment["preview_id"] != base
                 || picked.source_commit_id.as_ref() != source.map(|s| &s.source_commit_id)
@@ -195,14 +197,14 @@ fn ask(
     Ok(id.into())
 }
 
-pub(crate) fn accept_hole(
+pub(crate) fn accept_washer(
     store: &Store,
     conn: &Connection,
     sid: &str,
     input: StartAttempt,
     source: SourceGoal,
-    project: ProjectGoal,
-    request: HoleRequest<'_>,
+    (project, profile): (ProjectGoal, Profile),
+    request: WasherRequest<'_>,
 ) -> Result<String> {
     let base = input
         .base_preview_id
@@ -223,7 +225,7 @@ pub(crate) fn accept_hole(
     let message = source.message.as_ref().ok_or_else(invalid_target)?;
     let clarify = |input, need| ask(store, conn, sid, input, need);
     let decision = match request {
-        HoleRequest::Offline(executable, mm) => {
+        WasherRequest::Offline(executable, mm) => {
             // The original opt-in annotated program is still current-version only.
             if current["current_preview_id"] != base || message.attachments.len() != 1 {
                 return Err(invalid_target());
@@ -247,8 +249,12 @@ pub(crate) fn accept_hole(
             }
             Some(decision)
         }
-        HoleRequest::Diameter(mm) => project.hole_edit(mm),
-        HoleRequest::Answer(mm) => {
+        WasherRequest::Side(value) => Some(ParameterEdit {
+            parameter_id: "side_mm".into(),
+            value,
+        }),
+        WasherRequest::Diameter(mm) => project.hole_edit(mm),
+        WasherRequest::Answer(mm) => {
             let prior = message.clarification.as_ref().ok_or_else(invalid_target)?;
             let Some(edit) = project.hole_edit(mm) else {
                 return clarify(input, ClarificationNeed::SourceWasherCommand);
@@ -266,14 +272,15 @@ pub(crate) fn accept_hole(
             }
             Some(edit)
         }
-        HoleRequest::Restate => {
+        WasherRequest::Restate => {
             return clarify(input, ClarificationNeed::SourceWasherCommand);
         }
-        HoleRequest::Ask => None,
+        WasherRequest::Ask => None,
     };
     let Some(decision) = decision else {
         return clarify(input, ClarificationNeed::SourceWasherDiameter);
     };
+    let side = decision.parameter_id == "side_mm";
     let input = match store.parameter_edit_goal_in(
         conn,
         sid,
@@ -283,6 +290,24 @@ pub(crate) fn accept_hole(
             parameter: decision,
         },
     ) {
+        // Never open a diameter question after a failed side assignment.
+        Err(error) if side && error.code == "parameter_unchanged" => {
+            return Err(Error::new(
+                422,
+                error.code,
+                "所选版本已是该边长。请输入不同的目标值。",
+            ));
+        }
+        Err(error) if side && error.code == "invalid_parameter" => {
+            let message = match profile.entries().iter().find(|p| p["id"] == "side_mm") {
+                Some(p) => format!(
+                    "所选版本的边长范围为 {} 至 {} mm，步进为 {} mm。",
+                    p["minimum"], p["maximum"], p["step"]
+                ),
+                None => "所选版本未开放边长修改。请在「参数」中查看该版可改的尺寸。".into(),
+            };
+            return Err(Error::new(422, error.code, message));
+        }
         Err(error) if error.code == "parameter_unchanged" => {
             return clarify(input, ClarificationNeed::SourceUnchanged);
         }
@@ -307,8 +332,8 @@ mod tests {
         let project = ProjectGoal::read(
             r#"{"command":"create_cad_source_project","side_mm":40.5,"hole_diameter_mm":8,"thickness_mm":4}"#,
         ).unwrap();
-        let edit = |text, tagged| match HoleRequest::from_text(text, false, tagged) {
-            Some(HoleRequest::Diameter(mm)) => project.hole_edit(mm).map(|edit| edit.value),
+        let edit = |text, tagged| match WasherRequest::from_diameter_text(text, false, tagged) {
+            Some(WasherRequest::Diameter(mm)) => project.hole_edit(mm).map(|edit| edit.value),
             _ => None,
         };
         assert_eq!(edit("把孔径改为 8.8 mm", false), Some(8.8));
@@ -336,9 +361,10 @@ mod tests {
     }
 
     #[test]
-    fn only_a_complete_named_diameter_can_replace_a_parameter_question() {
+    fn diameter_commands_must_be_complete_to_replace_a_parameter_question() {
         let command = |text| {
-            HoleRequest::from_text(text, true, false).is_some_and(|h| h.is_diameter_command())
+            WasherRequest::from_diameter_text(text, true, false)
+                .is_some_and(|h| h.is_named_command())
         };
         assert!(command("把孔径改为 8.8 mm"));
         assert!(command("将中心通孔直径改成 9 毫米。"));
@@ -359,32 +385,32 @@ mod tests {
     #[test]
     fn only_bound_answers_can_supply_a_scalar() {
         assert!(matches!(
-            HoleRequest::from_text("孔径改为", false, false),
-            Some(HoleRequest::Ask)
+            WasherRequest::from_diameter_text("孔径改为", false, false),
+            Some(WasherRequest::Ask)
         ));
         assert!(matches!(
-            HoleRequest::from_text("把孔改大一点", false, false),
-            Some(HoleRequest::Ask)
+            WasherRequest::from_diameter_text("把孔改大一点", false, false),
+            Some(WasherRequest::Ask)
         ));
         assert!(matches!(
-            HoleRequest::from_text("8.5 mm", true, false),
-            Some(HoleRequest::Answer("8.5"))
+            WasherRequest::from_diameter_text("8.5 mm", true, false),
+            Some(WasherRequest::Answer("8.5"))
         ));
-        assert!(HoleRequest::from_text("8.5 mm", false, false).is_none());
+        assert!(WasherRequest::from_diameter_text("8.5 mm", false, false).is_none());
         assert!(matches!(
-            HoleRequest::from_text("8.5", true, false),
-            Some(HoleRequest::Restate)
+            WasherRequest::from_diameter_text("8.5", true, false),
+            Some(WasherRequest::Restate)
         ));
-        assert!(HoleRequest::from_text("谢谢", true, false).is_none());
-        assert!(HoleRequest::from_text("孔径改完了吗", true, false).is_none());
+        assert!(WasherRequest::from_diameter_text("谢谢", true, false).is_none());
+        assert!(WasherRequest::from_diameter_text("孔径改完了吗", true, false).is_none());
         for text in [
             "孔径改为 8 mm，厚度改为 3 mm",
             "孔径改为 8 或 9 mm",
             "8 mm，厚度 3 mm",
         ] {
             assert!(matches!(
-                HoleRequest::from_text(text, true, false),
-                Some(HoleRequest::Restate)
+                WasherRequest::from_diameter_text(text, true, false),
+                Some(WasherRequest::Restate)
             ));
         }
     }

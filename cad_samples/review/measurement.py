@@ -1,9 +1,10 @@
-"""Read distances and analytic circle dimensions from one archived BREP."""
+"""Measure exact geometry from one archived BREP."""
 
 import math
 
 import cadquery as cq
 from OCP.BRep import BRep_Tool
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Common
 from OCP.BRepAdaptor import BRepAdaptor_Curve
 from OCP.BRepExtrema import BRepExtrema_IsInFace
 from OCP.GeomAbs import GeomAbs_Circle
@@ -82,3 +83,42 @@ def measure_circle(snapshot, reference):
             diameter_mm=2 * radius,
         )
     return result
+
+
+def interference(directory, left, right):
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+
+    manifest, index, shape = load_snapshot(directory)
+    names = [part["tip"] for part in manifest["native"]["parts"]]
+    if names != index["parts"] or left == right or index["units"] != "mm":
+        raise ValueError("Invalid native part selection")
+    solids = dict(zip(names, shape.Solids(), strict=True))
+    common = BRepAlgoAPI_Common(solids[left].wrapped, solids[right].wrapped)
+    if not common.IsDone() or common.Shape().IsNull():
+        raise ValueError("Could not intersect selected solids")
+    result = cq.Shape.cast(common.Shape())
+    if not result.isValid():
+        raise ValueError("Invalid intersection")
+    # Faces/edges at a shared boundary are not volumetric interference.
+    volumes = [solid.Volume() for solid in result.Solids()]
+    if any(not math.isfinite(v) or v <= 0 for v in volumes):
+        raise ValueError("Invalid common solid volume")
+    # Contained solids overlap even if their boundary surfaces are far apart.
+    gap = 0.0
+    if not volumes:
+        gap = None
+        try:
+            closest = BRepExtrema_DistShapeShape(solids[left].wrapped, solids[right].wrapped)
+            if closest.IsDone() and closest.NbSolution() > 0:
+                distance = closest.Value()
+                if math.isfinite(distance) and distance >= 0:
+                    gap = 0.0 if distance <= Precision.Confusion_s() else distance
+        except Exception:
+            # A failed OCCT distance query does not invalidate the exact intersection.
+            gap = None
+    return {
+        "schema": "cad-part-interference/v1", "status": "measured",
+        "identity": manifest["identity"], "parts": [left, right],
+        "units": "mm3", "volume_mm3": math.fsum(volumes),
+        "minimum_gap_mm": gap,
+    }

@@ -1,6 +1,6 @@
 //! Explicit single-owner, process-local Responses configuration.
 use crate::{
-    project_dialogue::{ProjectAction, ProjectDecisionInput},
+    message_source::{InitialOrigin, apply_initial},
     snapshot::hash,
     store::{self, Error, Result, Store},
 };
@@ -15,14 +15,23 @@ use std::{
     time::Duration,
 };
 use tokio::io::AsyncWriteExt;
-mod initial;
+mod creation;
+use creation::Choice;
+use initial::InitialPlan;
+pub(crate) mod initial;
 mod parameter;
-pub(crate) use parameter::{interrupted_edits, proposal};
+#[cfg(feature = "pcb-inspect")]
+pub(crate) mod selected;
+pub(crate) mod source;
+pub(crate) use parameter::{interrupted_edits, local_side_target, proposal};
 
 #[derive(Clone)]
 pub(crate) struct Provider {
     access: Option<String>,
     config: Arc<Mutex<Option<Config>>>,
+    // A malformed dedicated startup must never grant ordinary model access.
+    pub(crate) selected_only: bool,
+    pub(crate) managed_source: bool,
 }
 
 struct Config {
@@ -35,13 +44,14 @@ struct Config {
 
 // A selection authorizes one settings generation. Never look up a new
 // endpoint for an already submitted message, even if its URL looks the same.
+#[derive(Clone)]
 pub(crate) struct Selection {
     version: String,
     config: Arc<Mutex<Option<Config>>>,
 }
 
-// The fixed ask decision contains no partial dimensions. Keep just the two
-// inputs needed to supply three dimensions separately. No transcript scan.
+// Bind a follow-up to the exact settings generation and accepted question.
+// For new parts the authoritative partial specification lives in the checkpoint.
 struct Question {
     session_id: String,
     target: Value,
@@ -50,12 +60,14 @@ struct Question {
     message_id: i64,
     text: String,
     earlier_text: Option<String>,
+    // The managed tool loop pauses within this settings generation only.
+    resume: Option<Value>,
 }
 
 const MAX_QUESTIONS: usize = 64;
 const MAX_PRIOR_BYTES: usize = 2048;
-const RESTART: &str = "模型设置已更改或追问已失效，请重新发送完整的方垫片要求";
-const LIMIT: &str = "首件追问已达轮数或长度上限，请在新消息中写明方垫片边长、厚度和中心通孔直径";
+const RESTART: &str = "模型设置已更改或追问已失效，请重新发送完整要求";
+const LIMIT: &str = "首件追问已达轮数或长度上限，请在新消息中写明工件和完整尺寸";
 
 impl Provider {
     pub fn new(enabled: bool) -> Self {
@@ -79,8 +91,28 @@ impl Provider {
         Self {
             access,
             config: Default::default(),
+            selected_only: crate::api::selected_provider_requested(),
+            managed_source: false,
         }
     }
+    // Local file builds require the workbench token, never a model selection.
+    pub(crate) fn authorize_file(provider: Option<&Self>, headers: &HeaderMap) -> Result<()> {
+        let provider = provider
+            .filter(|p| p.managed_source && !p.selected_only)
+            .filter(|_| {
+                !headers.contains_key("x-provider-version")
+                    && !headers.contains_key("x-selected-agent")
+            })
+            .ok_or_else(|| {
+                Error::new(
+                    403,
+                    "managed_required",
+                    "请使用本机受管建模入口并解锁工作台。",
+                )
+            })?;
+        provider.authorize(headers)
+    }
+
     fn authorize(&self, headers: &HeaderMap) -> Result<()> {
         let expected = self.access.as_ref().ok_or_else(|| {
             Error::new(
@@ -89,9 +121,10 @@ impl Provider {
                 "未启用模型设置，请管理员配置单人访问口令",
             )
         })?;
-        if headers
-            .get("x-workbench-access")
-            .is_none_or(|v| hash(v.as_bytes()) != *expected)
+        if headers.get_all("x-workbench-access").iter().count() != 1
+            || headers
+                .get("x-workbench-access")
+                .is_none_or(|v| hash(v.as_bytes()) != *expected)
         {
             return Err(Error::new(403, "provider_locked", "工作台访问口令无效"));
         }
@@ -105,7 +138,10 @@ impl Provider {
         let state = self.config.lock().unwrap();
         let current = state
             .as_ref()
-            .filter(|c| version.as_bytes() == c.version.as_bytes())
+            .filter(|c| {
+                headers.get_all("x-provider-version").iter().count() == 1
+                    && version.as_bytes() == c.version.as_bytes()
+            })
             .ok_or_else(|| {
                 Error::new(
                     409,
@@ -129,6 +165,8 @@ enum Settings {
         base: String,
         model: String,
         key: String,
+        #[serde(default)]
+        share_source: bool,
     },
 }
 
@@ -144,7 +182,15 @@ pub(crate) async fn settings(
     match action {
         Settings::Read => (),
         Settings::Clear => *state = None,
-        Settings::Save { base, model, key } => {
+        Settings::Save {
+            base,
+            model,
+            key,
+            share_source,
+        } => {
+            if share_source != provider.managed_source {
+                return Err(Error::invalid("请确认是否允许按需发送选定的源码片段"));
+            }
             let invalid = || Error::invalid("请输入 HTTPS Base URL，不含账号、查询或片段");
             let url = reqwest::Url::parse(&base).map_err(|_| invalid())?;
             if base.len() > 1024
@@ -187,20 +233,27 @@ pub(crate) async fn settings(
             });
         }
     }
-    Ok(Json(match state.as_ref() {
+    let mut result = match state.as_ref() {
         None => json!({"configured":false}),
         Some(c) => json!({"configured":true,"base":c.base,"model":c.model,"version":c.version}),
-    }))
+    };
+    if provider.managed_source {
+        result["managed_source"] = json!(true);
+    }
+    if provider.selected_only {
+        result["selected_only"] = json!(true);
+    }
+    Ok(Json(result))
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Envelope<T = ProjectAction> {
+struct Envelope<T> {
     decision: T,
 }
 
 enum Decision {
-    Initial(ProjectAction),
+    Initial(Choice),
     Parameter(parameter::Decision),
 }
 
@@ -212,31 +265,28 @@ struct Prepared {
     next: Option<Question>,
 }
 
-fn parse_decision(raw: &[u8], input: &Value) -> std::result::Result<ProjectAction, &'static str> {
-    const INVALID: &str = "模型决策格式错误";
-    // Serde structs can also deserialize from positional arrays. Require the
-    // named object contract, then decode the original bytes (not a Value).
-    let value: Value = serde_json::from_slice(raw).map_err(|_| INVALID)?;
-    let d = &value["decision"];
-    if !(d["create"]["dimensions"].is_object() || d["ask"].is_object() || d == "no_action") {
-        return Err(INVALID);
-    }
-    let mut action = serde_json::from_slice::<Envelope>(raw)
-        .map_err(|_| INVALID)?
-        .decision;
-    match &mut action {
-        ProjectAction::Ask { need } if !need.is_initial_project() => return Err(INVALID),
-        ProjectAction::Create { dimensions } => {
-            dimensions.trim_fractional_zeros().map_err(|_| INVALID)?;
-            dimensions.goal().map_err(|_| "尺寸不符合方垫片约束")?;
-            initial::verify(input, &d["create"]["dimensions"])?;
+impl Config {
+    fn remember(&mut self, sid: &str, next: Option<Question>) {
+        self.pending.retain(|q| q.session_id != sid);
+        if let Some(next) = next {
+            if self.pending.len() == MAX_QUESTIONS {
+                self.pending.pop_front();
+            }
+            self.pending.push_back(next);
         }
-        _ => (),
     }
-    Ok(action)
 }
 
 impl Selection {
+    pub(crate) fn can_resume(&self, sid: &str, id: &str) -> bool {
+        self.config.lock().unwrap().as_ref().is_some_and(|c| {
+            c.version == self.version
+                && c.pending
+                    .iter()
+                    .any(|q| q.session_id == sid && q.attempt_id == id && q.resume.is_some())
+        })
+    }
+
     fn prepare(&self, id: &str, obs: &Value) -> std::result::Result<Prepared, &'static str> {
         let state = self.config.lock().unwrap();
         let config = state
@@ -251,6 +301,9 @@ impl Selection {
         let mut input = json!({"text":text,"clarification":null});
         if let Some(parameters) = obs.get("parameters") {
             input["parameters"] = parameters.clone();
+        }
+        if let Some(drilling) = obs.get("drilling") {
+            input["drilling"] = drilling.clone();
         }
         let previous = if prior.is_null() {
             None
@@ -270,13 +323,30 @@ impl Selection {
                         && q.revision.checked_add(1) == Some(revision)
                 })
                 .ok_or(RESTART)?;
-            input["clarification"] = json!({"text":q.text,"question":prior["question"]});
-            if let Some(earlier) = &q.earlier_text {
-                input["clarification"]["earlier_text"] = json!(earlier);
+            if obs["parameters"]["pocket_depth_mm"].is_object() {
+                input["clarification"] = json!({"question":prior["question"]});
+            } else if obs.get("parameters").is_some() {
+                input["clarification"] = json!({"text":q.text,"question":prior["question"]});
+                if let Some(earlier) = &q.earlier_text {
+                    input["clarification"]["earlier_text"] = json!(earlier);
+                }
+            } else {
+                // Send only this tool's known numbers and remaining fields,
+                // never the transcript, file contents or session identifiers.
+                if !prior["tool"].is_string()
+                    || !prior["known_mm"].is_object()
+                    || !prior["missing"].is_array()
+                {
+                    return Err(RESTART);
+                }
+                creation::bind_answer(&mut input, prior);
             }
             Some(q)
         };
-        let next = (previous.is_none_or(|q| q.earlier_text.is_none())
+        // Only fixed parameter recipes use this prior-text format. Managed
+        // requests keep their own bounded dialogue and tool observations.
+        let previous_edit = previous.filter(|_| obs.get("parameters").is_some());
+        let next = (previous_edit.is_none_or(|q| q.earlier_text.is_none())
             && text.len() + previous.map_or(0, |q| q.text.len()) <= MAX_PRIOR_BYTES)
             .then(|| Question {
                 session_id: sid.into(),
@@ -285,12 +355,18 @@ impl Selection {
                 revision,
                 message_id,
                 text: text.into(),
-                earlier_text: previous.map(|q| q.text.clone()),
+                earlier_text: previous_edit.map(|q| q.text.clone()),
+                resume: None,
             });
-        let payload = serde_json::to_vec(&json!({
+        let mut request = json!({
             "base":config.base,"key":config.key,"model":config.model,"input":input
-        }))
-        .unwrap();
+        });
+        // Private transport hint. The model sees the original evidence and
+        // the narrowed schema, never the archive or authorization metadata.
+        if let Some(parameter) = parameter::absolute_answer(obs) {
+            request["absolute_parameter"] = json!(parameter);
+        }
+        let payload = serde_json::to_vec(&request).unwrap();
         Ok(Prepared {
             payload,
             input,
@@ -318,19 +394,34 @@ async fn decide(payload: Vec<u8>) -> std::result::Result<Vec<u8>, &'static str> 
     };
     let out = tokio::time::timeout(Duration::from_secs(25), io)
         .await
-        .map_err(|_| "模型请求超时")?
-        .map_err(|_| "无法启动 HTTPS 客户端")?;
+        .map_err(|_| "timeout")?
+        .map_err(|_| "start")?;
     match out.status.code() {
         Some(0) => Ok(out.stdout),
-        Some(1) => Err("HTTPS 连接失败，请检查地址和证书"),
-        Some(2) => Err("模型请求超时"),
-        Some(3) => Err("模型服务拒绝请求，请检查地址和模型 ID"),
-        Some(4) => Err("模型响应格式错误"),
-        Some(5) => Err("模型服务认证或授权失败，请检查 Key 和模型权限"),
-        Some(6) => Err("模型达到输出上限（max_output_tokens），未完成决策"),
-        Some(7) => Err("模型输出未完成"),
-        Some(8) => Err("模型拒绝了本次请求"),
-        _ => Err("模型请求客户端异常退出"),
+        Some(1) => Err("network"),
+        Some(2) => Err("timeout"),
+        Some(3) => Err("denied"),
+        Some(4) => Err("format"),
+        Some(5) => Err("authentication"),
+        Some(6) => Err("limit"),
+        Some(7) => Err("incomplete"),
+        Some(8) => Err("refused"),
+        _ => Err("unknown"),
+    }
+}
+
+fn transport_message(reason: &str) -> &'static str {
+    match reason {
+        "network" => "HTTPS 连接失败，请检查地址和证书",
+        "timeout" => "模型请求超时",
+        "denied" => "模型服务拒绝请求，请检查地址和模型 ID",
+        "format" => "模型响应格式错误",
+        "authentication" => "模型服务认证或授权失败，请检查 Key 和模型权限",
+        "limit" => "模型达到输出上限（max_output_tokens），未完成决策",
+        "incomplete" => "模型输出未完成",
+        "refused" => "模型拒绝了本次请求",
+        "start" => "无法启动 HTTPS 客户端",
+        _ => "模型请求客户端异常退出",
     }
 }
 
@@ -362,7 +453,13 @@ pub(crate) async fn dispatch(
             payload,
             input,
             next,
-        }) => (decide(payload).await.map(|raw| (raw, input)), next),
+        }) => (
+            decide(payload)
+                .await
+                .map_err(transport_message)
+                .map(|raw| (raw, input)),
+            next,
+        ),
         Err(reason) => (Err(reason), None),
     };
     crate::api::run(store, move |s| {
@@ -386,7 +483,7 @@ pub(crate) async fn dispatch(
                 if s.project_observation_in(&tx, &id).as_ref().ok() != Some(expected) {
                     return Err(RESTART);
                 }
-                parse_decision(&raw, &input).map(Decision::Initial)
+                creation::resolve(&raw, &input).map(Decision::Initial)
             }
         });
         // Recheck after HTTPS. Publish a pending binding only with a committed
@@ -395,7 +492,9 @@ pub(crate) async fn dispatch(
         let current = state.as_mut().filter(|c| c.version == selected.version);
         let decision = match decision {
             _ if current.is_none() => Err(RESTART),
-            Ok(Decision::Initial(ProjectAction::Ask { .. })) if next.is_none() => Err(LIMIT),
+            Ok(Decision::Initial(Choice::Call(_, InitialPlan::Ask { .. }))) if next.is_none() => {
+                Err(LIMIT)
+            }
             Ok(Decision::Parameter(parameter::Decision::Ask(_))) if next.is_none() => {
                 Err("改参追问已达上限，请重新写明一项参数和带 mm 的目标值")
             }
@@ -403,7 +502,7 @@ pub(crate) async fn dispatch(
         };
         let asked = matches!(
             decision,
-            Ok(Decision::Initial(ProjectAction::Ask { .. })
+            Ok(Decision::Initial(Choice::Call(_, InitialPlan::Ask { .. }))
                 | Decision::Parameter(parameter::Decision::Ask(_)))
         );
         let reply = |reason: &str| {
@@ -420,21 +519,22 @@ pub(crate) async fn dispatch(
                 }
                 parameter::apply(s, &tx, &row, action)?;
             }
-            Ok(Decision::Initial(action)) => {
-                if matches!(action, ProjectAction::NoAction) {
-                    reply("模型未识别出可执行的中心通孔方垫片要求")?;
-                }
-                let input = ProjectDecisionInput {
-                    input_revision: revision,
-                    decision: action,
-                };
-                if s.accept_project_decision_in(&tx, &id, input)?.is_some() {
-                    tx.execute(
-                        "INSERT INTO remote_worker_jobs(attempt_id,kind)
-                         VALUES (?1,'initial_square_washer')",
-                        [&id],
-                    )?;
-                }
+            Ok(Decision::Initial(Choice::Call(tool, plan))) => {
+                apply_initial(s, &tx, &row, plan, InitialOrigin::Model(tool))?;
+            }
+            Ok(Decision::Initial(Choice::Reply(text))) => {
+                store::event(
+                    &tx,
+                    sid,
+                    &id,
+                    None,
+                    "progress",
+                    json!({
+                        "input_revision":revision, "stage":"scripted_reply",
+                        "message":format!("模型回复（未建模） · {text}"),
+                    }),
+                )?;
+                store::finish_attempt(&tx, &id, sid, "completed")?;
             }
             Err(reason) => {
                 reply(reason)?;
@@ -443,25 +543,27 @@ pub(crate) async fn dispatch(
         }
         tx.commit()?;
         if let Some(config) = current {
-            config.pending.retain(|q| q.session_id != sid);
-            if asked && let Some(next) = next {
-                if config.pending.len() == MAX_QUESTIONS {
-                    config.pending.pop_front();
-                }
-                config.pending.push_back(next);
-            }
+            config.remember(sid, if asked { next } else { None });
         }
         Ok(())
     })
     .await
 }
 
+#[cfg(test)]
+fn washer_call(arguments: &str, input: &Value) -> std::result::Result<Choice, &'static str> {
+    creation::resolve(
+        &serde_json::to_vec(&json!({"tool":"create_square_washer","arguments":arguments})).unwrap(),
+        input,
+    )
+}
+
 #[test]
 fn only_named_valid_washer_decisions() {
     let input =
         json!({"text":"做边长47.5毫米厚3.4毫米中心孔直径6.2毫米的方垫片","clarification":null});
-    let raw = r#"{"decision":{"create":{"dimensions":{"side_mm":47.5,"thickness_mm":3.4,"hole_diameter_mm":6.2}}}}"#;
-    assert!(parse_decision(raw.as_bytes(), &input).is_ok());
+    let raw = r#"{"side_mm":47.5,"thickness_mm":3.4,"hole_diameter_mm":6.2}"#;
+    assert!(washer_call(raw, &input).is_ok());
     for invalid in [
         "6.201",
         "6.2000000000000000000000000000000010",
@@ -472,39 +574,29 @@ fn only_named_valid_washer_decisions() {
         "-1",
         r#""6.200""#,
     ] {
-        assert!(parse_decision(raw.replace("6.2", invalid).as_bytes(), &input).is_err());
+        assert!(washer_call(&raw.replace("6.2", invalid), &input).is_err());
     }
-    assert!(
-        parse_decision(
-            br#"{"decision":{"create":{"dimensions":[47,6,3]}}}"#,
-            &input
-        )
-        .is_err()
-    );
-    assert!(
-        parse_decision(
-            br#"{"decision":{"ask":{"need":"initial_project_dimensions"}}}"#,
-            &input
-        )
-        .is_ok()
-    );
+    assert!(washer_call("[47,6,3]", &input).is_err());
+    assert!(matches!(
+        washer_call(
+            r#"{"side_mm":47.5,"thickness_mm":3.4,"hole_diameter_mm":null}"#,
+            &json!({"text":"边长47.5毫米厚3.4毫米的方垫片","clarification":null})
+        ),
+        Ok(Choice::Call(_, InitialPlan::Ask { .. }))
+    ));
 }
 
 #[test]
 fn padded_provider_dimensions_preserve_the_exact_washer() {
-    let raw = br#"{"decision":{"create":{"dimensions":{"side_mm":47.5100,"thickness_mm":3.000,"hole_diameter_mm":6.200}}}}"#;
-    let ProjectAction::Create { dimensions } =
-        serde_json::from_slice::<Envelope>(raw).unwrap().decision
-    else {
-        panic!("expected a create decision");
-    };
+    let raw = r#"{"side_mm":47.5100,"thickness_mm":3.000,"hole_diameter_mm":6.200}"#;
+    let dimensions = serde_json::from_str::<crate::source_project::ProjectDimensions>(raw).unwrap();
     assert!(dimensions.goal().is_err(), "local protocol stays strict");
     let input = json!({"text":"方垫片，边长47.51，厚3，孔径6.2","clarification":null});
-    let Ok(ProjectAction::Create { dimensions }) = parse_decision(raw, &input) else {
+    let Ok(Choice::Call(_, InitialPlan::Create(dimensions))) = washer_call(raw, &input) else {
         panic!("expected a valid padded washer");
     };
     assert_eq!(
         dimensions.goal().unwrap().files()["dimensions.py"],
-        "SIDE_MM = 47.51\nHOLE_DIAMETER_MM = 6.2\nTHICKNESS_MM = 3\n",
+        "SIDE_MM = 47.51\nHOLE_DIAMETER_MM = 6.2\nTHICKNESS_MM = 3\n"
     );
 }

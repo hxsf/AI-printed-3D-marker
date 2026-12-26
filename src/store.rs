@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 pub struct Store {
     connection: Mutex<Connection>,
+    event_wake: tokio::sync::watch::Sender<Option<i64>>,
     root: PathBuf,
     pub(crate) managed_writers: crate::projects::ManagedWriters,
     pub(crate) claim_rejections: crate::remote_worker::ClaimRejections,
@@ -15,6 +16,7 @@ pub struct Store {
 
 enum AttemptOrigin<'a> {
     StagedStep,
+    BoxCopy,
     Resume {
         previous: &'a str,
         checkpoint: &'a Value,
@@ -119,7 +121,7 @@ impl Store {
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         // v15 belongs to a separate worker schema, which this branch cannot open.
-        if version > 14 && !matches!(version, 16..=22) {
+        if version > 14 && !matches!(version, 16..=23) {
             return Err(Error::internal("Unsupported database schema for this API"));
         }
         if version < 13 {
@@ -134,15 +136,52 @@ impl Store {
         // Both v6 branches used the same version for different tables. Run all additive DDL.
         // The old CHECK allowed only manual_recess. Preserve the durable
         // claim, owner and rowid (FIFO) while extending the fixed job types.
-        let upgrade_jobs = version < 22 && tx.query_row(
+        let upgrade_jobs = version < 23 && tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='remote_worker_jobs')",
             [], |r| r.get::<_,bool>(0),
         )?;
+        // SQLite retargets child FKs on a table rename. Keep the existing
+        // reservation journals and confirmation receipts with their jobs.
+        let mut dependents = Vec::new();
         if upgrade_jobs {
+            for table in ["remote_worker_reservations", "parameter_confirmations"] {
+                if tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+                    [table],
+                    |r| r.get::<_, bool>(0),
+                )? {
+                    if table == "parameter_confirmations" {
+                        tx.execute_batch("DROP TRIGGER IF EXISTS immutable_parameter_confirmation_update;
+                                          DROP TRIGGER IF EXISTS immutable_parameter_confirmation_delete;")?;
+                    }
+                    tx.execute_batch(&format!("ALTER TABLE {table} RENAME TO previous_{table};"))?;
+                    dependents.push(table);
+                }
+            }
             tx.execute_batch(
                 "DROP INDEX IF EXISTS one_claimed_remote_worker_job;
                 ALTER TABLE remote_worker_jobs RENAME TO previous_worker_jobs;",
             )?;
+        }
+        // v22 shipped both a single-command guard (15bb106) and a one-hop
+        // clarification guard (c6108fd). Only replace those exact sqlite_master
+        // definitions. A different guard with the same name is not ours.
+        let guard: Option<String> = tx
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type='trigger' AND
+             name='register_rect_pocket_parent' AND tbl_name='rect_pocket_parents'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if guard.is_some_and(|sql| {
+            matches!(
+                crate::snapshot::hash(sql.replace("\r\n", "\n").as_bytes()).as_str(),
+                "2015c7f6e3eacc1557c6347192b59bcd6e6ba578badf3aa43131506137d62e52"
+                    | "3f046cb0a1e41ac3397b2a9c65f22504c8717c8c942970eafe355ad9b862c99b"
+            )
+        }) {
+            tx.execute_batch("DROP TRIGGER register_rect_pocket_parent;")?;
         }
         let schema = include_str!("schema.sql");
         if version == 18 {
@@ -169,15 +208,39 @@ impl Store {
             };
             tx.execute_batch(&format!(
                 "INSERT INTO remote_worker_jobs({columns})
-                 SELECT {columns} FROM previous_worker_jobs;
-                 DROP TABLE previous_worker_jobs;"
+                 SELECT {columns} FROM previous_worker_jobs;"
             ))?;
+            for table in dependents {
+                tx.execute_batch(&format!(
+                    "INSERT INTO {table} SELECT * FROM previous_{table};
+                                          DROP TABLE previous_{table};"
+                ))?;
+            }
+            tx.execute_batch("DROP TABLE previous_worker_jobs;")?;
         }
-        tx.pragma_update(None, "user_version", 22)?;
+        tx.pragma_update(None, "user_version", 23)?;
         crate::feedback_budget::init(&tx, feedback_limit, version < 12)?;
         tx.commit()?;
+        // Only wake subscribers here. The connection mutex serializes their
+        // cursor reads after this transaction commits or rolls back. A hook
+        // notification alone can never expose an uncommitted event.
+        let (event_wake, _) = tokio::sync::watch::channel(Some(0));
+        let wake = event_wake.clone();
+        connection.update_hook(Some(move |action, db: &str, table: &str, row_id| {
+            if action == rusqlite::hooks::Action::SQLITE_INSERT && db == "main" && table == "events"
+            {
+                wake.send_if_modified(|last| {
+                    if last.is_none() {
+                        return false;
+                    }
+                    *last = Some(row_id);
+                    true
+                });
+            }
+        }));
         Ok(Self {
             connection: Mutex::new(connection),
+            event_wake,
             managed_writers: Default::default(),
             claim_rejections: Default::default(),
             root,
@@ -264,7 +327,10 @@ impl Store {
         }
         if let Some(goal) = crate::source_edit::SourceGoal::read(&input.goal) {
             goal.validate()?;
-            if goal.message.is_some() && !from_message {
+            if goal.target_pick.is_some()
+                || goal.model_intent.is_some()
+                || (goal.message.is_some() && !from_message)
+            {
                 return Err(Error::invalid(
                     "Message-bound source attempts must use /messages",
                 ));
@@ -287,7 +353,17 @@ impl Store {
                 crate::parameters::verify_source_goal(self.root(), tx, base, &goal, parameter)?;
             }
         }
-        self.replace_attempt(tx, sid, input, None)
+        let origin = if input.goal == crate::fcstd_box::GOAL {
+            if !from_message || input.base_preview_id.is_none() || current["state"] != "idle" {
+                return Err(Error::invalid(
+                    "A box copy needs a new, bound conversation message",
+                ));
+            }
+            Some(AttemptOrigin::BoxCopy)
+        } else {
+            None
+        };
+        self.replace_attempt(tx, sid, input, origin)
     }
 
     pub(crate) fn recess_edit_goal(
@@ -518,6 +594,7 @@ impl Store {
         sid: &str,
         message_id: i64,
         blocked: bool,
+        reply_to: Option<&str>,
     ) -> Result<Option<Value>> {
         let current = session(tx, sid)?;
         if !current["current_preview_id"].is_null() {
@@ -528,8 +605,11 @@ impl Store {
         if let Some(id) = current["current_attempt_id"].as_str() {
             let prior = attempt(tx, id)?;
             if let Some(goal) = ProjectDialogue::read(prior["goal"].as_str().unwrap()) {
-                if pending_clarification(&prior).is_some_and(ClarificationNeed::is_initial_project)
-                {
+                let need = pending_clarification(&prior);
+                if need == Some(ClarificationNeed::SourceQuestion) {
+                    // Managed ask is explicit. “Send separately” must start with no old context.
+                    clarification_of = reply_to.map(str::to_owned);
+                } else if need.is_some_and(ClarificationNeed::is_initial_project) {
                     clarification_of = Some(id.to_owned());
                 } else if prior["state"] == "running" {
                     correction_of = Some(id);
@@ -566,7 +646,12 @@ impl Store {
         // All starts, including Worker jobs and message-driven builds, pass here
         // inside the same immediate transaction, before allocation or supersession.
         let staged = matches!(origin, Some(AttemptOrigin::StagedStep));
-        crate::projects::admit_writer(self, tx, sid, origin.is_some() && !staged)?;
+        let box_copy = matches!(origin, Some(AttemptOrigin::BoxCopy));
+        if box_copy {
+            crate::projects::admit_attempt(self, tx, sid, false, true)?;
+        } else {
+            crate::projects::admit_writer(self, tx, sid, origin.is_some() && !staged)?;
+        }
         let revision = input
             .expected_input_revision
             .checked_add(1)
@@ -606,7 +691,7 @@ impl Store {
                 "attempt_corrected",
                 json!({"input_revision": revision, "previous_attempt_id": previous}),
             ),
-            None | Some(AttemptOrigin::StagedStep) => {
+            None | Some(AttemptOrigin::StagedStep | AttemptOrigin::BoxCopy) => {
                 ("attempt_started", json!({"input_revision":revision}))
             }
         };
@@ -784,6 +869,18 @@ impl Store {
         worker: Option<&str>,
     ) -> Result<Value> {
         let snapshot = crate::snapshot::validate(input.snapshot)?;
+        if worker.is_none()
+            && (matches!(
+                snapshot.identity["version"].as_str(),
+                Some("rect-pocket-v1" | "rect-pocket-v2")
+            ) || snapshot.identity["model_uid"]
+                .as_str()
+                .is_some_and(|uid| uid.starts_with("local-pocket-")))
+        {
+            return Err(Error::invalid(
+                "Pocket roots require a matching Worker claim or admitted import",
+            ));
+        }
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         crate::step_import::reject_generic(&tx, aid)?;
@@ -807,6 +904,45 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(result)
+    }
+
+    // Only the private root transaction may install an editable pocket.
+    // No HTTP-supplied snapshot can claim this binding.
+    #[cfg(feature = "pcb-inspect")]
+    pub(crate) fn archive_pocket_in(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        sid: &str,
+        snapshot: &crate::snapshot::ValidatedSnapshot,
+        created: bool,
+    ) -> Result<Value> {
+        if snapshot.identity["version"] != "rect-pocket-v1"
+            || !snapshot.manifest["base_preview_id"].is_null()
+        {
+            return Err(Error::invalid("Expected a reconstructed pocket root"));
+        }
+        let attempt = self.start_attempt_in(
+            tx,
+            sid,
+            StartAttempt {
+                expected_input_revision: 0,
+                base_preview_id: None,
+                goal: if created {
+                    "按对话尺寸创建顶面居中矩形盲槽板".into()
+                } else {
+                    "按受支持的尺寸重建本机可编辑副本".into()
+                },
+            },
+            false,
+        )?;
+        self.archive_validated(
+            tx,
+            attempt["id"].as_str().ok_or_else(Error::missing)?,
+            1,
+            true,
+            false,
+            snapshot,
+        )
     }
 
     pub(crate) fn start_step_in(&self, tx: &Connection, sid: &str) -> Result<String> {
@@ -839,6 +975,37 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn archive_fcstd(
+        &self,
+        aid: &str,
+        input: crate::contract::SnapshotInput,
+        edit: Option<&Value>,
+    ) -> Result<Value> {
+        let mut conn = self.connection()?;
+        if let Some(edit) = edit {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let row = attempt(&tx, aid)?;
+            let rev = row["input_revision"].as_i64().ok_or_else(Error::missing)?;
+            let (parent, _) = crate::fcstd_box::Target::bound(&tx, &row)?;
+            let snapshot = crate::snapshot::validate_box_copy(input, &parent, edit)?;
+            let result = self.archive_validated(&tx, aid, rev, true, false, &snapshot)?;
+            tx.commit()?;
+            return Ok(result);
+        }
+        let data = crate::message_files::frozen_fcstd(&conn, aid)?;
+        let snapshot = crate::snapshot::validate_fcstd(input, &data)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let a = fence(&tx, aid, 1, true)?;
+        if a["model_uid"] != snapshot.identity["model_uid"] || !a["base_preview_id"].is_null() {
+            return Err(Error::reference(
+                "The FCStd does not belong to this empty session",
+            ));
+        }
+        let result = self.archive_validated(&tx, aid, 1, true, false, &snapshot)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
     fn archive_validated(
         &self,
         tx: &Connection,
@@ -862,6 +1029,13 @@ impl Store {
         // Eligibility, CAD/base association and parameter-diff metadata bindings
         // are checked under the same write fence as the archive commit.
         let a = fence(tx, aid, revision, true)?;
+        if a["goal"] == crate::fcstd_box::GOAL
+            && snapshot.manifest["source"]["kind"] != "frozen_fcstd"
+        {
+            return Err(Error::invalid(
+                "Box copies require the isolated document runner",
+            ));
+        }
         if crate::source_edit::is_source_goal(a["goal"].as_str().unwrap()) != source_build {
             return Err(Error::invalid(
                 "Source snapshots must come from the isolated build runner",
@@ -869,6 +1043,9 @@ impl Store {
         }
         if let Some(project) = ProjectGoal::for_attempt(&a) {
             project.verify_result(&a["model_uid"], snapshot)?;
+        }
+        if let Some(root) = crate::source_project::ManagedRoot::for_attempt(&a) {
+            root.verify_result(&a["model_uid"], snapshot)?;
         }
         let sid = a["session_id"].as_str().unwrap();
         validate_cad_base(
@@ -878,8 +1055,11 @@ impl Store {
             snapshot,
             &manifest.sha256,
         )?;
-        if crate::source_edit::SourceGoal::read(a["goal"].as_str().unwrap())
-            .is_some_and(|goal| goal.parameter.is_some())
+        let native = crate::source_project::NATIVE_VERSION;
+        let mut part = None;
+        let mut source_edit = None;
+        if let Some(goal) = crate::source_edit::SourceGoal::read(a["goal"].as_str().unwrap())
+            && (goal.parameter.is_some() || crate::provider::source::authorized(tx, aid, &a))
         {
             let base = a["base_preview_id"].as_str().ok_or_else(Error::missing)?;
             let before: Value = tx.query_row(
@@ -887,7 +1067,38 @@ impl Store {
                 [base],
                 |row| parse(row.get(0)?),
             )?;
-            crate::parameter_diff::validate_result(snapshot, &before)?;
+            // A source patch must not silently downgrade a native project to
+            // mesh/STEP output or change a CadQuery project into a native one.
+            if (before["version"] == native) != (snapshot.identity["version"] == native) {
+                return Err(Error::invalid(
+                    "Source edit changed the selected FreeCAD engine",
+                ));
+            }
+            if before["version"] == native {
+                // Resolve the frozen mark again under the archive write fence.
+                part = crate::source_edit::ParameterDiffBase::managed(tx, aid, base, &before)?
+                    .selected_part;
+            }
+            let report = crate::parameter_diff::validate_target(
+                snapshot,
+                &before,
+                part.as_ref().map(|p| p.part_id.as_str()),
+            )?;
+            if before["version"] == native {
+                let change = &report["changes"][0];
+                let regions = &change["regions"];
+                source_edit = Some(json!({
+                    "base_preview_id":base,
+                    "target_part":part.as_ref().map(|p| p.part_id.as_str()).or(before["part_id"].as_str()),
+                    "target_pick":goal.target_pick,
+                    "model_intent":goal.model_intent,
+                    "added_mm3":regions["added"]["volume_mm3"],
+                    "removed_mm3":regions["removed"]["volume_mm3"],
+                }));
+            }
+        }
+        if source_build && snapshot.identity["version"] == native {
+            crate::source_project::verify_native(snapshot, part.as_ref())?;
         }
         crate::parameters::validate_result(tx, &a, snapshot, complete)?;
         let pid = id();
@@ -932,19 +1143,19 @@ impl Store {
             "UPDATE sessions SET current_preview_id=?1 WHERE id=?2",
             params![pid, sid],
         )?;
-        event(
-            tx,
-            sid,
-            aid,
-            Some(&pid),
-            "preview",
-            json!({"preview_id":pid}),
-        )?;
+        let mut payload = json!({"preview_id":pid});
+        if let Some(edit) = source_edit {
+            payload["source_edit"] = edit;
+        }
+        event(tx, sid, aid, Some(&pid), "preview", payload)?;
         if complete {
             finish_attempt(tx, aid, sid, "completed")?;
         }
         // Geometry-only origins have no editable source or synthetic Git history.
-        if snapshot.manifest["source"]["kind"] != "frozen_step" {
+        if !matches!(
+            snapshot.manifest["source"]["kind"].as_str(),
+            Some("frozen_step" | "frozen_fcstd")
+        ) {
             // The attempt is fenced for the entire operation. Git objects are pinned
             // before SQLite makes the preview, its event and any completion visible.
             let commit = crate::source_git::archive(self.root(), tx, &pid)?;
@@ -1133,14 +1344,17 @@ impl Store {
         if let Some(need) = input.clarification {
             let scripted_text = RecessGoal::scripted(a["goal"].as_str().unwrap())
                 .is_some_and(|goal| goal.dialogue.is_some() && goal.depth_mm.is_none());
-            if !(if need.is_initial_project() {
-                ProjectDialogue::read(a["goal"].as_str().unwrap()).is_some()
-                    && a["checkpoint"].is_null()
-            } else if need.is_source() {
-                source_dialogue
-            } else {
-                scripted_text
-            }) || !a["checkpoint"].is_null()
+            // Only an authenticated managed model tool can pause its own dialogue.
+            if need == ClarificationNeed::SourceQuestion
+                || !(if need.is_initial_project() {
+                    ProjectDialogue::read(a["goal"].as_str().unwrap()).is_some()
+                        && a["checkpoint"].is_null()
+                } else if need.is_source() {
+                    source_dialogue
+                } else {
+                    scripted_text
+                })
+                || !a["checkpoint"].is_null()
                 || input.source_tool.is_some()
                 || input.tool_timing.is_some()
                 || input.preview_id.is_some()
@@ -1184,8 +1398,8 @@ impl Store {
                 path,
                 sha256,
                 byte_length,
-            }) => ProjectGoal::for_attempt(&a).is_some_and(|project| {
-                project.files().get(path).is_some_and(|text| {
+            }) => crate::source_project::initial_files(&a).is_some_and(|files| {
+                files.get(path).is_some_and(|text| {
                     *byte_length == text.len() && *sha256 == crate::snapshot::hash(text.as_bytes())
                 })
             }),
@@ -1213,7 +1427,7 @@ impl Store {
                         && matches!(timing.status, ToolStatus::Started)
                         && (crate::source_edit::SourceGoal::read(a["goal"].as_str().unwrap())
                             .is_some()
-                            || ProjectGoal::for_attempt(&a).is_some())
+                            || crate::source_project::initial_files(&a).is_some())
                 }
             };
             if !valid || input.preview_id.is_some() {
@@ -1274,14 +1488,27 @@ impl Store {
         Ok(result)
     }
 
+    pub(crate) fn subscribe_events(&self) -> tokio::sync::watch::Receiver<Option<i64>> {
+        self.event_wake.subscribe()
+    }
+
+    /// Terminate long-lived response bodies before graceful HTTP shutdown.
+    pub fn close_event_streams(&self) {
+        self.event_wake.send_replace(None);
+    }
+
     pub fn events(&self, sid: &str, after: i64) -> Result<Vec<Value>> {
+        self.event_page(sid, after, 1000)
+    }
+
+    pub(crate) fn event_page(&self, sid: &str, after: i64, limit: usize) -> Result<Vec<Value>> {
         if after < 0 {
             return Err(Error::invalid("after must be nonnegative"));
         }
         let conn = self.connection()?;
         session(&conn, sid)?;
-        let mut stmt = conn.prepare("SELECT id,attempt_id,preview_id,kind,payload FROM events WHERE session_id=?1 AND id>?2 ORDER BY id LIMIT 1000")?;
-        Ok(stmt.query_map(params![sid,after], |r| Ok(json!({"id":r.get::<_,i64>(0)?,"session_id":sid,"attempt_id":r.get::<_,String>(1)?,"preview_id":r.get::<_,Option<String>>(2)?,"kind":r.get::<_,String>(3)?,"payload":parse(r.get(4)?)?})))?
+        let mut stmt = conn.prepare("SELECT id,attempt_id,preview_id,kind,payload FROM events WHERE session_id=?1 AND id>?2 ORDER BY id LIMIT ?3")?;
+        Ok(stmt.query_map(params![sid,after,limit], |r| Ok(json!({"id":r.get::<_,i64>(0)?,"session_id":sid,"attempt_id":r.get::<_,String>(1)?,"preview_id":r.get::<_,Option<String>>(2)?,"kind":r.get::<_,String>(3)?,"payload":parse(r.get(4)?)?})))?
             .collect::<std::result::Result<Vec<_>,_>>()?)
     }
 }

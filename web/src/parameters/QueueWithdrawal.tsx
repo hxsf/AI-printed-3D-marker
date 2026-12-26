@@ -138,7 +138,8 @@ function Withdrawal({ session, attempt, pending, stop, refresh, owner, submissio
 
   if (owner ? !control : !saved) return null
   const field = attempt.parameter_edit!
-  const label = field.parameter_id === 'thickness_mm' ? '厚度' : field.parameter_id === 'hole_diameter_mm' ? '孔径' : undefined
+  const label = field.parameter_id === 'side_mm' ? '边长' : field.parameter_id === 'thickness_mm' ? '厚度'
+    : field.parameter_id === 'hole_diameter_mm' ? '孔径' : undefined
   return <>
     {saved && <>
       <span>{previewName(saved.preview)}{label && ` → ${label} ${field.value} mm`}</span>

@@ -109,7 +109,7 @@ pub struct ProjectDecisionInput {
 
 pub fn accepted_project(checkpoint: &Value) -> Option<ProjectGoal> {
     (checkpoint["schema"] == CHECKPOINT)
-        .then(|| ProjectGoal::read(&checkpoint["project"].to_string()))
+        .then(|| ProjectGoal::read_frozen_initial(checkpoint["project"].clone()))
         .flatten()
 }
 
@@ -158,11 +158,19 @@ impl Store {
                             .as_i64()
                             .is_some_and(|prior| prior < revision) =>
                 {
-                    json!({
+                    let mut answer = json!({
                         "attempt_id": prior_id, "input_revision": prior["input_revision"],
                         "message_id": origin.message_id, "text": message(origin.message_id)?,
                         "need": need, "question": need.question(),
-                    })
+                    });
+                    let checkpoint = &prior["checkpoint"];
+                    if checkpoint["provider_tool"].is_string() {
+                        answer["tool"] = checkpoint["provider_tool"].clone();
+                        answer["question"] = checkpoint["question"].clone();
+                        answer["known_mm"] = checkpoint["known_mm"].clone();
+                        answer["missing"] = checkpoint["missing"].clone();
+                    }
+                    answer
                 }
                 _ => {
                     return Err(Error::reference(
@@ -187,16 +195,29 @@ impl Store {
     ) -> Result<Option<ProjectGoal>> {
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let accepted = self.accept_project_decision_in(&tx, id, input)?;
+        // Managed source-agent builds keep the existing project wire format.
+        let accepted = self.accept_decision(&tx, id, input, ProjectDimensions::goal)?;
         tx.commit()?;
         Ok(accepted)
     }
 
-    pub(crate) fn accept_project_decision_in(
+    pub(crate) fn accept_worker_project_decision_in(
         &self,
         conn: &Connection,
         id: &str,
         input: ProjectDecisionInput,
+    ) -> Result<Option<ProjectGoal>> {
+        // Both local and configured-model Worker admissions freeze the same
+        // installed declaration in the job's existing write transaction.
+        self.accept_decision(conn, id, input, ProjectDimensions::worker_goal)
+    }
+
+    fn accept_decision(
+        &self,
+        conn: &Connection,
+        id: &str,
+        input: ProjectDecisionInput,
+        freeze: fn(&ProjectDimensions) -> Result<ProjectGoal>,
     ) -> Result<Option<ProjectGoal>> {
         let revision = input.input_revision;
         if let ProjectAction::Ask { need } = input.decision {
@@ -228,7 +249,7 @@ impl Store {
             ));
         }
         let accepted = if let ProjectAction::Create { dimensions } = input.decision {
-            let project = dimensions.goal()?;
+            let project = freeze(&dimensions)?;
             let checkpoint = json!({"schema": CHECKPOINT, "project": project});
             conn.execute(
                 "UPDATE attempts SET checkpoint=?1 WHERE id=?2",

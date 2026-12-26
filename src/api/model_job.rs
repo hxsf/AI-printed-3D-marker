@@ -24,7 +24,7 @@ fn lookup(conn: &Connection, aid: &str) -> Result<Option<Job>> {
     let Some(job) = dispatch(conn, aid)?.filter(|job| {
         matches!(
             job.kind.as_str(),
-            "manual_recess" | "initial_square_washer" | "washer_hole"
+            "manual_recess" | "initial_square_washer" | "initial_rect_pocket" | "washer_hole"
         )
     }) else {
         return Ok(None);
@@ -84,12 +84,10 @@ fn lookup(conn: &Connection, aid: &str) -> Result<Option<Job>> {
     }))
 }
 
-pub(super) fn read_session(store: &Store, sid: &str) -> Result<Value> {
-    let mut conn = store.connection()?;
-    let tx = conn.transaction()?;
-    let mut row = session(&tx, sid)?;
+pub(super) fn read_session(store: &Store, tx: &Connection, sid: &str) -> Result<Value> {
+    let mut row = session(tx, sid)?;
     if let Some(aid) = row["current_attempt_id"].as_str()
-        && let Some(job) = lookup(&tx, aid)?
+        && let Some(job) = lookup(tx, aid)?
     {
         // Live queue evidence belongs to this session poll, never to the
         // historical attempt or the authorization/cancellation decision.
@@ -101,7 +99,6 @@ pub(super) fn read_session(store: &Store, sid: &str) -> Result<Value> {
         }
         row["worker_job"] = job.view();
     }
-    tx.commit()?;
     Ok(row)
 }
 

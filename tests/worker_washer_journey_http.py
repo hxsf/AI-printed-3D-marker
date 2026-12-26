@@ -105,7 +105,7 @@ def check(bins, web, tmp):
         expected = [WRONG, SIDE, HEIGHT, BORE, CHANGE, "8.8 mm", CHANGE]
         assert [d["text"] for _, d in calls] == expected
         declared = {p["id"]: p["value"] for p in calls[-1][1]["parameters"]}
-        assert declared == dict(hole_diameter_mm=9.25, thickness_mm=5)
+        assert declared == DIMS
         # A locked tab sends no provider headers. This reply cannot change the hole.
         ctx = source_context(old, get(root)["input_revision"], question)
         bare = submit(text="8.8 mm", attachments=[], source_context=ctx)

@@ -29,7 +29,7 @@ ASK = "这版用来装配，想调整一下厚度"
 ANSWER = "5.5 mm"
 EDIT = dict(edit=dict(parameter_id="thickness_mm", value=5))
 BAD = {
-    "未知项 5 mm": dict(edit=dict(parameter_id="side_mm", value=5)),
+    "未知项 5 mm": dict(edit=dict(parameter_id="length_mm", value=5)),
     "厚 31 mm": dict(edit=dict(parameter_id="thickness_mm", value=31)),
     "厚 5.001 mm": dict(edit=dict(parameter_id="thickness_mm", value=5.001)),
     "厚 4 mm": dict(edit=dict(parameter_id="thickness_mm", value=4)),
@@ -52,7 +52,10 @@ def fixture(data, schema, waiting, release):
     choices = schema["properties"]["decision"]["anyOf"]
     patch = choices[0]["properties"]["edit"]
     assert not patch["additionalProperties"] and set(patch["required"]) == {"parameter_id", "value"}
-    assert patch["properties"]["parameter_id"]["enum"] == ["hole_diameter_mm", "thickness_mm"]
+    bound = text in (ANSWER, "6 mm") and data["clarification"] is not None
+    targets = ["thickness_mm"] if bound else [p["id"] for p in data["parameters"]]
+    assert patch["properties"]["parameter_id"]["enum"] == targets
+    assert any("adjust" in c.get("properties", {}) for c in choices) == (not bound)
     assert all("create" not in c.get("properties", {}) for c in choices)
     if text == ASK:
         return dict(ask=dict(need="source_washer_thickness"))
@@ -148,7 +151,8 @@ def online(page, tmp, get, proc, endpoint, calls, waiting, release):
     open_history(page, old)
     archives = [download_archive(page, p)[1] for p in (old, current)]
     declared = get(f"/v1/previews/{old['id']}/editable-parameters")
-    assert declared["manual_rebuild_available"] and len(declared["parameters"]) == 2
+    assert declared["manual_rebuild_available"] and len(declared["parameters"]) == 3
+    assert {p["id"]: p["value"] for p in declared["parameters"]} == CREATE["create"]["dimensions"]
     assert get(root)["current_preview_id"] == current["id"]
     # A visible latest candidate alone must not stand in for a selected archive.
     unbound = submit(text=DIRECT, attachments=[], source_context=dict(
@@ -345,7 +349,7 @@ def intent_guard(browser, bins, web, tmp, sid, old, before):
         frozen = snapshots(get, sid)
         assert frozen[-1][0]["parameters"]["thickness_mm"] == 5.25
         declared = get(f"/v1/previews/{old['id']}/editable-parameters")["parameters"]
-        assert {p["id"]: p["value"] for p in declared} == {"hole_diameter_mm": 8, "thickness_mm": 4}
+        assert {p["id"]: p["value"] for p in declared} == CREATE["create"]["dimensions"]
         initial = jobs(tmp)
         receipts = []
         decision = None

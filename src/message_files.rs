@@ -1,13 +1,16 @@
-//! Opaque, single-use conversation files. No preview identity, path, Worker or Agent input.
+//! Single-use conversation files. Staging or sending bytes never starts CAD.
+//! Only an explicit authorized action may build model.py or inspect a saved FCStd.
 use crate::{
     api::{no_store, run},
-    conversation::session_exists,
+    conversation::{FileAction, session_exists},
+    provider::Provider,
     snapshot::hash,
+    source_project::{ENTRYPOINT, ManagedRoot, SourceEngine},
     step_import::bounded_step_bytes,
     store::{Error, Result, Store},
 };
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Path, Request, State},
     http::{StatusCode, header},
     middleware,
@@ -23,6 +26,8 @@ use uuid::Uuid;
 
 const V18_FILE_BYTES: usize = 512 * 1024;
 const FILE_BYTES: usize = 1024 * 1024;
+const PYTHON: &str = "text/x-python";
+const FCSTD: &str = "application/x-extension-fcstd";
 const PENDING_FILES: usize = 16;
 const PENDING_BYTES: usize = 8 * 1024 * 1024;
 
@@ -151,14 +156,21 @@ pub(crate) struct FileReceipt {
 }
 
 fn receipt(row: &Row<'_>) -> rusqlite::Result<FileReceipt> {
+    // Each typed upload has a disjoint, immutable filename namespace.
+    let display_name: Option<String> = row.get(5)?;
     Ok(FileReceipt {
         session_id: row.get(0)?,
         file_id: row.get(1)?,
         version: row.get(2)?,
         sha256: row.get(3)?,
         byte_length: row.get(4)?,
-        media_type: "model/step".into(),
-        display_name: row.get(5)?,
+        media_type: match display_name.as_deref() {
+            Some(ENTRYPOINT) => PYTHON,
+            Some(name) if name.to_ascii_lowercase().ends_with(".fcstd") => FCSTD,
+            _ => "model/step",
+        }
+        .into(),
+        display_name,
     })
 }
 
@@ -170,7 +182,7 @@ fn check_id(fid: &str) -> Result<()> {
 }
 
 // Optional metadata only. Unsafe or unrepresentable names use the old digest label.
-fn display_name(req: &Request) -> Option<String> {
+fn display_name(req: &Request, media: &str) -> Option<String> {
     let mut headers = req.headers().get_all("x-file-name-base64").iter();
     let encoded = headers.next()?.as_bytes();
     // 255 UTF-8 bytes encode to exactly 340 Base64 characters.
@@ -178,9 +190,15 @@ fn display_name(req: &Request) -> Option<String> {
         return None;
     }
     let name = String::from_utf8(STANDARD.decode(encoded).ok()?).ok()?;
+    if media == PYTHON {
+        return (name == ENTRYPOINT).then_some(name);
+    }
     let (stem, ext) = name.rsplit_once('.')?;
     if stem.trim_matches([' ', '.']).is_empty()
-        || !(ext.eq_ignore_ascii_case("step") || ext.eq_ignore_ascii_case("stp"))
+        || !match media {
+            FCSTD => ext.eq_ignore_ascii_case("fcstd"),
+            _ => ext.eq_ignore_ascii_case("step") || ext.eq_ignore_ascii_case("stp"),
+        }
         || name.contains(['/', '\\', ':', '<', '>', '"', '|', '?', '*'])
         || name.chars().any(|c| {
             c.is_control() || matches!(c, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
@@ -194,16 +212,58 @@ fn display_name(req: &Request) -> Option<String> {
 async fn stage(
     State(store): State<Arc<Store>>,
     Path((sid, fid)): Path<(String, String)>,
+    provider: Option<Extension<Provider>>,
     req: Request,
 ) -> Result<(StatusCode, Json<FileReceipt>)> {
     check_id(&fid)?;
-    let name = display_name(&req);
+    let media = match req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+    {
+        Some(PYTHON) => PYTHON,
+        Some(FCSTD) => FCSTD,
+        _ => "model/step",
+    };
+    let name = display_name(&req, media);
+    if media != "model/step" {
+        Provider::authorize_file(provider.as_ref().map(|p| &p.0), req.headers())?;
+        if name.is_none()
+            || req.headers().contains_key(header::CONTENT_ENCODING)
+            || req.headers().get_all(header::CONTENT_TYPE).iter().count() != 1
+        {
+            return Err(Error::invalid(
+                "请选择未编码的单个 model.py 或 FCStd 文件。",
+            ));
+        }
+    }
     let expected = req
         .headers()
         .get("x-content-sha256")
         .cloned()
         .ok_or_else(|| Error::invalid("Supply X-Content-SHA256 for the selected file"))?;
-    let data = bounded_step_bytes(req, FILE_BYTES).await?;
+    let data = if media != "model/step" {
+        let limit = if media == FCSTD {
+            FILE_BYTES
+        } else {
+            ManagedRoot::MAX_FILE_BYTES
+        };
+        tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            axum::body::to_bytes(req.into_body(), limit),
+        )
+        .await
+        .map_err(|_| Error::new(408, "file_timeout", "附件上传超时。"))?
+        .map_err(|_| {
+            if media == FCSTD {
+                Error::new(413, "file_too_large", "FCStd 文件不能超过 1 MiB。")
+            } else {
+                Error::new(413, "source_too_large", "model.py 不能超过 64 KiB。")
+            }
+        })?
+    } else {
+        bounded_step_bytes(req, FILE_BYTES).await?
+    };
     let digest = hash(&data);
     if data.is_empty() || expected.as_bytes() != digest.as_bytes() {
         return Err(Error::invalid(
@@ -238,7 +298,7 @@ async fn stage(
                 tx.commit()?;
                 return Err(Error::new(410, "file_gone", "Use a new upload ID"));
             };
-            if saved.sha256 != digest || saved.byte_length != data.len() {
+            if saved.sha256 != digest || saved.byte_length != data.len() || saved.media_type != media {
                 return Err(Error::new(
                     409,
                     "submission_conflict",
@@ -329,7 +389,7 @@ pub(crate) fn bind(
     sid: &str,
     submission: &str,
     file: &FileReceipt,
-) -> Result<()> {
+) -> Result<Vec<u8>> {
     let invalid = || Error::reference("Select an unexpired, unsent file version from this session");
     let (saved, data) = conn
         .query_row(
@@ -345,8 +405,60 @@ pub(crate) fn bind(
     if &saved != file {
         return Err(invalid());
     }
-    verified(data, &saved)?;
-    Ok(())
+    verified(data, &saved)
+}
+
+pub(crate) enum BoundFile {
+    Source(ManagedRoot),
+    FrozenFcstd,
+}
+
+impl FileReceipt {
+    pub(crate) fn resolve(&self, action: &FileAction, data: Vec<u8>) -> Result<BoundFile> {
+        match action {
+            FileAction::ImportFcstd
+                if self.media_type == FCSTD && data.starts_with(b"PK\x03\x04") =>
+            {
+                Ok(BoundFile::FrozenFcstd)
+            }
+            FileAction::BuildFreecad
+                if self.media_type == PYTHON
+                    && self.display_name.as_deref() == Some(ENTRYPOINT) =>
+            {
+                let invalid =
+                    || Error::invalid("请选择 UTF-8 格式的 FreeCAD model.py（最多 64 KiB）。");
+                ManagedRoot::new(
+                    SourceEngine::Freecad,
+                    String::from_utf8(data).map_err(|_| invalid())?,
+                )
+                .map(BoundFile::Source)
+                .ok_or_else(invalid)
+            }
+            _ => Err(Error::invalid(
+                "文件类型与操作不符，请选择原生 FCStd 工程或 model.py 源文件。",
+            )),
+        }
+    }
+}
+
+// Only this authenticated message can supply the bytes. The job never takes
+// a path, raw HTTP payload, model text or a mutable session selection.
+pub(crate) fn frozen_fcstd(conn: &Connection, aid: &str) -> Result<Vec<u8>> {
+    let (saved, data) = conn.query_row(
+        "SELECT f.session_id,f.file_id,f.version,f.sha256,f.byte_length,f.display_name,f.content
+         FROM conversation_source_inputs i JOIN conversation_messages m ON i.message_id=m.id
+         JOIN conversation_files f ON m.session_id=f.session_id AND m.submission_id=f.submission_id
+         JOIN attempts a ON a.id=i.attempt_id AND a.session_id=f.session_id
+         WHERE a.id=?1 AND a.input_revision=1 AND a.base_preview_id IS NULL
+           AND json_extract(i.outcome,'$.decision')='fcstd_import'
+           AND json_extract(i.outcome,'$.attempt_id')=a.id",
+        [aid],
+        |r| Ok((receipt(r)?, r.get(6)?)),
+    )?;
+    if saved.media_type != FCSTD {
+        return Err(Error::missing());
+    }
+    verified(data, &saved)
 }
 
 pub(crate) fn decorate(conn: &Connection, mut message: Value) -> Result<Value> {

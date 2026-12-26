@@ -36,6 +36,7 @@ pub enum ClarificationNeed {
     Target,
     Depth,
     ValidDepth,
+    SourceQuestion,
     SourceTargets,
     SourceOpeningValue,
     SourceBoreValue,
@@ -44,6 +45,8 @@ pub enum ClarificationNeed {
     SourceWasherCommand,
     SourceWasherParameter,
     SourceWasherThickness,
+    SourcePocketDepth,
+    SourcePocketIncrement,
     SourceLayout,
     SourceUnchanged,
     InitialProjectDimensions,
@@ -57,7 +60,8 @@ impl ClarificationNeed {
     pub(crate) fn is_source(self) -> bool {
         matches!(
             self,
-            Self::SourceTargets
+            Self::SourceQuestion
+                | Self::SourceTargets
                 | Self::SourceOpeningValue
                 | Self::SourceBoreValue
                 | Self::SourceBoreScope
@@ -65,6 +69,8 @@ impl ClarificationNeed {
                 | Self::SourceWasherCommand
                 | Self::SourceWasherParameter
                 | Self::SourceWasherThickness
+                | Self::SourcePocketDepth
+                | Self::SourcePocketIncrement
                 | Self::SourceLayout
                 | Self::SourceUnchanged
         )
@@ -73,7 +79,10 @@ impl ClarificationNeed {
     pub(crate) fn is_parameter_question(self) -> bool {
         matches!(
             self,
-            Self::SourceWasherParameter | Self::SourceWasherThickness
+            Self::SourceWasherParameter
+                | Self::SourceWasherThickness
+                | Self::SourcePocketDepth
+                | Self::SourcePocketIncrement
         )
     }
 
@@ -86,6 +95,7 @@ impl ClarificationNeed {
             Self::ValidDepth => {
                 "目标孔深是多少？请给出大于 0 mm、小于 6 mm 且不同于原孔深 1.8 mm 的值。"
             }
+            Self::SourceQuestion => "请补充本次建模所需的信息。",
             Self::SourceTargets => {
                 "要修改开口半径、通孔半径，还是两者？请给出带 mm 的绝对值。公开 B 样件支持开口 10–15 mm、通孔 1.2–2.2 mm。"
             }
@@ -110,6 +120,8 @@ impl ClarificationNeed {
             Self::SourceWasherThickness => {
                 "要把所选方垫片的厚度改到多少？请给出 1–30 mm 的绝对值，最多两位小数，例如「5 mm」。"
             }
+            Self::SourcePocketDepth => "所选盲槽要加深到多少毫米？请给出目标槽深。",
+            Self::SourcePocketIncrement => "要在所选版本上再加深多少毫米？",
             Self::SourceLayout => {
                 "选定版本没有可唯一识别的样件参数。请选带开口和通孔参数的公开 B 样件预览，或补充要修改的位置。"
             }
@@ -410,6 +422,11 @@ pub enum CadReviewInput {
     },
     MeasureDistance {
         points: [MeasurementPick; 2],
+    },
+    // Only the managed planner may supply the two archived part IDs.
+    #[serde(skip)]
+    PartInterference {
+        parts: [String; 2],
     },
     MeasureCircle {
         edge: GeometryReference,

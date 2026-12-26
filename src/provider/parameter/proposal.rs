@@ -1,6 +1,6 @@
 //! User confirmation of one checked suggestion. No provider call, new
 //! interpretation of the message, or client-supplied edit is allowed here.
-use super::{Change, Operation, dialogue, load};
+use super::{Change, Operation, checked_edit, dialogue, load};
 use crate::{
     api::{Body, run},
     contract::{ClarificationNeed, StartParameterEdit, pending_clarification},
@@ -78,6 +78,7 @@ impl Plan {
             ..
         } = change;
         let label = match parameter_id.as_str() {
+            "side_mm" => "边长",
             "thickness_mm" => "厚度",
             "hole_diameter_mm" => "孔径",
             _ => return Err(stale()),
@@ -140,31 +141,36 @@ impl Plan {
     }
 
     fn recheck(&self, store: &Store, conn: &Connection, row: &Value) -> Result<()> {
-        let (obs, _, _) = load(store, conn, row)?;
+        let (obs, super::Target::Washer(project, profile)) = load(store, conn, row)? else {
+            return Err(stale());
+        };
         let change = &self.change;
-        let current = obs["parameters"]
-            .as_array()
-            .and_then(|entries| {
-                entries
-                    .iter()
-                    .find(|entry| entry["id"] == change.parameter_id && entry["unit"] == "mm")
-            })
-            .and_then(|entry| entry["value"].as_f64())
-            .ok_or_else(stale)?;
-        let operand = provider_mm(&change.operand.to_string())
-            .filter(|v| *v > 0.0)
-            .ok_or_else(stale)?;
-        let fresh = Change::new(
+        let fresh = checked_edit(
+            &obs,
+            profile,
             change.parameter_id.clone(),
             change.operation,
-            current,
-            operand,
-        );
-        if Self::bind(conn, row, fresh)? != *self {
+            provider_mm(&change.operand.to_string()).ok_or_else(stale)?,
+            Some(change.current_value),
+        )
+        .map_err(|_| stale())?;
+        if fresh.direct
+            || Self::bind(conn, row, fresh.change)? != *self
+            || project.patched_parameter(&fresh.goal).is_err()
+        {
             return Err(stale());
         }
         Ok(())
     }
+}
+
+#[test]
+fn side_plan_names_the_frozen_dimension_and_result() {
+    let change = Change::new("side_mm".into(), Operation::Increase, 40.0, 6.0);
+    assert_eq!(
+        Plan::summary(3, &change).unwrap(),
+        "修订 3 · 建议将边长（side_mm）从 40 mm 增加 6 mm 至 46 mm。"
+    );
 }
 
 // The planning transaction already holds the writer and the settings lock.

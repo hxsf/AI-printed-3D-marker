@@ -70,6 +70,10 @@
 
 .history { padding: 0 12px 12px; }
 .history-item { margin: 0 0 11px; }
+.step-download { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 8px; }
+.history-item .step-download { margin-top: 5px; }
+.step-download small { font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+.step-download small:not(.error-text) { color: var(--muted); }
 .history-item details { margin-top: 4px; font-size: 11px; color: var(--muted); padding: 0 2px; }
 .history-item summary { cursor: pointer; }
 .history-item dl { display: grid; grid-template-columns: 68px 1fr; gap: 5px; }

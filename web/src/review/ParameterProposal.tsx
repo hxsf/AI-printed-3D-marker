@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import { parseParameter, readDeclaration } from '../parameters/api'
 import { archiveSha256, json, RequestError, writeError } from './api'
 import type { SessionAttempt, SessionEvent, SessionReview } from './api'
 import type { Message, SourceContext } from './conversation'
@@ -15,7 +16,7 @@ interface Plan {
   base_input_revision: number
   source_commit_id: string
   change: {
-    parameter_id: 'thickness_mm' | 'hole_diameter_mm'
+    parameter_id: 'thickness_mm' | 'hole_diameter_mm' | 'side_mm'
     operation: 'set' | 'increase' | 'decrease'
     unit: 'mm'
     current_value: number
@@ -56,7 +57,9 @@ export function proposalForMessage(session: SessionReview | undefined, message: 
   if (!base || base.session_id !== session.id || base.input_revision !== plan.base_input_revision ||
       !base.source_commit_id || base.source_commit_id !== plan.source_commit_id ||
       base.binding_status !== 'bound' || base.cad_identity?.part_id !== 'square-washer' ||
-      change.unit !== 'mm' || !['thickness_mm', 'hole_diameter_mm'].includes(change.parameter_id) ||
+      change.unit !== 'mm' || !['thickness_mm', 'hole_diameter_mm', 'side_mm'].includes(change.parameter_id) ||
+      (change.parameter_id === 'side_mm' && (base.parameters?.units !== 'mm' ||
+        base.parameters.side_mm !== change.current_value)) ||
       !['set', 'increase', 'decrease'].includes(change.operation) ||
       ![change.current_value, change.operand, change.target_value].every(value => Number.isFinite(value) && value > 0)) return
   const summary = events.find(e => e.kind === 'progress' && e.attempt_id === plan.question_id &&
@@ -114,7 +117,20 @@ export function ParameterProposal({ bound, previewId, context, projectId, blocke
   // Verify exactly what the user sees, even when the event and attempt were
   // fetched separately. No numeric value travels back in a confirmation.
   const bytes = pending ? JSON.stringify(plan) : undefined
-  const digest = useResource(bytes, () => archiveSha256(new TextEncoder().encode(bytes).buffer))
+  const digest = useResource(bytes, async signal => {
+    // Legacy washers have a measured side too. Only a declaration from this
+    // exact source version can turn that measurement into an editable field.
+    if (plan.change.parameter_id === 'side_mm') {
+      const declaration = await readDeclaration(plan.base_preview_id, signal)
+      const side = declaration.parameters.find(field => field.id === 'side_mm')
+      if (declaration.profile !== 'cad-source-parameters/v1' || !side || side.unit !== 'mm' ||
+          side.value !== plan.change.current_value ||
+          'error' in parseParameter(String(plan.change.target_value), side)) {
+        throw new Error('原版未声明可用的边长修改。')
+      }
+    }
+    return archiveSha256(new TextEncoder().encode(bytes).buffer)
+  })
   const verified = pending && digest.data === proposal.proposal_id
   const select = '请先打开修订 ' + plan.base_input_revision + ' 的原版预览。'
 

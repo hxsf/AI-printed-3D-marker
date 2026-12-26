@@ -2,7 +2,7 @@
 //! This is a durable claim, not a lease. Unknown execution is never retried by the API.
 use crate::{
     contract::{ManualRecessGoal, StartParameterEdit, manual_recess_value},
-    parameters,
+    parameters, rect_pocket,
     store::{Error, Result, Store, attempt, fence},
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -16,6 +16,7 @@ use std::{
 #[derive(Clone)]
 pub(crate) struct RemoteMode {
     pub initial_decision: Option<std::path::PathBuf>,
+    pub local_initial: bool,
 }
 
 // A rejected /claim proves only what the API refused. There is no authenticated
@@ -77,8 +78,9 @@ impl ClaimRejections {
     }
 }
 
+pub(crate) mod pocket;
 mod washer_message;
-pub(crate) use washer_message::{HoleRequest, accept_hole, washer_base};
+pub(crate) use washer_message::{WasherRequest, accept_washer, washer_base};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -137,7 +139,70 @@ pub(crate) fn owner(conn: &Connection, worker: &str, initialize: bool) -> Result
     }
 }
 
+// No client-supplied scripts or paths. Re-derive the centered layout and
+// specification digest from the committed dimensions on each claim.
+fn pocket_binding(row: &Value) -> Result<rect_pocket::Binding> {
+    let checkpoint = &row["checkpoint"];
+    let binding = rect_pocket::Binding::read(&checkpoint["project"])?;
+    let [l, w, _, x, y, dx, dy, _] = binding.dims100;
+    if !row["base_preview_id"].is_null()
+        || row["goal"]
+            .as_str()
+            .and_then(crate::project_dialogue::ProjectDialogue::read)
+            .is_none()
+        || checkpoint["schema"] != rect_pocket::CREATE_KIND
+        || 2 * x + dx != l
+        || 2 * y + dy != w
+        || rect_pocket::Binding::created(binding.dims100)? != binding
+    {
+        return Err(Error::invalid("Invalid frozen pocket plan"));
+    }
+    Ok(binding)
+}
+
+pub(crate) fn queue_pocket(
+    conn: &Connection,
+    id: &str,
+    revision: i64,
+    project: &rect_pocket::Binding,
+) -> Result<()> {
+    let row = fence(conn, id, revision, true)?;
+    if !row["base_preview_id"].is_null() {
+        return Err(Error::invalid("Expected blank pocket target"));
+    }
+    enqueue_pocket(conn, id, rect_pocket::CREATE_KIND, json!(project))
+}
+
+pub(crate) fn enqueue_pocket(
+    conn: &Connection,
+    id: &str,
+    schema: &str,
+    project: Value,
+) -> Result<()> {
+    // The same installed FreeCAD producer handles a new root and an edit.
+    // A pinned parent in the checkpoint distinguishes the two on this queue.
+    let checkpoint = json!({"schema":schema,"project":project});
+    if conn.execute(
+        "UPDATE attempts SET checkpoint=?1 WHERE id=?2 AND checkpoint IS NULL",
+        params![checkpoint.to_string(), id],
+    )? != 1
+    {
+        return Err(Error::invalid("Pocket project already frozen"));
+    }
+    conn.execute(
+        "INSERT INTO remote_worker_jobs(attempt_id,kind) VALUES (?1,'initial_rect_pocket')",
+        [id],
+    )?;
+    Ok(())
+}
+
 fn supported(conn: &Connection, row: &Value) -> Result<()> {
+    if row["checkpoint"]["schema"] == pocket::EDIT {
+        return pocket::frozen(conn, row).map(|_| ());
+    }
+    if row["checkpoint"]["schema"] == rect_pocket::CREATE_KIND {
+        return pocket_binding(row).map(|_| ());
+    }
     if let Some(goal) = row["goal"]
         .as_str()
         .and_then(crate::source_edit::SourceGoal::read)
@@ -146,7 +211,7 @@ fn supported(conn: &Connection, row: &Value) -> Result<()> {
             conn,
             row["base_preview_id"].as_str().ok_or_else(Error::missing)?,
         )?
-        .patched_parameter(&goal)
+        .patched_source(&goal)
         .map(|_| ());
     }
     if row["base_preview_id"].is_null()
@@ -220,6 +285,14 @@ fn receipt(conn: &Connection, id: &str) -> Result<Value> {
         result["model_uid"] = row["model_uid"].clone();
         result["frozen_project"] = serde_json::to_value(washer(conn, base)?)?;
         result["parameter_diff_base"] = serde_json::to_value(diff_base(conn, base)?)?;
+    } else if kind == "initial_rect_pocket" {
+        result["kind"] = json!(kind);
+        result["model_uid"] = row["model_uid"].clone();
+        result["frozen_project"] = if row["base_preview_id"].is_string() {
+            pocket::frozen(conn, &row)?
+        } else {
+            json!(pocket_binding(&row)?)
+        };
     } else if kind == "initial_square_washer" {
         supported(conn, &row)?;
         let project = crate::project_dialogue::accepted_project(&row["checkpoint"])
@@ -310,18 +383,33 @@ pub(crate) fn freeze_initial(
                 "Local initial-project decision failed or timed out",
             )
         })?;
-    let project = store.accept_project_decision_in(
+    queue_initial(
+        store,
         conn,
         &id,
         crate::project_dialogue::ProjectDecisionInput {
             input_revision: row["input_revision"].as_i64().ok_or_else(Error::missing)?,
             decision,
         },
-    )?;
-    if project.is_some() {
+    )
+}
+
+// Select the current installed recipe only when freezing a new Worker root.
+// A later claim reads that checkpoint, and edits recover the parent's
+// declaration from its archive. Neither upgrades an existing source tree.
+pub(crate) fn queue_initial(
+    store: &Store,
+    conn: &Connection,
+    id: &str,
+    input: crate::project_dialogue::ProjectDecisionInput,
+) -> Result<()> {
+    if store
+        .accept_worker_project_decision_in(conn, id, input)?
+        .is_some()
+    {
         conn.execute(
             "INSERT INTO remote_worker_jobs(attempt_id,kind) VALUES (?1,'initial_square_washer')",
-            [&id],
+            [id],
         )?;
     }
     Ok(())
@@ -338,11 +426,12 @@ pub(crate) fn validate_initial_archive(
     let id = row["id"].as_str().ok_or_else(Error::missing)?;
     let job = receipt(conn, id)?;
     let editing = job["kind"] == "washer_hole";
-    if (!editing && job["kind"] != "initial_square_washer")
+    let pocket = job["kind"] == "initial_rect_pocket";
+    if (!editing && !pocket && job["kind"] != "initial_square_washer")
         || job["state"] != "claimed"
         || job["worker_id"] != worker
         || !complete
-        || editing == row["base_preview_id"].is_null()
+        || (!pocket && editing == row["base_preview_id"].is_null())
     {
         return Err(Error::new(
             422,
@@ -350,12 +439,27 @@ pub(crate) fn validate_initial_archive(
             "Initial archive must complete its claimed Worker job",
         ));
     }
+    if pocket && row["base_preview_id"].is_string() {
+        return pocket::validate(&job["frozen_project"], snapshot);
+    }
     let project = if editing {
         let base = row["base_preview_id"].as_str().ok_or_else(Error::missing)?;
         let goal =
             crate::source_edit::SourceGoal::read(row["goal"].as_str().ok_or_else(Error::missing)?)
                 .ok_or_else(Error::missing)?;
-        washer(conn, base)?.patched_parameter(&goal)?
+        let parent = washer(conn, base)?;
+        let project = parent.patched_source(&goal)?;
+        if goal.parameter.is_none() {
+            crate::parameter_diff::validate_result(
+                snapshot,
+                &job["parameter_diff_base"]["identity"],
+            )?;
+            project.validate_cut(
+                &parent,
+                &rect_pocket::artifact_json(snapshot, "diff/diff.json")?,
+            )?;
+        }
+        project
     } else {
         let exists: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM previews WHERE session_id=?1)",
@@ -368,6 +472,18 @@ pub(crate) fn validate_initial_archive(
                 "worker_initial_root_exists",
                 "Initial session already has an archived root",
             ));
+        }
+        if pocket {
+            if !rect_pocket::identity(&snapshot.identity, id, rect_pocket::KIND) {
+                return Err(Error::invalid("Pocket does not belong to this attempt"));
+            }
+            let proof = rect_pocket::artifact_json(snapshot, "provenance.json")?;
+            let version = json!({
+                "identity":snapshot.identity,
+                "manifest_sha256":rect_pocket::artifact(snapshot,"manifest.json")?.sha256,
+                "fcstd_sha256":rect_pocket::artifact(snapshot,"model.FCStd")?.sha256,
+            });
+            return pocket_binding(row)?.check_root(snapshot, &version, &proof);
         }
         crate::project_dialogue::accepted_project(&row["checkpoint"])
             .ok_or_else(|| Error::invalid("Missing frozen initial plan"))?

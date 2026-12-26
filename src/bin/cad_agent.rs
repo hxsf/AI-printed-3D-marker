@@ -194,6 +194,19 @@ fn run() -> Result<bool> {
         if attempt.base_preview_id.is_some() {
             return Err("Initial project dialogue must not have a base preview".into());
         }
+        if let Some(root) = attempt
+            .checkpoint
+            .as_ref()
+            .and_then(marker_m1::source_project::ManagedRoot::read)
+        {
+            return source::run_files(
+                &api,
+                &attempt_path,
+                attempt.input_revision,
+                &workspace,
+                root.files(),
+            );
+        }
         let project = if let Some(checkpoint) = attempt.checkpoint.as_ref() {
             Some(accepted_project(checkpoint).ok_or("Invalid initial project checkpoint")?)
         } else {

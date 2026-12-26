@@ -588,6 +588,18 @@ impl Job {
                     path.into_os_string(),
                 ]);
             }
+            PartInterference { parts } => {
+                if archive.identity["version"] != crate::source_project::NATIVE_VERSION
+                    || parts[0] == parts[1]
+                {
+                    return Err(Error::reference("Two different native parts are required"));
+                }
+                args.extend([
+                    "interference".into(),
+                    format!("--left={}", parts[0]).into(),
+                    format!("--right={}", parts[1]).into(),
+                ]);
+            }
             MeasureCircle { edge } => {
                 if edge.kind != EntityKind::Edge {
                     return Err(Error::reference("Circle measurements require a CAD edge"));
@@ -733,6 +745,28 @@ impl Job {
                                     .is_some_and(|mm| mm >= 0.0)
                         })
                     || !result["distance_mm"].as_f64().is_some_and(|mm| mm >= 0.0)
+                {
+                    return Err(worker_error());
+                }
+            }
+            CadReviewInput::PartInterference { parts } => {
+                let volume = result["volume_mm3"]
+                    .as_f64()
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                    .ok_or_else(worker_error)?;
+                let valid_gap = match result.get("minimum_gap_mm") {
+                    Some(Value::Null) => volume == 0.0,
+                    Some(value) => value.as_f64().is_some_and(|gap| {
+                        gap.is_finite() && gap >= 0.0 && (volume == 0.0 || gap == 0.0)
+                    }),
+                    None => false,
+                };
+                if result["schema"] != "cad-part-interference/v1"
+                    || result["identity"] != self.identity
+                    || result["parts"] != json!(parts)
+                    || result["units"] != "mm3"
+                    || status != "measured"
+                    || !valid_gap
                 {
                     return Err(worker_error());
                 }

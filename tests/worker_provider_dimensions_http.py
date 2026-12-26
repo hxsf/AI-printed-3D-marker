@@ -119,6 +119,9 @@ def check(bins, web, tmp):
             return project
 
         five = "做个边长40毫米、厚5毫米、中心开8毫米通孔的方垫片"
+        partial = "方垫片边长40毫米，厚4毫米"
+        corrected = "厚度改成5毫米，孔径8毫米"
+        through = "仅供螺丝穿过，孔径8毫米"
         retry = exercise(five)
         for chain in [
             (SIDE, THICKNESS, "孔径 9 毫米"),
@@ -138,8 +141,19 @@ def check(bins, web, tmp):
             (SIDE, "厚5", HOLE),
             (SIDE, "厚5", "厚4，孔径8"),
             ("方垫片边长40、厚4", "厚度8"),
+            (partial, corrected),  # The model kept the old thickness.
+            (partial, "仅供螺丝穿过"),
+            (partial, "要与螺纹配合，孔径8毫米"),
+            (partial, "仅供螺丝穿过，孔径8毫米，另攻螺纹"),
+            (partial, "仅供M8螺丝穿过"),
         ]:
             exercise(*chain)
+        # Even a plausible reply matching the last number cannot settle a conflict.
+        exercise(partial, "厚度5毫米，孔径8毫米", thickness_mm=5)
+        exercise(partial, "厚4，厚度改成5毫米，孔径8毫米", thickness_mm=5)
+        exercise(partial, "边长改为42毫米，厚度改为5毫米，孔径8毫米", side_mm=42, thickness_mm=5)
+        exercise(partial, corrected, thickness_mm=5, hole_diameter_mm=9)
+        exercise(partial, through, thickness_mm=5)
         assert not jobs(tmp) and not [e for e in events(tmp) if e["event"] == "cad_started"]
         print("PASS missing, conflicting, swapped, unsupported and unbound dimensions, zero CAD", flush=True)
         # Only a fresh submission with a matching decision can recover this session.
@@ -149,6 +163,9 @@ def check(bins, web, tmp):
         exercise("做一个 40×40×4 mm 方垫片，孔径 8 mm", ok=True)
         exercise("方垫片边长40毫米，中心孔直径8毫米", "5.50 mm", ok=True, thickness_mm=5.5)
         exercise(SIDE, "厚4.25毫米", delayed, ok=True, thickness_mm=4.25, hole_diameter_mm=9.25)
+        exercise(partial, corrected, ok=True, thickness_mm=5)
+        exercise(partial, through, ok=True)
+        exercise(partial, "把厚度改为5毫米", "8毫米", ok=True, thickness_mm=5)
         for path, body, receipt in receipts:
             assert get(path, body) == receipt
         assert len(calls) == len(receipts) and jobs(tmp) == [(a, "settled") for a in accepted]

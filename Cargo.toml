@@ -16,13 +16,17 @@ path = "src/bin/fake_agent.rs"
 name = "cad-agent"
 path = "src/bin/cad_agent.rs"
 
+[features]
+pcb-inspect = []
+
 [dependencies]
-axum = "0.8"
+axum = { version = "0.8", features = ["http2", "ws"] }
 base64 = "0.22"
 flate2 = "1.1.11"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json"] }
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.37", features = ["bundled", "hooks"] }
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }

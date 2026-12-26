@@ -32,6 +32,7 @@ TERMINAL = {"completed", "failed", "superseded"}
 JOURNAL_SCHEMA = "fixed-cad-worker-journal/v1"
 IDENTITY_SCHEMA = "fixed-cad-worker-identity/v1"
 MAX_RESPONSE = 1024 * 1024
+WASHER_PROFILE = "cad-source-parameters/v2"
 
 
 class Blocked(Exception):
@@ -150,6 +151,66 @@ class API:
             return value
 
 
+def validate_washer(project, patch=None):
+    """Check the API's frozen permissions and dimensions before spawning CAD."""
+    names = {"side_mm", "hole_diameter_mm", "thickness_mm"}
+    if not isinstance(project, dict) or project.get("command") != "create_cad_source_project":
+        raise Blocked("invalid_initial_project")
+    keys = names | {"command"}
+    editable = {"hole_diameter_mm", "thickness_mm"}
+    if project.get("parameter_schema") == WASHER_PROFILE:
+        keys.add("parameter_schema")
+        editable.add("side_mm")
+        if patch is not None and "through_holes_mm" in project:
+            holes = project["through_holes_mm"]
+            if not isinstance(holes, list) or not 1 <= len(holes) <= 12:
+                raise Blocked("invalid_drill_parent")
+            keys.add("through_holes_mm")
+    elif patch is not None and project.get("diameter_only") is True:
+        keys.add("diameter_only")
+        editable.remove("thickness_mm")
+    if set(project) != keys:
+        raise Blocked("invalid_initial_project")
+
+    def hundredths(value):
+        if type(value) not in {int, float} or not 0 <= value <= 200 or not math.isfinite(value):
+            raise Blocked("invalid_initial_project")
+        units = Decimal(str(value)) * 100
+        if units != units.to_integral_value():
+            raise Blocked("invalid_initial_project")
+        return int(units)
+
+    def valid(dims):
+        return (1000 <= dims["side_mm"] <= 20000 and 100 <= dims["thickness_mm"] <= 3000
+                and 200 <= dims["hole_diameter_mm"] <= dims["side_mm"] - 400)
+
+    dimensions = {name: hundredths(project[name]) for name in names}
+    if not valid(dimensions):
+        raise Blocked("invalid_initial_project")
+    if patch is not None:
+        parameter = patch.get("parameter")
+        if parameter is None and project.get("parameter_schema") == WASHER_PROFILE:
+            edits = patch.get("edits")
+            if (set(patch) != {"command", "source_commit_id", "edits"} or not isinstance(edits, list)
+                    or len(edits) != 1 or not isinstance(edits[0], dict)
+                    or set(edits[0]) != {"kind", "path", "before", "after"}
+                    or edits[0]["kind"] != "replace" or edits[0]["path"] != "model.py"):
+                raise Blocked("invalid_drill_patch")
+            # The agent re-derives the complete source from validated dimensions
+            # and coordinates. No patch text is run as Python.
+            return
+        if (not isinstance(parameter, dict) or set(parameter) != {"parameter_id", "value"}
+                or not isinstance(parameter["parameter_id"], str) or parameter["parameter_id"] not in editable
+                or not isinstance(patch.get("edits"), list) or len(patch["edits"]) != 1):
+            raise Blocked("invalid_washer_patch")
+        name = parameter["parameter_id"]
+        value = hundredths(parameter["value"])
+        if value == dimensions[name] or not valid({**dimensions, name: value}):
+            raise Blocked("invalid_washer_patch")
+        # cad-agent compares the applied patch with the installed exact recipe.
+        # No source from this job is ever passed to the Python CAD runner.
+
+
 def validate_job(job, worker_id):
     if not isinstance(job, dict):
         raise Blocked("invalid_job")
@@ -184,16 +245,29 @@ def validate_job(job, worker_id):
         canonical_uuid(job.get("base_preview_id"))
         canonical_uuid(job.get("model_uid"))
         if (not isinstance(goal, dict) or goal.get("command") != "edit_cad_source"
-                or not isinstance(job.get("parameter_diff_base"), dict)
-                or not isinstance(job.get("frozen_project"), dict)):
+                or not isinstance(job.get("parameter_diff_base"), dict)):
             raise Blocked("invalid_washer_patch")
+        validate_washer(job.get("frozen_project"), goal)
         return job
-    if kind == "initial_square_washer":
+    if kind in ("initial_square_washer", "initial_rect_pocket"):
         expected = {"id", "attempt_id", "session_id", "input_revision", "base_preview_id",
                     "goal", "state", "worker_id", "attempt_state", "kind", "model_uid", "frozen_project"}
-        if set(job) != expected or job["base_preview_id"] is not None:
+        if set(job) != expected:
             raise Blocked("invalid_initial_job")
         canonical_uuid(job["model_uid"])
+        if kind == "initial_rect_pocket" and job["base_preview_id"] is not None:
+            canonical_uuid(job["base_preview_id"])
+            plan = job["frozen_project"]
+            if (not isinstance(goal, dict) or goal.get("command") != "edit_cad_source"
+                    or not isinstance(plan, dict) or plan.get("request_id") != job["attempt_id"]
+                    or plan.get("base_preview_id") != job["base_preview_id"]
+                    or plan.get("source_commit_id") != goal.get("source_commit_id")
+                    or not isinstance(plan.get("inspection"), dict)
+                    or plan["inspection"].get("binding", {}).get("kind") != "rect-pocket-v1"):
+                raise Blocked("invalid_pocket_parent")
+            return job
+        if job["base_preview_id"] is not None:
+            raise Blocked("invalid_initial_job")
         if (not isinstance(goal, dict) or set(goal) != {"command", "message_id", "clarification_of"}
                 or goal["command"] != "plan_initial_source_project"
                 or type(goal["message_id"]) is not int or not 0 < goal["message_id"] <= 2**63 - 1):
@@ -201,24 +275,15 @@ def validate_job(job, worker_id):
         if goal["clarification_of"] is not None:
             canonical_uuid(goal["clarification_of"])
         project = job["frozen_project"]
-        keys = {"command", "side_mm", "hole_diameter_mm", "thickness_mm"}
-        if (not isinstance(project, dict) or set(project) != keys
-                or project["command"] != "create_cad_source_project"):
-            raise Blocked("invalid_initial_project")
-        dimensions = {}
-        for name in keys - {"command"}:
-            value = project[name]
-            if (type(value) not in {int, float} or not 0 <= value <= 200
-                    or not math.isfinite(value)):
-                raise Blocked("invalid_initial_project")
-            hundredths = Decimal(str(value)) * 100
-            if hundredths != hundredths.to_integral_value():
-                raise Blocked("invalid_initial_project")
-            dimensions[name] = hundredths
-        if (not 1000 <= dimensions["side_mm"] <= 20000
-                or not 100 <= dimensions["thickness_mm"] <= 3000
-                or not 200 <= dimensions["hole_diameter_mm"] <= dimensions["side_mm"] - 400):
-            raise Blocked("invalid_initial_project")
+        if kind == "initial_rect_pocket":
+            if (not isinstance(project, dict)
+                    or set(project) != {"kind", "dims100", "input_sha256", "chain_sha256"}
+                    or project["kind"] != "rect-pocket-v1"
+                    or not isinstance(project["dims100"], list) or len(project["dims100"]) != 8
+                    or any(type(n) is not int or not 0 < n <= 20000 for n in project["dims100"])):
+                raise Blocked("invalid_pocket_plan")
+        else:
+            validate_washer(project)
         return job
     if kind != "manual_recess" or job.get("frozen_project") is not None:
         raise Blocked("invalid_fixed_goal")
@@ -243,7 +308,7 @@ def job_binding(job):
     binding["kind"] = job.get("kind", "manual_recess")
     if binding["kind"] == "washer_hole":
         binding["parameter_diff_base"] = job["parameter_diff_base"]
-    if binding["kind"] in ("initial_square_washer", "washer_hole"):
+    if binding["kind"] in ("initial_square_washer", "initial_rect_pocket", "washer_hole"):
         binding.update(model_uid=job["model_uid"], frozen_project=job["frozen_project"])
     if "step" in job:
         binding["step"] = job["step"]
@@ -325,11 +390,15 @@ class Worker:
                 raise Blocked("attempt_binding_mismatch")
         if attempt.get("id") != job["attempt_id"]:
             raise Blocked("attempt_binding_mismatch")
-        if job.get("kind") == "initial_square_washer":
+        if job.get("kind") in ("initial_square_washer", "initial_rect_pocket"):
+            schema = ("rect-pocket-create-v1" if job["kind"] == "initial_rect_pocket"
+                      else "initial-source-project/v1")
+            if job["kind"] == "initial_rect_pocket" and job["base_preview_id"] is not None:
+                schema = "rect-pocket-edit-v1"
             checkpoint = attempt.get("checkpoint")
             if (attempt.get("model_uid") != job["model_uid"] or not isinstance(checkpoint, dict)
                     or set(checkpoint) != {"schema", "project"}
-                    or checkpoint["schema"] != "initial-source-project/v1"
+                    or checkpoint["schema"] != schema
                     or checkpoint["project"] != job["frozen_project"]):
                 raise Blocked("attempt_binding_mismatch")
         if attempt.get("state") not in TERMINAL | {"running"}:
@@ -532,7 +601,7 @@ class Worker:
             return
         command = [self.cad_agent, "--api", self.api.url, "--attempt", job["attempt_id"],
                    "--workspace", str(workspace), "--python", self.python]
-        if job.get("kind") in ("initial_square_washer", "washer_hole"):
+        if job.get("kind") in ("initial_square_washer", "initial_rect_pocket", "washer_hole"):
             command.extend(["--worker-initial-project", "--worker-id", self.worker_id])
         environment = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/tmp",
                        "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",

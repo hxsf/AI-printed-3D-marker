@@ -7,7 +7,7 @@ import { readDeclaration } from './api'
 import type { Declaration, Parameter } from './api'
 import type { DraftChoice, ParameterDraft, ParameterInput } from './useParameterWorkspace'
 
-const labels: Record<string, string> = { recess_depth_mm: '孔深' }
+const labels: Record<string, string> = { recess_depth_mm: '孔深', side_mm: '边长' }
 const name = (parameter: Parameter) => labels[parameter.id] ?? parameter.id
 
 function choiceLabel({ draft, preview, input }: DraftChoice) {
@@ -17,7 +17,8 @@ function choiceLabel({ draft, preview, input }: DraftChoice) {
     ? values.thickness_mm : undefined
   const status = input?.phase === 'invalid' || input?.phase === 'error' ? '有未应用输入'
     : draft.build || input?.phase === 'sending' ? '重建中' : ''
-  return <>{thickness !== undefined && <>厚 {thickness} mm<br/></>}
+  return <>{thickness !== undefined && <>
+    {values?.side_mm !== undefined && <>边长 {values.side_mm} mm · </>}厚 {thickness} mm<br/></>}
     {previewName(preview)}{status && <><br/>{status}</>}</>
 }
 

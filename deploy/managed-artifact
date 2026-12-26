@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# GitHub artifact entry point. ZIP downloads don't preserve executable bits.
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+case "$#:${1:-}" in
+  0:|1:--check) ;;
+  1:--help|1:-h)
+    printf '%s\n' 'bash managed          Install if needed and run the local managed workbench' \
+      'bash managed --check  Verify the downloaded files without installing or starting services' \
+      'Requires Debian 13 x86_64, Git, Python 3, Docker CLI and a local rootless Docker daemon.'
+    exit 0 ;;
+  *) fail "Usage: bash managed [--check]" ;;
+esac
+
+[[ -f release.txt && -f SHA256SUMS && -f deploy/workbench && -f worker.tar ]] ||
+  fail "Extract the complete marker-managed Actions artifact and run bash managed in it."
+sha256sum --check --strict --quiet SHA256SUMS || fail "Incomplete or mixed release. Extract a fresh download."
+read -r revision image extra < release.txt
+[[ $revision =~ ^[0-9a-f]{40}$ && $image =~ ^sha256:[0-9a-f]{64}$ && -z $extra ]] ||
+  fail "Invalid managed release identity."
+printf 'Managed workbench · linux/amd64 · %s\nAgent/CAD · %s\n' "$revision" "$image"
+if [[ ${1:-} == --check ]]; then exit 0; fi
+
+[[ $(uname -s)/$(uname -m) == Linux/x86_64 ]] || fail "This download targets Debian 13 x86_64."
+for tool in docker python3 git; do
+  command -v "$tool" >/dev/null || fail "Missing command: $tool"
+done
+socket=${MARKER_DOCKER_SOCKET:-${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/docker.sock}}
+socket=${socket:-/var/run/docker.sock}
+[[ $socket == /* && -S $socket ]] || fail "Set MARKER_DOCKER_SOCKET to your local rootless Docker socket."
+local_engine() {
+  env -u DOCKER_HOST -u DOCKER_CONTEXT -u DOCKER_TLS -u DOCKER_TLS_VERIFY -u DOCKER_CERT_PATH \
+    docker --host "unix://$socket" "$@"
+}
+security=$(local_engine info --format '{{range .SecurityOptions}}{{println .}}{{end}}')
+grep -Fxq name=rootless <<< "$security" || fail "The Docker daemon at $socket must be rootless."
+
+# The archive is saved by ID, without a mutable tag. Never pull or run a fallback.
+if ! local_engine image inspect "$image" >/dev/null 2>&1; then
+  local_engine image load --input worker.tar
+fi
+identity=$(local_engine image inspect --format \
+  '{{.Os}}/{{.Architecture}} {{index .Config.Labels "org.opencontainers.image.revision"}} {{index .Config.Entrypoint 1}}' "$image")
+[[ $identity == "linux/amd64 $revision /app/deploy/worker-entrypoint.py" ]] ||
+  fail "The image does not match the bundled commit, platform and Worker entry point."
+
+runtime=$PWD/runtime-${image#sha256:}
+if [[ ! -d $runtime ]]; then
+  stage=$(mktemp -d "$PWD/.install.XXXXXXXX")
+  cid=
+  cleanup() {
+    if [[ -n $cid ]]; then local_engine rm "$cid" >/dev/null || true; fi
+    if [[ -n $stage ]]; then rm -rf -- "$stage"; fi
+  }
+  trap cleanup EXIT
+  # Only copy from a stopped container. The host does not run the queue
+  # poller, expose the Docker socket to containers or install system packages.
+  cid=$(local_engine create --pull never --network none --read-only --cap-drop ALL \
+          --security-opt no-new-privileges --entrypoint /bin/true "$image")
+  mkdir -p "$stage"/{bin,deploy,web,python}
+  local_engine cp "$cid:/app/bin/marker-api" "$stage/bin/"
+  local_engine cp "$cid:/app/web/dist" "$stage/web/"
+  local_engine cp "$cid:/app/cad_samples" "$stage/"
+  local_engine cp "$cid:/usr/local/." "$stage/python/"
+  local_engine rm "$cid" >/dev/null
+  cid=
+  install -m 700 deploy/workbench "$stage/deploy/workbench"
+  # Check the extracted Python's own prefix, not a host pip environment.
+  (
+    cd "$stage"
+    ./bin/marker-api --help >/dev/null
+    ./python/bin/python3.12 -E -s -B -c '
+from pathlib import Path
+import sys
+import cadquery, cad_samples.review.__main__
+prefix = Path("python").resolve()
+if Path(sys.prefix).resolve() != prefix or not Path(cadquery.__file__).resolve().is_relative_to(prefix):
+    sys.exit("The packaged CAD Python did not resolve its own library tree.")
+'
+  )
+  mv -T -- "$stage" "$runtime"
+  stage=
+  trap - EXIT
+fi
+
+# Preserve data, access-file and loopback options, but keep all executable
+# components bound to this release even when another checkout was used before.
+unset MARKER_SOURCE_AGENT_IMAGE
+export MARKER_DOCKER_SOCKET="$socket" MARKER_AGENT_IMAGE="$image"
+export MARKER_API_BIN="$runtime/bin/marker-api" MARKER_WEB_DIR="$runtime/web/dist"
+export MARKER_CAD_PYTHON="$runtime/python/bin/python3.12"
+exec "$runtime/deploy/workbench" managed

@@ -171,7 +171,7 @@ fn parse_profile(files: &BTreeMap<String, Vec<u8>>) -> Option<Vec<Entry>> {
     let text = std::str::from_utf8(bytes).ok()?.trim_ascii();
     let json = text.strip_prefix("r\"\"\"")?.strip_suffix("\"\"\"")?;
     let profile: ProfileFile = serde_json::from_str(json).ok()?;
-    if profile.schema != PROFILE || !(1..=16).contains(&profile.parameters.len()) {
+    if !(1..=16).contains(&profile.parameters.len()) {
         return None;
     }
     let mut ids = BTreeSet::new();
@@ -179,14 +179,32 @@ fn parse_profile(files: &BTreeMap<String, Vec<u8>>) -> Option<Vec<Entry>> {
     let mut entries = Vec::new();
     // The installed washer recipe uses canonical decimal literals. Preserve
     // the original float convention for every other source producer.
-    let washer = crate::source_project::ProjectGoal::frozen_washer(files).is_some();
-    for declaration in profile.parameters {
+    let washer = crate::source_project::ProjectGoal::frozen_washer(files);
+    // Only a byte-exact installed v2 washer can resolve these coupled limits.
+    // Legacy declarations keep their original list and ranges, even on a
+    // washer whose dimensions.py has always contained a SIDE_MM assignment.
+    let limits = match profile.schema.as_str() {
+        PROFILE => None,
+        crate::source_project::WASHER_PROFILE => {
+            Some(washer.as_ref()?.side_minimum_and_hole_maximum())
+        }
+        _ => return None,
+    };
+    for mut declaration in profile.parameters {
         let Binding { path, symbol } = &declaration.source;
         if !declaration.valid()
             || !ids.insert(declaration.id.clone())
             || !symbols.insert((path.clone(), symbol.clone()))
         {
             return None;
+        }
+        if let Some((minimum_side, maximum_hole)) = limits {
+            match declaration.id.as_str() {
+                "side_mm" => declaration.minimum = minimum_side,
+                "hole_diameter_mm" => declaration.maximum = maximum_hole,
+                "thickness_mm" => (),
+                _ => return None,
+            }
         }
         let module = std::str::from_utf8(files.get(&format!("source/{path}"))?).ok()?;
         let assignment = assignments(module)?.remove(symbol)?;
@@ -197,7 +215,8 @@ fn parse_profile(files: &BTreeMap<String, Vec<u8>>) -> Option<Vec<Entry>> {
         }
         entries.push(Entry {
             declaration,
-            preserve_float: !washer && assignment.line[assignment.literal.clone()].contains('.'),
+            preserve_float: washer.is_none()
+                && assignment.line[assignment.literal.clone()].contains('.'),
             assignment,
         });
     }
@@ -429,6 +448,123 @@ mod tests {
             after["dimensions.py"],
             "SIDE_MM = 40\nHOLE_DIAMETER_MM = 9\nTHICKNESS_MM = 4\n"
         );
+    }
+
+    #[test]
+    fn worker_washer_resolves_coupled_limits_without_changing_old_permissions() {
+        use crate::source_project::{ProjectDimensions, ProjectGoal, WASHER_PROFILE};
+        let dimensions: ProjectDimensions = serde_json::from_value(json!({
+            "side_mm":40,"hole_diameter_mm":8,"thickness_mm":4
+        }))
+        .unwrap();
+        let archive = |project: &ProjectGoal| {
+            let mut files: BTreeMap<_, _> = project
+                .files()
+                .into_iter()
+                .map(|(name, text)| (format!("source/{name}"), text.into_bytes()))
+                .collect();
+            let mut params = serde_json::to_value(project).unwrap();
+            params
+                .as_object_mut()
+                .unwrap()
+                .retain(|key, _| key.ends_with("_mm"));
+            params["units"] = json!("mm");
+            files.insert(
+                "parameters.json".into(),
+                serde_json::to_vec(&params).unwrap(),
+            );
+            files.insert(
+                "source/inventory.json".into(),
+                br#"{"dimensions.py":{},"editable_parameters.py":{},"model.py":{}}"#.to_vec(),
+            );
+            files
+        };
+        let profile = |project: &ProjectGoal| {
+            Profile::from_verified("a".repeat(40), &archive(project)).unwrap()
+        };
+        let edit = |id: &str, value| ParameterEdit {
+            parameter_id: id.into(),
+            value,
+        };
+        let project = dimensions.worker_goal().unwrap();
+        let parameters = profile(&project).entries();
+        assert_eq!(parameters[0]["maximum"], 36.0);
+        assert_eq!(
+            parameters[2],
+            json!({
+                "id":"side_mm","type":"number","unit":"mm","value":40.0,
+                "minimum":12.0,"maximum":200.0,"step":0.01
+            })
+        );
+        for value in [11.99, 40.0, 46.001, 200.01] {
+            assert!(profile(&project).edit(edit("side_mm", value)).is_err());
+        }
+        let patch = profile(&project).edit(edit("side_mm", 46.0)).unwrap();
+        let wider = project.patched_parameter(&patch).unwrap();
+        let mut expected = project.files();
+        expected.insert(
+            "dimensions.py".into(),
+            "SIDE_MM = 46\nHOLE_DIAMETER_MM = 8\nTHICKNESS_MM = 4\n".into(),
+        );
+        assert_eq!(wider.files(), expected);
+        assert_eq!(profile(&wider).entries()[0]["maximum"], 42.0);
+        assert!(
+            profile(&wider)
+                .edit(edit("hole_diameter_mm", 42.01))
+                .is_err()
+        );
+        let next = |parent: &ProjectGoal, id, value| {
+            parent
+                .patched_parameter(&profile(parent).edit(edit(id, value)).unwrap())
+                .unwrap()
+        };
+        let bored = next(&wider, "hole_diameter_mm", 41.99);
+        assert_eq!(profile(&bored).entries()[2]["minimum"], 45.99);
+        let narrow = next(&bored, "side_mm", 45.99);
+        assert_eq!(profile(&narrow).entries()[0]["maximum"], 41.99);
+        let thick = next(&narrow, "thickness_mm", 4.25);
+        assert_eq!(profile(&thick).entries()[1]["value"], 4.25);
+        assert_eq!(
+            profile(&next(&project, "hole_diameter_mm", 2.0)).entries()[2]["minimum"],
+            10.0
+        );
+        let limit = next(&next(&project, "side_mm", 200.0), "hole_diameter_mm", 196.0);
+        assert_eq!(profile(&limit).entries()[2]["minimum"], 200.0);
+        assert!(profile(&limit).edit(edit("side_mm", 199.99)).is_err());
+        assert_eq!(profile(&limit).entries().len(), 3);
+
+        let mut frozen = serde_json::to_value(dimensions.goal().unwrap()).unwrap();
+        for count in [2, 1] {
+            if count == 1 {
+                frozen["diameter_only"] = json!(true);
+            }
+            let legacy = ProjectGoal::read_frozen_parent(frozen.clone()).unwrap();
+            let restored = ProjectGoal::frozen_washer(&archive(&legacy)).unwrap();
+            assert_eq!(serde_json::to_value(&restored).unwrap(), frozen);
+            assert_eq!(profile(&restored).entries().len(), count);
+            assert!(profile(&restored).edit(edit("side_mm", 46.0)).is_err());
+            assert!(restored.patched_parameter(&patch).is_err());
+            assert_eq!(
+                profile(&restored).edit(edit("thickness_mm", 5.0)).is_ok(),
+                count == 2
+            );
+            next(&restored, "hole_diameter_mm", 9.0);
+        }
+        frozen["parameter_schema"] = json!(WASHER_PROFILE);
+        assert!(ProjectGoal::read_frozen_parent(frozen).is_none());
+        for name in [
+            "source/model.py",
+            DECLARATION_PATH,
+            "source/dimensions.py",
+            "parameters.json",
+        ] {
+            let mut invalid = archive(&project);
+            invalid
+                .get_mut(name)
+                .unwrap()
+                .extend_from_slice(b"\n# foreign");
+            assert!(parse_profile(&invalid).is_none());
+        }
     }
 
     #[test]

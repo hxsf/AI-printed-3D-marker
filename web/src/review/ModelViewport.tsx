@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Box, Crosshair, Move, Scan, ZoomIn } from 'lucide-react'
-import type { Point, Preview } from './api'
+import type { Point, Preview, TrialCandidate } from './api'
 import { errorMessage } from './api'
 import { createModelScene } from './modelScene'
 import type { HandlePosition, SceneMarks, SceneState } from './modelScene'
@@ -50,7 +50,7 @@ const toolHelp = (tool: ModelTool) => tool.mode === 'move'
 export function ModelViewport({
   preview, pose, theme, tool, selection: requestedSelection, measurement, measurementPick, cancelToken, planes, dragPlane, loopEdges, hiddenParts, navigator, cutTools, highlight, onPick, onPose, onViewport, mini = false, ink, inkReplay, explosion, reportExplosion, onGesture,
 }: {
-  preview: Preview; pose?: CameraPose; theme: string; tool: ModelTool; selection: Selection | null
+  preview: Preview | TrialCandidate; pose?: CameraPose; theme: string; tool: ModelTool; selection: Selection | null
   measurement?: SceneState['measurement']; measurementPick?: Selection; cancelToken?: number
   planes?: SceneState['planes']; dragPlane?: SceneState['dragPlane']; loopEdges?: string[]; hiddenParts?: readonly string[]
   navigator?: SceneState['navigator']; mini?: boolean; cutTools?: ModelCutTools
@@ -60,7 +60,10 @@ export function ModelViewport({
   onPick?: (selection: Selection | null) => void; onPose?: (pose: CameraPose) => void
   onViewport?: (aspect: number) => void
 }) {
-  const selection = requestedSelection?.reference.preview_id === preview.id &&
+  const trial = 'candidate_id' in preview
+  const previewId = trial ? preview.candidate_id : preview.id
+  const label = trial ? '只读试算 · ' + preview.request_id.slice(0, 8) : previewName(preview)
+  const selection = !trial && requestedSelection?.reference.preview_id === preview.id &&
     preview.geometry_refs.some(reference => reference.kind === requestedSelection.reference.kind &&
       reference.entity_id === requestedSelection.reference.entity_id) ? requestedSelection : null
   const mount = useRef<HTMLDivElement>(null)
@@ -182,9 +185,9 @@ export function ModelViewport({
   const visiblePick = hover ?? confirmed
   const readout = explosion ? undefined : visiblePick?.point ?? cursor
   const [first, second] = marks.measurement
-  const glb = preview.snapshot?.artifacts.find(item => item.name === 'model.glb')
+  const glb = trial ? undefined : preview.snapshot?.artifacts.find(item => item.name === 'model.glb')
   const content = <div className={`model-stage ${mini ? 'model-mini' : ''}`} data-state={result.state}>
-    <div className="model-canvas" data-preview-id={preview.id} data-explosion={explosion} ref={mount}
+    <div className="model-canvas" data-preview-id={previewId} data-explosion={explosion} ref={mount}
       data-hover-reference={hover?.reference.entity_id} data-hover-anchor={hover?.point?.join(',')} data-hover-kind={hover?.snap}
       data-pick-reference={confirmed?.reference.entity_id} data-pick-anchor={confirmed?.point?.join(',')} data-pick-kind={confirmed?.snap}/>
     {result.state === 'loading' && <ViewportMessage title="正在加载模型…"/>}
@@ -231,10 +234,10 @@ export function ModelViewport({
       </span>}
       {result.state === 'ready' && <span className="coordinates">{readout ? readout.map((v, i) =>
         `${'XYZ'[i]} ${v.toFixed(2)}`).join('  ·  ') + ' mm' : `${explosion ? '原模型尺寸 · ' : ''}${extent?.map(v => Number(v.toFixed(2))).join(' × ')} mm`}</span>}
-      <span className="status-source" title={previewName(preview)}>{previewName(preview)}</span>
+      <span className="status-source" title={label}>{label}</span>
     </>}>
     <InkFrame input={!explosion && result.state === 'ready' && glb ? ink : undefined} replay={inkReplay} replayReady={result.state === 'ready'}
-      snap={location => scene.current?.snapAt(location)} frameKey={`${preview.id}/${JSON.stringify(pose)}/${hiddenParts?.join(',') ?? ''}`} capture={() => scene.current && glb ?
+      snap={location => scene.current?.snapAt(location)} frameKey={`${previewId}/${JSON.stringify(pose)}/${hiddenParts?.join(',') ?? ''}`} capture={() => scene.current && glb ?
         { kind: 'model', pose: scene.current.pose(), glb_sha256: glb.sha256,
             hidden_parts: hiddenParts?.length ? [...hiddenParts] : undefined } : undefined}>
       {content}

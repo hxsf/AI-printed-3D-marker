@@ -40,35 +40,71 @@ case ${1:-help} in
     fi
     docker_local build -f Dockerfile.agent --target release "${extra[@]}" -t "$image" .
     ;;
-  run)
-    [[ -x $bins/marker-api ]] || fail "Production API missing. Run deploy/workbench build."
+  managed|run)
+    [[ $# == 1 ]] || fail "Usage: deploy/workbench $1 (configure using MARKER_* variables)"
     require python3
     require docker
     require git
     [[ -S $socket ]] || fail "Rootless Docker socket missing at $socket. Set MARKER_DOCKER_SOCKET."
-    [[ -n ${BAMBU_STUDIO:-} ]] || fail "Set BAMBU_STUDIO to the installed Bambu Studio CLI executable."
-    [[ -n ${BAMBU_PROFILES:-} ]] || fail "Set BAMBU_PROFILES to the same release's resources/profiles/BBL directory."
-    replay=()
-    if [[ -n $feedback_storage_bytes ]]; then
-      replay+=(--feedback-storage-bytes "$feedback_storage_bytes")
-    fi
-    if [[ ${MARKER_SCRIPTED_REPLAY:-0} == 1 ]]; then replay+=(--scripted-replay); fi
-    if [[ -n $source_image ]]; then
-      [[ ${MARKER_SCRIPTED_REPLAY:-0} == 1 ]] \
-        || fail "MARKER_SOURCE_AGENT_IMAGE requires MARKER_SCRIPTED_REPLAY=1."
-      replay+=(--source-agent-image "$source_image")
-    fi
-    if [[ -n $initial_project_decision ]]; then
-      [[ ${MARKER_SCRIPTED_REPLAY:-0} == 1 ]] \
-        || fail "MARKER_INITIAL_PROJECT_DECISION requires MARKER_SCRIPTED_REPLAY=1."
-      [[ -f $initial_project_decision && -r $initial_project_decision && -x $initial_project_decision ]] \
-        || fail "MARKER_INITIAL_PROJECT_DECISION must name a readable executable file: $initial_project_decision"
-      replay+=(--initial-project-decision "$initial_project_decision")
-    fi
+    api=$bins/marker-api
+    if [[ $1 == managed ]]; then api=${MARKER_API_BIN:-$api}; fi
+    [[ -x $api && -f $api ]] || fail "Production API missing at $api. Run deploy/workbench build or provide its matching release."
     umask 077
-    exec "$bins/marker-api" --data-dir "$data" --bind "$bind" --web-dir "$web" \
-      --cad-python "$python" --docker-socket "$socket" --agent-image "$image" \
-      --bambu-studio "$BAMBU_STUDIO" --bambu-profiles "$BAMBU_PROFILES" "${replay[@]}"
+    options=()
+    if [[ -n $feedback_storage_bytes ]]; then
+      options+=(--feedback-storage-bytes "$feedback_storage_bytes")
+    fi
+    if [[ $1 == managed ]]; then
+      [[ ${MARKER_SCRIPTED_REPLAY:-0} == 0 && -z $initial_project_decision ]] \
+        || fail "Managed modelling uses the configured provider. Unset MARKER_SCRIPTED_REPLAY and MARKER_INITIAL_PROJECT_DECISION."
+      require "$python"
+      data=${MARKER_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/marker/managed}
+      # The access token unlocks local settings. Never accept a model key on
+      # the command line or put the token in the web tree, data or process log.
+      access=${MARKER_PROVIDER_ACCESS_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/marker/managed-access}
+      python3 -I -B - "$access" "$web" "$data" <<'PY'
+import os, secrets, stat, sys
+from pathlib import Path
+
+access, web, data = map(Path, sys.argv[1:])
+if access.resolve().is_relative_to(web.resolve()) or access.resolve().is_relative_to(data.resolve()):
+    sys.exit("Keep MARKER_PROVIDER_ACCESS_FILE outside MARKER_WEB_DIR and MARKER_DATA_DIR.")
+if not os.environ.get("MARKER_PROVIDER_ACCESS_FILE"):
+    access.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        with access.open("x", encoding="ascii") as out:
+            out.write(secrets.token_hex(32) + "\n")
+    except FileExistsError:
+        pass
+try:
+    mode = access.lstat().st_mode
+except FileNotFoundError:
+    sys.exit("MARKER_PROVIDER_ACCESS_FILE must point to an existing private file.")
+if not stat.S_ISREG(mode) or mode & 0o077 or not os.access(access, os.R_OK):
+    sys.exit("Use a readable private file (0600 or 0400) for the local access token.")
+PY
+      export MARKER_PROVIDER_ACCESS_FILE="$access"
+      printf '本机受管建模 · 数据目录 %s\n' "$data" >&2
+      printf '模型设置的访问口令请在本机查看，勿分享。另开终端运行 cat -- %q\n' "$(realpath -- "$access")" >&2
+    else
+      [[ -n ${BAMBU_STUDIO:-} ]] || fail "Set BAMBU_STUDIO to the installed Bambu Studio CLI executable."
+      [[ -n ${BAMBU_PROFILES:-} ]] || fail "Set BAMBU_PROFILES to the same release's resources/profiles/BBL directory."
+      options+=(--bambu-studio "$BAMBU_STUDIO" --bambu-profiles "$BAMBU_PROFILES")
+      if [[ ${MARKER_SCRIPTED_REPLAY:-0} == 1 ]]; then options+=(--scripted-replay); fi
+      if [[ -n $source_image && ${MARKER_SCRIPTED_REPLAY:-0} != 1 ]]; then
+        fail "MARKER_SOURCE_AGENT_IMAGE requires MARKER_SCRIPTED_REPLAY=1 for run. Use managed for model-driven CAD."
+      fi
+      if [[ -n $initial_project_decision ]]; then
+        [[ ${MARKER_SCRIPTED_REPLAY:-0} == 1 ]] \
+          || fail "MARKER_INITIAL_PROJECT_DECISION requires MARKER_SCRIPTED_REPLAY=1."
+        [[ -f $initial_project_decision && -r $initial_project_decision && -x $initial_project_decision ]] \
+          || fail "MARKER_INITIAL_PROJECT_DECISION must name a readable executable file: $initial_project_decision"
+        options+=(--initial-project-decision "$initial_project_decision")
+      fi
+    fi
+    if [[ -n $source_image ]]; then options+=(--source-agent-image "$source_image"); fi
+    exec "$api" --data-dir "$data" --bind "$bind" --web-dir "$web" \
+      --cad-python "$python" --docker-socket "$socket" --agent-image "$image" "${options[@]}"
     ;;
   seed)
     require python3
@@ -91,7 +127,9 @@ case ${1:-help} in
     exec python3 "$importer" --api "${MARKER_URL:-http://$bind}" --catalog "$registry" --snapshot "$snapshot" "$@"
     ;;
   help|-h|--help)
-    printf '%s\n' 'Usage: deploy/workbench {build|run|seed|import}' \
+    printf '%s\n' 'Usage: deploy/workbench {build|managed|run|seed|import}' \
+      'managed: local FreeCAD modelling with a configured provider and rootless Docker, no slicer required' \
+      'run: full workbench including Bambu Studio' \
       'Configuration and a cold start example: docs/single-host-deployment.md'
     ;;
   *) fail "Unknown action: $1. See deploy/workbench --help." ;;

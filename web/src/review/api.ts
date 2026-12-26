@@ -1,5 +1,6 @@
 import type { PreviewMaterial } from './previewMaterials'
 import type { ModelJob } from './modelJob'
+import type { SelectedRoot } from './selectedImport'
 
 export type Point = [number, number, number]
 export type EntityKind = 'face' | 'edge' | 'part'
@@ -42,16 +43,43 @@ export interface GeometryIndex {
 export interface Preview {
   id: string
   session_id: string
+  model_uid?: string
   attempt_id: string
   input_revision: number
   binding_status: 'bound' | 'legacy_unverified'
   cad_identity: CadIdentity | null
   base_preview_id: string | null
   source_commit_id?: string
-  parameters?: { edited_recess_depth_mm?: number; hole_diameter_mm?: number; units?: string }
+  parameters?: {
+    edited_recess_depth_mm?: number; side_mm?: number; thickness_mm?: number; hole_diameter_mm?: number; pocket_depth_mm?: number; units?: string
+    part_labels?: Record<string, string>
+    boxes?: Record<string, { Length: number; Width: number; Height: number; xyz_mm: number[] }>
+    through_holes_mm?: { x_mm: number; y_mm: number; diameter_mm: number }[]
+  }
   sample_recess_wall?: string
   geometry_refs: Omit<Reference, 'preview_id'>[]
   snapshot: { manifest_sha256?: string; artifacts: { name: string; download_url: string; sha256: string; byte_length: number }[] } | null
+}
+
+// A trial is a review-only receipt. It deliberately cannot stand in for
+// a Preview at approval, slicing, source-edit or annotation call sites.
+export interface TrialCandidate {
+  request_id: string
+  candidate_id: string
+  parent: { identity: CadIdentity; manifest_sha256: string }
+  identity: CadIdentity
+  manifest_sha256: string
+  before_mm: number
+  after_mm: number
+  gap_mm?: number
+  overlap_mm3?: number
+  left_top_mm?: number
+  added_mm3?: number
+  pocket_depth_mm?: number
+  floor_z_mm?: number
+  removed_mm3?: number
+  artifacts: NonNullable<Preview['snapshot']>['artifacts']
+  native_file?: { name: 'model.FCStd'; media_type: 'application/octet-stream'; byte_length: number; sha256: string }
 }
 
 export const previewSourcePath = (id: string) => `/v1/previews/${encodeURIComponent(id)}/source-version`
@@ -82,7 +110,10 @@ export interface SessionEvent {
   attempt_id: string
   preview_id: string | null
   kind: string
-  payload: { input_revision?: number; submission_id?: string; request_sha256?: string; message_id?: number; message?: string; outcome?: string; stage?: "cad_build" | "scripted_reply" | "scripted_tool" | "source_tool"; previous_attempt_id?: string; material?: PreviewMaterial }
+  payload: { input_revision?: number; submission_id?: string; request_sha256?: string; message_id?: number; message?: string; outcome?: string; stage?: "cad_build" | "scripted_reply" | "scripted_tool" | "source_tool"; previous_attempt_id?: string; material?: PreviewMaterial
+    source_edit?: { base_preview_id: string; target_part: string; target_pick?: number | null
+      model_intent?: string | null; added_mm3?: number | null; removed_mm3?: number | null }
+  }
 }
 
 export interface SessionAttempt {
@@ -99,7 +130,7 @@ export interface SessionAttempt {
   source_dialogue?: {
     message_id?: number
     clarification_of?: string
-    clarification?: { need: 'source_targets' | 'source_opening_value' | 'source_bore_value' | 'source_washer_diameter' | 'source_washer_command' | 'source_washer_parameter' | 'source_washer_thickness' | 'source_layout' | 'source_unchanged'; message: string }
+    clarification?: { need: 'source_question' | 'source_targets' | 'source_opening_value' | 'source_bore_value' | 'source_washer_diameter' | 'source_washer_command' | 'source_washer_parameter' | 'source_washer_thickness' | 'source_pocket_depth' | 'source_pocket_increment' | 'source_layout' | 'source_unchanged'; message: string }
   }
   sample_recess_edit?: {
     message_id: number; attachment_id: string; depth_mm: number | null; scripted_replay?: boolean; archived_preview_id?: string
@@ -116,6 +147,7 @@ export function matchesAcceptance(event: SessionEvent | undefined, attempt: Sess
 
 export interface SessionState {
   id: string
+  model_uid?: string
   input_revision: number
   current_attempt_id: string | null
   current_preview_id: string | null
@@ -124,10 +156,22 @@ export interface SessionState {
   recent_worker_claim_rejection?: 'worker_owner_mismatch'
   recent_worker_claim_rejection_ttl_ms?: number
   sample_recess_edit_available?: boolean
+  local_initial_available?: boolean
+  pcb_trial_available?: boolean
+  pcb_trial_history_available?: boolean
+  selected_agent_mode?: 'responses-v1'
+  selected_import_available?: boolean
+  selected_create_available?: boolean
+  selected_native_available?: boolean
+  selected_pocket_continuation?: 'live-v1' | 'resume-v1'
+  selected_root?: SelectedRoot
   scripted_replay?: boolean
 }
 
 export interface SessionReview extends SessionSource {
+  selectedSource?: { preview_id: string; source: {
+    model_uid: string; source_commit_id: string; parent_commit_id: string | null
+  } | null }
   claimRejectionUntil?: number
   previews: Preview[]
   events: SessionEvent[]
@@ -179,38 +223,52 @@ export async function writeError(error: unknown, projectId?: string) {
 }
 
 export async function loadProject(signal: AbortSignal, previous?: ReviewProject,
-  target?: { project: string; sessions: SessionSource[] }): Promise<ReviewProject> {
+  target?: { project: string; sessions: SessionSource[] }, pushed?: SessionEvent[]): Promise<ReviewProject> {
   const session = new URLSearchParams(location.search).get('session')
   const catalog = previous ?? target ?? (session
     ? { project: 'AI-printed-3D-marker', sessions: [{ id: session, name: '模型评审' }] }
     : await json<{ project: string; sessions: SessionSource[] }>('/workbench-sessions.json', signal))
   if (!Array.isArray(catalog.sessions)) throw new Error('找不到工作台会话配置')
   const sessions = await Promise.all(catalog.sessions.map(source =>
-    loadSession(source, signal, previous?.sessions.find(item => item.id === source.id))))
+    loadSession(source, signal, previous?.sessions.find(item => item.id === source.id),
+      catalog.sessions.length === 1 ? pushed : undefined)))
   return previous && sessions.every((session, i) => session === previous.sessions[i])
     ? previous : { project: catalog.project, sessions }
 }
 
-async function loadSession(source: SessionSource, signal: AbortSignal, previous?: SessionReview): Promise<SessionReview> {
+async function loadSession(source: SessionSource, signal: AbortSignal, previous?: SessionReview,
+  pushed?: SessionEvent[]): Promise<SessionReview> {
   const root = `/v1/sessions/${encodeURIComponent(source.id)}`
-  const updates: SessionEvent[] = []
+  const updates = pushed ?? []
   let cursor = previous?.events.at(-1)?.id ?? 0
-  while (true) {
+  while (!pushed) {
     const page = await json<SessionEvent[]>(`${root}/events?after=${cursor}`, signal)
     updates.push(...page)
     if (page.length < 1000) break
     cursor = page[page.length - 1].id
   }
+  if (updates.some((event, i) => event.session_id !== source.id || !Number.isSafeInteger(event.id) ||
+      event.id <= (i ? updates[i - 1].id : previous?.events.at(-1)?.id ?? 0))) {
+    throw new Error('会话事件顺序或来源不符')
+  }
   // Charge the entire round trip to the hint's lifetime. A deferred response
   // or a slow preview/attempt read cannot renew an old rejection.
   const requested = performance.now()
-  const [status, previews] = await Promise.all([
+  const [status, listed] = await Promise.all([
     json<SessionState>(root, signal),
     !previous || updates.some(event => event.kind === 'preview')
       ? json<Preview[]>(`${root}/previews`, signal).then(fresh => fresh.map(preview =>
         previous?.previews.find(saved => saved.id === preview.id) ?? preview))
       : Promise.resolve(previous.previews),
   ])
+  // An import can finish between the events read and the status read. Never
+  // reuse an empty list or an older binding merely because there was no event.
+  const rootChanged = JSON.stringify(status.selected_root) !== JSON.stringify(previous?.status.selected_root)
+  const binding = status.selected_root
+  const savedSource = previous?.selectedSource
+  const previews = binding && previous && listed === previous.previews &&
+      (rootChanged || !listed.some(p => p.id === binding.preview_id))
+    ? await json<Preview[]>(root + '/previews', signal) : listed
   const ttl = status.recent_worker_claim_rejection_ttl_ms ?? 0
   const claimRejectionUntil = status.recent_worker_claim_rejection === 'worker_owner_mismatch' &&
     Number.isSafeInteger(ttl) && ttl > 0 && ttl <= 5000 ? requested + ttl : undefined
@@ -220,6 +278,17 @@ async function loadSession(source: SessionSource, signal: AbortSignal, previous?
       status.worker_job?.phase === previous.status.worker_job?.phase &&
       status.current_preview_id === previous.status.current_preview_id &&
       status.sample_recess_edit_available === previous.status.sample_recess_edit_available &&
+      status.local_initial_available === previous.status.local_initial_available &&
+      status.pcb_trial_available === previous.status.pcb_trial_available &&
+      status.pcb_trial_history_available === previous.status.pcb_trial_history_available &&
+      status.selected_agent_mode === previous.status.selected_agent_mode &&
+      status.selected_import_available === previous.status.selected_import_available &&
+      status.selected_create_available === previous.status.selected_create_available &&
+      status.selected_native_available === previous.status.selected_native_available &&
+      status.selected_pocket_continuation === previous.status.selected_pocket_continuation &&
+      !rootChanged && (!binding || (listed === previews && savedSource?.source && savedSource.preview_id === binding.preview_id &&
+        savedSource.source.source_commit_id === binding.source_commit_id && savedSource.source.parent_commit_id === null &&
+        savedSource.source.model_uid === status.model_uid && status.model_uid === previous.status.model_uid)) &&
       status.scripted_replay === previous.status.scripted_replay &&
       !Object.values(previous.attempts).some(attempt => needsRefresh(attempt) && attempt.id !== status.current_attempt_id)) {
     // The live claim hint can change without an event or a job transition.
@@ -234,11 +303,15 @@ async function loadSession(source: SessionSource, signal: AbortSignal, previous?
   if (status.current_attempt_id) attemptIds.add(status.current_attempt_id)
   const attempts = { ...previous?.attempts, ...Object.fromEntries(await Promise.all([...attemptIds].map(async id =>
     [id, await json<SessionAttempt>(`/v1/attempts/${encodeURIComponent(id)}`, signal)] as const))) }
-  if (previews.some(preview => preview.session_id !== source.id) || updates.some(event => event.session_id !== source.id) ||
+  if (previews.some(preview => preview.session_id !== source.id) ||
     Object.entries(attempts).some(([id, attempt]) => attempt.session_id !== source.id || attempt.id !== id)) {
     throw new Error('读取到不匹配的会话或执行记录，已停止打开')
   }
-  return { ...source, status, claimRejectionUntil, previews, attempts, events: [...previous?.events ?? [], ...updates] }
+  const selectedSource = binding && typeof binding.preview_id === 'string' && previews.some(p => p.id === binding.preview_id) &&
+      /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(binding.preview_id)
+    ? await json<SessionReview['selectedSource']>(previewSourcePath(binding.preview_id), signal).catch(() => undefined)
+    : undefined
+  return { ...source, status, selectedSource, claimRejectionUntil, previews, attempts, events: [...previous?.events ?? [], ...updates] }
 }
 
 // /complete can follow the final attempt event immediately before a new turn.

@@ -33,6 +33,10 @@ fn check_review_only_options(
     Ok(())
 }
 
+fn local_trial_binding(single_worker: bool, bind: SocketAddr) -> bool {
+    single_worker && bind.ip() == std::net::Ipv4Addr::LOCALHOST
+}
+
 fn check_single_worker_options(
     enabled: bool,
     has_web: bool,
@@ -148,7 +152,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--help" | "-h" => {
                 println!(
-                    "marker-api [--data-dir DIR] [--bind 127.0.0.1:3000] [--feedback-storage-bytes BYTES] [--web-dir DIST] [--cad-python PYTHON] [--review-only | --single-worker] [--agent-image IMAGE] [--scripted-replay [--source-agent-image IMAGE] [--initial-project-decision EXEC]] [--docker-socket PATH] [--bambu-studio PATH --bambu-profiles DIR]\nLocal, trusted-client API. Managed Agents require a prebuilt image and rootless Docker. Feedback budget defaults to 64 MiB for a new store; omission preserves the stored limit.\n--review-only requires --web-dir and --cad-python for production Web and real CAD queries; no modeling or slicing. Agent, replay, decision, Docker socket and Bambu options are prohibited. --single-worker requires production Web and CAD queries, and queues fixed-template edits, bounded read-only STEP origins and optionally a frozen initial washer (--worker-initial-project-decision EXEC) for a separate trusted Worker. It excludes review-only, managed Docker, replay, and managed decision. Optional slicing requires both Bambu options. No automatic worker takeover. Container listeners may bind 0.0.0.0; publish the host port on loopback only."
+                    "marker-api [--data-dir DIR] [--bind 127.0.0.1:3000] [--feedback-storage-bytes BYTES] [--web-dir DIST] [--cad-python PYTHON] [--review-only | --single-worker] [--agent-image IMAGE] [--source-agent-image IMAGE] [--scripted-replay [--initial-project-decision EXEC]] [--docker-socket PATH] [--bambu-studio PATH --bambu-profiles DIR]\nLocal, trusted-client API. Managed Agents require a prebuilt image and rootless Docker. Feedback budget defaults to 64 MiB for a new store; omission preserves the stored limit.\n--review-only requires --web-dir and --cad-python for production Web and real CAD queries; no modeling or slicing. Agent, replay, decision, Docker socket and Bambu options are prohibited. --single-worker requires production Web and CAD queries, and queues fixed-template edits, bounded read-only STEP origins and optionally a frozen initial washer (--worker-initial-project-decision EXEC) for a separate trusted Worker. It excludes review-only, managed Docker, replay, and managed decision. Optional slicing requires both Bambu options. No automatic worker takeover. Container listeners may bind 0.0.0.0; publish the host port on loopback only."
                 );
                 return Ok(());
             }
@@ -188,9 +192,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ("--docker-socket", docker_socket_supplied),
         ],
     )?;
-    if source_agent_image.is_some() && !scripted_replay {
-        return Err("--source-agent-image requires --scripted-replay".into());
-    }
     let worker_initial_decision = if let Some(path) = worker_initial_decision {
         if !single_worker {
             return Err("--worker-initial-project-decision requires --single-worker".into());
@@ -243,6 +244,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .into(),
         );
     }
+    // A missing project must not expose dedicated model settings on a LAN
+    // listener, or route the request to the worker's initial-model executable.
+    if api::selected_provider_requested()
+        && (!cfg!(feature = "pcb-inspect")
+            || !local_trial_binding(single_worker, bind)
+            || worker_initial_decision.is_some())
+    {
+        return Err("Selected model settings require pcb-inspect and a private --single-worker on 127.0.0.1 without an initial decision executable".into());
+    }
+    #[cfg(feature = "pcb-inspect")]
+    if std::env::var_os("MARKER_PCB_TRIAL_PROJECT_ID").is_some()
+        && !local_trial_binding(single_worker, bind)
+    {
+        return Err("Local PCB trials require --single-worker on 127.0.0.1".into());
+    }
+    let managed_source = agent_image.is_some()
+        && !scripted_replay
+        && std::env::var_os("MARKER_PROVIDER_ACCESS_FILE").is_some();
+    if source_agent_image.is_some() && !scripted_replay && !managed_source {
+        return Err(
+            "--source-agent-image requires managed source access or --scripted-replay".into(),
+        );
+    }
+    if managed_source && !bind.ip().is_loopback() {
+        return Err("Managed source model access requires a loopback listener".into());
+    }
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .map_err(|error| format!("Cannot listen on {bind}: {error}"))?;
@@ -252,7 +279,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .as_ref()
             .ok_or("Production workbench requires --cad-python")?;
         let bambu_configuration = if review_only
-            || (single_worker && bambu_studio.is_none() && bambu_profiles.is_none())
+            || ((single_worker || managed_source)
+                && bambu_studio.is_none()
+                && bambu_profiles.is_none())
         {
             None
         } else {
@@ -345,6 +374,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => None,
     };
     let data_dir = root.canonicalize()?;
+    let stream_shutdown = store.clone();
     let api = if single_worker {
         api::router_with_remote_initial(store, cad_python, worker_initial_decision, slicer)
     } else {
@@ -356,7 +386,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     println!("LISTENING http://{}", listener.local_addr()?);
     let served = axum::serve(listener, app)
-        .with_graceful_shutdown(async {
+        .with_graceful_shutdown(async move {
             let mut terminate =
                 tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
                     .expect("install SIGTERM handler");
@@ -364,6 +394,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 _ = terminate.recv() => {},
                 _ = tokio::signal::ctrl_c() => {},
             }
+            stream_shutdown.close_event_streams();
         })
         .await;
     if let Some(supervisor) = supervisor {
@@ -376,6 +407,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::{check_review_only_options, check_single_worker_options};
+
+    #[cfg(feature = "pcb-inspect")]
+    #[test]
+    fn pcb_trials_are_only_available_on_the_private_ipv4_worker() {
+        use super::local_trial_binding;
+        let local = "127.0.0.1:0".parse().unwrap();
+        assert!(local_trial_binding(true, local));
+        assert!(!local_trial_binding(false, local));
+        for address in ["0.0.0.0:8080", "192.0.2.1:8080", "[::]:8080", "[::1]:8080"] {
+            assert!(!local_trial_binding(true, address.parse().unwrap()));
+        }
+    }
 
     #[test]
     fn single_worker_is_explicit_and_excludes_other_execution_modes() {

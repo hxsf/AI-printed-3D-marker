@@ -8,6 +8,11 @@ use crate::{
     snapshot::hash,
     store::{Error, Result, Store, parse},
 };
+#[cfg(feature = "pcb-inspect")]
+use crate::{
+    api::pcb_trial,
+    provider::{Provider, selected},
+};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -19,6 +24,14 @@ const MAX_ATTACHMENTS: usize = 16;
 const MAX_FROZEN_BYTES: usize = 1024 * 1024;
 
 #[derive(Deserialize, Serialize)]
+pub(crate) enum FileAction {
+    #[serde(rename = "build_freecad")]
+    BuildFreecad,
+    #[serde(rename = "import_fcstd")]
+    ImportFcstd,
+}
+
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct MessageInput {
     submission_id: String,
@@ -27,7 +40,57 @@ pub(crate) struct MessageInput {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     files: Vec<FileReceipt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) file_action: Option<FileAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     source_context: Option<SourceContext>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "local_recipe"
+    )]
+    pub(crate) local_initial: Option<String>,
+    #[cfg(feature = "pcb-inspect")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pcb_trial: Option<pcb_trial::Submission>,
+    #[cfg(feature = "pcb-inspect")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "pcb_trial::create::target"
+    )]
+    pub(crate) pocket_create: Option<pcb_trial::create::Target>,
+}
+
+// An unknown or null recipe must not downgrade to an ordinary message.
+fn local_recipe<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    let recipe = String::deserialize(d)?;
+    if !message_source::local_recipe(&recipe) {
+        return Err(serde::de::Error::custom("Unknown local initial recipe"));
+    }
+    Ok(Some(recipe))
+}
+
+#[cfg(feature = "pcb-inspect")]
+pub(crate) fn create_digest(
+    submission: &str,
+    text: &str,
+    target: &pcb_trial::create::Target,
+) -> Result<String> {
+    // Rebuild the same typed input used by Send, including the raw text.
+    let original = MessageInput {
+        submission_id: submission.to_owned(),
+        text: text.to_owned(),
+        attachments: vec![],
+        files: vec![],
+        file_action: None,
+        source_context: Some(pcb_trial::create::blank_context()),
+        local_initial: None,
+        pcb_trial: None,
+        pocket_create: Some(target.clone()),
+    };
+    Ok(hash(&serde_json::to_vec(&original)?))
 }
 
 #[derive(Deserialize, Serialize)]
@@ -263,10 +326,30 @@ fn message(row: &Row<'_>, sid: &str) -> rusqlite::Result<Value> {
 }
 
 fn decorate(conn: &Connection, record: Value) -> Result<Value> {
-    message_files::decorate(conn, message_source::decorate(conn, record)?)
+    let record = message_source::decorate(conn, record)?;
+    #[cfg(feature = "pcb-inspect")]
+    let record = {
+        let mut message = record;
+        pcb_trial::decorate_receipt(conn, &mut message)?;
+        message
+    };
+    message_files::decorate(conn, record)
 }
 
-fn existing(conn: &Connection, sid: &str, submission: &str, digest: &str) -> Result<Option<Value>> {
+pub(crate) fn submission_conflict() -> Error {
+    Error::new(
+        409,
+        "submission_conflict",
+        "Submission ID already belongs to different content",
+    )
+}
+
+pub(crate) fn existing(
+    conn: &Connection,
+    sid: &str,
+    submission: &str,
+    digest: &str,
+) -> Result<Option<Value>> {
     let existing = conn
         .query_row(
             "SELECT id,submission_id,text,attachments,request_sha256 FROM conversation_messages
@@ -276,12 +359,20 @@ fn existing(conn: &Connection, sid: &str, submission: &str, digest: &str) -> Res
         )
         .optional()?;
     match existing {
-        Some((_, stored)) if stored != digest => Err(Error::new(
-            409,
-            "submission_conflict",
-            "Submission ID already belongs to different content",
-        )),
+        Some((_, stored)) if stored != digest => Err(submission_conflict()),
         Some((record, _)) => Ok(Some(decorate(conn, record)?)),
+        // Check before freezing attachments and again in the writer. Stripping
+        // pcb_trial must not free a charged ID, even after switching binaries
+        // to a build without the selected CAD feature.
+        None if conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM selected_provider_calls
+             WHERE session_id=?1 AND submission_id=?2 AND request_sha256<>?3)",
+            params![sid, submission, digest],
+            |row| row.get::<_, bool>(0),
+        )? =>
+        {
+            Err(submission_conflict())
+        }
         None => Ok(None),
     }
 }
@@ -379,7 +470,34 @@ fn validate_input(input: &MessageInput) -> Result<()> {
             "Supply a submission UUID, up to 32 KiB of text, and up to 16 attachments including at most one file",
         ));
     }
-    if !input.files.is_empty() && input.source_context.is_some() {
+    if input.local_initial.is_some()
+        && (!input.files.is_empty()
+            || !input.attachments.is_empty()
+            || input
+                .source_context
+                .as_ref()
+                .is_none_or(|c| c.base_preview_id.is_some() || c.source_commit_id.is_some()))
+    {
+        return Err(Error::invalid(
+            "本地首件需要空白建模目标和纯文字，不能附带文件或选区。",
+        ));
+    }
+    if input.file_action.is_some() {
+        if input.files.len() != 1
+            || !input.attachments.is_empty()
+            || input.local_initial.is_some()
+            || input.source_context.as_ref().is_none_or(|c| {
+                c.base_preview_id.is_some()
+                    || c.source_commit_id.is_some()
+                    || c.clarification_of.is_some()
+                    || c.expected_input_revision != 0
+            })
+        {
+            return Err(Error::invalid(
+                "请在空白会话单独导入 FCStd 或构建 model.py，不能指定父版或选区。",
+            ));
+        }
+    } else if !input.files.is_empty() && input.source_context.is_some() {
         return Err(Error::invalid(
             "File messages cannot dispatch a source request",
         ));
@@ -678,6 +796,184 @@ async fn freeze(
     Ok(json!({"id":attachment.id, "preview_id":pid, "source":source}))
 }
 
+#[cfg(feature = "pcb-inspect")]
+pub(crate) async fn send_trial(
+    store: Arc<Store>,
+    cad: Option<Arc<CadWorker>>,
+    sid: String,
+    input: MessageInput,
+    host: Option<Arc<pcb_trial::Host>>,
+    provider: Option<Provider>,
+    headers: axum::http::HeaderMap,
+) -> Result<(bool, Value)> {
+    let digest = hash(&serde_json::to_vec(&input)?);
+    // A duplicate waits only on its detached leader. Check the durable
+    // answer (including a stranded call) before consulting credentials.
+    let _leader = match &host {
+        Some(host) => host.enter(&sid, &input.submission_id, &digest).await?,
+        None => None,
+    };
+    let replay = {
+        let (sid, submission, digest) = (sid.clone(), input.submission_id.clone(), digest.clone());
+        run(store.clone(), move |store| {
+            let conn = store.connection()?;
+            session_exists(&conn, &sid)?;
+            let receipt = existing(&conn, &sid, &submission, &digest)?;
+            if receipt.is_none() {
+                selected::previous(&conn, &sid, &submission, &digest)?;
+            }
+            Ok(receipt)
+        })
+        .await?
+    };
+    if let Some(record) = replay {
+        if let Some(target) = &input.pocket_create {
+            target.verify_record(&record, &input.text)?;
+        }
+        if let Some(host) = &host {
+            host.replay(&input.submission_id, &record);
+        }
+        return Ok((false, record));
+    }
+    validate_input(&input)?;
+    let host = host
+        .as_ref()
+        .filter(|h| h.available())
+        .ok_or_else(pcb_trial::unavailable)?;
+    let selection = host.authorize(&sid, provider.as_ref(), &headers)?;
+    drop(headers);
+    if let Some(target) = input.pocket_create {
+        if input.pcb_trial.is_some()
+            || !input.files.is_empty()
+            || !input.attachments.is_empty()
+            || create_digest(&input.submission_id, &input.text, &target)? != digest
+        {
+            return Err(Error::invalid(
+                "Create requires only text and a blank source context",
+            ));
+        }
+        return pcb_trial::create::send(
+            store,
+            host,
+            selection.ok_or_else(pcb_trial::agent::disabled)?,
+            pcb_trial::create::Turn {
+                sid,
+                submission: input.submission_id,
+                text: input.text,
+                target,
+                digest,
+            },
+        )
+        .await;
+    }
+    let target = input.pcb_trial.as_ref().ok_or_else(Error::missing)?;
+    let context = input.source_context.as_ref().ok_or_else(pcb_trial::stale)?;
+    if !input.files.is_empty() || context.clarification_of.is_some() {
+        return Err(pcb_trial::stale());
+    }
+    let attachments = match (target.inherits_pick(), input.attachments.as_slice()) {
+        (false, [a])
+            if matches!(&a.source, Source::Annotation { view, .. } if view.point.is_some())
+                && context.base_preview_id.as_ref() == Some(&a.preview_id) =>
+        {
+            vec![freeze(store.clone(), &cad, a).await?]
+        }
+        (true, []) => vec![],
+        _ => {
+            return Err(Error::reference(
+                "Select one saved face, or reply without a new pick",
+            ));
+        }
+    };
+    let trial = host
+        .prepare(
+            store.clone(),
+            worker(&cad)?,
+            &sid,
+            pcb_trial::Turn {
+                submission: target,
+                context,
+                selected: attachments.first(),
+                text: &input.text,
+                id: &input.submission_id,
+            },
+            selection.as_ref(),
+        )
+        .await?;
+    let prepared = PreparedMessage {
+        sid,
+        input: Arc::new(input),
+        digest,
+        attachments,
+        received: None,
+        trial: Some(trial),
+    };
+    let saved = if let Some(selection) = selection {
+        let (mut prepared, call, inquiry) = run(store.clone(), move |s| {
+            let trial = prepared.trial.as_ref().ok_or_else(pcb_trial::unavailable)?;
+            let input = &prepared.input;
+            let call = selected::Call::new(
+                selection,
+                &prepared.sid,
+                &input.submission_id,
+                &trial.request,
+                &prepared.digest,
+            );
+            let inquiry = trial.reserve(
+                s,
+                &prepared.sid,
+                input.pcb_trial.as_ref().ok_or_else(Error::missing)?,
+                &input.text,
+                &call,
+            )?;
+            Ok((prepared, call, inquiry))
+        })
+        .await?;
+        let result = prepared
+            .trial
+            .as_mut()
+            .ok_or_else(pcb_trial::unavailable)?
+            .consult(
+                &call,
+                inquiry,
+                store.clone(),
+                worker(&cad)?,
+                prepared
+                    .input
+                    .pcb_trial
+                    .as_ref()
+                    .ok_or_else(Error::missing)?,
+            )
+            .await;
+        run(store, move |s| {
+            if let Err(reason) = result {
+                return Err(call.fail(s, reason)?);
+            }
+            match persist_with_remote(
+                s,
+                prepared,
+                MessageAdmission::default(),
+                false,
+                None,
+                Some(&call),
+            ) {
+                Ok(receipt) => Ok(receipt),
+                Err(e) => Err(call.admission_failed(s, e)?),
+            }
+        })
+        .await?
+    } else {
+        run(store, move |s| {
+            persist(s, prepared, MessageAdmission::default())
+        })
+        .await?
+    };
+    if saved.0 {
+        host.wake();
+    }
+    Ok(saved)
+}
+
 pub(crate) async fn send(
     store: Arc<Store>,
     cad: Option<Arc<CadWorker>>,
@@ -685,7 +981,7 @@ pub(crate) async fn send(
     input: MessageInput,
     supervisor: Option<Arc<AgentSupervisor>>,
 ) -> Result<(bool, Value)> {
-    send_with_remote(store, cad, sid, input, supervisor, None, false).await
+    send_with_remote(store, cad, sid, input, supervisor, None, None).await
 }
 
 pub(crate) async fn send_with_remote(
@@ -695,8 +991,9 @@ pub(crate) async fn send_with_remote(
     input: MessageInput,
     supervisor: Option<Arc<AgentSupervisor>>,
     remote: Option<crate::remote_worker::RemoteMode>,
-    online: bool,
+    selected: Option<crate::provider::Selection>,
 ) -> Result<(bool, Value)> {
+    let online = selected.is_some();
     let received = crate::operation_trace::StageClock::start();
     validate_input(&input)?;
     let digest = hash(&serde_json::to_vec(&input)?);
@@ -724,6 +1021,23 @@ pub(crate) async fn send_with_remote(
         return Ok((false, record));
     }
 
+    // Check only fresh replies, after replay lookup. A changed provider may
+    // never receive a saved request or a source window from another generation.
+    if supervisor.as_ref().is_some_and(|s| !s.scripted_replay())
+        && let Some(question) = input
+            .source_context
+            .as_ref()
+            .and_then(|c| c.clarification_of.as_deref())
+        && !selected
+            .as_ref()
+            .is_some_and(|p| p.can_resume(&sid, question))
+    {
+        return Err(Error::new(
+            409,
+            "source_clarification_stale",
+            "模型设置已变更或问题已失效，请另发新要求。",
+        ));
+    }
     let mut attachments = Vec::with_capacity(input.attachments.len());
     let mut bytes = 0;
     for attachment in &input.attachments {
@@ -740,9 +1054,11 @@ pub(crate) async fn send_with_remote(
         digest,
         attachments,
         received: Some(received),
+        #[cfg(feature = "pcb-inspect")]
+        trial: None,
     };
     if let Some(supervisor) = supervisor {
-        supervisor.accept_message(prepared).await
+        supervisor.accept_message(prepared, selected).await
     } else {
         run(store, move |store| {
             persist_with_remote(
@@ -751,6 +1067,8 @@ pub(crate) async fn send_with_remote(
                 MessageAdmission::default(),
                 online,
                 remote.as_ref(),
+                #[cfg(feature = "pcb-inspect")]
+                None,
             )
         })
         .await
@@ -763,6 +1081,8 @@ pub(crate) struct PreparedMessage {
     digest: String,
     attachments: Vec<Value>,
     received: Option<crate::operation_trace::StageClock>,
+    #[cfg(feature = "pcb-inspect")]
+    trial: Option<pcb_trial::Prepared>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -778,32 +1098,96 @@ pub(crate) fn persist(
     prepared: PreparedMessage,
     admission: MessageAdmission,
 ) -> Result<(bool, Value)> {
-    persist_with_remote(store, prepared, admission, false, None)
+    persist_with_remote(
+        store,
+        prepared,
+        admission,
+        false,
+        None,
+        #[cfg(feature = "pcb-inspect")]
+        None,
+    )
 }
 
-fn persist_with_remote(
+pub(crate) fn persist_with_remote(
     store: &Store,
     prepared: PreparedMessage,
     mut admission: MessageAdmission,
     online: bool,
     remote: Option<&crate::remote_worker::RemoteMode>,
+    #[cfg(feature = "pcb-inspect")] call: Option<&selected::Call>,
 ) -> Result<(bool, Value)> {
     let PreparedMessage {
         sid,
         input,
         digest,
-        attachments,
+        mut attachments,
         received,
+        #[cfg(feature = "pcb-inspect")]
+        trial,
     } = prepared;
+    #[cfg(feature = "pcb-inspect")]
+    if input.pocket_create.is_some() {
+        return Err(pcb_trial::stale());
+    }
     let submission = &input.submission_id;
-    let frozen = serde_json::to_string(&attachments)?;
     let mut conn = store.connection()?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if let Some(record) = existing(&tx, &sid, submission, &digest)? {
         return Ok((false, record));
     }
+    #[cfg(feature = "pcb-inspect")]
+    if call.is_none() && input.pcb_trial.is_some() {
+        selected::previous(&tx, &sid, submission, &digest)?;
+    }
+    if let Some(context) = &input.source_context
+        && let Some(candidate) = &context.correction_of
+    {
+        if !online
+            || remote.is_some()
+            || input.local_initial.is_some()
+            || !input.files.is_empty()
+            || context.clarification_of.is_some()
+            || input.text.trim().is_empty()
+        {
+            return Err(Error::invalid("请在受管会话中单独发送纠偏要求。"));
+        }
+        #[cfg(feature = "pcb-inspect")]
+        if input.pcb_trial.is_some() {
+            return Err(Error::invalid("不能把纠偏消息发给试算工具。"));
+        }
+        crate::provider::source::correction(
+            &tx,
+            &sid,
+            candidate,
+            context
+                .base_preview_id
+                .as_deref()
+                .ok_or_else(Error::missing)?,
+            context
+                .source_commit_id
+                .as_deref()
+                .ok_or_else(Error::missing)?,
+        )?;
+    }
+    if online
+        && remote.is_none()
+        && let Some(context) = input.source_context.as_ref()
+        && let Some(question) = context.clarification_of.as_deref()
+    {
+        let added = message_source::bind_answer(&tx, &sid, question, context, &mut attachments)?;
+        if input.text.trim().is_empty() && added == 0 {
+            return Err(Error::invalid("请补充文字或勾选新标注。"));
+        }
+    }
+    let frozen = serde_json::to_string(&attachments)?;
     let initial_decision = remote.and_then(|mode| mode.initial_decision.as_deref());
-    if initial_decision.is_some() || online {
+    if input.local_initial.is_some()
+        && (online || initial_decision.is_some() || !remote.is_some_and(|mode| mode.local_initial))
+    {
+        return Err(message_source::local_unavailable());
+    }
+    if initial_decision.is_some() || (online && remote.is_some()) {
         admission.initial_enabled = true;
         admission.source_enabled = online;
         admission.blocked = crate::remote_worker::pending(&tx, &sid)?;
@@ -816,11 +1200,46 @@ fn persist_with_remote(
     )?;
     let record = json!({"id":tx.last_insert_rowid(), "session_id":sid,
         "submission_id":submission, "role":"user", "text":input.text, "attachments":attachments});
-    if let Some(file) = input.files.first() {
-        // Data only, including on managed instances with legacy initial modelling enabled.
-        message_files::bind(&tx, &sid, submission, file)?;
+    #[cfg(feature = "pcb-inspect")]
+    if let Some(target) = &input.pcb_trial {
+        trial.ok_or_else(pcb_trial::unavailable)?.accept(
+            store,
+            &tx,
+            &sid,
+            &record,
+            target.clone(),
+        )?;
+        let record = decorate(&tx, record)?;
+        if let Some(call) = call {
+            call.commit(tx, record["id"].as_i64().ok_or_else(Error::missing)?)?;
+        } else {
+            tx.commit()?;
+        }
+        return Ok((true, record));
+    }
+    if let Some(recipe) = input.local_initial.as_deref() {
+        let context = input.source_context.as_ref().ok_or_else(Error::missing)?;
+        message_source::accept_local(store, &tx, &sid, &record, context, recipe)?;
+    } else if let Some(file) = input.files.first() {
+        let data = message_files::bind(&tx, &sid, submission, file)?;
+        if let Some(action) = &input.file_action {
+            let context = input.source_context.as_ref().ok_or_else(Error::missing)?;
+            message_source::accept_file(
+                store,
+                &tx,
+                &sid,
+                &record,
+                context,
+                admission,
+                file.resolve(action, data)?,
+            )?;
+        }
     } else if let Some(context) = &input.source_context {
-        message_source::accept(store, &tx, &sid, &record, context, admission, remote)?;
+        if online && remote.is_none() {
+            message_source::accept_managed(store, &tx, &sid, &record, context, admission)?;
+        } else {
+            message_source::accept(store, &tx, &sid, &record, context, admission, remote)?;
+        }
     } else if admission.initial_enabled && !online {
         // Only local decision paths can follow a legacy receipt. Online
         // dispatch and recovery both require a frozen source_context.
@@ -846,6 +1265,67 @@ fn persist_with_remote(
     }
     tx.commit()?;
     Ok((true, record))
+}
+
+#[tokio::test]
+async fn selected_responses_reserved_id_cannot_be_reused_for_ordinary_chat() -> Result<()> {
+    // Run under both feature sets: a restart into an ordinary worker still
+    // sees the original durable reservation, without needing any CAD service.
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(dir.path().into())?);
+    let sid = store.create_session()?["id"].as_str().unwrap().to_owned();
+    let id = Uuid::new_v4().to_string();
+    store.connection()?.execute(
+        "INSERT INTO selected_provider_calls
+         (session_id,submission_id,request_sha256,request_id,generation_sha256,preceding_message_id)
+         VALUES (?1,?2,?3,?4,?5,0)",
+        params![
+            sid,
+            id,
+            hash(b"original trial"),
+            Uuid::new_v4().to_string(),
+            hash(b"generation")
+        ],
+    )?;
+    let stripped = serde_json::from_value(json!({
+        "submission_id":id, "text":"这是普通消息", "attachments":[]
+    }))?;
+    let err = send(store.clone(), None, sid.clone(), stripped, None)
+        .await
+        .unwrap_err();
+    assert_eq!((err.status, err.code), (409, "submission_conflict"));
+    assert!(list(&store, &sid, 0)?.is_empty());
+    Ok(())
+}
+
+#[cfg(all(test, feature = "pcb-inspect"))]
+pub(crate) fn save_projected_trial(
+    store: &Store,
+    sid: &str,
+    input: MessageInput,
+    attachment: Value,
+    trial: pcb_trial::Prepared,
+    call: &selected::Call,
+) -> Result<Value> {
+    validate_input(&input)?;
+    let prepared = PreparedMessage {
+        sid: sid.to_owned(),
+        digest: hash(&serde_json::to_vec(&input)?),
+        input: Arc::new(input),
+        attachments: vec![attachment],
+        received: None,
+        trial: Some(trial),
+    };
+    let (created, receipt) = persist_with_remote(
+        store,
+        prepared,
+        MessageAdmission::default(),
+        false,
+        None,
+        Some(call),
+    )?;
+    assert!(created);
+    Ok(receipt)
 }
 
 #[cfg(test)]
@@ -880,6 +1360,8 @@ mod initial_message_tests {
             store,
             PreparedMessage {
                 received: None,
+                #[cfg(feature = "pcb-inspect")]
+                trial: None,
                 sid: sid.into(),
                 digest: hash(&serde_json::to_vec(&input)?),
                 input: Arc::new(input),
@@ -902,6 +1384,127 @@ mod initial_message_tests {
     }
     fn create(revision: i64, diameter: &str) -> ProjectDecisionInput {
         serde_json::from_str(&format!(r#"{{"input_revision":{revision},"decision":{{"create":{{"dimensions":{{"side_mm":40.50,"thickness_mm":4,"hole_diameter_mm":{diameter}}}}}}}}}"#)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn local_initial_in_regular_chat_binds_the_question_and_queues_once() {
+        async fn checked(request: reqwest::RequestBuilder, status: u16) -> Value {
+            let response = request.send().await.unwrap();
+            let code = response.status().as_u16();
+            let result: Value = response.json().await.unwrap();
+            assert_eq!(code, status, "{result}");
+            result
+        }
+        let (_data, store, standalone) = setup();
+        let store = Arc::new(store);
+        let _owner = store.start_single_worker().unwrap();
+        let app = crate::api::router_with_remote_worker(store.clone(), None);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let project = || {
+            http.post(format!("{url}/projects")).json(&json!({
+                "submission_id":Uuid::new_v4().to_string(),"start":{"kind":"blank"}
+            }))
+        };
+        let first = checked(project(), 201).await;
+        let sid = first["default_session_id"].as_str().unwrap();
+        let session = format!("{url}/sessions/{sid}");
+        let send = |input: &Value| http.post(format!("{session}/messages")).json(input);
+        let mut request = body(0, "做一个方垫片，边长40毫米，厚4毫米，中心开通孔");
+        request["local_initial"] = json!("square-washer-v1");
+        assert_eq!(
+            checked(http.get(&session), 200).await["local_initial_available"],
+            true
+        );
+        checked(
+            http.post(format!("{url}/sessions/{standalone}/messages"))
+                .json(&request),
+            409,
+        )
+        .await;
+        checked(send(&request).header("x-provider-version", "conflict"), 409).await;
+        let mut wrong = request.clone();
+        wrong["local_initial"] = json!("other");
+        checked(send(&wrong), 422).await;
+        wrong["local_initial"] = Value::Null;
+        checked(send(&wrong), 422).await;
+        wrong = request.clone();
+        wrong["source_context"]["base_preview_id"] = json!("nonempty");
+        checked(send(&wrong), 422).await;
+        wrong = request.clone();
+        wrong["attachments"] = json!([{"id":"a","preview_id":"x",
+            "source":{"kind":"annotation","annotation_id":"y"}}]);
+        checked(send(&wrong), 422).await;
+        wrong = request.clone();
+        wrong["text"] = json!("做一个方垫片，边长40毫米，厚4毫米，孔径8毫米，另开槽");
+        checked(send(&wrong), 422).await;
+        let ask = checked(send(&request), 201).await;
+        let mut switched = request.clone();
+        switched.as_object_mut().unwrap().remove("local_initial");
+        checked(send(&switched), 409).await;
+        assert_eq!(ask["source_dispatch"]["decision"], "local_initial");
+        assert_eq!(
+            ask["source_dispatch"]["missing"],
+            json!(["hole_diameter_mm"])
+        );
+        let attempt = checked(http.get(format!("{url}/attempts/{}", aid(&ask))), 200).await;
+        assert_eq!(attempt["state"], "awaiting_input");
+        assert_eq!(
+            attempt["initial_project"]["clarification"]["message"],
+            "请补充中心通孔的孔径（毫米）。"
+        );
+        let worker = Uuid::new_v4().to_string();
+        let claim = || {
+            http.post(format!("{url}/worker/jobs/claim"))
+                .json(&json!({"worker_id":worker}))
+        };
+        assert!(checked(claim(), 200).await["job"].is_null());
+
+        let mut answer = body(1, "8毫米");
+        answer["local_initial"] = request["local_initial"].clone();
+        checked(send(&answer), 409).await;
+        answer["source_context"]["clarification_of"] = json!(aid(&ask));
+        let mut stale = answer.clone();
+        stale["source_context"]["expected_input_revision"] = json!(0);
+        checked(send(&stale), 409).await;
+        let other = checked(project(), 201).await;
+        let other = other["default_session_id"].as_str().unwrap();
+        let elsewhere = |input: &Value| {
+            http.post(format!("{url}/sessions/{other}/messages"))
+                .json(input)
+        };
+        checked(elsewhere(&request), 201).await;
+        checked(elsewhere(&answer), 409).await;
+
+        let receipt = checked(send(&answer), 201).await;
+        assert_eq!(receipt["source_context"], answer["source_context"]);
+        assert_eq!(receipt["source_dispatch"]["status"], "accepted");
+        let job = checked(claim(), 200).await;
+        assert_eq!(job["job"]["attempt_id"], aid(&receipt));
+        assert_eq!(job["job"]["kind"], "initial_square_washer");
+        assert_eq!(
+            job["job"]["frozen_project"],
+            json!({"command":"create_cad_source_project",
+            "parameter_schema":crate::source_project::WASHER_PROFILE,
+            "side_mm":40,"thickness_mm":4,"hole_diameter_mm":8})
+        );
+        assert_eq!(checked(send(&answer), 200).await, receipt);
+        assert_eq!(checked(send(&request), 200).await, ask);
+        answer["text"] = json!("9毫米");
+        checked(send(&answer), 409).await;
+        assert_eq!(list(&store, sid, 0).unwrap(), vec![ask, receipt]);
+        assert_eq!(
+            store
+                .connection()
+                .unwrap()
+                .query_row("SELECT count(*) FROM remote_worker_jobs", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        server.abort();
     }
 
     #[test]
@@ -1204,6 +1807,8 @@ mod initial_message_tests {
         let input: MessageInput = serde_json::from_value(body(0, "做个方垫片")).unwrap();
         let prepared = PreparedMessage {
             received: None,
+            #[cfg(feature = "pcb-inspect")]
+            trial: None,
             sid: sid.clone(),
             digest: hash(&serde_json::to_vec(&input).unwrap()),
             input: Arc::new(input),

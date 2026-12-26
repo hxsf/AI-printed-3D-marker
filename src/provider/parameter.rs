@@ -95,6 +95,8 @@ pub(super) struct Question {
 }
 
 pub(super) enum Decision {
+    Pocket(Value),
+    Reply(String),
     Ask(Question),
     Patch(String),
     NoAction,
@@ -152,11 +154,30 @@ pub(crate) fn interrupted_edits(conn: &Connection) -> Result<Vec<(String, String
     Ok(pending)
 }
 
-fn load(store: &Store, conn: &Connection, row: &Value) -> Result<(Value, ProjectGoal, Profile)> {
+enum Target {
+    Washer(ProjectGoal, Profile),
+    Pocket,
+}
+
+fn load(store: &Store, conn: &Connection, row: &Value) -> Result<(Value, Target)> {
     let base = row["base_preview_id"].as_str().ok_or_else(Error::missing)?;
     let source = dialogue(conn, row)?;
-    let (project, profile) =
-        washer_base(store, conn, base, Some(&source))?.ok_or_else(Error::missing)?;
+    let (parameters, target) =
+        if let Some(pin) = crate::remote_worker::pocket::selected(conn, base)? {
+            if pin["source_commit_id"] != source.source_commit_id {
+                return Err(Error::missing());
+            }
+            let binding = crate::rect_pocket::Binding::read(&pin["inspection"]["binding"])?;
+            (
+                json!({"pocket_depth_mm":{"current":pin["before_mm"],
+            "max": (binding.dims100[2]-101) as f64 / 100., "step":0.01}}),
+                Target::Pocket,
+            )
+        } else {
+            let (project, profile) =
+                washer_base(store, conn, base, Some(&source))?.ok_or_else(Error::missing)?;
+            (json!(profile.entries()), Target::Washer(project, profile))
+        };
     let message = source.message.ok_or_else(Error::missing)?;
     let revision = row["input_revision"].as_i64().ok_or_else(Error::missing)?;
     let sid = row["session_id"].as_str().ok_or_else(Error::missing)?;
@@ -180,15 +201,19 @@ fn load(store: &Store, conn: &Connection, row: &Value) -> Result<(Value, Project
     } else {
         Value::Null
     };
-    Ok((
-        json!({
-            "session_id":sid, "input_revision":revision, "message_id":message.message_id,
-            "text":source.text, "clarification":prior, "parameters":profile.entries(),
-            "target":{"base_preview_id":base, "source_commit_id":source.source_commit_id},
-        }),
-        project,
-        profile,
-    ))
+    let mut observation = json!({
+        "session_id":sid, "input_revision":revision, "message_id":message.message_id,
+        "text":source.text, "clarification":prior, "parameters":parameters,
+        "target":{"base_preview_id":base, "source_commit_id":source.source_commit_id},
+    });
+    if prior.is_null()
+        && let Target::Washer(project, _) = &target
+        && project.drillable()
+    {
+        observation["drilling"] =
+            json!({"existing":project.through_holes_mm, "remaining": project.remaining_holes()});
+    }
+    Ok((observation, target))
 }
 
 pub(super) fn observation(store: &Store, id: &str) -> Result<Value> {
@@ -248,11 +273,94 @@ fn assignment(prefix: &str, bound: bool) -> Option<(&'static str, Operation)> {
         Some((prefix.strip_prefix(before)?.strip_suffix(after)?.trim(), op))
     })?;
     let id = match field {
+        name if side_label(name) => "side_mm",
         "thickness_mm" | "thickness" | "厚度" => "thickness_mm",
         "hole_diameter_mm" | "hole diameter" | "孔径" => "hole_diameter_mm",
         _ => return None,
     };
     Some((id, operation))
+}
+
+// The local shortcut accepts only complete assignments. Relative changes,
+// suggestions and bare answers still need their own decision/confirmation.
+pub(crate) fn local_side_target(text: &str) -> Option<f64> {
+    let (prefix, value) = explicit_mm(text, false)?;
+    (assignment(prefix, false) == Some(("side_mm", Operation::Set))).then_some(value)
+}
+
+fn side_label(field: &str) -> bool {
+    let field = ["方垫片", "方形垫片", "正方形垫片"]
+        .iter()
+        .find_map(|part| field.strip_prefix(part))
+        .map(|s| {
+            let part = s.trim_start();
+            part.strip_prefix('的').unwrap_or(part).trim_start()
+        })
+        .unwrap_or(field);
+    matches!(field, "边长" | "外形边长" | "side_mm" | "side length")
+}
+
+fn mentions_side(text: &str) -> bool {
+    ["边长", "side_mm", "side length"]
+        .iter()
+        .any(|s| text.contains(s))
+}
+
+// A request framed as a suggestion is not authorization to run. Require
+// an identifiable side and operation even for a plan awaiting confirmation.
+fn side_suggestion(prefix: &str) -> Option<Operation> {
+    use Operation::*;
+    let request = ["我想", "想", "希望", "请", "能否", "试试"]
+        .iter()
+        .find_map(|lead| prefix.strip_prefix(lead))
+        .unwrap_or(prefix)
+        .trim_start();
+    if let Some(("side_mm", operation)) = assignment(request, false) {
+        return Some(operation);
+    }
+    let field = request
+        .strip_prefix(['把', '将'])
+        .unwrap_or(request)
+        .trim_start();
+    [
+        ("增加到", Set),
+        ("减少到", Set),
+        ("调到", Set),
+        ("设为", Set),
+        ("试试", Set),
+        ("再增加", Increase),
+        ("再减少", Decrease),
+        ("", Set),
+    ]
+    .into_iter()
+    .find_map(|(suffix, operation)| {
+        side_label(field.strip_suffix(suffix)?.trim_end()).then_some(operation)
+    })
+}
+
+fn thickness_question(observation: &Value) -> bool {
+    observation["clarification"]["need"] == "source_washer_thickness"
+}
+
+fn declared<'a>(parameters: &'a [Value], id: &str) -> Option<&'a Value> {
+    parameters
+        .iter()
+        .find(|p| p["id"] == id && p["unit"] == "mm")
+}
+
+// Only a stand-alone answer to the verified question has a single possible
+// assignment. Named commands and prose still need the full parameter contract.
+pub(super) fn absolute_answer(observation: &Value) -> Option<&'static str> {
+    let parameters = observation.get("parameters")?.as_array()?;
+    let bound = thickness_question(observation);
+    let (prefix, _) = explicit_mm(observation["text"].as_str()?, bound)?;
+    if !prefix.is_empty() {
+        return None;
+    }
+    let (id, Operation::Set) = assignment(prefix, bound)? else {
+        return None;
+    };
+    declared(parameters, id).map(|_| id)
 }
 
 fn parse_reply(raw: &[u8]) -> std::result::Result<ParameterReply, &'static str> {
@@ -279,12 +387,130 @@ pub(super) fn resolve(
     expected: &Value,
     raw: &[u8],
 ) -> std::result::Result<Decision, &'static str> {
-    let action = parse_reply(raw)?;
-    let (actual, project, profile) = load(store, conn, row).map_err(|_| super::RESTART)?;
+    let (actual, target) = load(store, conn, row).map_err(|_| super::RESTART)?;
     if actual != *expected {
         return Err(super::RESTART);
     }
-    validate(action, &actual, project, profile)
+    match target {
+        Target::Washer(project, profile) => {
+            if let Ok(super::creation::Wire::Call { tool, arguments }) = serde_json::from_slice(raw)
+            {
+                if tool != "add_through_holes" || !actual["drilling"].is_object() {
+                    return Err(INVALID);
+                }
+                return drill_patch(conn, &actual, project, &arguments);
+            }
+            if actual["drilling"].is_object()
+                && let Ok(super::Envelope {
+                    decision: super::creation::Wire::Reply { reply },
+                }) = serde_json::from_slice(raw)
+                && !reply.trim().is_empty()
+            {
+                return Ok(Decision::Reply(reply));
+            }
+            validate(parse_reply(raw)?, &actual, project, profile)
+        }
+        Target::Pocket => pocket_decision(conn, row, &actual, raw),
+    }
+}
+
+// The parent and source path are owned by the API. Read the selected
+// archive after load() has reverified its source Git commit and inventory.
+fn drill_patch(
+    conn: &Connection,
+    obs: &Value,
+    project: ProjectGoal,
+    args: &str,
+) -> std::result::Result<Decision, &'static str> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Drill {
+        holes: Vec<crate::source_project::drilling::Hole>,
+    }
+    let drill: Drill = serde_json::from_str(args).map_err(|_| INVALID)?;
+    let evidence = super::creation::numbers(obs["text"].as_str().ok_or(INVALID)?);
+    if drill
+        .holes
+        .iter()
+        .any(|h| !evidence.contains(&((h.diameter_mm * 100.).round() as i64)))
+    {
+        return Err("请写明新增通孔的直径和位置，单位为毫米");
+    }
+    let parent = &obs["target"];
+    let file: Vec<u8> = conn
+        .query_row(
+            "SELECT content FROM snapshot_artifacts WHERE preview_id=?1 AND name='source/model.py'",
+            [parent["base_preview_id"].as_str().ok_or(INVALID)?],
+            |r| r.get(0),
+        )
+        .map_err(|_| super::RESTART)?;
+    let goal = project
+        .drill(
+            parent["source_commit_id"].as_str().ok_or(INVALID)?,
+            std::str::from_utf8(&file).map_err(|_| super::RESTART)?,
+            drill.holes,
+        )
+        .map_err(|_| "请核对通孔尺寸和位置，孔须在板内且不能相交或相切，附加孔总数最多 12 个")?;
+    Ok(Decision::Patch(
+        serde_json::to_string(&goal).map_err(|_| INVALID)?,
+    ))
+}
+
+// A provider operation names only an operand. The locked archive supplies
+// the parent, old depth, position, stock and all non-editable dimensions.
+fn pocket_decision(
+    conn: &Connection,
+    row: &Value,
+    obs: &Value,
+    raw: &[u8],
+) -> std::result::Result<Decision, &'static str> {
+    use super::creation::Wire;
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Args {
+        operation: String,
+        value_mm: Box<RawValue>,
+    }
+    let args: Args = match serde_json::from_slice(raw).map_err(|_| INVALID)? {
+        Wire::Reply { reply } if !reply.trim().is_empty() => return Ok(Decision::Reply(reply)),
+        Wire::Call { tool, arguments } if tool == "edit_pocket_depth" => {
+            serde_json::from_str(&arguments).map_err(|_| INVALID)?
+        }
+        _ => return Err(INVALID),
+    };
+    let need = match args.operation.as_str() {
+        "add" => ClarificationNeed::SourcePocketIncrement,
+        "set" => ClarificationNeed::SourcePocketDepth,
+        _ => return Err(INVALID),
+    };
+    let bound = !obs["clarification"].is_null();
+    let text = obs["text"].as_str().ok_or(INVALID)?.trim();
+    if args.value_mm.get() == "null" {
+        return Ok(Decision::Ask(Question {
+            need,
+            proposal: None,
+        }));
+    }
+    const BAD: &str = "请明确给出一个毫米数值，例如「再加深 1 mm」或「槽深改到 6 mm」";
+    let amount = provider_mm(args.value_mm.get()).ok_or(BAD)?;
+    let (prefix, explicit) = explicit_mm(text, bound).ok_or(BAD)?;
+    if explicit != amount
+        || amount <= 0.
+        || (prefix.is_empty() && obs["clarification"]["need"] != json!(need))
+    {
+        return Err(BAD);
+    }
+    let current = obs["parameters"]["pocket_depth_mm"]["current"]
+        .as_f64()
+        .ok_or(INVALID)?;
+    let after = if args.operation == "add" {
+        ((current * 100.).round() + (amount * 100.).round()) / 100.
+    } else {
+        amount
+    };
+    let plan = crate::remote_worker::pocket::plan(conn, row, after)
+        .map_err(|_| "本次只支持加深所选盲槽，目标须比当前槽深大，底板须保留超过 1 mm")?;
+    Ok(Decision::Pocket(plan))
 }
 
 fn validate(
@@ -295,18 +521,15 @@ fn validate(
 ) -> std::result::Result<Decision, &'static str> {
     use Operation::*;
     let parameters = actual["parameters"].as_array().ok_or(VALUE)?;
-    let declared = |id: &str| {
-        parameters
-            .iter()
-            .find(|p| p["id"] == id && p["unit"] == "mm")
-    };
-    let bound = actual["clarification"]["need"] == "source_washer_thickness";
     let (parameter_id, operation, operand, reported) = match action {
         ParameterReply::NoAction => return Ok(Decision::NoAction),
         ParameterReply::Ask { need } => {
-            if !need.is_parameter_question()
-                || (need == ClarificationNeed::SourceWasherThickness
-                    && declared("thickness_mm").is_none())
+            if !matches!(
+                need,
+                ClarificationNeed::SourceWasherParameter | ClarificationNeed::SourceWasherThickness
+            ) || (need == ClarificationNeed::SourceWasherThickness
+                && (declared(parameters, "thickness_mm").is_none()
+                    || mentions_side(actual["text"].as_str().ok_or(VALUE)?)))
             {
                 return Err(INVALID);
             }
@@ -344,7 +567,47 @@ fn validate(
             )
         }
     };
-    let current = declared(&parameter_id)
+    let checked = checked_edit(
+        actual,
+        profile,
+        parameter_id,
+        operation,
+        provider_mm(operand.get()).ok_or(VALUE)?,
+        reported,
+    )?;
+    project
+        .patched_parameter(&checked.goal)
+        .map_err(|_| VALUE)?;
+    if !checked.direct {
+        return Ok(Decision::Ask(Question {
+            need: ClarificationNeed::SourceWasherParameter,
+            proposal: Some(checked.change),
+        }));
+    }
+    Ok(Decision::Patch(
+        serde_json::to_string(&checked.goal).map_err(|_| INVALID)?,
+    ))
+}
+
+struct CheckedEdit {
+    change: Change,
+    goal: SourceGoal,
+    direct: bool,
+}
+
+// The first decision and a later confirmation must satisfy the same
+// independent checks against the message and the selected archive.
+fn checked_edit(
+    actual: &Value,
+    profile: Profile,
+    parameter_id: String,
+    operation: Operation,
+    operand: f64,
+    reported: Option<f64>,
+) -> std::result::Result<CheckedEdit, &'static str> {
+    let parameters = actual["parameters"].as_array().ok_or(VALUE)?;
+    let bound = thickness_question(actual);
+    let current = declared(parameters, &parameter_id)
         .and_then(|p| p["value"].as_f64())
         .ok_or(VALUE)?;
     let (prefix, amount) =
@@ -352,30 +615,38 @@ fn validate(
     if reported.is_some_and(|v| v != current) {
         return Err(CURRENT);
     }
-    if amount == 0.0 || provider_mm(operand.get()) != Some(amount) {
+    if amount == 0.0 || operand != amount {
         return Err(VALUE);
     }
     let source = assignment(prefix, bound);
-    if (bound && parameter_id != "thickness_mm") || source.is_some_and(|(id, _)| id != parameter_id)
-    {
+    if bound && parameter_id != "thickness_mm" {
         return Err(TARGET);
     }
-    if source.is_some_and(|(_, op)| op != operation) {
+    let intent = match source {
+        None if parameter_id == "side_mm" || mentions_side(prefix) => {
+            let intended = side_suggestion(prefix).ok_or(TARGET)?;
+            if (prefix.ends_with("增加到") && amount < current)
+                || (prefix.ends_with("减少到") && amount > current)
+            {
+                return Err(OPERATION);
+            }
+            Some(("side_mm", intended))
+        }
+        other => other,
+    };
+    if intent.is_some_and(|(id, _)| id != parameter_id) {
+        return Err(TARGET);
+    }
+    if intent.is_some_and(|(_, op)| op != operation) {
         return Err(OPERATION);
     }
-
     let change = Change::new(parameter_id, operation, current, amount);
     let goal = profile.edit(change.edit()).map_err(|_| VALUE)?;
-    project.patched_parameter(&goal).map_err(|_| VALUE)?;
-    if source.is_none() {
-        return Ok(Decision::Ask(Question {
-            need: ClarificationNeed::SourceWasherParameter,
-            proposal: Some(change),
-        }));
-    }
-    Ok(Decision::Patch(
-        serde_json::to_string(&goal).map_err(|_| INVALID)?,
-    ))
+    Ok(CheckedEdit {
+        change,
+        goal,
+        direct: source.is_some(),
+    })
 }
 
 pub(super) fn apply(
@@ -404,6 +675,24 @@ pub(super) fn apply(
                     tool_timing: None,
                 },
             )?;
+        }
+        Decision::Pocket(plan) => crate::remote_worker::enqueue_pocket(
+            conn,
+            id,
+            crate::remote_worker::pocket::EDIT,
+            plan,
+        )?,
+        Decision::Reply(text) => {
+            store::event(
+                conn,
+                sid,
+                id,
+                None,
+                "progress",
+                json!({"input_revision":row["input_revision"],
+                "stage":"scripted_reply","message":format!("模型回复（未建模） · {text}")}),
+            )?;
+            store::finish_attempt(conn, id, sid, "completed")?;
         }
         Decision::Patch(goal) => {
             // Resolve the provisional dialogue once, in the same fenced transaction
