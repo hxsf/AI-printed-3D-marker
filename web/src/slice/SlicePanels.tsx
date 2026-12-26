@@ -9,6 +9,8 @@ import { useResource } from '../review/useResource'
 import { pendingSliceFor, canSlice, cancelQueued, confirmSlice, enqueueSlice, pathKey, readConfirmation, readQueuedSlice, startSlice } from './api'
 import type { Metric, QueueItem, ReadySlice, SlicePlan, SliceReference } from './api'
 import { queueProblem, queueReference } from './queueReview'
+import { previewSource, readPrintParts } from './printParts'
+import { partIds } from '../review/PartTree'
 import type { SliceViewInfo, SliceViewState } from './SliceViewer'
 import type { useQueuePage } from './useSliceWorkspace'
 
@@ -26,6 +28,7 @@ function modelStage(viewId: string) {
 interface SlicePreparation {
   // No target means closed. Opening without a model leaves the selector empty.
   target?: { previewId?: string; manifest?: string }
+  placement?: 'whole' | [string, string]
   twoPlates: boolean
   support: boolean
   busy: boolean
@@ -40,7 +43,7 @@ export function useSlicePreparation(sessionId?: string) {
     if (sessionId) setForms(all => ({ ...all, [sessionId]: { ...defaults, ...all[sessionId], ...patch } }))
   }
   function prepare(preview?: Preview) {
-    change({ target: { previewId: preview?.id, manifest: preview?.snapshot?.manifest_sha256 } })
+    change({ target: { previewId: preview?.id, manifest: preview?.snapshot?.manifest_sha256 }, placement: undefined })
   }
   return { ...defaults, ...(sessionId ? forms[sessionId] : undefined), change, prepare }
 }
@@ -55,7 +58,7 @@ export function SliceConversation({ session, jobs, preparation, created, open, m
   const candidates = session.previews.filter(canSlice)
   // Only opening the form, an explicit handoff or changing the selector can
   // choose a target. Polling and focus changes may only invalidate approval.
-  const { target, twoPlates, support, busy, change } = preparation
+  const { target, placement, twoPlates, support, busy, change } = preparation
   const preview = candidates.find(item => item.id === target?.previewId && target.manifest &&
     item.snapshot?.manifest_sha256 === target.manifest &&
     item.snapshot.artifacts.some(file => file.name === 'manifest.json' && file.sha256 === target.manifest) &&
@@ -67,15 +70,22 @@ export function SliceConversation({ session, jobs, preparation, created, open, m
     const canvas = stage?.querySelector<HTMLElement>('.model-canvas')
     return stage?.dataset.state === 'ready' && canvas?.dataset.previewId === preview.id && !!canvas.querySelector('canvas')
   }
-  const reviewed = useSyncExternalStore(notify => {
+  const modelReviewed = useSyncExternalStore(notify => {
     const stage = viewId && modelStage(viewId)
     if (!stage) return () => {}
     const observer = new MutationObserver(notify)
     observer.observe(stage, { attributeFilter: ['data-state', 'data-preview-id'], childList: true, subtree: true })
     return () => observer.disconnect()
   }, ready)
+  const multi = preview && partIds(preview).length > 1
+  const parts = useResource(multi ? JSON.stringify([session.id, preview.id, target?.manifest]) : undefined,
+    signal => readPrintParts(previewSource(preview!), signal, preview))
+  const selected = Array.isArray(placement) ? placement.slice(0, twoPlates ? 2 : 1) : undefined
+  const reviewed = modelReviewed && (multi ? placement === 'whole' ||
+    Boolean(selected?.every(id => parts.data?.parts.some(part => part.part_id === id))) : !selected)
   const plates: SlicePlan['plates'] = [{ center_mm: [100, 110], orientation: 'upright' }]
   if (twoPlates) plates.push({ center_mm: [104, 130], orientation: 'flipped_x' })
+  if (selected) plates.forEach((plate, i) => { plate.part_id = selected[i] })
   const plan: SlicePlan = { plates, enable_support: support }
   const { status: runtime, refresh } = useRuntime()
   const blocked = runtime === undefined || (runtime?.slicing === 'disabled' && !(preview && pendingSliceFor(preview, plan)))
@@ -95,7 +105,7 @@ export function SliceConversation({ session, jobs, preparation, created, open, m
     change({ busy: true })
     setError(undefined)
     try {
-      created(await startSlice(preview, plan))
+      created(await startSlice(preview, plan, selected ? parts.data : undefined))
     } catch (error) {
       // The API may already have accepted a job. Re-read the directory without
       // adopting a matching row, consuming the pending UUID or sending another POST.
@@ -132,9 +142,35 @@ export function SliceConversation({ session, jobs, preparation, created, open, m
             <option value="one">单盘 · 正放</option>
           </select>
         </label>
+        {multi && <>
+          <label>打印内容
+            <select required disabled={busy} value={selected ? 'parts' : placement === 'whole' ? 'whole' : ''}
+              onChange={event => change({ placement: event.target.value === 'parts' ? ['', ''] : 'whole' })}>
+              <option value="" disabled>请选择整模或分件</option>
+              <option value="whole">{twoPlates ? '整份模型 · 每盘一份' : '整份模型'}</option>
+              <option value="parts">分件 · 每盘一个工件</option>
+            </select>
+          </label>
+          {parts.error && <small role="alert" className="error-text">无法核对本版分件清单。
+            <button type="button" className="slice-text-button" onClick={parts.retry}>重试</button></small>}
+          {selected && !parts.data && !parts.error && <small role="status">正在核对本版工件…</small>}
+          {selected && Array.isArray(placement) && selected.map((id, i) => <label key={i}>盘 {i + 1} 工件
+            <select required disabled={busy || !parts.data} value={id} onChange={event => {
+              const next: [string, string] = [...placement]
+              next[i] = event.target.value
+              change({ placement: next })
+            }}>
+              <option value="" disabled>请选择工件</option>
+              {parts.data?.parts.map(({ part_id }) => {
+                const name = preview.parameters?.part_labels?.[part_id]
+                return <option key={part_id} value={part_id}>{name && name !== part_id ? name + '（' + part_id + '）' : part_id}</option>
+              })}
+            </select>
+          </label>)}
+        </>}
         <label className="slice-checkbox"><input type="checkbox" checked={support} disabled={busy}
           onChange={event => change({ support: event.target.checked })}/> 启用支撑</label>
-        <small role="status">{reviewed ? 'H2C 0.4 mm · PETG Basic · 0.20 mm Standard' : '请先打开所选版本并等待模型加载完成'}</small>
+        <small role="status">{modelReviewed ? 'H2C 0.4 mm · PETG Basic · 0.20 mm Standard' : '请先打开所选版本并等待模型加载完成'}</small>
         {error && <p className="error-text" role="alert">{error}</p>}
         <small role="status">{runtime?.slicing === 'disabled' ? blocked
           ? '未启用切片，无法审批并新建切片任务。'
@@ -271,7 +307,7 @@ function QueueReceipt({ item, preview }: NonNullable<ReadySlice['review']>) {
       <dl>
         <dt>清单</dt><dd>{approval.manifest_sha256}</dd>
         <dt>几何</dt><dd>{cad_identity.geometry_sha256}</dd>
-        <dt>STL</dt><dd>{approval.model_stl_sha256}</dd>
+        <dt>整模 STL</dt><dd>{approval.model_stl_sha256}</dd>
         <dt>回执</dt><dd>{selection.receipt_sha256}</dd>
         <dt>生效配置</dt><dd>{item.binding.effective_config_sha256}</dd>
         <dt>3MF</dt><dd>{artifacts['sliced.3mf'].sha256}</dd>
@@ -301,7 +337,7 @@ export function SliceResult({ reference, info, state, select, compare, queue, re
       <QueueReceipt {...review}/>
       <button type="button" className="slice-secondary" disabled={!selectedPlate}
         onClick={() => selectedPlate && select(state?.source ? selectedPlate.plate : 'source')}>
-        {state?.source ? '返回切片刀路' : '打开来源模型'}
+        {state?.source ? '返回切片刀路' : selectedPlate?.part_id ? '打开本盘来源工件' : '打开来源模型'}
       </button>
     </>}
     {!reference.queue && openSource && <button type="button" className="slice-secondary" onClick={openSource}>打开来源模型</button>}
@@ -324,6 +360,8 @@ export function SliceResult({ reference, info, state, select, compare, queue, re
           className="slice-plate-summary" data-selected={selected || undefined}>
           <header><strong>盘 {plate.plate}</strong><small>{plate.orientation === 'upright' ? '正放' : '翻转 X'}</small></header>
           <dl>
+            <dt>打印内容</dt><dd>{plate.part_id ?? '整份模型'}</dd>
+            {plate.part_id && <><dt>工件 STL</dt><dd>{plate.part_stl_sha256}</dd></>}
             <dt>机型</dt><dd>{presets.printer_settings_id}</dd>
             <dt>工艺</dt><dd>{presets.print_settings_id}</dd>
             <dt>材料</dt><dd>{presets.filament_settings_id.join('、')}</dd>

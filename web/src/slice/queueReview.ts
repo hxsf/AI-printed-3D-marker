@@ -139,6 +139,7 @@ export function verifyQueueReceipt(item: QueueItem, record: ReadyRecord, receipt
   if (plates.length !== Object.keys(item.binding.artifacts).filter(name => name.endsWith('.gcode')).length ||
       plates.some((plate, index) => {
         const planned = receipt.job.plan.plates[index]
-        return !planned || !matches(plate.center_mm, planned.center_mm) || plate.orientation !== planned.orientation
+        return !planned || !matches(plate.center_mm, planned.center_mm) || plate.orientation !== planned.orientation ||
+          plate.part_id !== planned.part_id || plate.part_stl_sha256 !== planned.part_stl_sha256
       })) throw new Error('打印盘与已确认的切片计划不一致')
 }

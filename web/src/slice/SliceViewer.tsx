@@ -3,6 +3,7 @@ import { Viewer } from '../workbench/Editors'
 import { ViewportMessage } from '../workbench/controls'
 import { errorMessage } from '../review/api'
 import { ModelViewport } from '../review/ModelViewport'
+import { partIds } from '../review/PartTree'
 import { useResource } from '../review/useResource'
 import type { Motion } from '../review/picking'
 import type { CameraPose } from '../review/modelData'
@@ -127,10 +128,11 @@ function SliceContent({ id, reference, theme, state, cancelToken, change, report
   }, [id, openIntent, reference, ready, plate, verifiedKey, viewed])
 
   if (source && !invalidPlate) return <ModelViewport preview={source} theme={theme} selection={null}
+    hiddenParts={plate?.part_id ? partIds(source).filter(id => id !== plate.part_id) : undefined}
     tool={{ mode: 'move', motion: state?.motion ?? 'auto' }} cancelToken={cancelToken}/>
 
   return <Viewer status={<>
-    <span>{plate ? `盘 ${plate.plate} · 归档 G-code` : '切片归档'}</span>
+    <span>{plate ? `盘 ${plate.plate} · ${plate.part_id ?? '整份模型'} · 归档 G-code` : '切片归档'}</span>
     <button type="button" className="slice-text-button" onClick={openResult}>切片结果</button>
   </>}>
     <div className="slice-view" data-slice-id={reference.sliceId} data-preview-id={reference.previewId} data-plate={plate?.plate}

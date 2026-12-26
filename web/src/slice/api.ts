@@ -3,6 +3,8 @@ import type { CadIdentity, Preview } from '../review/api'
 import { previewName } from '../review/names'
 import type { Toolpath } from './gcode'
 import { matchesQueueSlice, readQueueReview, verifyQueueReceipt } from './queueReview'
+import { matchesPlatePart, previewSource, readPrintParts, samePrintSource } from './printParts'
+import type { PlatePart, PrintParts } from './printParts'
 
 interface Approval {
   id: string
@@ -12,11 +14,12 @@ interface Approval {
 }
 
 export interface SlicePlan {
-  plates: { center_mm: [number, number]; orientation: 'upright' | 'flipped_x' }[]
+  plates: { center_mm: [number, number]; orientation: 'upright' | 'flipped_x'; part_id?: string }[]
   enable_support: boolean
 }
 
-interface SliceJob { slice_id: string; approval: Approval; plan: SlicePlan }
+type BoundPlan = Omit<SlicePlan, 'plates'> & { plates: (SlicePlan['plates'][number] & PlatePart)[] }
+interface SliceJob { slice_id: string; approval: Approval; plan: BoundPlan }
 interface Artifact { sha256: string; byte_length: number }
 interface ConfirmWith { receipt_sha256: string; sliced_3mf_sha256: string; plate_gcode_sha256: string[] }
 interface Confirmation { id: string; slice_id: string; receipt_sha256: string }
@@ -47,7 +50,7 @@ interface Presets {
 }
 
 export interface Metric { value: number | null; status: 'reported' | 'unavailable'; source: string }
-export interface Plate {
+export interface Plate extends PlatePart {
   plate: number
   center_mm: [number, number]
   orientation: SlicePlan['plates'][number]['orientation']
@@ -185,13 +188,18 @@ const slicePresets = {
 function submissionBinding(approval: Approval, plan: SlicePlan, presets: typeof slicePresets) {
   return JSON.stringify([approval.id, approval.preview_id, approval.manifest_sha256, approval.model_stl_sha256,
     presets.machine, presets.filament, presets.process, presets.bed, plan.enable_support,
-    plan.plates.map(plate => [plate.center_mm, plate.orientation])])
+    plan.plates.map(plate => plate.part_id === undefined ? [plate.center_mm, plate.orientation]
+      : [plate.center_mm, plate.orientation, plate.part_id])])
 }
 
-export async function startSlice(preview: Preview, plan: SlicePlan): Promise<SliceReference> {
+export async function startSlice(preview: Preview, plan: SlicePlan, catalog?: PrintParts): Promise<SliceReference> {
   const manifest = preview.snapshot?.artifacts.find(item => item.name === 'manifest.json')
   const model = preview.snapshot?.artifacts.find(item => item.name === 'model.stl')
   assertArchive(canSlice(preview) && manifest && model, '模型缺少可审批的归档快照')
+  assertArchive(plan.plates.length && (catalog
+    ? samePrintSource(catalog, previewSource(preview)) &&
+      plan.plates.every(p => catalog.parts.some(part => part.part_id === p.part_id))
+    : plan.plates.every(p => p.part_id === undefined)), '请为每盘选择本版的工件，或明确选择整份模型')
   const approval = await json<Approval>(`/v1/previews/${encodeURIComponent(preview.id)}/approve`, undefined,
     { manifest_sha256: manifest.sha256 })
   const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -209,13 +217,17 @@ export async function startSlice(preview: Preview, plan: SlicePlan): Promise<Sli
   } catch {
     throw new Error('浏览器无法保存请求编号，尚未提交切片')
   }
+  // Only the API may derive per-part STL digests from the approved model.
+  const plates = plan.plates.map(({ center_mm, orientation, part_id }) => ({ center_mm, orientation, part_id }))
   const response = await request(
-    `/v1/model-approvals/${encodeURIComponent(approval.id)}/slices`, undefined, { ...plan, submission_id, presets: slicePresets })
+    `/v1/model-approvals/${encodeURIComponent(approval.id)}/slices`, undefined,
+    { plates, enable_support: plan.enable_support, submission_id, presets: slicePresets })
   assertArchive(response.status === 202, '未收到切片受理回执')
   const accepted: { submission_id: string; presets: typeof slicePresets; state: string; job: SliceJob } = await response.json()
   const { job } = accepted
   assertArchive(accepted.submission_id === submission_id && accepted.state === 'running' && uuid.test(job.slice_id) &&
-    submissionBinding(job.approval, job.plan, accepted.presets) === binding, '切片回执与提交的审批或配置不符')
+    submissionBinding(job.approval, job.plan, accepted.presets) === binding &&
+    job.plan.plates.every(p => matchesPlatePart(p, catalog)), '切片回执与提交的审批、工件或配置不符')
   if (sessionStorage.getItem(key) === submission_id) sessionStorage.removeItem(key)
   return { sliceId: job.slice_id, previewId: preview.id, sessionId: preview.session_id, label: previewName(preview) }
 }
@@ -265,6 +277,13 @@ export async function readSlice(ref: SliceReference, signal: AbortSignal): Promi
     artifacts['sliced.3mf']?.sha256 === selection.sliced_3mf_sha256 &&
     plates.every((plate, i) => plate.plate === i + 1 && plate.gcode_artifact === `plate_${i + 1}.gcode` &&
       artifacts[plate.gcode_artifact]?.sha256 === selection.plate_gcode_sha256[i]))
+  const parts = archivedJob.plan.plates.some(p => p.part_id !== undefined)
+    ? await readPrintParts(archivedJob.approval, signal, review?.preview) : undefined
+  assertArchive(job.plan.plates.length === plates.length && plates.every((plate, i) => {
+    const planned = archivedJob.plan.plates[i], live = job.plan.plates[i]
+    return [live, planned, plate].every(p => matchesPlatePart(p, parts) && p.part_id === planned.part_id &&
+      p.orientation === planned.orientation && p.center_mm[0] === planned.center_mm[0] && p.center_mm[1] === planned.center_mm[1])
+  }), '分盘回执与已审批的工件或摆放不一致')
   if (confirmation) validateConfirmation(confirmation, ref.sliceId, selection.receipt_sha256)
   const config = artifacts['effective-config.json']
   assertArchive(config, '切片归档缺少实际生效配置')
