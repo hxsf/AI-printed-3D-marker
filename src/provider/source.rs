@@ -445,11 +445,11 @@ async fn request(
             .filter(|c| c.version == selected.version)
             .ok_or(RESTART)?;
         serde_json::to_vec(&json!({"base":c.base,"key":c.key,"model":c.model,
-                "managed_root":row["base_preview_id"].is_null(), "managed_source":true,"stream":true,
+                "managed_root":row["base_preview_id"].is_null(), "managed_source":true,
                 "freecad":freecad,"can_read":can_read,"input":input}))
         .map_err(|_| INVALID)?
     };
-    let output = transport(payload, Some((live, selected)))
+    let output = transport(payload, (live, selected))
         .await
         .map_err(transport_message)?;
     let wire = serde_json::from_slice(&output.raw).map_err(|_| INVALID)?;

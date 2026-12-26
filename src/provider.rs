@@ -21,8 +21,6 @@ use creation::Choice;
 use initial::InitialPlan;
 pub(crate) mod initial;
 mod parameter;
-#[cfg(feature = "pcb-inspect")]
-pub(crate) mod selected;
 pub(crate) mod source;
 pub(crate) use parameter::{interrupted_edits, local_side_target, proposal};
 
@@ -30,8 +28,6 @@ pub(crate) use parameter::{interrupted_edits, local_side_target, proposal};
 pub(crate) struct Provider {
     access: Option<String>,
     config: Arc<Mutex<Option<Config>>>,
-    // A malformed dedicated startup must never grant ordinary model access.
-    pub(crate) selected_only: bool,
     pub(crate) managed_source: bool,
 }
 
@@ -92,18 +88,13 @@ impl Provider {
         Self {
             access,
             config: Default::default(),
-            selected_only: crate::api::selected_provider_requested(),
             managed_source: false,
         }
     }
     // Local file builds require the workbench token, never a model selection.
     pub(crate) fn authorize_file(provider: Option<&Self>, headers: &HeaderMap) -> Result<()> {
         let provider = provider
-            .filter(|p| p.managed_source && !p.selected_only)
-            .filter(|_| {
-                !headers.contains_key("x-provider-version")
-                    && !headers.contains_key("x-selected-agent")
-            })
+            .filter(|p| p.managed_source && !headers.contains_key("x-provider-version"))
             .ok_or_else(|| {
                 Error::new(
                     403,
@@ -241,9 +232,6 @@ pub(crate) async fn settings(
     if provider.managed_source {
         result["managed_source"] = json!(true);
     }
-    if provider.selected_only {
-        result["selected_only"] = json!(true);
-    }
     Ok(Json(result))
 }
 
@@ -360,7 +348,7 @@ impl Selection {
                 resume: None,
             });
         let mut request = json!({
-            "base":config.base,"key":config.key,"model":config.model,"input":input,"stream":true
+            "base":config.base,"key":config.key,"model":config.model,"input":input
         });
         // Private transport hint. The model sees the original evidence and
         // the narrowed schema, never the archive or authorization metadata.
@@ -376,14 +364,9 @@ impl Selection {
     }
 }
 
-#[cfg(feature = "pcb-inspect")]
-async fn decide(payload: Vec<u8>) -> std::result::Result<Vec<u8>, &'static str> {
-    transport(payload, None).await.map(|output| output.raw)
-}
-
 async fn transport(
     payload: Vec<u8>,
-    streaming: Option<(&live::Turn, &Selection)>,
+    (turn, selection): (&live::Turn, &Selection),
 ) -> std::result::Result<live::Output, &'static str> {
     let mut cmd = tokio::process::Command::new("python3");
     cmd.env_clear().env("PATH", "/usr/local/bin:/usr/bin:/bin");
@@ -399,21 +382,9 @@ async fn transport(
             .kill_on_drop(true)
             .spawn()?;
         child.stdin.take().unwrap().write_all(&payload).await?;
-        if let Some((turn, selection)) = streaming {
-            let output = live::read(child.stdout.take().unwrap(), turn, selection).await;
-            match output {
-                Err(reason) => Ok::<_, std::io::Error>(Err(reason)),
-                Ok(output) => Ok(Ok((child.wait().await?, output))),
-            }
-        } else {
-            let out = child.wait_with_output().await?;
-            Ok(Ok((
-                out.status,
-                Some(live::Output {
-                    raw: out.stdout,
-                    comment: None,
-                }),
-            )))
+        match live::read(child.stdout.take().unwrap(), turn, selection).await {
+            Err(reason) => Ok::<_, std::io::Error>(Err(reason)),
+            Ok(output) => Ok(Ok((child.wait().await?, output))),
         }
     };
     let (status, output) = tokio::time::timeout(Duration::from_secs(25), io)
@@ -490,7 +461,7 @@ pub(crate) async fn dispatch(
         }) => (
             transport(
                 payload,
-                Some((live.as_ref().ok_or_else(Error::missing)?, &selected)),
+                (live.as_ref().ok_or_else(Error::missing)?, &selected),
             )
             .await
             .map_err(transport_message)

@@ -164,26 +164,6 @@ impl Store {
                 ALTER TABLE remote_worker_jobs RENAME TO previous_worker_jobs;",
             )?;
         }
-        // v22 shipped both a single-command guard (15bb106) and a one-hop
-        // clarification guard (c6108fd). Only replace those exact sqlite_master
-        // definitions. A different guard with the same name is not ours.
-        let guard: Option<String> = tx
-            .query_row(
-                "SELECT sql FROM sqlite_master WHERE type='trigger' AND
-             name='register_rect_pocket_parent' AND tbl_name='rect_pocket_parents'",
-                [],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if guard.is_some_and(|sql| {
-            matches!(
-                crate::snapshot::hash(sql.replace("\r\n", "\n").as_bytes()).as_str(),
-                "2015c7f6e3eacc1557c6347192b59bcd6e6ba578badf3aa43131506137d62e52"
-                    | "3f046cb0a1e41ac3397b2a9c65f22504c8717c8c942970eafe355ad9b862c99b"
-            )
-        }) {
-            tx.execute_batch("DROP TRIGGER register_rect_pocket_parent;")?;
-        }
         let schema = include_str!("schema.sql");
         if version == 18 {
             crate::message_files::migrate_v18(&tx, schema)?;
@@ -906,45 +886,6 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(result)
-    }
-
-    // Only the private root transaction may install an editable pocket.
-    // No HTTP-supplied snapshot can claim this binding.
-    #[cfg(feature = "pcb-inspect")]
-    pub(crate) fn archive_pocket_in(
-        &self,
-        tx: &rusqlite::Transaction<'_>,
-        sid: &str,
-        snapshot: &crate::snapshot::ValidatedSnapshot,
-        created: bool,
-    ) -> Result<Value> {
-        if snapshot.identity["version"] != "rect-pocket-v1"
-            || !snapshot.manifest["base_preview_id"].is_null()
-        {
-            return Err(Error::invalid("Expected a reconstructed pocket root"));
-        }
-        let attempt = self.start_attempt_in(
-            tx,
-            sid,
-            StartAttempt {
-                expected_input_revision: 0,
-                base_preview_id: None,
-                goal: if created {
-                    "按对话尺寸创建顶面居中矩形盲槽板".into()
-                } else {
-                    "按受支持的尺寸重建本机可编辑副本".into()
-                },
-            },
-            false,
-        )?;
-        self.archive_validated(
-            tx,
-            attempt["id"].as_str().ok_or_else(Error::missing)?,
-            1,
-            true,
-            false,
-            snapshot,
-        )
     }
 
     pub(crate) fn start_step_in(&self, tx: &Connection, sid: &str) -> Result<String> {

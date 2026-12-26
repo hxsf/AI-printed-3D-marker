@@ -34,10 +34,6 @@ use std::{path::PathBuf, sync::Arc};
 
 mod event_stream;
 mod model_job;
-#[cfg(feature = "pcb-inspect")]
-mod pcb_inspect;
-#[cfg(feature = "pcb-inspect")]
-pub(crate) mod pcb_trial;
 mod slice_tasks;
 
 impl IntoResponse for Error {
@@ -109,12 +105,6 @@ pub fn router_with_services(
         .as_ref()
         .and_then(|manager| manager.cad_worker())
         .or_else(|| python.map(CadWorker::new).map(Arc::new));
-    // Keep the experiment out of the private attempt socket and managed agents.
-    #[cfg(feature = "pcb-inspect")]
-    if let Some(worker) = cad.clone().filter(|_| supervisor.is_none()) {
-        return router_with_worker(store.clone(), cad, supervisor, slicer)
-            .merge(pcb_inspect::routes(store, worker));
-    }
     // Only the public, non-replay managed router owns settings. The
     // per-attempt Agent socket never receives a provider or its credentials.
     if supervisor.as_ref().is_some_and(|m| !m.scripted_replay())
@@ -136,16 +126,7 @@ pub fn router_with_services(
     router_with_worker(store, cad, supervisor, slicer)
 }
 
-/// Keep the dedicated settings private even when the rest of the startup
-/// binding is missing or malformed. Only the explicit demo uses no provider.
-pub fn selected_provider_requested() -> bool {
-    std::env::var_os("MARKER_SELECTED_POCKET_CREATE").is_some()
-        || std::env::var_os("MARKER_SELECTED_IMPORT").is_some()
-        || std::env::var_os("MARKER_SELECTED_AGENT_SESSION_ID").is_some()
-        || std::env::var_os("MARKER_SELECTED_AGENT_MODE").is_some_and(|v| v != "replay-v1")
-}
-
-/// Explicit trusted-local socketless fixture mode. No managed/source/initial Agent is enabled.
+/// A trusted local worker runs queued recipes without a managed Agent.
 pub fn router_with_remote_worker(store: Arc<Store>, python: Option<PathBuf>) -> Router {
     router_with_remote_initial(store, python, None, None)
 }
@@ -174,29 +155,13 @@ pub fn router_with_remote_initial(
         .merge(crate::step_import::routes())
         .layer(middleware::from_fn(no_store))
         .with_state(store.clone());
-    #[cfg(feature = "pcb-inspect")]
-    let host = python
-        .as_ref()
-        .and_then(|_| pcb_trial::Host::configured(store.clone(), &provider));
-    // Only the ordinary single-worker service can advertise the built-in
-    // recipe. A dedicated decision executable or private trial owns its mode.
-    let local_initial = decision.is_none() && !provider.selected_only;
-    #[cfg(feature = "pcb-inspect")]
-    let local_initial = local_initial && host.is_none();
-    let routes = router_with_services(store.clone(), python, None, slicer)
+    router_with_services(store, python, None, slicer)
         .merge(worker_routes)
-        .layer(Extension(provider.clone()))
+        .layer(Extension(provider))
         .layer(Extension(RemoteMode {
+            local_initial: decision.is_none(),
             initial_decision: decision,
-            local_initial,
-        }));
-    #[cfg(feature = "pcb-inspect")]
-    if let Some(host) = host {
-        return pcb_trial::create::restrict_uploads(&host, routes)
-            .merge(pcb_trial::routes(store, provider))
-            .layer(Extension(Arc::new(host)));
-    }
-    routes
+        }))
 }
 
 async fn claim_worker_job(
@@ -471,32 +436,21 @@ async fn create_session(
 }
 async fn read_session(
     State(s): State<Arc<Store>>,
-    #[cfg(feature = "pcb-inspect")] host: Option<Extension<Arc<pcb_trial::Host>>>,
     Extension(supervisor): Extension<Option<Arc<AgentSupervisor>>>,
     remote: Option<Extension<RemoteMode>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>> {
     if let Some(Extension(mode)) = remote {
         return run(s, move |s| {
-            // A selected import can publish a new current preview between polls.
-            // Read the session, its root receipt and capabilities from one snapshot.
+            // Read the session and its Worker capabilities from one snapshot.
             let mut conn = s.connection()?;
             let tx = conn.transaction()?;
-            #[cfg(feature = "pcb-inspect")]
-            let preparing = host.as_ref().is_some_and(|h| h.registering());
             let mut session = model_job::read_session(s, &tx, &id)?;
             if mode.local_initial
                 && crate::message_source::local_target(&tx, &id, &session)?.is_some()
             {
                 session["local_initial_available"] = json!(true);
             }
-            #[cfg(feature = "pcb-inspect")]
-            let session = pcb_trial::import::decorate(&tx, &id, session)?;
-            #[cfg(feature = "pcb-inspect")]
-            let session = match host {
-                Some(Extension(host)) => host.capability(&tx, &id, session, preparing)?,
-                None => session,
-            };
             tx.commit()?;
             Ok(session)
         })
@@ -1522,7 +1476,6 @@ async fn send_message(
     (Extension(worker), Extension(supervisor)): ChatServices,
     Path(id): Path<String>,
     (remote, provider): WorkerChat,
-    #[cfg(feature = "pcb-inspect")] host: Option<Extension<Arc<pcb_trial::Host>>>,
     headers: axum::http::HeaderMap,
     Body(input): Body<MessageInput>,
 ) -> Result<impl IntoResponse> {
@@ -1534,52 +1487,15 @@ async fn send_message(
                 "请使用本机受管工作台导入 FreeCAD 工程或构建源码。",
             ));
         }
-        #[cfg(feature = "pcb-inspect")]
-        if input.pcb_trial.is_some() || input.pocket_create.is_some() {
-            return Err(Error::invalid("文件构建不能附带其他试算请求。"));
-        }
         crate::provider::Provider::authorize_file(provider.as_ref().map(|p| &p.0), &headers)?;
     }
-    if input.local_initial.is_some() {
-        // No provider lookup, including after a failed or expired authorization.
-        if headers.contains_key("x-provider-version")
-            || headers.contains_key("x-selected-agent")
+    // Never downgrade a failed or expired provider authorization to a local recipe.
+    if input.local_initial.is_some()
+        && (headers.contains_key("x-provider-version")
             || headers.contains_key("x-workbench-access")
-            || !remote.as_ref().is_some_and(|r| r.0.local_initial)
-        {
-            return Err(crate::message_source::local_unavailable());
-        }
-        #[cfg(feature = "pcb-inspect")]
-        if input.pcb_trial.is_some() || input.pocket_create.is_some() {
-            return Err(crate::message_source::local_unavailable());
-        }
-    }
-    // Keep admission alive on disconnect. Trial admission reads a committed
-    // receipt before consulting the settings or projecting a second time.
-    #[cfg(feature = "pcb-inspect")]
-    if input.pcb_trial.is_some() || input.pocket_create.is_some() {
-        let (created, receipt) = tokio::spawn(conversation::send_trial(
-            store,
-            worker,
-            id,
-            input,
-            host.map(|Extension(h)| h),
-            provider.map(|Extension(p)| p),
-            headers,
-        ))
-        .await
-        .map_err(|_| Error::internal("PCB admission interrupted"))??;
-        return Ok(message_response(created, receipt));
-    }
-    if headers.contains_key("x-selected-agent")
-        || (headers.contains_key("x-provider-version")
-            && provider.as_ref().is_some_and(|p| p.0.selected_only))
+            || !remote.as_ref().is_some_and(|r| r.0.local_initial))
     {
-        return Err(Error::new(
-            403,
-            "provider_off",
-            "此模型设置仅用于已授权会话的选区试算。",
-        ));
+        return Err(crate::message_source::local_unavailable());
     }
     let config = if input.local_initial.is_some() || input.file_action.is_some() {
         None

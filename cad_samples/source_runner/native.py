@@ -6,8 +6,8 @@ import os
 from pathlib import Path
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "selected_drivers"))
-from partdesign_native import checked, recompute
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from native_checks import checked, recompute
 
 sys.path.insert(0, "/usr/lib/freecad/lib")
 import FreeCAD as App

@@ -550,49 +550,6 @@ fn indexed_parts<'a>(index: &'a Value, root: &'a str) -> Result<BTreeSet<&'a str
     Ok(parts)
 }
 
-// Check a host preview with the same mesh, face ownership and CAD references
-// as a formal snapshot. No source, document or user-supplied program is imported.
-#[cfg(feature = "pcb-inspect")]
-pub(crate) fn validate_trial_mesh(
-    identity: &Value,
-    index: &[u8],
-    stl: &[u8],
-    glb: &[u8],
-    imported_parent: Option<&Value>,
-) -> Result<Value> {
-    let index = json(index, "geometry index")?;
-    let (root, expected): (&str, &[&str]) = match identity["model_uid"].as_str() {
-        Some("public-freecad-pcb") => ("pcb-assembly", &["Board", "Panel", "Housing"]),
-        Some("public-review-fixture-r1") => ("fixture-assembly", &["base", "left", "right"]),
-        Some("public-freecad-partdesign")
-            if identity["version"] == "partdesign-v2" && index.get("parts").is_none() =>
-        {
-            ("Body", &["Body"])
-        }
-        Some(uid)
-            if imported_parent.is_some_and(|root| {
-                root["model_uid"] == uid
-                    && root["version"] == "rect-pocket-v1"
-                    && root["part_id"] == "Body"
-                    && root["preview_id"] != identity["preview_id"]
-                    && root["geometry_sha256"] != identity["geometry_sha256"]
-            }) && identity["version"] == "rect-pocket-v2"
-                && index.get("parts").is_none() =>
-        {
-            ("Body", &["Body"])
-        }
-        _ => return Err(invalid("Unsupported trial model")),
-    };
-    let parts = indexed_parts(&index, root)?;
-    if identity["part_id"] != root || parts != expected.iter().copied().collect() {
-        return Err(invalid("Unexpected fixture parts"));
-    }
-    crate::store::validate_stl(stl)?;
-    let entries = validate_index(&index, identity, stl, &parts)?;
-    validate_glb(glb, identity, &entries)?;
-    Ok(index)
-}
-
 fn validate_index(
     index: &Value,
     identity: &Value,

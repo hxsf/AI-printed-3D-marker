@@ -57,24 +57,12 @@ pub(crate) struct SourceContext {
 pub(crate) fn decorate(conn: &Connection, mut record: Value) -> Result<Value> {
     let row = conn
         .query_row(
-            "SELECT i.context,i.outcome,t.request_id,t.root_message_id
-             FROM conversation_source_inputs i LEFT JOIN pcb_trials t ON t.message_id=i.message_id
-             WHERE i.message_id=?1",
+            "SELECT context,outcome FROM conversation_source_inputs WHERE message_id=?1",
             [record["id"].as_i64().ok_or_else(Error::missing)?],
-            |row| {
-                Ok((
-                    parse(row.get(0)?)?,
-                    parse(row.get(1)?)?,
-                    row.get::<_, Option<String>>(2)?,
-                    row.get::<_, Option<i64>>(3)?,
-                ))
-            },
+            |row| Ok((parse(row.get(0)?)?, parse(row.get(1)?)?)),
         )
         .optional()?;
-    if let Some((context, outcome, request, root)) = row {
-        if let Some(request) = request {
-            record["pcb_trial"] = json!({"request_id":request,"root_message_id":root});
-        }
+    if let Some((context, outcome)) = row {
         // Older HTTP clients did not send a target context. Keep their receipt
         // shape while retaining the private immutable dispatch for supervision.
         if !context.is_null() {

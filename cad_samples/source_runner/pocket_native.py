@@ -1,7 +1,7 @@
 """Fixed isolated worker. Its sole input is a validated vector of integer lengths.
 
 The parent, if present, is a private verified copy of a previously generated
-root or first child. Never open the uploaded archive. All document names are local aliases.
+version. Never open a user upload. All document names are local aliases.
 """
 
 from hashlib import sha256
@@ -12,8 +12,8 @@ import sys
 
 # -I excludes the script directory. Import only the adjacent trusted helpers.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from partdesign_native import checked, recompute
-from rect_values import valid_dims
+from native_checks import checked, recompute
+from pocket_values import valid_dims
 
 
 def _points(dims):

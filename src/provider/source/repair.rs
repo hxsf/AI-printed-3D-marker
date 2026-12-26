@@ -88,11 +88,11 @@ impl DraftError {
                 },
             )?;
             serde_json::to_vec(&json!({"base":c.base,"key":c.key,"model":c.model,
-                "managed_source":true,"stream":true,"freecad":true,"can_read":false,
+                "managed_source":true,"freecad":true,"can_read":false,
                 "input":{"build_error":self,"read":{"path":ENTRYPOINT,"first_line":self.line,"lines":line}}}))?
         };
         let live = Turn::begin(store, id, rev)?;
-        let raw = transport(payload, Some((&live, &selected)))
+        let raw = transport(payload, (&live, &selected))
             .await
             .map_err(|_| invalid())?
             .raw;

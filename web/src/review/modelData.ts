@@ -1,8 +1,8 @@
 import { Box3, LineSegments, Material, Matrix4, Mesh, Vector3 } from 'three'
 import type { Object3D } from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
-import { loadGlb, loadIndex, loadVerifiedBytes, RequestError, sameIdentity, sameRevision } from './api'
-import type { CadReference, GeometryIndex, Point, Preview, Reference, TrialCandidate } from './api'
+import { loadGlb, loadIndex, RequestError, sameIdentity, sameRevision } from './api'
+import type { CadReference, GeometryIndex, Point, Preview, Reference } from './api'
 import type { SnapKind } from './picking'
 import { packSectionMesh } from './meshSection'
 
@@ -75,25 +75,11 @@ function explodedGeometry(index: GeometryIndex, objects: ReadonlyMap<string, Obj
   return { placements }
 }
 
-type ViewSource = Preview | TrialCandidate
-
-async function trialBuffers(candidate: TrialCandidate, signal: AbortSignal): Promise<[GeometryIndex, ArrayBuffer]> {
-  // The receipt already matched both URLs against the exact session/request.
-  // Verify the immutable bytes again before the shared GLB parser sees them.
-  const read = (name: string) => {
-    const item = candidate.artifacts.find(a => a.name === name)!
-    return loadVerifiedBytes(item.download_url, item, signal)
-  }
-  const [index, bytes] = await Promise.all([read('geometry-index.json'), read('model.glb')])
-  return [JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(index)), bytes]
-}
-
-async function parseModel(preview: ViewSource, signal: AbortSignal) {
+async function parseModel(preview: Preview, signal: AbortSignal) {
   const invalid = () => new RequestError('invalid_reference', 'GLB、几何索引和预览的 CAD 引用不一致')
-  const trial = 'candidate_id' in preview
-  const identity = trial ? preview.identity : preview.cad_identity
+  const identity = preview.cad_identity
   if (!identity) throw new Error('此历史预览未绑定 GLB 和 CAD 几何索引')
-  const [index, bytes] = trial ? await trialBuffers(preview, signal) : await Promise.all([loadIndex(preview, signal), loadGlb(preview, signal)])
+  const [index, bytes] = await Promise.all([loadIndex(preview, signal), loadGlb(preview, signal)])
   if (signal.aborted) throw signal.reason
   if (index.schema !== 'cad-geometry-index/v1' || !sameIdentity(identity, index.identity)) throw invalid()
   // A single solid omits parts. An explicit list always declares an assembly.
@@ -113,15 +99,11 @@ async function parseModel(preview: ViewSource, signal: AbortSignal) {
   ]))
   const edges: LineSegments[] = []
   const lookup = new Map<string, Mesh | LineSegments>()
-  const refs: Preview['geometry_refs'] = trial ? [
-    ...partIds.map(entity_id => ({ kind: 'part' as const, entity_id })),
-    ...[...index.faces, ...index.edges].map(({ reference: r }) => ({ kind: r.kind, entity_id: r.part_id + '/' + r.element_id })),
-  ] : preview.geometry_refs
+  const refs = preview.geometry_refs
   const apiRefs = new Set(refs.map(ref => `${ref.kind}/${ref.entity_id}`))
   const apiParts = new Set(refs.filter(ref => ref.kind === 'part').map(ref => ref.entity_id))
   const parts = new Set(partIds)
-  const embedded = gltf.parser.json.asset?.extras?.identity
-  let valid = Boolean((!trial || (embedded && sameIdentity(identity, embedded))) && scene && scene.children.length === sceneSpecs[sceneIndex].nodes.length &&
+  let valid = Boolean(scene && scene.children.length === sceneSpecs[sceneIndex].nodes.length &&
     apiParts.size === parts.size && [...parts].every(part => apiParts.has(part)))
   const geometries = new Set<Mesh['geometry']>()
   const materials = new Set<Material>()
@@ -174,11 +156,11 @@ async function parseModel(preview: ViewSource, signal: AbortSignal) {
 
 // The catalogue preserves each immutable Preview object across polls. Share
 // verified buffers only while at least one viewport of this snapshot is alive.
-const sources = new WeakMap<ViewSource, {
+const sources = new WeakMap<Preview, {
   controller: AbortController; users: number; promise: ReturnType<typeof parseModel>
 }>()
 
-async function acquireModel(preview: ViewSource, signal: AbortSignal) {
+async function acquireModel(preview: Preview, signal: AbortSignal) {
   signal.throwIfAborted()
   let entry = sources.get(preview)
   if (!entry) {
@@ -219,7 +201,7 @@ export async function loadSectionMesh(preview: Preview, signal: AbortSignal) {
   }
 }
 
-export async function loadModel(preview: ViewSource, signal: AbortSignal, checkExplosion = false) {
+export async function loadModel(preview: Preview, signal: AbortSignal, checkExplosion = false) {
   const { model, release } = await acquireModel(preview, signal)
   // Geometry is immutable. Materials, placement and visibility belong to a
   // single viewer, and must never affect the navigator or the section plane.
@@ -233,7 +215,7 @@ export async function loadModel(preview: ViewSource, signal: AbortSignal, checkE
   let explosion: ExplosionGeometry | undefined
   if (checkExplosion) explosion = model.canExplode ? explodedGeometry(model.index, lookup) : unsupportedGeometry
   const { edgeTypes, identity, bounds, center, extent } = model
-  return { faces, edges, edgeTypes, lookup, identity, previewId: 'candidate_id' in preview ? preview.candidate_id : preview.id, bounds, center, extent, explosion, dispose: release }
+  return { faces, edges, edgeTypes, lookup, identity, previewId: preview.id, bounds, center, extent, explosion, dispose: release }
 }
 
 export type ModelData = Awaited<ReturnType<typeof loadModel>>

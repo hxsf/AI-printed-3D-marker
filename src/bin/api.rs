@@ -33,10 +33,6 @@ fn check_review_only_options(
     Ok(())
 }
 
-fn local_trial_binding(single_worker: bool, bind: SocketAddr) -> bool {
-    single_worker && bind.ip() == std::net::Ipv4Addr::LOCALHOST
-}
-
 fn check_single_worker_options(
     enabled: bool,
     has_web: bool,
@@ -244,21 +240,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .into(),
         );
     }
-    // A missing project must not expose dedicated model settings on a LAN
-    // listener, or route the request to the worker's initial-model executable.
-    if api::selected_provider_requested()
-        && (!cfg!(feature = "pcb-inspect")
-            || !local_trial_binding(single_worker, bind)
-            || worker_initial_decision.is_some())
-    {
-        return Err("Selected model settings require pcb-inspect and a private --single-worker on 127.0.0.1 without an initial decision executable".into());
-    }
-    #[cfg(feature = "pcb-inspect")]
-    if std::env::var_os("MARKER_PCB_TRIAL_PROJECT_ID").is_some()
-        && !local_trial_binding(single_worker, bind)
-    {
-        return Err("Local PCB trials require --single-worker on 127.0.0.1".into());
-    }
     let managed_source = agent_image.is_some()
         && !scripted_replay
         && std::env::var_os("MARKER_PROVIDER_ACCESS_FILE").is_some();
@@ -407,18 +388,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::{check_review_only_options, check_single_worker_options};
-
-    #[cfg(feature = "pcb-inspect")]
-    #[test]
-    fn pcb_trials_are_only_available_on_the_private_ipv4_worker() {
-        use super::local_trial_binding;
-        let local = "127.0.0.1:0".parse().unwrap();
-        assert!(local_trial_binding(true, local));
-        assert!(!local_trial_binding(false, local));
-        for address in ["0.0.0.0:8080", "192.0.2.1:8080", "[::]:8080", "[::1]:8080"] {
-            assert!(!local_trial_binding(true, address.parse().unwrap()));
-        }
-    }
 
     #[test]
     fn single_worker_is_explicit_and_excludes_other_execution_modes() {

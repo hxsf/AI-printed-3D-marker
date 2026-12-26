@@ -1,6 +1,5 @@
-//! Numeric contract for a reconstructed rectangular blind pocket. The shape
-//! description is evidence, never an authorization. Authority comes from the
-//! frozen Worker job or the separately admitted private import.
+//! Validate rectangular blind pockets against the frozen Worker job.
+//! Geometric evidence alone cannot authorize a build.
 use crate::{snapshot::ValidatedSnapshot, store::Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -15,9 +14,6 @@ fn is_digest(v: &str) -> bool {
         && v.bytes()
             .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
 }
-#[cfg(feature = "pcb-inspect")]
-use crate::api::pcb_trial::stale;
-#[cfg(not(feature = "pcb-inspect"))]
 fn stale() -> crate::store::Error {
     crate::store::Error::new(
         422,
@@ -35,11 +31,6 @@ pub(crate) struct Binding {
     pub(crate) input_sha256: String,
     chain_sha256: String,
     pub(crate) dims100: [i64; 8],
-}
-
-#[cfg(any(test, feature = "pcb-inspect"))]
-pub(crate) fn dynamic(pick: &Value) -> bool {
-    pick["cad_identity"]["version"] == KIND
 }
 
 pub(crate) fn digest(v: &Value) -> bool {
@@ -127,15 +118,6 @@ impl Binding {
     pub(crate) fn volume(&self) -> f64 {
         let [l, w, t, _, _, dx, dy, d] = self.dims100;
         (l * w * t - dx * dy * d) as f64 / 1_000_000.
-    }
-    #[cfg(any(test, feature = "pcb-inspect"))]
-    pub(crate) fn anchor(&self, p: &[f64; 3]) -> bool {
-        let [_, _, _, x, y, dx, dy, _] = self.dims100;
-        (p[2] + self.depth()).abs() <= 1e-5
-            && p[0] >= mm(x) - 1e-5
-            && p[0] <= mm(x + dx) + 1e-5
-            && p[1] >= mm(y) - 1e-5
-            && p[1] <= mm(y + dy) + 1e-5
     }
     pub(crate) fn floor(
         &self,
@@ -502,7 +484,7 @@ mod tests {
     }
 
     #[test]
-    fn selected_import_dimensions_are_exact_positive_hundredths() -> Result<()> {
+    fn dimensions_are_exact_positive_hundredths() -> Result<()> {
         for (dims, volume, area, maximum) in [
             (
                 [8000, 5000, 1200, 1100, 800, 2500, 1600, 400],
@@ -552,7 +534,7 @@ mod tests {
     }
 
     #[test]
-    fn selected_import_rechecks_each_child_floor_depth_and_removed_region() -> Result<()> {
+    fn child_rechecks_floor_depth_and_removed_region() -> Result<()> {
         let b = Binding::read(&beta())?;
         let id = json!({"model_uid":format!("local-pocket-{}",Uuid::new_v4()),
             "part_id":"Body","version":CHILD,"geometry_sha256":"c".repeat(64),
@@ -565,7 +547,7 @@ mod tests {
            "geometry_type":"PLANE","area_mm2":228.,
            "bbox_mm":{"min":[27.,17.,-4.75],"max":[46.,29.,-4.75]}}});
         // This unit isolates the pocket-specific checks after index and mesh
-        // validation. selected_import_api.py exercises complete real indexes.
+        // validation.
         let sample = json!({
           "index":{"identity":id,"faces":faces,"edges":vec![Value::Null;24]},
           "proof":{"binding":b,"driver":"Pocket.Length","feature":"Pocket",

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Box, Crosshair, Move, Scan, ZoomIn } from 'lucide-react'
-import type { Point, Preview, TrialCandidate } from './api'
+import type { Point, Preview } from './api'
 import { errorMessage } from './api'
 import { createModelScene } from './modelScene'
 import type { HandlePosition, SceneMarks, SceneState } from './modelScene'
@@ -51,7 +51,7 @@ const toolHelp = (tool: ModelTool) => tool.mode === 'move'
 export function ModelViewport({
   preview, pose, theme, tool, selection: requestedSelection, measurement, measurementPick, cancelToken, planes, dragPlane, loopEdges, hiddenParts, navigator, cutTools, highlight, onPick, onPose, onViewport, mini = false, ink, inkReplay, explosion, reportExplosion, onGesture,
 }: {
-  preview: Preview | TrialCandidate; pose?: CameraPose; theme: string; tool: ModelTool; selection: Selection | null
+  preview: Preview; pose?: CameraPose; theme: string; tool: ModelTool; selection: Selection | null
   measurement?: SceneState['measurement']; measurementPick?: Selection; cancelToken?: number
   planes?: SceneState['planes']; dragPlane?: SceneState['dragPlane']; loopEdges?: string[]; hiddenParts?: readonly string[]
   navigator?: SceneState['navigator']; mini?: boolean; cutTools?: ModelCutTools
@@ -61,10 +61,9 @@ export function ModelViewport({
   onPick?: (selection: Selection | null) => void; onPose?: (pose: CameraPose) => void
   onViewport?: (aspect: number) => void
 }) {
-  const trial = 'candidate_id' in preview
-  const previewId = trial ? preview.candidate_id : preview.id
-  const label = trial ? '只读试算 · ' + preview.request_id.slice(0, 8) : previewName(preview)
-  const selection = !trial && requestedSelection?.reference.preview_id === preview.id &&
+  const previewId = preview.id
+  const label = previewName(preview)
+  const selection = requestedSelection?.reference.preview_id === preview.id &&
     preview.geometry_refs.some(reference => reference.kind === requestedSelection.reference.kind &&
       reference.entity_id === requestedSelection.reference.entity_id) ? requestedSelection : null
   const mount = useRef<HTMLDivElement>(null)
@@ -186,7 +185,7 @@ export function ModelViewport({
   const visiblePick = hover ?? confirmed
   const readout = explosion ? undefined : visiblePick?.point ?? cursor
   const [first, second] = marks.measurement
-  const glb = trial ? undefined : preview.snapshot?.artifacts.find(item => item.name === 'model.glb')
+  const glb = preview.snapshot?.artifacts.find(item => item.name === 'model.glb')
   const content = <div className={`model-stage ${mini ? 'model-mini' : ''}`} data-state={result.state}>
     <div className="model-canvas" data-preview-id={previewId} data-explosion={explosion} ref={mount}
       data-hover-reference={hover?.reference.entity_id} data-hover-anchor={hover?.point?.join(',')} data-hover-kind={hover?.snap}

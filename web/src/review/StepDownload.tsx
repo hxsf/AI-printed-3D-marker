@@ -4,9 +4,9 @@ import { archiveContextAvailable, archiveContextMessage, assetUrl, loadVerifiedA
 import type { Preview, SessionReview } from './api'
 import { saveStep } from './messageFiles'
 
-// A finished Worker archive is distinct from an uploaded STEP attachment,
-// a frozen import or a private trial candidate. Never derive a file from the
-// active tab or from the session's newest version.
+// A finished Worker archive is distinct from an uploaded STEP attachment
+// or a frozen import. Never derive a file from the active tab or from the
+// session's newest version.
 function stepTarget(session: SessionReview | undefined, preview: Preview, managedParent?: Preview | null) {
   const build = session?.attempts[preview.attempt_id]
   const identity = preview.cad_identity

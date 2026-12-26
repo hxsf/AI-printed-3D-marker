@@ -1,75 +1,10 @@
 # Agent 工具契约
 
-工具按执行入口维护。Rust 执行器的权限由 API 和本次尝试的私有 socket 决定。固定回放使用本地决策。显式配置的方垫片和本机选区入口可分别通过 Responses 征求结构化提案，二者的授权和格式各自独立。模型不能注册、调用这些执行工具，也没有自由 shell。
+受管对话把用户当前可见的版本、勾选顺序和可用工具交给模型。模型决定如何澄清、查询和修改。API 核对每次调用，隔离执行器通过本次尝试的私有 socket 接收工作。模型不能注册新工具或访问宿主 shell。单 Worker 仅能执行已安装的配方，固定回放须显式启动。
 
 用户停止属于应用控制。`POST /v1/sessions/{sid}/attempts/{aid}/stop` 不属于 Agent 工具，也不在其私有 socket 开放。受管模式接受后先以 failed 终态撤销旧写入资格，再清理 Agent/CAD。pending 或 blocked 不代表清理完成。停止不自动恢复检查点，后续要求经原入口重新冻结明确归档基准和本轮输入。会话按钮仅用于[单 Worker 建模入队后的领取前撤回](api-contract.md#单-worker-建模状态与撤回)，不解析自然语言停止指令。[运行与恢复边界](architecture.md)
 
 监督器可在启动确认、socket 关闭且本次 CAD scope 完整排空后记录内部停止恢复证据；同目录重启只据原停止绑定、同 daemon 与精确 CID 清理确认结算原回执，不调用 Agent 工具或自动续跑。无证明的停止仍 blocked。该事件不是新增工具、模型输出或客户端可提交的恢复请求。[运行与恢复边界](architecture.md)
-
-## 本机选区的检查、提案与试算
-
-[本机启动器](selected-cad-local.md)沿用已选会话的普通消息入口。`replay-v1` 使用离线演示提案。`responses-v1` 的授权限于显式开启的回环进程、导入项目、指定会话、存活宿主和本次选择的模型设置代次。发送时须同时带 `x-selected-agent: responses-v1`、有效的工作台访问口令和设置版本。首句与补答分别授权。普通首件和其他会话不能借用该专用授权。
-
-| 阶段 | 输入与边界 | 程序检查 |
-| --- | --- | --- |
-| `inspect` | API 核对根档、源提交、修订、清单和已存面标注。续改先校验所选父件的确认和归档，缺量追问只读已有证据 | 复核精确面、锚点、法向、驱动、旧值、方向与依赖。补答要匹配相邻未决项和原选择 |
-| `decide` | 每轮只能提议一次。缺量时只可追问 `operand_mm` 或拒绝。补答及具备明确增量的候选续改指令只可提议同一选择和驱动的 `add` 或拒绝 | API 校验完整决定、绑定、当前话语中的正毫米增量、精度和范围。仅经独立确认越界才接受 `outside_driver_range`。不支持、取消或缺乏依据均不能触发编辑 |
-| `edit` | API 传入冻结的请求、直接父件、选区、决定和 `expected_old_mm`。宿主重投影并在每请求锁内重验 | 旧值或选区不符即拒绝。只在受信副本上修改一个白名单属性、重算、另存和重开。宿主不执行聊天文字、模型代码、上传脚本或宏 |
-| `verify` | 宿主核对原生参数，生成剖面，独立重算直接父件和暂存候选的 BREP 差集并检查固定部位。API 再核对归属、证据和文件摘要 | 无实际变化、目标不符或固定部位受影响时不登记候选。审阅候选保留用户确认边界，无批准、发布或入队能力 |
-
-增量表示驱动值增加的毫米数，精度为 0.01 mm。固定 PartDesign 样件的 `Pocket.Length` 从 15 mm 最多增至 17 mm，槽底沿装配 −Z 移动，面法向仍为 +Z。R1 的 `Left.Height` 从 10 mm 最多增至 11 mm，顶面沿 +Z 移动，底板与右柱保持。PCB 沿用独立的装配方向和线束插拔净空检查。缺少包络或最小间距依据时先追问，模型不能补造测量结果。
-
-### 空白建根的一次提案
-
-仅在[对话建根专用会话](api-contract.md#空白对话新建居中矩形盲槽板)调用 `rect_pocket_create_v1`。模型输入限于 `rect-pocket-create-input/v1` 标记、本轮文字、已从绑定文字核实的 `known_mm` 与 `pending`。只可提议补问缺项、创建或拒绝。创建仅传板长宽厚、槽长宽深六个毫米数。模型不得选择文件、对象、偏移、坐标、执行代码或决定权限。
-
-API 对照原文和相邻追问独立核实所有尺寸、精度和居中意图，要求起点能用 0.01 mm 精确表示，留足四边和槽底。拒绝或追问不派 CAD。只有受信宿主可用已核实的规格创建原生根件。之后沿用下述选区协议，从用户明确选中的面或已确认候选继续。
-
-### Responses 单次提案
-
-[选区内置指令](../src/api/pcb_trial/agent.rs)要求只操作当前选区、缺什么问什么。仅可返回一个含 `decision` 的对象。禁止猜数、换目标、返回代码、路径、脚本或工具调用。取消、歧义及不支持的意图应拒绝。模型没有文件读取、执行、审批或入队权限。
-
-API 在本机保留完整的 `selected-cad-observation/v1`。私有 stdin 的 `selected_cad` 仅携带内置规则和受限输入。[HTTPS 客户端](../src/responses.py)把输入编码为 JSON 字符串，只含 `schema="selected-cad-input/v1"`、`text`（本轮原文，最多 512 个 UTF-8 字节）、`pending`、`selection_id`、`feature`、`driver` 和 `required=["operand_mm"]`。项目、会话、版本、确认号、原生面引用、坐标、法向、清单、文件、源码和历史消息均不从归档加入请求。设置中的 Key 只用于目标 HTTPS 请求的 Bearer 鉴权，工作台口令留在 API。
-
-客户端向设置的 Base 路径追加 `/responses`，使用系统证书验证及可选的显式 CA、`store=false`、1024 输出 token 上限和严格的 `selected_cad_v1` schema。每次至多一次 POST，无代理、重定向或自动重试。只交回唯一已完成助手消息的原始 `output_text`，保留数字原文和重复键供 API 校验。错误体、拒答、额外工具输出和未完成结果不会用作决定。连接与读取超时为 20 秒，外层限时 25 秒。结果未知时不能自动重发，已完成请求先读原回执。
-
-### 已选矩形盲槽候选的追问与补答
-
-仅限 `responses-v1` 下启用 `live-v1` 或 `resume-v1` 的同一受信会话。用户明确选中已私有确认、具有原生归档的父件 P。正式根 R 保留原标注和 `source_context`。两轮的 `pcb_trial.origin` 都指 P，只有补答带 `pcb_trial.reply_to` 指向追问 H。H 进入 `awaiting_input`，只问“请补充槽的加深量（毫米）。”，不生成候选。补答生成的 Q 仍以 P 为几何父件，下载须另行确认。确认 Q 后，若分支未满 8 代且仍能保留至少 1 mm 底材，可明确选择 Q 并发起新一轮。
-
-API 用 `Observation::continued` 把发起这轮请求的项目和提交号（`Scope`）、R 的选面、P 的来源、完整版本、确认号、槽底面和旧值绑定为不透明的 `selection_id`。补答有自己的提交号，仍沿用 H 的 `Scope` 和选择摘要。换父件、另起问题或独立发送完整指令都要重新绑定。模型只可在编辑提案中照抄摘要，API 仍按本机记录核对身份和授权。
-
-以 12 mm 厚料块、4 mm 根槽和 6 mm 已选候选为例，`feature="Pocket"`。驱动只含下面八项。
-
-```json
-{
-  "driver_id": "Pocket.Length", "current_mm": 6, "range_mm": [6, 11],
-  "resolution_mm": 0.01, "ops": ["add"], "frame": "assembly", "axis": "Z", "effect_sign": -1
-}
-```
-
-`range_mm` 给出绝对槽深边界。为了至少保留 1 mm 底材，本步增量最小为 0.01 mm，最大为 11 − 6 = 5 mm。API 按百分之一毫米核对唯一正增量，拒绝 5.01 mm、6 mm、负号、指数、多个数和“改成 7 mm”这类绝对目标。加深 1 mm 时 `operand_mm=1`，槽底从 Z = −6 移至 −7 mm，法向保持 +Z。旧深、目标深度和剩余可加深量都不能替代用户给出的增量。
-
-| 本轮输入与绑定 | `pending` | 可提议的动作 | 成功路径的 HTTPS POST / API 投影 / 宿主编辑 |
-| --- | --- | --- | --- |
-| 在 P 上发送“再深一点” | `null` | `ask` 仅缺 `operand_mm`，或 `reject` | 1 / 0 / 0 |
-| 选定同一 P，向相邻 H 回答“1 mm” | `["operand_mm"]` | `edit` 仅加 1 mm，或 `reject` | 1 / 1 / 1 |
-| 在 P 上直接发送“再深1mm” | `["operand_mm"]` | 同上，省略 `reply_to` | 1 / 1 / 1 |
-| 原样重试已受理的提交 | 不再发送 | 读取原回执 | 0 / 0 / 0 |
-
-`pending` 只选择输出 schema 的分支，不能证明会话里已有追问。`ask` 只含 `kind` 和 `missing=["operand_mm"]`。`edit` 只含 `kind`、`selection_id`、`driver_id`、`op="add"` 和数值 `operand_mm`。`reject` 只含 `kind` 和 `reason`。两种分支都允许 `unsupported_request`，仅编辑分支还允许 `outside_driver_range`。协议中的数值类型不能保证精度、来源和余厚。API 独立核验决定，错量、换目标、重复键或多字段均不得触发 CAD。
-
-H 只记录旧深 6 mm，步长、结果和累计增量均为 `null`。只有仍绑定 H 的补答可按它指定的毫米单位接收裸数，最多两位小数。Q 记录本步增加 1 mm、槽深 7 mm、相对 R 累计增加 3 mm。查看或改选较新的 5.5 mm 兄弟件后，停止自动补答，明确选回 P 并复核 H 才能发“1 mm”。在兄弟件上另发完整“再深1mm”会得到独立的 6.5 mm 分支，旧 H 失效。
-
-例如改选已确认的 Q 后发送“再深一些”，仍只问增量。此时 `current_mm=7`，`range_mm=[7,11]`，新追问与补答使用同一个新选择摘要。回答“0.5 mm”时仅接受 `operand_mm=0.5`，累计量 3.5、最终深度 7.5 或旧选择摘要均会被拒绝。模型不接收祖先文件或本机归档标识。
-
-来源错绑返回 `409 stale_selection`，设置换代返回 `409 provider_changed`，越界返回 `422 outside_driver_range`。前置校验失败不外呼。修改或清除模型设置、API 冷启后需重新选件发问。模型请求期间发生变化时，API 复核失败会停止后续工作，已发出的请求仍计数。
-
-### 回环协议验证
-
-`python3 -B tests/selected_responses_wire.py` 用短期本机证书和模拟回答检查真实 HTTPS 传输、错误与超时。`python3 -B tests/selected_pocket_question_wire.py` 用合成的 6 mm 和 5.5 mm 输入核对追问、补答、单句提案及字段白名单。`loopback(..., audit_selected=...)` 只在选区格式通过校验后调用观察函数。统计 HTTP 请求体的实际字节数，排除请求头，不记录正文、身份、密钥或响应。字节数不表示 token 数或费用。
-
-上述两项独立测试不运行 Rust 准入、浏览器、FreeCAD 或在线模型。真实摘要绑定、重放、停发、投影和编辑次数需从消息入口联验。已有 API 构建时，可用装有 CadQuery 的 Python 运行 `python3 -B tests/selected_responses_wire.py --settings-control target/debug`，单独对照普通方垫片消息的设置、发送和同号重放。
 
 ## 显式单 Worker 的范围
 

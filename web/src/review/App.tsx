@@ -1,9 +1,6 @@
 import type { FileAction } from './messageFiles'
 import { ProviderSettings } from './ProviderSettings'
-import { activeProvider, nativeAccess, revokeNative, revokeProvider } from './providerAccess'
-import { nativeTarget } from './nativeDownload'
-import { boundRoot, canCreate, canImport, livePocket, rootKey } from './selectedImport'
-import type { SelectedRoot } from './selectedImport'
+import { activeProvider } from './providerAccess'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   Box, Boxes, ChevronDown, GitCompare, History as HistoryIcon, Layers2, LayoutTemplate, ListOrdered, LockKeyhole, Maximize2, MessageSquare,
@@ -49,7 +46,7 @@ import type { ModelCutTools } from './ModelCutTools'
 import { edgeLoops, pickDirection } from './cadReview'
 import type { EdgeLoop } from './cadReview'
 import type { InkCapture, InkInput, InkSource, ShowInk } from './ReviewInk'
-import { inkLabel, useConversation, workerPocket } from './conversation'
+import { inkLabel, useConversation } from './conversation'
 import type { Attachment, AttachmentSource, ModelAttachmentView, SectionCapture, SourceContext } from './conversation'
 import { comparisonCut, diffFocus, diffSideName } from './geometricDiff'
 import type { DiffHighlight, DiffPair } from './geometricDiff'
@@ -274,15 +271,6 @@ function useSessionEditors(sessionId?: string) {
   return [sessionId ? layouts[sessionId] ?? fallback : emptyLayout, update] as const
 }
 
-function nativeTrial(row?: Preview, imported?: SelectedRoot) {
-  const id = row?.cad_identity
-  if (imported) return row?.id === imported.preview_id && id?.model_uid === imported.cad_identity.model_uid &&
-    id.part_id === 'Body' && id.version === imported.kind && id.preview_id === imported.cad_identity.preview_id
-  return id?.model_uid === 'public-freecad-pcb' ||
-    (id?.model_uid === 'public-freecad-partdesign' && id.part_id === 'Body' && id.version === 'partdesign-v1') ||
-    (id?.model_uid === 'public-review-fixture-r1' && id.part_id === 'fixture-assembly' && id.version === 'r1-native-v1')
-}
-
 export function App() {
   const [theme, setTheme] = usePreference<Theme>('theme', 'light')
   const [dock, setDock] = usePreference('dock-v1', defaultDock)
@@ -357,34 +345,9 @@ export function App() {
     selectedSession.source.projectId === session.projectId && selectedSession.member.session_id === session.id &&
     selectedSession.member.project_id === session.projectId
     ? { sessionId: session.id, projectId: session.projectId } : undefined
-  const selectedScope = session?.status.selected_agent_mode === 'responses-v1' &&
-    session.status.pcb_trial_available === true ? memberScope : undefined
   const origin = selectedSession?.project?.start
   const blankProject = Boolean(memberScope && origin?.kind === 'blank' && !directory.error && !data.error)
-  const localSession = blankProject && selectedSession?.project?.default_session_id === session?.id
-  const importScope = Boolean(selectedScope && localSession)
-  const conversation = useConversation(session, selectedSession?.project?.project_id, importScope, blankProject)
-  const retrieval = localSession ? nativeTarget(session, conversation.draft.importRoot) : undefined
-  const settingsScope = selectedScope ?? (retrieval && memberScope)
-  const historyOnly = !!retrieval && !selectedScope
-  const registering = session?.status.selected_create_available === true && !session.status.selected_import_available &&
-    !session.status.selected_root && !!conversation.draft.pending?.create
-  const native = !!retrieval || (importScope && (canImport(session) || canCreate(session) || registering))
-  const settingsKey = settingsScope
-    ? [settingsScope.projectId, settingsScope.sessionId, historyOnly, native].join('/') : 'ordinary'
-  const nativeKey = retrieval && [rootKey(retrieval.root), retrieval.rootSha,
-    session?.status.selected_pocket_continuation].join('/')
-  // The initial unlock follows the blank session through H and R (or import).
-  // Leaving a verified root or an authorization scope always ends its grant.
-  useLayoutEffect(() => () => revokeNative(nativeAccess()), [settingsKey])
-  const createScope = importScope && (session?.status.selected_create_available || conversation.draft.create ||
-    conversation.draft.createdBy || conversation.creation) ? settingsKey : undefined
-  useLayoutEffect(() => {
-    if (createScope && selectedScope) return () => revokeProvider(activeProvider(selectedScope))
-  }, [createScope])
-  useLayoutEffect(() => {
-    if (nativeKey) return () => revokeNative(nativeAccess())
-  }, [nativeKey])
+  const conversation = useConversation(session, selectedSession?.project?.project_id, blankProject)
   const frozen = origin?.kind === 'archive' && session && !session.previews.length ? origin : undefined
   const frozenId = frozen && session ? 'archive-start-' + session.id : undefined
   const archive = useResource(frozenId, signal => readFrozen(frozen!, signal))
@@ -459,18 +422,6 @@ export function App() {
   }
 
   const views = Object.fromEntries(availableViews(available))
-  useLayoutEffect(() => {
-    // Restoring a project's editor layout is not a fresh choice of a fixture.
-    if (!session?.status.pcb_trial_available) return
-    const id = sourceTargets.current[session.id]
-    const root = boundRoot(session)
-    if (id && nativeTrial(views[id]?.preview, root)) {
-      // Like a reload, returning to the same pinned model can restore an
-      // outstanding reply or retry, but never select a new face.
-      if (root) delete sourceTargets.current[session.id]
-      else sourceTargets.current[session.id] = null
-    }
-  }, [session?.id, session?.projectId])
   const visibleBindings = useRef(views)
   visibleBindings.current = views
   const measurementBindings = useRef(views)
@@ -529,9 +480,6 @@ export function App() {
   useEffect(() => {
     const project = data.data
     if (!project) return
-    // A cold start can see a root before its original creation receipt.
-    // Do not focus it as a generic import while history is still loading.
-    if (session?.status.selected_root && !conversation.historyLoaded && !conversation.historyError) return
     setEditors(layout => {
       const validIds = new Set(availableViews(project.sessions.flatMap(session => session.previews)).map(([id]) => id))
       const open = groups(layout.tree).flatMap(pane => pane.tabs)
@@ -543,23 +491,16 @@ export function App() {
       }
       if (layout.initialized && !open.length) return layout
       const first = project.sessions[0]
-      const root = boundRoot(first, conversation.draft.importRoot)
-      const unverified = conversation.draft.pending?.create || conversation.draft.create ||
-        ((conversation.draft.createdBy || conversation.creation) && !conversation.creation?.ready?.preview)
-      const preview = unverified ? undefined
-        : first?.status.selected_root || conversation.draft.importRoot || conversation.draft.file?.ticket ||
-          first?.previews.some(p => p.cad_identity?.version === 'rect-pocket-v1' && !workerPocket(p))
-        ? !conversation.draft.file?.native && first.previews.find(p => p.id === root?.preview_id)
-        : first?.previews.find(preview => preview.binding_status === 'bound') ?? first?.previews[0]
+      const preview = first?.previews.find(preview => preview.binding_status === 'bound') ?? first?.previews[0]
       if (!preview) return { ...emptyLayout, initialized: true }
       const model = viewId(preview.id, 'model')
       const left = group('primary', [model])
-      const tree = !root && assetUrl(preview, 'section.json')
+      const tree = assetUrl(preview, 'section.json')
         ? placeTab(left, viewId(preview.id, 'section'), left.id, 'right')
         : left
       return { tree, focused: model, initialized: true }
     })
-  }, [data.data, setEditors, conversation.historyLoaded, conversation.historyError])
+  }, [data.data, setEditors])
 
   useEffect(() => {
     function escape(event: KeyboardEvent) {
@@ -720,9 +661,8 @@ export function App() {
     // A comparison/section is only evidence. Redo must start on the visible original model.
     if (conversation.draft.correction && (current?.id !== selected || current?.kind !== 'model' ||
         current.preview.id !== conversation.draft.correction.parent)) return undefined
-    if (session.previews.some(p => p.cad_identity?.version === 'fcstd-frozen-v1') &&
-        (!target || target.source_commit_id !== null || !activeProvider()?.managed ||
-          current?.preview.id !== target.base_preview_id)) return undefined
+    if (target?.source_commit_id === null &&
+        (!activeProvider()?.managed || current?.preview.id !== target.base_preview_id)) return undefined
     // A deliberately opened washer can use the local diameter shortcut even
     // without an unlocked model. Initialization and fallback focus never opt in.
     if (!session.status.scripted_replay && !activeProvider() &&
@@ -738,56 +678,8 @@ export function App() {
     return context
   }
 
-  // The composer checks selected PartDesign drafts separately: losing their
-  // live host or visible target must never turn them into a provider edit.
-  function messagePcbPreview(choosing = false): Preview | null | undefined {
-    // An explicitly chosen receipt owns its frozen face across session
-    // changes. A restored editor alone still cannot select a new face.
-    const bound = conversation.draft.pending?.trial?.partDesign || conversation.draft.pending?.payload.pcb_trial?.origin ||
-      conversation.draft.trialOrigin || conversation.draft.trialReply || conversation.answeringCandidate
-    if (session?.status.pcb_trial_available !== true) return bound ? null : undefined
-    const imported = session.status.selected_root ? boundRoot(session, conversation.draft.importRoot) : undefined
-    if (session.status.selected_root && (!imported || !livePocket(session))) return null
-    const selected = sourceTargets.current[session.id]
-    const focused = editors.focused
-    const view = focused ? views[focused] : undefined
-    const preview = bound ? session.previews.find(p => p.id === session.status.current_preview_id) : view?.preview
-    const partDesign = !!imported || preview?.cad_identity?.model_uid === 'public-freecad-partdesign'
-    // Reload can restore a frozen submission or an adjacent answer only on
-    // its visible original. An explicit change of focus always wins.
-    const restored = partDesign && selected === undefined && ((imported && (choosing || conversation.draft.pocketChoice)) ||
-      conversation.draft.pending?.trial?.partDesign ||
-      (conversation.messages.at(-1)?.pcb_trial && !conversation.draft.attachments.some(item => item.checked)))
-    const part = partDesign ? 'Body' : preview?.cad_identity?.model_uid === 'public-freecad-pcb' ? 'Board' : 'left'
-    const marked = conversation.draft.attachments.some(item => item.checked && 'annotation' in item &&
-      session.previews.some(row => row.id === item.annotation.reference.preview_id &&
-        nativeTrial(row, imported)))
-    if (!bound && !marked && !nativeTrial(preview, imported) &&
-        !(selected && nativeTrial(views[selected]?.preview, imported))) return
-    const project = selectedSession?.project?.project_id
-    if (!project || session.projectId !== project || selectedSession.member.project_id !== project ||
-        selectedSession.member.session_id !== session.id || selectedSession.source.id !== session.id ||
-        selectedSession.source.projectId !== project || directory.error || data.error || frozen ||
-        session.status.id !== session.id || conversation.historyError ||
-        session.status.state !== 'idle' || session.status.worker_job ||
-        (!bound || partDesign) && (!view || !focused || (!restored && focused !== selected) || view.id !== focused ||
-          (partDesign && (view.preview !== preview || view.draftId)) ||
-          !panes.some(pane => pane.active === focused && pane.tabs.includes(focused)) ||
-          evidenceViews.current.has(focused) || view.kind !== 'model' || !resolvedSourceTarget(view) ||
-          activeExplosion?.amount || visiblePartMask?.includes(part)) ||
-        !preview || preview.binding_status !== 'bound' || !preview.source_commit_id ||
-        preview.session_id !== session.id || !session.previews.includes(preview) || preview.id !== session.status.current_preview_id ||
-        preview.input_revision !== session.status.input_revision || preview.base_preview_id !== null ||
-        !nativeTrial(preview, imported) || (preview.cad_identity?.model_uid === 'public-freecad-pcb' &&
-          (preview.cad_identity.part_id !== 'pcb-assembly' || preview.cad_identity.version !== 'pcb-v1'))) return null
-    return preview
-  }
-
   async function sendMessage(fileAction?: FileAction) {
-    const pending = conversation.draft.pending
-    const pcb = conversation.sourceAsk ? undefined
-      : pending && !pending.payload.pcb_trial?.origin && !pending.trial?.partDesign ? null : messagePcbPreview()
-    const receipt = await conversation.send(pcb === undefined ? messageSourceContext() : undefined, pcb ?? undefined, fileAction)
+    const receipt = await conversation.send(messageSourceContext(), fileAction)
     if (receipt) directory.changed()
     if (receipt?.source_dispatch?.status === 'accepted') data.retry()
     return receipt
@@ -830,30 +722,6 @@ export function App() {
   function openMaterial(preview: Preview, material: SectionMaterial) {
     openView(preview, 'section', undefined, materialTabId(preview, material))
   }
-
-  // A late PUT belongs to its original session. Only open the attested
-  // preview once the active session has independently read its source.
-  const receipt = conversation.status?.imported
-  useEffect(() => {
-    if (!receipt) return
-    data.retry()
-    directory.changed()
-  }, [receipt])
-  useEffect(() => {
-    if (!receipt || data.error || directory.error) return
-    const preview = session?.previews.find(row => row.id === receipt.preview_id)
-    if (preview && conversation.finishImport()) openView(preview, 'model')
-  }, [receipt, session, data.error, directory.error])
-
-  const created = conversation.status?.created
-  useEffect(() => {
-    if (created) data.retry()
-  }, [created])
-  useEffect(() => {
-    if (!created || data.error || directory.error || !conversation.creation?.ready?.preview) return
-    const preview = conversation.finishCreate()
-    if (preview) openView(preview, 'model')
-  }, [created, session, data.error, directory.error, importScope, conversation.creation?.ready?.preview])
 
   function openUserPreview(preview: Preview) {
     openView(preview, 'model')
@@ -1227,14 +1095,11 @@ export function App() {
   }
 
   async function persistAnnotation(view: View, selection: Selection, text: string) {
-    const root = boundRoot(session)
     const saved = { pose: viewState[view.id]?.pose, point: selection.point }
     await checkReference(view.preview, selection.reference)
     const annotation = await saveAnnotation(selection.reference, text)
     setAnnotationViews(state => ({ ...state, [annotation.id]: saved }))
     updateDraft(view.preview.session_id, draft => ({ ...draft,
-      ...(root && session?.projectId && root.preview_id === view.preview.id && !draft.importRoot &&
-        { importRoot: session.projectId + '/' + rootKey(root) }),
       attachments: [...draft.attachments, { annotation, checked: true, view: saved, version: annotation.id }],
     }))
     setAnnotationRevision(value => value + 1)
@@ -1551,8 +1416,6 @@ export function App() {
       if (declaration.preview_id === preview.id) void openParameterDraft(preview, declaration, true)
     }
   }
-  const continuationView = !!retrieval && !!conversation.pins && messagePcbPreview(true)?.id === retrieval.root.preview_id
-  useLayoutEffect(() => conversation.guardContinuation(continuationView))
   const windows: ToolWindow[] = [
     { id: 'chat', railLabel: '对话', title: '对话', icon: MessageSquare, initialSide: 'left', framed: true,
       headerActions: <ConversationDensity density={density} setDensity={setDensity}/>, render: () =>
@@ -1561,10 +1424,7 @@ export function App() {
         openSection={openSampleSection} openDiff={openDiff}
         prepareSlice={prepareSlice} refreshProject={data.retry} readError={data.error}
         file={conversation.file} fileError={conversation.problem} selectFile={conversation.selectFile}
-        allowImport={conversation.allowImport} importScope={importScope} creation={localSession ? conversation.creation : undefined}
-        retrieval={retrieval} rememberConfirmation={conversation.rememberConfirmation}
-        continuationView={continuationView} pins={conversation.pins}
-        draft={conversation.draft} messages={conversation.messages} status={conversation.status} trials={conversation.trials}
+        draft={conversation.draft} messages={conversation.messages} status={conversation.status}
         localInitial={conversation.localInitial} sourceAsk={conversation.sourceAsk} modelLive={data.modelLive}
         send={sendMessage} draftFor={draftForMessage} namePreview={id => nameArchivedPreview(id) ?? '原预览不可用'}
         historyError={conversation.historyError} retryHistory={conversation.retryHistory}
@@ -1702,8 +1562,7 @@ export function App() {
         <h1><Box size={27} strokeWidth={1.45}/><span title={projectName}>{projectName}</span></h1>
       </div>
       <div className="top-actions">
-        <ProviderSettings key={settingsKey + '/' + (nativeKey ?? '')}
-          scope={settingsScope} historyOnly={historyOnly} native={native}/>
+        <ProviderSettings/>
         <ThemeSwitch value={theme} change={setTheme}/>
         <div className="header-divider"/>
         <Menu label="布局" align="end" trigger={<><LayoutTemplate size={17}/>布局<ChevronDown size={14}/></>}>

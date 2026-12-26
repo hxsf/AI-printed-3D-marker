@@ -19,8 +19,6 @@
 - [M2 Agent 恢复验收](m2-agent-validation.md)记录真实 CAD 编辑、迟到拒绝和进程接替。
 - [M1 集成验证](m1-integration-validation.md)：样件重建、HTTP、浏览器复跑步骤及验收边界。
 - [CAD 样件与预览](cad-samples.md)：可复跑的真实模型、同位置剖面、版本化引用与内核差异定位。
-- [从本机空项目试用 FreeCAD 槽底编辑](selected-cad-local.md)介绍受信导入、两轮普通消息、离线决策、真实原生重算和独立候选下载。
-- [FreeCAD 选区与局部预览原型](freecad-pcb.md)用合成 PCB 和 R1 验证选面、明确父件的续改、局部加高、无宿主恢复和私有确认。
 - [CAD 查询与 HTTP 验收](cad-review-geometry.md)涵盖精确剖面、拾取方向、边环和 A/B 重启复现。
 - [模型预览与审查](model-review.md)：必备 3D 产物、增量补充、版本对比和正式交付。
 - [会话续接与模型 Git 分叉](session-and-forks.md)：续接与分叉的区别、数据边界和验收场景；本阶段不做合并。

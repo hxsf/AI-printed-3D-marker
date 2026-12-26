@@ -16,9 +16,6 @@ path = "src/bin/fake_agent.rs"
 name = "cad-agent"
 path = "src/bin/cad_agent.rs"
 
-[features]
-pcb-inspect = []
-
 [dependencies]
 axum = { version = "0.8", features = ["http2", "ws"] }
 base64 = "0.22"

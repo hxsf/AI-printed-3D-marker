@@ -1,6 +1,5 @@
 import type { PreviewMaterial } from './previewMaterials'
 import type { ModelJob } from './modelJob'
-import type { SelectedRoot } from './selectedImport'
 
 export type Point = [number, number, number]
 export type EntityKind = 'face' | 'edge' | 'part'
@@ -59,27 +58,6 @@ export interface Preview {
   sample_recess_wall?: string
   geometry_refs: Omit<Reference, 'preview_id'>[]
   snapshot: { manifest_sha256?: string; artifacts: { name: string; download_url: string; sha256: string; byte_length: number }[] } | null
-}
-
-// A trial is a review-only receipt. It deliberately cannot stand in for
-// a Preview at approval, slicing, source-edit or annotation call sites.
-export interface TrialCandidate {
-  request_id: string
-  candidate_id: string
-  parent: { identity: CadIdentity; manifest_sha256: string }
-  identity: CadIdentity
-  manifest_sha256: string
-  before_mm: number
-  after_mm: number
-  gap_mm?: number
-  overlap_mm3?: number
-  left_top_mm?: number
-  added_mm3?: number
-  pocket_depth_mm?: number
-  floor_z_mm?: number
-  removed_mm3?: number
-  artifacts: NonNullable<Preview['snapshot']>['artifacts']
-  native_file?: { name: 'model.FCStd'; media_type: 'application/octet-stream'; byte_length: number; sha256: string }
 }
 
 export const previewSourcePath = (id: string) => `/v1/previews/${encodeURIComponent(id)}/source-version`
@@ -157,21 +135,10 @@ export interface SessionState {
   recent_worker_claim_rejection_ttl_ms?: number
   sample_recess_edit_available?: boolean
   local_initial_available?: boolean
-  pcb_trial_available?: boolean
-  pcb_trial_history_available?: boolean
-  selected_agent_mode?: 'responses-v1'
-  selected_import_available?: boolean
-  selected_create_available?: boolean
-  selected_native_available?: boolean
-  selected_pocket_continuation?: 'live-v1' | 'resume-v1'
-  selected_root?: SelectedRoot
   scripted_replay?: boolean
 }
 
 export interface SessionReview extends SessionSource {
-  selectedSource?: { preview_id: string; source: {
-    model_uid: string; source_commit_id: string; parent_commit_id: string | null
-  } | null }
   claimRejectionUntil?: number
   previews: Preview[]
   events: SessionEvent[]
@@ -254,21 +221,13 @@ async function loadSession(source: SessionSource, signal: AbortSignal, previous?
   // Charge the entire round trip to the hint's lifetime. A deferred response
   // or a slow preview/attempt read cannot renew an old rejection.
   const requested = performance.now()
-  const [status, listed] = await Promise.all([
+  const [status, previews] = await Promise.all([
     json<SessionState>(root, signal),
     !previous || updates.some(event => event.kind === 'preview')
       ? json<Preview[]>(`${root}/previews`, signal).then(fresh => fresh.map(preview =>
         previous?.previews.find(saved => saved.id === preview.id) ?? preview))
       : Promise.resolve(previous.previews),
   ])
-  // An import can finish between the events read and the status read. Never
-  // reuse an empty list or an older binding merely because there was no event.
-  const rootChanged = JSON.stringify(status.selected_root) !== JSON.stringify(previous?.status.selected_root)
-  const binding = status.selected_root
-  const savedSource = previous?.selectedSource
-  const previews = binding && previous && listed === previous.previews &&
-      (rootChanged || !listed.some(p => p.id === binding.preview_id))
-    ? await json<Preview[]>(root + '/previews', signal) : listed
   const ttl = status.recent_worker_claim_rejection_ttl_ms ?? 0
   const claimRejectionUntil = status.recent_worker_claim_rejection === 'worker_owner_mismatch' &&
     Number.isSafeInteger(ttl) && ttl > 0 && ttl <= 5000 ? requested + ttl : undefined
@@ -279,16 +238,6 @@ async function loadSession(source: SessionSource, signal: AbortSignal, previous?
       status.current_preview_id === previous.status.current_preview_id &&
       status.sample_recess_edit_available === previous.status.sample_recess_edit_available &&
       status.local_initial_available === previous.status.local_initial_available &&
-      status.pcb_trial_available === previous.status.pcb_trial_available &&
-      status.pcb_trial_history_available === previous.status.pcb_trial_history_available &&
-      status.selected_agent_mode === previous.status.selected_agent_mode &&
-      status.selected_import_available === previous.status.selected_import_available &&
-      status.selected_create_available === previous.status.selected_create_available &&
-      status.selected_native_available === previous.status.selected_native_available &&
-      status.selected_pocket_continuation === previous.status.selected_pocket_continuation &&
-      !rootChanged && (!binding || (listed === previews && savedSource?.source && savedSource.preview_id === binding.preview_id &&
-        savedSource.source.source_commit_id === binding.source_commit_id && savedSource.source.parent_commit_id === null &&
-        savedSource.source.model_uid === status.model_uid && status.model_uid === previous.status.model_uid)) &&
       status.scripted_replay === previous.status.scripted_replay &&
       !Object.values(previous.attempts).some(attempt => needsRefresh(attempt) && attempt.id !== status.current_attempt_id)) {
     // The live claim hint can change without an event or a job transition.
@@ -307,11 +256,7 @@ async function loadSession(source: SessionSource, signal: AbortSignal, previous?
     Object.entries(attempts).some(([id, attempt]) => attempt.session_id !== source.id || attempt.id !== id)) {
     throw new Error('读取到不匹配的会话或执行记录，已停止打开')
   }
-  const selectedSource = binding && typeof binding.preview_id === 'string' && previews.some(p => p.id === binding.preview_id) &&
-      /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(binding.preview_id)
-    ? await json<SessionReview['selectedSource']>(previewSourcePath(binding.preview_id), signal).catch(() => undefined)
-    : undefined
-  return { ...source, status, selectedSource, claimRejectionUntil, previews, attempts, events: [...previous?.events ?? [], ...updates] }
+  return { ...source, status, claimRejectionUntil, previews, attempts, events: [...previous?.events ?? [], ...updates] }
 }
 
 // /complete can follow the final attempt event immediately before a new turn.

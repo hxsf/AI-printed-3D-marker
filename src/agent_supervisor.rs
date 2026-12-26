@@ -1372,15 +1372,7 @@ impl AgentSupervisor {
                     "Model source access is disabled during replay",
                 ));
             }
-            crate::conversation::persist_with_remote(
-                &self.store,
-                input,
-                admission,
-                true,
-                None,
-                #[cfg(feature = "pcb-inspect")]
-                None,
-            )?
+            crate::conversation::persist_with_remote(&self.store, input, admission, true, None)?
         } else {
             crate::conversation::persist(&self.store, input, admission)?
         };

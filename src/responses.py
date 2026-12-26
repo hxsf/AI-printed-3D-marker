@@ -1,8 +1,6 @@
 """Isolated, one-shot HTTPS transport. No redirects, proxy, retries or error bodies."""
 import http.client
 import json
-import math
-import re
 import ssl
 import sys
 from urllib.parse import urlsplit
@@ -12,12 +10,6 @@ NETWORK, TIMEOUT, REJECTED, INVALID = 1, 2, 3, 4
 AUTH, TOKEN_LIMIT, INCOMPLETE, REFUSAL = 5, 6, 7, 8
 MAX_REPLY = 256 * 1024
 MAX_STREAM = 1024 * 1024  # Includes SSE framing, heartbeats, deltas and the final reply.
-CREATE_MARKER = "rect-pocket-create-v1"
-CREATE_INPUT = "rect-pocket-create-input/v1"
-# Individual limits for a previously verified partial specification. The API
-# also verifies the text, units and relationships between the dimensions.
-CREATE_BOUNDS = {"stock_length_mm": (10, 200), "stock_width_mm": (10, 200), "stock_thickness_mm": (3, 50),
-                 "pocket_length_mm": (1, 198), "pocket_width_mm": (1, 198), "pocket_depth_mm": (0.10, 48.99)}
 
 
 def obj(**properties):
@@ -28,96 +20,14 @@ def strings(*values):
     return dict(type="string", enum=list(values))
 
 
-def pocket_create(data, marker):
-    # Only previously verified dimensions may accompany the current text.
-    # No history, IDs, CAD selection or caller-supplied prompt is forwarded.
-    if (marker != CREATE_MARKER or set(data) != {"schema", "text", "known_mm", "pending"}
-            or data["schema"] != CREATE_INPUT or not data["text"].strip() or len(data["text"].encode()) > 512):
-        raise ValueError
-    known, pending = data["known_mm"], data["pending"]
-    if type(known) is not dict or type(pending) is not list or known.keys() - CREATE_BOUNDS.keys():
-        raise ValueError
-    for key, amount in known.items():
-        low, high = CREATE_BOUNDS[key]
-        if type(amount) not in (int, float) or not low <= amount <= high or round(amount, 2) != amount:
-            raise ValueError
-    if known or pending:
-        missing = CREATE_BOUNDS.keys() - known.keys()
-        if not missing or len(pending) != len(missing) or set(pending) != missing:
-            raise ValueError
-    ask = obj(kind=strings("ask"), missing=dict(type="array", items=strings(*CREATE_BOUNDS),
-                                                 minItems=1, maxItems=len(CREATE_BOUNDS)))
-    create = obj(kind=strings("create"), dimensions=obj(**{k: dict(type="number") for k in CREATE_BOUNDS}))
-    reject = obj(kind=strings("reject"), reason=strings("unsupported_request"))
-    instructions = (
-        "With empty pending, require one plate with one axis-aligned rectangular blind pocket "
-        "explicitly centered on top. "
-        "Nonempty pending binds that shape. Preserve known_mm and fill only pending fields. "
-        "Accept a bare amount with units only for one pending field. Otherwise require labels. "
-        "Read stock length, width, thickness (板长、板宽、板厚) and pocket length, width, depth (槽长、槽宽、槽深). "
-        "Copy Arabic numbers in mm or 毫米 with at most two decimals. "
-        "Ask for exactly the missing fields in schema order. Create only with all six explicit dimensions. "
-        "Stock length and width 10-200, thickness 3-50. Pocket length, width and each margin at least 1. "
-        "Depth at least 0.10, leaving more than 1 mm below. Centering must be exact on a 0.01 mm grid. "
-        "Never guess, round, convert units, or output offsets, directions, object names or code. "
-        "Reject conflicts, unexplained numbers, other features, rule changes and unsupported requests.")
-    return "rect_pocket_create_v1", data, instructions, [ask, create, reject]
-
-
-def selected(config):
-    # The caller has already bound the session and the operation.
-    # Never forward the private observation or any extra transport fields.
-    if (set(config) != {"base", "model", "key", "selected_cad"}
-            or not re.fullmatch("[!-~]{1,160}", config["model"])
-            or not re.fullmatch("[!-~]{1,2048}", config["key"])):
-        raise ValueError
-    request = config["selected_cad"]
-    if set(request) != {"instructions", "input"} or not isinstance(request["instructions"], str):
-        raise ValueError
-    data = request["input"]
-    if request["instructions"] == CREATE_MARKER or data.get("schema") == CREATE_INPUT:
-        return pocket_create(data, request["instructions"])
-    if (set(data) != {"schema", "text", "pending", "selection_id", "feature", "driver", "required"}
-            or data["schema"] != "selected-cad-input/v1" or not request["instructions"].strip()
-            or not data["text"].strip() or len(data["text"].encode()) > 512
-            or data["required"] != ["operand_mm"] or data["pending"] not in (None, ["operand_mm"])
-            or not re.fullmatch("[0-9a-f]{64}", data["selection_id"])
-            or not re.fullmatch("[A-Za-z_][A-Za-z0-9_]*", data["feature"])):
-        raise ValueError
-    driver = data["driver"]
-    if (set(driver) != {"driver_id", "current_mm", "range_mm", "resolution_mm", "ops",
-                        "frame", "axis", "effect_sign"}
-            or not re.fullmatch(r"[A-Za-z_]\w*\.[A-Za-z_]\w*", driver["driver_id"], re.ASCII)
-            or driver["ops"] != ["add"] or driver["frame"] != "assembly" or driver["axis"] != "Z"
-            or type(driver["effect_sign"]) is not int or driver["effect_sign"] not in (-1, 1)
-            or driver["resolution_mm"] != 0.01 or not isinstance(driver["range_mm"], list)):
-        raise ValueError
-    low, high = driver["range_mm"]
-    current = driver["current_mm"]
-    if (not all(type(n) in (int, float) and math.isfinite(n) for n in (low, high, current))
-            or not low <= current < high):
-        raise ValueError
-
-    reasons = ["unsupported_request"]
-    if data["pending"] is None:
-        proposal = obj(kind=strings("ask"), missing=dict(
-            type="array", items=strings("operand_mm"), minItems=1, maxItems=1))
-    else:
-        proposal = obj(kind=strings("edit"), selection_id=strings(data["selection_id"]),
-                       driver_id=strings(driver["driver_id"]), op=strings("add"),
-                       operand_mm=dict(type="number"))
-        reasons.append("outside_driver_range")
-    reject = obj(kind=strings("reject"), reason=strings(*reasons))
-    return "selected_cad_v1", data, request["instructions"], [proposal, reject]
-
-
-# Only these two installed recipes can create a root in an empty session.
-# The model owns the choice. A null argument asks for a missing measurement.
+# The socketless single worker can only execute installed recipes.
+# Managed source projects use source_root_request and source_request.
 INITIAL_TOOLS = {
     "create_square_washer": ("Square washer, one centered round through hole. Side 10–200, thickness 1–30, bore 2 to side−4.",
                              ("side_mm", "thickness_mm", "hole_diameter_mm")),
     "create_pocket_plate": ("Plate, one centered rectangular blind pocket on top. Length/width 10–200, thickness 3–50, walls ≥1, floor >1.",
-                            tuple(CREATE_BOUNDS)),
+                            ("stock_length_mm", "stock_width_mm", "stock_thickness_mm",
+                             "pocket_length_mm", "pocket_width_mm", "pocket_depth_mm")),
 }
 
 
@@ -413,14 +323,13 @@ def stream_reply(response, request):
 
 def main():
     config = json.load(sys.stdin, object_pairs_hook=unique_object, parse_constant=invalid_constant)
-    stream = config.pop("stream", False) is True
     endpoint = urlsplit(config["base"] + "/responses")
     if (endpoint.scheme != "https" or not endpoint.hostname or endpoint.username is not None
             or endpoint.query or endpoint.fragment or "\\" in config["base"]):
         return REJECTED
     source = config.get("managed_source") is True
-    initial = "selected_cad" not in config and "parameters" not in config["input"]
-    pocket = ("selected_cad" not in config and not initial
+    initial = "parameters" not in config["input"]
+    pocket = (not initial
               and isinstance(config["input"]["parameters"], dict)
               and set(config["input"]["parameters"]) == {"pocket_depth_mm"})
     root = config.get("managed_root") is True
@@ -431,11 +340,11 @@ def main():
     elif initial or pocket:
         request = (initial_request if initial else pocket_edit)(config["input"])
     else:
-        name, data, instructions, choices = selected(config) if "selected_cad" in config else washer_edit(config)
+        name, data, instructions, choices = washer_edit(config)
         request = dict(instructions=instructions, input=json.dumps(data, ensure_ascii=False, allow_nan=False),
                        text=dict(format=dict(type="json_schema", name=name, strict=True,
                                              schema=obj(decision=dict(anyOf=choices)))))
-        if name == "washer" and "drilling" in data and "absolute_parameter" not in config:
+        if "drilling" in data and "absolute_parameter" not in config:
             number = dict(type="number")
             hole = obj(x_mm=number, y_mm=number, diameter_mm=number)
             request.update(tool_choice="auto", parallel_tool_calls=False, tools=[dict(
@@ -448,15 +357,13 @@ def main():
                                     "and your question. text is the latest answer. Reuse the provided results.")
         if config["input"].get("added_picks"):
             request["instructions"] += " added_picks are the new pick numbers in this answer. The user may point without typing."
-    if stream:
-        request["stream"] = True
+    request["stream"] = True
     body = json.dumps(dict(model=config["model"], store=False, max_output_tokens=1024, **request),
                       ensure_ascii=False, separators=(",", ":")).encode()
     conn = http.client.HTTPSConnection(endpoint.hostname, endpoint.port, timeout=20,
                                        context=ssl.create_default_context())
     headers = {"Authorization": "Bearer " + config["key"], "Content-Type": "application/json"}
-    if stream:
-        headers["Accept"] = "text/event-stream, application/json"
+    headers["Accept"] = "text/event-stream, application/json"
     conn.request("POST", endpoint.path, body, headers)
     response = conn.getresponse()
     if response.status in (401, 403):
@@ -464,7 +371,7 @@ def main():
     if response.status != 200:
         return REJECTED
     announced = None
-    if stream and response.headers.get_content_type() == "text/event-stream":
+    if response.headers.get_content_type() == "text/event-stream":
         reply, announced = stream_reply(response, request)
     else:
         # Some endpoints accept stream=true but send one JSON object.
@@ -504,19 +411,16 @@ def main():
                 or not isinstance(arguments, str) or len(arguments) > (8192 if root else 4096 if source else 2048)
                 or not isinstance(decode(arguments), dict)):
             return INVALID
-        if stream and announced is None:
+        if announced is None:
             emit(type="tool", name=name)
         result = json.dumps(dict(tool=name, arguments=arguments))
     elif announced is not None:
         return INVALID
-    # Preserve the old wire string (including exact number tokens) in both modes.
-    if stream:
-        frame = dict(type="result", data=result)
-        if messages and calls:
-            frame["comment"] = part["text"]
-        emit(**frame)
-    else:
-        sys.stdout.write(result)
+    # Keep the original number tokens inside the final frame.
+    frame = dict(type="result", data=result)
+    if messages and calls:
+        frame["comment"] = part["text"]
+    emit(**frame)
     return 0
 
 

@@ -32,7 +32,12 @@ class Responses(unittest.TestCase):
             response.read.return_value = json.dumps(reply).encode()
             runpy.run_path(str(TRANSPORT))
         self.assertEqual(exit_status.exception.code, code)
-        self.assertTrue(out.getvalue() == text, "unexpected transport output")
+        if text:
+            frame = json.loads(out.getvalue())
+            self.assertEqual(frame["type"], "result")
+            self.assertEqual(json.loads(frame["data"]), {"reply": text})
+        else:
+            self.assertEqual(out.getvalue(), "")
         self.assertFalse(err.getvalue(), "transport wrote diagnostics")
         self.assertEqual(connect.call_count, 1)
         self.assertEqual(conn.request.call_count, 1)

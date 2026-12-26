@@ -283,53 +283,17 @@ def build(root, job):
     return package(directory, source, manifest, inventory)
 
 
-def _deepen(root, job):
-    """Open the archived native parent in isolated scratch, never a user-supplied path."""
-    from io import BytesIO
-    import cadquery as cq
-    from cad_samples.selected_drivers.continuation import write_depth_child
-    from cad_samples.selected_drivers.partdesign import _PocketProducer
-    from cad_samples.selected_drivers.rect_values import units100, valid_binding
-
-    mark = job["edit"]
-    parent = mark["source_version"]
-    binding = mark["inspection"]["binding"]
-    native = base64.b64decode(job["fcstd"], validate=True)
-    brep = base64.b64decode(job["brep"], validate=True)
-    if (not valid_binding(binding) or hashlib.sha256(native).hexdigest() != parent["fcstd_sha256"]
-            or hashlib.sha256(brep).hexdigest() != parent["identity"]["geometry_sha256"]
-            or not units100(mark["before_mm"]) < units100(mark["after_mm"]) < binding["dims100"][2] - 100):
-        raise ValueError("Pocket parent or depth changed")
-    shape = cq.Shape.importBrep(BytesIO(brep))
-    if not shape.isValid() or len(shape.Solids()) != 1:
-        raise ValueError("Expected one valid parent Body")
-    events = _PocketProducer()
-    events.diagnostics = []
-    stage = root / "pocket"
-    write_depth_child(events, stage, shape, native, mark)
-    directory, source = stage / "snapshot", stage / "source"
-    return package(directory, source, json.loads((directory / "manifest.json").read_bytes()),
-                   json.loads((source / "inventory.json").read_bytes()))
-
-
 def build_pocket(root, job):
-    """The frozen plan determines creation or a pinned native edit."""
-    if "edit" in job:
-        return _deepen(root, job)
-    from cad_samples.selected_drivers import RectPocketTools
-    binding = job["binding"]
-    tools = RectPocketTools.create(root / "pocket", request_id=job["request_id"],
-                                   dims100=binding["dims100"], input_sha256=binding["input_sha256"])
-    if tools.binding != binding:
-        raise ValueError("Pocket specification changed")
-    inspection = tools.inspect()  # verifies manifest, source, native digest and unique floor
-    directory = tools._base
-    source = directory.parent / "source"
-    manifest = json.loads((directory / "manifest.json").read_bytes())
-    inventory = json.loads((source / "inventory.json").read_bytes())
-    if manifest["identity"] != inspection["source_version"]["identity"] or manifest["base_preview_id"] is not None:
-        raise ValueError("Pocket root identity changed")
-    return package(directory, source, manifest, inventory)
+    """Run the installed numeric recipe, independent of the managed source loader."""
+    from cad_samples.source_runner.pocket import write_snapshot
+
+    stage = root.resolve(strict=True) / "pocket"
+    manifest, inventory = write_snapshot(stage, job, mesh_and_index)
+    if "edit" not in job:
+        for path in stage.rglob("*"):
+            if path.is_file():
+                path.chmod(0o400)
+    return package(stage / "snapshot", stage / "source", manifest, inventory)
 
 
 def package(directory, source, manifest, inventory):
