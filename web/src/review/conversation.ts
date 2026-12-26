@@ -152,9 +152,14 @@ function resolveSourceAsk(session: SessionReview | undefined, messages: Message[
     p.id === target && p.session_id === session.id && p.binding_status === 'bound')
   if (base === undefined) return unresolved
   if (after !== undefined) {
-    if (!after || !base?.snapshot || !base.source_commit_id || dispatch.decision !== 'provider_source' ||
-        base.attempt_id !== id || attempt.id !== id || base.input_revision !== attempt.input_revision ||
-        base.base_preview_id !== attempt.base_preview_id || base.id === attempt.base_preview_id) return unresolved
+    if (!after || !base?.snapshot || base.attempt_id !== id || attempt.id !== id ||
+        base.input_revision !== attempt.input_revision || base.base_preview_id !== attempt.base_preview_id ||
+        base.id === attempt.base_preview_id) return unresolved
+    // An imported document remains a native property edit, never a source project.
+    const frozenDocument = base.cad_identity?.version === 'fcstd-frozen-v1'
+    if (dispatch.decision === 'fcstd_parameter'
+      ? !ctx.base_preview_id || ctx.source_commit_id !== null || base.source_commit_id != null || !frozenDocument
+      : !base.source_commit_id || frozenDocument) return unresolved
   } else if (base === null) {
     // Creating has an explicit null target. A missing archive cannot become a new model.
     if (dispatch.decision !== 'provider_source' || ctx.source_commit_id !== null || original.attachments.length ||
