@@ -117,7 +117,7 @@ struct Ask {
 
 pub(super) fn pause(arguments: &str, input: &Value) -> Plan<Outcome> {
     let Ask { question } = serde_json::from_str(arguments).map_err(|_| INVALID)?;
-    if question.trim().is_empty() || question.len() > 512 {
+    if question.trim().is_empty() || question.len() > crate::conversation::MAX_TEXT_BYTES {
         return Err(INVALID);
     }
     let mut clarification = json!({"text":input["text"],"question":question});
@@ -132,9 +132,24 @@ pub(super) fn pause(arguments: &str, input: &Value) -> Plan<Outcome> {
             .push(Value::Object(prior));
         clarification["history"] = history;
     }
-    // Limit the actual accumulated context rather than assigning a step number
-    // to ask. This governs saved context only, not how many calls the model makes.
-    if clarification.to_string().len() > 8192 {
+    // Bound the saved context by actual text, without charging extra for
+    // escape sequences. Keep the entire question chain or explicitly decline.
+    let text_bytes = |pair: &Value| {
+        ["text", "question"]
+            .into_iter()
+            .filter_map(|key| pair[key].as_str())
+            .map(str::len)
+            .sum::<usize>()
+    };
+    let prior: usize = clarification["history"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(text_bytes)
+        .sum();
+    if prior + text_bytes(&clarification) > 4 * crate::conversation::MAX_TEXT_BYTES
+        || clarification.to_string().len() > 1024 * 1024
+    {
         return Err("这段追问已较长，请把确定的要求合成一条新消息");
     }
     let mut resume = json!({"clarification":clarification,

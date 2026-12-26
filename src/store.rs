@@ -275,7 +275,10 @@ BEGIN SELECT RAISE(ABORT,'Parameter confirmations are immutable'); END;")?;
         input: StartAttempt,
         from_message: bool,
     ) -> Result<Value> {
-        text(&input.goal, "goal", 32_768)?;
+        // /messages validates the user text before serializing it with
+        // frozen locators. JSON escaping alone can take six bytes per byte.
+        let envelope = if from_message { 256 * 1024 } else { 32 * 1024 };
+        text(&input.goal, "goal", envelope)?;
         if ProjectDialogue::reserved(&input.goal) {
             return Err(Error::invalid(
                 "Initial dialogue starts from a saved user message",

@@ -374,11 +374,11 @@ curl -fsS "$API/v1/attempts/$ATTEMPT/previews/$PREVIEW_B/supplements" \
 
 受管模型模式下，两项均为 null 的纯文字仅在无归档起点、无预览的空白会话中进入首件规划。API 校验 `expected_input_revision`，复用 `POST /v1/sessions/{id}/messages` 的 `provider_source` 回执。模型收到本次文字，按权限附带项目约定、紧邻的已完成对话或已绑定的追问上下文。普通回答不构建，`ask({question})` 进入待补答，`create_and_build({engine, model_py})` 提交一份不超过 64 KiB（UTF-8）的 `model.py`。`freecad` 优先，`make_model(doc)` 返回关联原生可编辑尺寸的最终对象或具名对象列表。`cadquery` 沿用返回单实体 `cq.Shape` 的 `make_model(variant)`。工具没有路径、基准、运行程序或归档参数。
 
-**受管对话的补答**　`ask` 不构建。尝试查询返回 `state=awaiting_input` 与 `source_dialogue.{message_id,clarification}`，其中 `clarification` 含 `need=source_question` 和模型的原问句 `message`。下一条 `messages` 使用新 `submission_id`，沿用原来的 `base_preview_id` 与 `source_commit_id`（空白新建均为 null），`source_context.clarification_of` 填提问尝试 ID，`expected_input_revision` 填该次输入修订。不同时提交 `correction_of`。勾选的同版新标注追加到原顺序末尾。仅文字补答可传空 `attachments`，由宿主沿用原标注。另发新要求省略 `clarification_of`。
+**受管对话的补答**　空白和选版正文均以 UTF-8 的 32 KiB 为限，内部引用按已冻结的标注与视图摘要绑定，不重复占用正文空间。问句同限，待答链文字总计最多 128 KiB，序列化后最多 1 MiB，超出时明确提示合并需求。`ask` 不构建。尝试查询返回 `state=awaiting_input` 与 `source_dialogue.{message_id,clarification}`，其中 `clarification` 含 `need=source_question` 和模型的原问句 `message`。下一条 `messages` 使用新 `submission_id`，沿用原来的 `base_preview_id` 与 `source_commit_id`（空白新建均为 null），`source_context.clarification_of` 填提问尝试 ID，`expected_input_revision` 填该次输入修订。不同时提交 `correction_of`。勾选的同版新标注追加到原顺序末尾。仅文字补答可传空 `attachments`，由宿主沿用原标注。另发新要求省略 `clarification_of`。
 
 普通消息在受理事务中绑定同会话紧邻的上一轮。仅限同一模型设置代次且选版一致时的最终回复，或用户本次明确选定的上一轮建模结果。`previous_turn` 按需包含上一轮输入修订、来源版本、用户文字和回复或结果修订，文字各限 2048 个 UTF-8 字节，截断时给出 `truncated`。不传旧附件、源码、流式草稿、失败记录，不为纠偏另找版本。补答保留原问题绑定的引用，其他历史不自动搜索。
 
-服务端先查幂等回执，再核对当前提问和设置代次。SQLite 每个会话只保留当前问题、原选区对应的观察、必要测量和最后源码窗口的位置。累计问答按紧凑 JSON 限 8192 字节。凭据只在内存，重启后先配置原服务和模型。恢复资格使用规范化 Base URL 和模型 ID 的联合摘要，不记录 Key 或 Key 摘要。
+服务端先查幂等回执，再核对当前提问和设置代次。SQLite 每个会话只保留当前问题、原选区对应的观察、必要测量和最后源码窗口的位置。凭据只在内存，重启后先配置原服务和模型。恢复资格使用规范化 Base URL 和模型 ID 的联合摘要，不记录 Key 或 Key 摘要。
 
 `POST /v1/sessions/{id}/questions/{attempt_id}/resume` 需要工作台口令与当前设置代次请求头。发 `{"action":"status"}`，返回 `session_id`、`attempt_id` 和 `status`。同代可答为 `ready`，重启后首次保存的服务与模型匹配时为 `authorization_required`，仅用户明确操作再发 `{"action":"authorize"}` 恢复这一问。接口不发送消息、不调用模型或 CAD。清空、再次保存设置、问题被替代或目标不符为 `stale`。实际发送时再次校验原消息、版本、提交、修订与勾选顺序，未授权的续答报 `409 source_clarification_stale`。浏览器无需重发源码片段或模型历史。
 

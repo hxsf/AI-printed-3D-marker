@@ -202,11 +202,15 @@ impl SourceEvidence {
     // A frozen drawing can be much larger than the attempt goal. Bind that
     // message row by digest; never copy its polylines or strokes to the goal.
     pub(crate) fn locator(item: &Value) -> Result<Value> {
-        if item["source"]["kind"] == "annotation" {
-            return Ok(item.clone());
+        let mut source = json!({"kind":item["source"]["kind"]});
+        if source["kind"] == "annotation" {
+            // Keep the version cross-check, but don't duplicate the user's
+            // note or the view. Both are covered by the frozen message hash.
+            source["annotation"] = json!({"reference":{
+                "preview_id":item["source"]["annotation"]["reference"]["preview_id"]}});
         }
         Ok(json!({"id":item["id"], "preview_id":item["preview_id"],
-            "source":{"kind":item["source"]["kind"]},
+            "source":source,
             "frozen_sha256":crate::snapshot::hash(&serde_json::to_vec(item)?)}))
     }
 }
@@ -321,12 +325,14 @@ impl SourceGoal {
         }
         match self.text.as_deref() {
             Some(text)
-                if self.message.is_some() && self.edits.is_empty() && text.len() <= 2_048 =>
+                if self.message.is_some()
+                    && self.edits.is_empty()
+                    && text.len() <= crate::conversation::MAX_TEXT_BYTES =>
             {
                 Ok(())
             }
             Some(_) => Err(Error::invalid(
-                "Supply source dialogue text up to 2 KiB without patches",
+                "Supply source dialogue text up to 32 KiB without patches",
             )),
             None => validate_edits(&self.edits),
         }

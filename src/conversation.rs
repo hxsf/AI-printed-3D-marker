@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 const PAGE_SIZE: usize = 20;
 const MAX_ATTACHMENTS: usize = 16;
+pub(crate) const MAX_TEXT_BYTES: usize = 32 * 1024;
 const MAX_FROZEN_BYTES: usize = 1024 * 1024;
 
 #[derive(Deserialize, Serialize)]
@@ -385,7 +386,7 @@ fn validate_ink(
 
 fn validate_input(input: &MessageInput) -> Result<()> {
     if Uuid::parse_str(&input.submission_id).is_err()
-        || input.text.len() > 32_768
+        || input.text.len() > MAX_TEXT_BYTES
         || input.files.len() > 1
         || input.attachments.len() + input.files.len() > MAX_ATTACHMENTS
         || (input.text.trim().is_empty() && input.attachments.is_empty() && input.files.is_empty())
