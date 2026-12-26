@@ -395,7 +395,6 @@ pub(crate) fn accept(
 ) -> Result<()> {
     let text = record["text"].as_str().unwrap_or("");
     let answering = context.clarification_of.is_some();
-    let request = modelling_request(text, answering);
     let tagged = record["attachments"]
         .as_array()
         .is_some_and(|items| !items.is_empty());
@@ -405,11 +404,11 @@ pub(crate) fn accept(
         && context.base_preview_id.is_some()
         && text.len() <= 2048;
     let local_request = remote
-        .filter(|_| !online && context.base_preview_id.is_some())
+        // An unsupported provider request must never become a local edit.
+        .filter(|_| !admission.source_enabled && context.base_preview_id.is_some())
         .and_then(|mode| {
             use crate::remote_worker::WasherRequest;
             if mode.local_initial
-                && !admission.source_enabled
                 && !tagged
                 && text.len() <= 2048
                 && let Some(value) = crate::provider::local_side_target(text)
@@ -418,7 +417,9 @@ pub(crate) fn accept(
             }
             let hole = WasherRequest::from_diameter_text(text, answering, tagged)?;
             Some(match (hole, mode.initial_decision.as_deref()) {
-                (WasherRequest::Diameter(mm), Some(program)) if request && tagged => {
+                (WasherRequest::Diameter(mm), Some(program))
+                    if tagged && modelling_request(text, answering) =>
+                {
                     WasherRequest::Offline(program, mm)
                 }
                 (hole, _) => hole,
@@ -493,7 +494,7 @@ pub(crate) fn accept(
         }
     } else if remote.is_some() || !admission.source_enabled {
         (json!({"status":"disabled"}), None)
-    } else if !request {
+    } else if !modelling_request(text, answering) {
         (json!({"status":"no_action"}), None)
     } else {
         if admission.busy {

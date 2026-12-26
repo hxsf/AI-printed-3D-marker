@@ -315,9 +315,13 @@ function prepare(draft: Draft, sourceContext?: SourceContext): Pending {
   const attachments = selected.map(item => freezeInput(draftAttachment(item)))
   const versions = Object.fromEntries(attachments.map((item, index) => [item.id, selected[index].version ?? null]))
   const submissionId = crypto.randomUUID()
+  const grant = activeProvider()
+  // The single Worker only offers text to the provider. Keep marked messages
+  // as chat instead of silently handing the text to an offline command.
+  const bind = sourceContext && !draft.file?.checked && !(grant && !grant.managed && attachments.length)
   return { payload: { submission_id: submissionId, text: draft.message,
-    attachments, ...(sourceContext && !draft.file?.checked && { source_context: { ...sourceContext } }) },
-    providerVersion: sourceContext && !attachments.length && !draft.file?.checked ? activeProvider()?.version : undefined,
+    attachments, ...(bind && { source_context: { ...sourceContext } }) },
+    providerVersion: bind && !attachments.length ? grant?.version : undefined,
     textVersion: draft.textVersion, versions }
 }
 
@@ -469,7 +473,7 @@ export function useConversation(session?: SessionReview, projectId?: string, bla
       return undefined
     }
     const submission = draft.pending?.payload.submission_id
-    const known = (draft.pending?.payload.local_initial || draft.pending?.sourceAnswer) && submission ? messages.find(message =>
+    let known = submission ? messages.find(message =>
       message.session_id === id && message.submission_id === submission) : undefined
     const grant = activeProvider()
     const reply = sourceAsk?.binding
@@ -607,6 +611,14 @@ export function useConversation(session?: SessionReview, projectId?: string, bla
       updateDraft(id, value => ({ ...value, pending }))
       // Never send an unresolved draft to a newly configured endpoint.
       const provider = payload.local_initial ? undefined : activeProvider()
+      if (!known && pending.providerVersion && provider?.version !== pending.providerVersion) {
+        // Recover a lost response by ID, without a second POST in another mode.
+        known = (await readHistory(id, AbortSignal.timeout(30_000))).find(m => m.submission_id === payload.submission_id)
+        if (!known) {
+          updateDraft(id, value => ({ ...value, pending: undefined }))
+          return stop('模型设置已变化，未查到上次回执。没有重发，请核对会话和草稿。')
+        }
+      }
       if (payload.file_action && (!fileAccess || managedFileToken() !== fileAccess)) {
         throw new Error('工作台已锁定，请重新解锁并重试。')
       }

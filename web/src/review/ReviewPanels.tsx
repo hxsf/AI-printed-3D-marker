@@ -755,6 +755,8 @@ export function Conversation({
               : '隔离执行原文件，不发给模型。普通发送仅保存附件。'}
           </>}
       </small>}
+      {ordinary && !ordinary.managed && checked.length > 0 && !draft.pending &&
+        <small className="compose-status">单 Worker 模式只会保存这条带标注的消息。取消勾选后可用纯文字改参。</small>}
       {sourceAsk && <small className="compose-status" role="status">
         {binding ? <>
           {parent ? '补答修订 ' + parent.input_revision : '补答新建模型'}
