@@ -559,7 +559,17 @@ impl ReviewGrant {
                         params![event["id"].as_i64().ok_or_else(Error::missing)?, id],
                     )?;
                 }
-                store::finish_attempt(&tx, id, sid, "completed")?;
+                store::finish_attempt_as(
+                    &tx,
+                    id,
+                    sid,
+                    "completed",
+                    if reply {
+                        "completed"
+                    } else {
+                        "review_incomplete"
+                    },
+                )?;
             }
         }
         tx.commit()?;

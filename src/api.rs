@@ -423,6 +423,11 @@ async fn read_attempt(State(s): State<Arc<Store>>, Path(id): Path<String>) -> Re
             attempt["archived_worker_build"] = json!(true);
         }
         project_dialogue(&mut attempt);
+        let sid = attempt["session_id"]
+            .as_str()
+            .ok_or_else(Error::missing)?
+            .to_owned();
+        review_history::project_build_reviews(&conn, &sid, std::slice::from_mut(&mut attempt))?;
         Ok(Json(attempt))
     })
     .await

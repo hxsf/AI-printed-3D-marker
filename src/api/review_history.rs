@@ -190,7 +190,50 @@ fn attempts(conn: &Connection, sid: &str, ids: &str) -> Result<Vec<Value>> {
         }
         result.push(view);
     }
+    project_build_reviews(conn, sid, &mut result)?;
     Ok(result)
+}
+
+// A finished attempt describes runner ownership. The final, preview-bound
+// review describes what the user can rely on. Read it independently of the
+// live cursor (a late event may be the only event on an incremental page).
+pub(super) fn project_build_reviews(
+    conn: &Connection,
+    sid: &str,
+    attempts: &mut [Value],
+) -> Result<()> {
+    let mut indexed = std::collections::BTreeMap::new();
+    for row in attempts {
+        if matches!(row["state"].as_str(), Some("completed" | "awaiting_input")) {
+            let id = row["id"].as_str().ok_or_else(Error::missing)?.to_owned();
+            indexed.insert(id, row);
+        }
+    }
+    if indexed.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<_> = indexed.keys().collect();
+    let mut stmt = conn.prepare(
+        "SELECT e.attempt_id, p.input_revision, json_extract(e.payload,'$.build_review')
+           FROM events e JOIN previews p ON p.id=e.preview_id
+            AND p.attempt_id=e.attempt_id AND p.session_id=e.session_id
+          WHERE e.session_id=?1 AND e.attempt_id IN (SELECT value FROM json_each(?2))
+            AND e.kind='progress' AND json_extract(e.payload,'$.stage')='model_reply'
+            AND json_extract(e.payload,'$.input_revision')=p.input_revision
+            AND json_extract(e.payload,'$.build_review') IN ('draft','incomplete','reply')
+          ORDER BY e.id",
+    )?;
+    let mut rows = stmt.query(params![sid, serde_json::to_string(&ids)?])?;
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let revision: i64 = row.get(1)?;
+        if let Some(attempt) = indexed.get_mut(&id)
+            && attempt["input_revision"] == revision
+        {
+            attempt["build_review"] = json!(row.get::<_, String>(2)?);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -199,6 +242,21 @@ fn old_base_and_late_events_do_not_move_the_history_cursor() -> Result<()> {
     let (_dir, store, sid, pid) = store::source_parameter_tests::declared_archive(true);
     let full = store.preview(&pid)?;
     let conn = store.connection()?;
+    let original = full["attempt_id"].as_str().unwrap();
+    for (target, rev, review) in [
+        (Some(pid.as_str()), 1, "incomplete"),
+        (Some(pid.as_str()), 2, "reply"),
+        (None, 1, "reply"),
+    ] {
+        store::event(
+            &conn,
+            &sid,
+            original,
+            target,
+            "progress",
+            json!({"stage":"model_reply","input_revision":rev,"build_review":review}),
+        )?;
+    }
     for n in 2..=WINDOW + 2 {
         let id = format!("a-{n}");
         conn.execute("INSERT INTO attempts(id,session_id,input_revision,base_preview_id,goal,workspace_path,state)
@@ -246,6 +304,8 @@ fn old_base_and_late_events_do_not_move_the_history_cursor() -> Result<()> {
         },
     )?;
     assert!(past["before_revision"].is_null());
+    assert_eq!(past["attempts"][0]["build_review"], "incomplete");
+    assert!(past["attempts"][1].get("build_review").is_none());
     assert_eq!(past["attempts"].as_array().unwrap().len(), 2);
     let delta = history(
         &conn,
