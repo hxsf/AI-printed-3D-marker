@@ -108,7 +108,7 @@ export interface SessionAttempt {
   source_dialogue?: {
     message_id?: number
     clarification_of?: string
-    clarification?: { need: 'source_question'; message: string }
+    clarification?: { need: 'source_question'; message: string; after_build_preview_id?: string }
   }
 }
 

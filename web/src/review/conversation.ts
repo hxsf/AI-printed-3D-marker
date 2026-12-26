@@ -114,7 +114,7 @@ export interface SourceAsk {
   id: string
   resume?: ReturnType<typeof useQuestionResume>
   binding?: {
-    base: Preview | null; original: Message; context: SourceContext; question: string
+    base: Preview | null; original: Message; picks: Attachment[]; context: SourceContext; question: string
     decision: NonNullable<Pending['sourceAnswer']>['decision']
   }
 }
@@ -144,10 +144,18 @@ function resolveSourceAsk(session: SessionReview | undefined, messages: Message[
       dispatch?.status !== 'accepted' || dispatch.attempt_id !== id || dispatch.base_preview_id !== ctx.base_preview_id ||
       dispatch.source_commit_id !== ctx.source_commit_id ||
       (dispatch.decision !== 'provider_source' && dispatch.decision !== 'fcstd_parameter')) return unresolved
-  const base = ctx.base_preview_id === null ? null : session.previews.find(p =>
-    p.id === ctx.base_preview_id && p.session_id === session.id && p.binding_status === 'bound')
+  // A question asked after a successful build names that exact output.
+  // The original message still belongs to its input, including every pick.
+  const after = attempt.source_dialogue.clarification.after_build_preview_id
+  const target = after === undefined ? ctx.base_preview_id : after
+  const base = target === null ? null : session.previews.find(p =>
+    p.id === target && p.session_id === session.id && p.binding_status === 'bound')
   if (base === undefined) return unresolved
-  if (base === null) {
+  if (after !== undefined) {
+    if (!after || !base?.snapshot || !base.source_commit_id || dispatch.decision !== 'provider_source' ||
+        base.attempt_id !== id || attempt.id !== id || base.input_revision !== attempt.input_revision ||
+        base.base_preview_id !== attempt.base_preview_id || base.id === attempt.base_preview_id) return unresolved
+  } else if (base === null) {
     // Creating has an explicit null target. A missing archive cannot become a new model.
     if (dispatch.decision !== 'provider_source' || ctx.source_commit_id !== null || original.attachments.length ||
         (!retry && (session.previews.length || session.status.current_preview_id !== null))) return unresolved
@@ -157,12 +165,14 @@ function resolveSourceAsk(session: SessionReview | undefined, messages: Message[
             base.cad_identity?.version !== 'fcstd-frozen-v1') return unresolved
     if (!savedPicksMatch(base, original.attachments)) return unresolved
   }
+  const commit = base?.source_commit_id ?? null
   if (retry && (retry.sessionId !== session.id || retry.decision !== dispatch.decision ||
-      frozen?.base_preview_id !== ctx.base_preview_id || frozen.source_commit_id !== ctx.source_commit_id ||
+      frozen?.base_preview_id !== target || frozen.source_commit_id !== commit ||
       frozen.expected_input_revision !== attempt.input_revision || frozen.clarification_of !== id || frozen.correction_of))
     return unresolved
-  return { id, binding: { base, original, question: attempt.source_dialogue.clarification.message, decision: dispatch.decision, context: {
-    base_preview_id: ctx.base_preview_id, source_commit_id: ctx.source_commit_id,
+  const picks = after === undefined ? original.attachments : []
+  return { id, binding: { base, original, picks, question: attempt.source_dialogue.clarification.message, decision: dispatch.decision, context: {
+    base_preview_id: target, source_commit_id: commit,
     expected_input_revision: attempt.input_revision, clarification_of: id,
   } } }
 }
@@ -282,7 +292,7 @@ export function recallPicks(picks: Attachment[], version: string): DraftAttachme
 }
 
 export function addedPicks(reply: NonNullable<SourceAsk['binding']>, checked: DraftAttachment[]) {
-  const original = new Set(reply.original.attachments.map(item => item.id))
+  const original = new Set(reply.picks.map(item => item.id))
   return checked.map(draftAttachment).filter(item => !original.has(item.id))
 }
 
@@ -292,7 +302,7 @@ export function answerProblem(reply: NonNullable<SourceAsk['binding']>, draft: D
   if (draft.file?.checked || (!reply.base && checked.length)) return '请移除附件后补答。'
   if (reply.base && !checkedReferences(reply.base, checked)) return '只能追加同一修订上的有效标注。'
   const added = addedPicks(reply, checked).length
-  if (added + reply.original.attachments.length > 16) return '原标注与新增标注合计最多 16 个。'
+  if (added + reply.picks.length > 16) return '原标注与新增标注合计最多 16 个。'
   if (!draft.message.trim() && !added) return checked.length ? '已沿用原标注，请补充文字或勾选新标注。' : '请回答追问。'
 }
 
@@ -468,7 +478,9 @@ export function useConversation(session?: SessionReview, projectId?: string) {
       if (!grant) return stop('请在「模型设置」中解锁原配置再补答，草稿已保留。')
       if (!sourceAsk?.resume?.ready()) return stop('请先核对并恢复原追问，或另发新要求。草稿已保留。')
       if (!reply || !sourceContext || sourceContext.clarification_of !== sourceAsk?.id ||
-          sourceContext.base_preview_id !== reply.context.base_preview_id || fileAction)
+          sourceContext.base_preview_id !== reply.context.base_preview_id ||
+          sourceContext.source_commit_id !== reply.context.source_commit_id ||
+          sourceContext.expected_input_revision !== reply.context.expected_input_revision || fileAction)
         return stop('请核对原会话的追问，或另发新要求。草稿已保留。')
       const issue = answerProblem(reply, draft)
       if (issue) return stop(issue + '草稿已保留。')
@@ -496,7 +508,7 @@ export function useConversation(session?: SessionReview, projectId?: string) {
     if (reply && !draft.pending) {
       // Preserve the original pick numbers and camera snapshots. Rechecking
       // one of them must not change its position or replace its saved view.
-      const marks = new Map(reply.original.attachments.map(item => [item.id, freezeInput(item)]))
+      const marks = new Map(reply.picks.map(item => [item.id, freezeInput(item)]))
       for (const item of payload.attachments) if (!marks.has(item.id)) marks.set(item.id, item)
       payload.attachments = [...marks.values()]
       pending.sourceAnswer = { sessionId: id, decision: reply.decision }

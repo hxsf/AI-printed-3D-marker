@@ -290,6 +290,7 @@ export function Conversation({
   const checked = draft.attachments.filter(item => item.checked)
   const binding = sourceAsk?.binding
   const parent = binding?.base
+  const afterBuild = parent && parent.attempt_id === sourceAsk?.id
   const added = binding && !draft.pending ? addedPicks(binding, checked) : []
   const onOriginal = binding && sourceContext()?.clarification_of === sourceAsk?.id
   const ordinary = useSyncExternalStore(subscribeAccess, activeProvider)
@@ -319,7 +320,7 @@ export function Conversation({
   const pickedBase = nativeBase || importedBase || undefined
   const refs = pickedBase ? checkedReferences(pickedBase, checked) : undefined
   const owners = new Set<string>()
-  const marks = onOriginal && binding ? [...binding.original.attachments, ...added] : refs
+  const marks = onOriginal && binding ? [...binding.picks, ...added] : refs
   for (const mark of marks ?? []) {
     const owner = pickOwner(mark, pickedBase)
     if (owner) owners.add(owner)
@@ -618,15 +619,16 @@ export function Conversation({
           {parent ? '补答修订 ' + parent.input_revision : '补答新建模型'}
           {' · '}{binding.question}
           <button type="button" onClick={() => jump(binding.original)}>查看原消息</button>
-          {binding.original.attachments.length > 0 && <> · 沿用原标注 {binding.original.attachments.map((item, i) =>
+          {afterBuild && <> · 针对本轮新预览补答，未沿用旧版标注。</>}
+          {binding.picks.length > 0 && <> · 沿用原标注 {binding.picks.map((item, i) =>
             (i + 1) + ' ' + pickName(item, multipart)).join('、')}</>}
           {!answerError && added.length > 0 && <> · 新增标注 {added.map((item, i) =>
-            (binding.original.attachments.length + i + 1) + ' ' + pickName(item, multipart)).join('、')}</>}
+            (binding.picks.length + i + 1) + ' ' + pickName(item, multipart)).join('、')}</>}
           {!replyLocked && (!resume || resume.state === 'stale'
             ? ' · 追问已失效，或模型地址和模型 ID 与原配置不符。请另发新要求。'
             : <>
-              {!onOriginal && (parent ? <> · 当前视图与原版不符，已暂停发送。
-                <button type="button" onClick={() => open(parent)}>回到原版</button></>
+              {!onOriginal && (parent ? <> · 当前视图与追问目标不符，已暂停发送。
+                <button type="button" onClick={() => open(parent)}>{afterBuild ? '打开本轮新预览' : '回到原版'}</button></>
                 : ' · 请先核对原会话，已暂停发送。')}
               {resume.state === 'checking' && ' · 正在核对追问…'}
               {resume.state === 'error' && <> · 暂时无法核对追问，已保留草稿。
