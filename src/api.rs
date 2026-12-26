@@ -127,6 +127,17 @@ pub fn router_with_remote_worker(
     python: Option<PathBuf>,
     slicer: Option<Arc<Slicer>>,
 ) -> Router {
+    router_with_project_workers(store, python, None, slicer)
+}
+
+/// The import worker owns only its STEP journal. The shared API may also
+/// delegate managed conversations to isolated, project-scoped workers.
+pub fn router_with_project_workers(
+    store: Arc<Store>,
+    python: Option<PathBuf>,
+    supervisor: Option<Arc<AgentSupervisor>>,
+    slicer: Option<Arc<Slicer>>,
+) -> Router {
     let worker_routes = Router::new()
         .route("/v1/worker/jobs/claim", post(claim_worker_job))
         .route("/v1/worker/jobs/{id}", get(read_worker_job))
@@ -136,7 +147,7 @@ pub fn router_with_remote_worker(
         .merge(crate::step_import::routes())
         .layer(middleware::from_fn(no_store))
         .with_state(store.clone());
-    router_with_services(store, python, None, slicer).merge(worker_routes)
+    router_with_services(store, python, supervisor, slicer).merge(worker_routes)
 }
 
 async fn claim_worker_job(

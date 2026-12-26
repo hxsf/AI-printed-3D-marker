@@ -1,17 +1,18 @@
 # CAD Agent 的决策、工具与交付边界
 
-在 [managed 工作台](single-host-deployment.md#受管建模)，用户用普通对话新建或修改模型。模型理解目标、选择工具、解读结果并决定何时追问。API 绑定授权、会话、输入修订和几何证据，监督隔离执行，保存回执和候选。
+[项目 Worker](architecture.md#共享-web-和-api-的项目-worker) 和 [单机 managed](single-host-deployment.md#受管建模) 使用同一套对话循环。模型理解目标、选择工具、解读结果并决定何时追问。API 绑定授权、会话、输入修订和几何证据，监督隔离执行，保存回执和候选。
 
 ## 已接通的执行循环
 
 1. 浏览器在发送时冻结选定版本、勾选的标注及用户原文。API 用提交 UUID 去重，校验工作台口令、配置代次和基准。没有授权的消息不能启动模型。
-2. 模型从当前可用的[工具](agent-tools.md)中选择。普通回答结束本轮。`ask` 保存问题并等待补答。选区按编号查询，源码按窗口读取，测量取自该版 BREP。模型可按结果继续读取或请求构建。
-3. API 冻结完整的首件源码或针对已读片段的精确补丁。独立 `cad-agent` 只准备本次源码，向 API 的受限 socket 请求 `build-source`。隔离 CAD runner 无网络、无宿主挂载。
-4. API 在归档前再次核验尝试、输入修订、资产与身份。源码提交和候选预览在同一事务对外可见。失败或被取代时保留原预览。
+2. 项目模式按 `project_sessions` 定位容器，每轮独立执行 `plan`。每次外呼前，API 通过 `permit` 核对当前尝试、基准与模型设置代次。项目进程在容器内请求 Responses，可见文字增量和工具名流回 API。单机模式在 API 内协调同一循环。
+3. 模型从当前可用的[工具](agent-tools.md)中选择。普通回答结束本轮。`ask` 保存问题并等待补答。选区按编号查询，源码按窗口读取，测量取自该版 BREP。模型可按结果继续读取或请求构建。
+4. API 冻结首件源码或精确补丁。项目模式独立执行 `cad-agent stage`，只传涉及的文件内容和替换片段。单机模式由协调器通过尝试专属 socket 请求 `build-source`。API 逐字节核对后，由无网络、无宿主挂载的一次性 runner 执行用户源码。
+5. API 在归档前再次核验尝试、输入修订、资产与身份。源码提交和候选预览在同一事务对外可见。失败或被取代时保留原预览。
 
 ### 阶段观察的范围
 
-API 的 `requested/finished/archived` CAD 观察使用服务端独立时钟。runner 时长覆盖 attach CLI 的 I/O 与退出观察，累计 finished 还包括创建/清理，archived 再包含结果校验/归档；均非纯 CAD 内核测量。[完整观察合同](api-contract.md#原事件内的操作阶段观察)
+API 的 `requested/finished/archived` CAD 观察使用服务端独立时钟。单机 runner 时长覆盖 attach CLI 的 I/O 与退出观察，项目模式还包含 manager 调度、传输与清理。`finished` 记录运行和清理结果，`archived` 还包含校验与归档，均非纯 CAD 内核测量。[完整观察合同](api-contract.md#原事件内的操作阶段观察)
 
 ## 从已冻结源码继续编辑
 

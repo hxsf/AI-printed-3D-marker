@@ -13,11 +13,14 @@ use crate::{
     store::{self, Error, Result, Store},
 };
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 
 mod dialogue;
+mod harness;
+pub use harness::worker_main;
+use harness::{Host, Request, Worker};
 mod measurement;
 mod repair;
 pub(crate) use repair::{DraftError, repair_failed};
@@ -93,6 +96,7 @@ pub(crate) fn authorized(db: &Connection, id: &str, row: &Value) -> bool {
     .unwrap_or(false)
 }
 
+#[derive(Serialize, Deserialize)]
 struct Project {
     files: BTreeMap<String, String>,
     native_parameters: Option<Value>,
@@ -375,13 +379,20 @@ struct EditPatch {
     intent: String,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Outcome {
     BoxCopy(Value),
     Reported,
     Reply(String),
-    Build(SourceGoal),
+    Build {
+        edit: SourceEdit,
+        target_pick: Option<usize>,
+        intent: Option<String>,
+    },
     Create(ManagedRoot),
-    Ask(String, super::Question),
+    Ask(String, Value),
+    Repair(String),
 }
 
 fn progress(db: &Connection, row: &Value, message: &str, tool: SourceObservation) -> Result<()> {
@@ -404,14 +415,10 @@ struct Create {
 }
 
 async fn propose_root(
-    store: &Store,
-    row: &Value,
-    selected: &Selection,
-    live: &Turn,
+    worker: &Worker<'_>,
+    input: &Value,
 ) -> std::result::Result<Outcome, &'static str> {
-    let mut input = json!({});
-    let turn = dialogue::open(store, row, selected, &mut input)?;
-    match request(store, row, selected, live, &input, false).await? {
+    match worker.request(input, true, false).await? {
         Wire::Call { tool, arguments } if tool == "create_and_build" => {
             let Create { engine, model_py } =
                 serde_json::from_str(&arguments).map_err(|_| INVALID)?;
@@ -422,62 +429,10 @@ async fn propose_root(
                 ManagedRoot::new(engine, model_py).ok_or(INVALID)?,
             ))
         }
-        Wire::Call { tool, arguments } if tool == "ask" => {
-            dialogue::pause(&arguments, turn, &input)
-        }
+        Wire::Call { tool, arguments } if tool == "ask" => dialogue::pause(&arguments, input),
         Wire::Reply { reply } if !reply.trim().is_empty() => Ok(Outcome::Reply(reply)),
         _ => Err(INVALID),
     }
-}
-
-async fn request(
-    store: &Store,
-    row: &Value,
-    selected: &Selection,
-    live: &Turn,
-    input: &Value,
-    freecad: bool,
-) -> std::result::Result<Wire, &'static str> {
-    let id = row["id"].as_str().ok_or(RESTART)?;
-    let rev = row["input_revision"].as_i64().ok_or(RESTART)?;
-    let payload = {
-        let db = store.connection().map_err(|_| RESTART)?;
-        store::fence(&db, id, rev, true).map_err(|_| RESTART)?;
-        let state = selected.config.lock().unwrap();
-        let c = state
-            .as_ref()
-            .filter(|c| c.version == selected.version)
-            .ok_or(RESTART)?;
-        serde_json::to_vec(&json!({"base":c.base,"key":c.key,"model":c.model,
-                "managed_root":row["base_preview_id"].is_null(),
-                "freecad":freecad,"input":input}))
-        .map_err(|_| INVALID)?
-    };
-    let output = transport(payload, (live, selected))
-        .await
-        .map_err(transport_message)?;
-    let wire = serde_json::from_slice(&output.raw).map_err(|_| INVALID)?;
-    // A completed explanation belongs in history even if a later tool fails.
-    // The provisional prefix cannot create a reply or supply arguments.
-    if let Some(text) = output.comment.filter(|v| !v.trim().is_empty()) {
-        let db = store.connection().map_err(|_| RESTART)?;
-        let frozen = store::fence(&db, id, rev, true).map_err(|_| RESTART)?;
-        let state = selected.config.lock().unwrap();
-        if state.as_ref().is_none_or(|c| c.version != selected.version) {
-            return Err(RESTART);
-        }
-        let sid = frozen["session_id"].as_str().ok_or(RESTART)?;
-        store::event(
-            &db,
-            sid,
-            id,
-            None,
-            "progress",
-            json!({"input_revision": rev, "stage": "model_comment","message":text}),
-        )
-        .map_err(|_| RESTART)?;
-    }
-    Ok(wire)
 }
 
 // Observation is shared by editable source and frozen data. Never grant a
@@ -490,18 +445,41 @@ fn may_observe(db: &Connection, id: &str, row: &Value) -> bool {
     }
 }
 
-enum Access {
-    Source(SourceGoal),
-    Imported(crate::fcstd::Target),
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Task {
+    Create,
+    Source,
+    Imported,
+    Repair,
 }
 
-async fn propose(
-    store: &Arc<Store>,
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Work {
+    task: Task,
+    project: Option<Project>,
+    input: Value,
+}
+
+fn prepare(
+    store: &Store,
     row: &Value,
     selected: &Selection,
-    live: &Turn,
-    cad: Option<Arc<CadWorker>>,
-) -> std::result::Result<Outcome, &'static str> {
+    can_query: bool,
+) -> std::result::Result<(Work, super::Question), &'static str> {
+    if row["base_preview_id"].is_null() {
+        let mut input = json!({});
+        let binding = dialogue::open(store, row, selected, &mut input)?;
+        return Ok((
+            Work {
+                task: Task::Create,
+                project: None,
+                input,
+            },
+            binding,
+        ));
+    }
     let (access, project, mut input) = if row["goal"] == crate::fcstd::GOAL {
         let db = store.connection().map_err(|_| RESTART)?;
         let (target, text, picks) = crate::fcstd::Target::bound(&db, row).map_err(|_| RESTART)?;
@@ -517,7 +495,7 @@ async fn propose(
             revision: target.revision,
             identity: target.identity.clone(),
         };
-        (Access::Imported(target), project, input)
+        (Task::Imported, project, input)
     } else {
         let mut goal = row["goal"]
             .as_str()
@@ -529,8 +507,7 @@ async fn propose(
         })?;
         let input = json!({"text":goal.text.take().ok_or(RESTART)?,
             "files":project.files.keys().collect::<Vec<_>>()});
-        goal.message = None;
-        (Access::Source(goal), project, input)
+        (Task::Source, project, input)
     };
     let files = &project.files;
     let freecad = project.native_parameters.is_some();
@@ -546,7 +523,7 @@ async fn propose(
     if !picks.items.is_empty() {
         input["picks"] = json!(picks.items.iter().map(|p| &p.summary).collect::<Vec<_>>());
     }
-    if picks.multipart() && matches!(access, Access::Source(_)) {
+    if picks.multipart() && matches!(access, Task::Source) {
         input["multipart"] = json!(true);
         if picks.owners.is_empty() {
             input["edit_blocked"] = json!("Select a part, face or edge to edit.");
@@ -555,28 +532,53 @@ async fn propose(
             input["choose_target"] = json!(true);
         }
     }
-    if cad.is_some() && picks.owners.len() > 1 {
+    if can_query && picks.owners.len() > 1 {
         input["can_measure"] = json!(true);
     }
     let turn = dialogue::open(store, row, selected, &mut input)?;
     let elements = measurement::eligible_elements(picks);
-    if cad.is_some() && elements.len() >= 2 && !(elements.len() == 2 && input["gaps"].is_array()) {
+    if can_query && elements.len() >= 2 && !(elements.len() == 2 && input["gaps"].is_array()) {
         input["gap_picks"] = json!(elements);
     }
-    // Restore the previous read only from the same verified source tree.
-    let mut observed = dialogue::restore_read(&project, &mut input)?;
-    let id = row["id"].as_str().ok_or(RESTART)?;
-    let rev = row["input_revision"].as_i64().ok_or(RESTART)?;
+    Ok((
+        Work {
+            task: access,
+            project: Some(project),
+            input,
+        },
+        turn,
+    ))
+}
+
+async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcome, &'static str> {
+    if matches!(work.task, Task::Create) {
+        return propose_root(worker, &work.input).await;
+    }
+    if matches!(work.task, Task::Repair) {
+        let Wire::Call { tool, arguments } = worker.request(&work.input, false, true).await? else {
+            return Err(INVALID);
+        };
+        return (tool == "patch_and_build")
+            .then_some(Outcome::Repair(arguments))
+            .ok_or(INVALID);
+    }
+    let mut input = work.input.clone();
+    let project = work.project.as_ref().ok_or(INVALID)?;
+    let files = &project.files;
+    let freecad = project.native_parameters.is_some();
+    let picks = &project.picks;
+    let elements = measurement::eligible_elements(picks);
+    let mut observed = dialogue::restore_read(project, &mut input)?;
     for remaining in (0..MAX_CALLS).rev() {
         input["calls_after_this"] = json!(remaining);
-        let wire = request(store, row, selected, live, &input, freecad).await?;
+        let wire = worker.request(&input, false, freecad).await?;
         input.as_object_mut().unwrap().remove("error");
         if let Wire::Call { tool, .. } = &wire {
             input["last_tool"] = json!(tool);
         }
         match wire {
             Wire::Call { tool, arguments } if tool == "ask" => {
-                return dialogue::pause(&arguments, turn, &input);
+                return dialogue::pause(&arguments, &input);
             }
             Wire::Reply { reply } if !reply.trim().is_empty() => return Ok(Outcome::Reply(reply)),
             Wire::Call { tool, arguments }
@@ -592,16 +594,9 @@ async fn propose(
                         json!({"tool":tool,"ok":false,"code":"invalid_pair","retry":retry});
                     continue;
                 };
-                live.running(&tool);
+                worker.publish("running", "", Some(&tool))?;
                 input.as_object_mut().unwrap().remove("can_measure");
-                input["measurement"] = measurement::interference(
-                    store,
-                    row,
-                    &project,
-                    cad.as_deref().ok_or(RESTART)?,
-                    parts,
-                )
-                .await?;
+                input["measurement"] = worker.call(Request::Interference(parts)).await?;
                 // A measurement is evidence about the parent, not a request to
                 // edit it. The next action remains the model's choice.
                 if remaining == 0 {
@@ -629,10 +624,8 @@ async fn propose(
                     input["error"] = json!({"tool":tool,"ok":false,"code":"already_measured","retry":"Use the existing result in gaps."});
                     continue;
                 }
-                live.running(&tool);
-                let receipt =
-                    measurement::gap(store, row, &project, cad.as_deref().ok_or(RESTART)?, pair)
-                        .await?;
+                worker.publish("running", "", Some(&tool))?;
+                let receipt = worker.call(Request::Gap(pair)).await?;
                 if remaining == 0 {
                     return Ok(Outcome::Reported);
                 }
@@ -657,32 +650,18 @@ async fn propose(
                     input["error"] = json!({"tool":tool,"ok":false,"code":"unknown_pick","retry":"Use a number in picks."});
                     continue;
                 };
-                live.running(&tool);
-                let db = store.connection().map_err(|_| RESTART)?;
-                let frozen = store::fence(&db, id, rev, true).map_err(|_| RESTART)?;
-                let sid = frozen["session_id"].as_str().ok_or(RESTART)?;
-                store::event(
-                    &db,
-                    sid,
-                    id,
-                    None,
-                    "progress",
-                    json!({"input_revision":rev,"stage":"source_tool","tool":tool,
-                           "message":format!("已读取标注 {pick} 的几何信息 · {}", item.part)}),
-                )
-                .map_err(|_| RESTART)?;
+                worker.publish("running", "", Some(&tool))?;
+                worker.call(Request::Inspect(pick)).await?;
                 input["geometry"][pick.to_string()] =
                     json!({"tool":tool,"ok":true,"data":item.detail});
             }
             Wire::Call { tool, arguments } if tool == "set_box_dimension" => {
-                let Access::Imported(target) = &access else {
+                if !matches!(work.task, Task::Imported) {
                     return Err(INVALID);
-                };
-                let change = serde_json::from_str(&arguments).map_err(|_| INVALID)?;
-                return target
-                    .edit(change)
-                    .map(Outcome::BoxCopy)
-                    .ok_or("请核对所选工件的旧尺寸和目标值。");
+                }
+                return Ok(Outcome::BoxCopy(
+                    serde_json::from_str(&arguments).map_err(|_| INVALID)?,
+                ));
             }
             Wire::Call { tool, arguments } if tool == "read_source" && !files.is_empty() => {
                 let Read {
@@ -697,7 +676,7 @@ async fn propose(
                     None => return Err(INVALID),
                 };
                 let file = files.get(&path).ok_or(INVALID)?;
-                live.running(&tool);
+                worker.publish("running", "", Some(&tool))?;
                 let window = if freecad && path == "model.py" {
                     native_window(file, first_line, last_line, &find)
                 } else if find.is_empty() {
@@ -718,20 +697,13 @@ async fn propose(
                     };
                     continue;
                 };
-                let db = store.connection().map_err(|_| RESTART)?;
-                store::fence(&db, id, rev, true).map_err(|_| RESTART)?;
-                progress(
-                    &db,
-                    row,
-                    &format!("读取所选版本 {path} 第 {first_line}–{end} 行"),
-                    SourceObservation::ReadSource {
+                worker
+                    .call(Request::Read {
                         path: path.clone(),
                         first_line,
                         last_line: end,
-                        sha256: hash(file.as_bytes()),
-                    },
-                )
-                .map_err(|_| RESTART)?;
+                    })
+                    .await?;
                 input["read"] = json!({"tool":tool,"ok":true,"path":path,"first_line":first_line,"last_line":end,"lines":lines});
                 project.add_lengths(&mut input["read"], &lines);
                 observed = Some((path, lines));
@@ -765,19 +737,20 @@ async fn propose(
                     input["error"] = json!({"tool":tool,"ok":false,"code":"patch_conflict","retry":"Quote a unique exact fragment from read.lines."});
                     continue;
                 }
-                let Access::Source(mut goal) = access else {
+                if !matches!(work.task, Task::Source) {
                     return Err(INVALID);
-                };
-                goal.target_pick = target_pick;
+                }
                 let intent = intent.trim();
-                goal.model_intent = (freecad
+                let intent = (freecad
                     && !intent.is_empty()
                     && intent.chars().count() <= 160
                     && !intent.chars().any(char::is_control))
                 .then(|| intent.to_owned());
-                goal.edits.push(edit);
-                goal.validate().map_err(|_| INVALID)?;
-                return Ok(Outcome::Build(goal));
+                return Ok(Outcome::Build {
+                    edit,
+                    target_pick,
+                    intent,
+                });
             }
             _ => return Err(INVALID),
         }
@@ -792,19 +765,31 @@ pub(crate) async fn plan(
     row: &Value,
     selected: Selection,
     cad: Option<Arc<CadWorker>>,
+    scope: Option<&crate::project_runtime::Scope>,
 ) -> Result<Option<Value>> {
     let id = row["id"].as_str().ok_or_else(Error::missing)?;
     let sid = row["session_id"].as_str().ok_or_else(Error::missing)?;
     let rev = row["input_revision"].as_i64().ok_or_else(Error::missing)?;
     let root = row["base_preview_id"].is_null();
     let live = Turn::begin(&store, id, rev)?;
-    let result = if root {
-        if !authorized(&*store.connection()?, id, row) || !row["checkpoint"].is_null() {
-            return Err(Error::missing());
+    if root && (!authorized(&*store.connection()?, id, row) || !row["checkpoint"].is_null()) {
+        return Err(Error::missing());
+    }
+    let mut binding = None;
+    let result = match prepare(&store, row, &selected, cad.is_some()) {
+        Ok((work, question)) => {
+            binding = Some(question);
+            let host = Host {
+                store: &store,
+                row,
+                selected: &selected,
+                live: &live,
+                cad: cad.as_deref(),
+                work: &work,
+            };
+            host.execute(scope).await
         }
-        propose_root(&store, row, &selected, &live).await
-    } else {
-        propose(&store, row, &selected, &live, cad).await
+        Err(reason) => Err(reason.to_string()),
     };
     let mut db = store.connection()?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -819,18 +804,24 @@ pub(crate) async fn plan(
     {
         result
     } else {
-        Err(RESTART)
+        Err(RESTART.to_string())
     };
     let mut pending = None;
     let next = match result {
-        Ok(Outcome::BoxCopy(edit)) => {
+        Ok(Outcome::BoxCopy(change)) => {
+            let (parent, ..) = crate::fcstd::Target::bound(&tx, &frozen)?;
+            let edit = parent
+                .edit(serde_json::from_value(change)?)
+                .ok_or_else(|| Error::invalid("请核对所选工件的旧尺寸和目标值。"))?;
             // Only this supervised invocation can pass the proposal to the runner.
             // It is not a checkpoint accepted from an agent or HTTP client.
             let mut job = frozen;
             job["box_edit"] = edit;
             Some(job)
         }
-        Ok(Outcome::Ask(question, binding)) => {
+        Ok(Outcome::Ask(question, resume)) => {
+            let mut binding = binding.ok_or_else(Error::missing)?;
+            binding.resume = Some(resume);
             let checkpoint = json!({
                 "schema":crate::contract::CLARIFICATION_SCHEMA, "question":question,
                 "message_id":binding.message_id, "provider_tool":"ask",
@@ -841,10 +832,32 @@ pub(crate) async fn plan(
             None
         }
         Ok(Outcome::Create(project)) => {
+            if !root {
+                return Err(Error::missing());
+            }
+            let project =
+                ManagedRoot::read(&serde_json::to_value(&project)?).ok_or_else(Error::missing)?;
             project.freeze(&tx, id)?;
             Some(store::attempt(&tx, id)?)
         }
-        Ok(Outcome::Build(goal)) => {
+        Ok(Outcome::Build {
+            edit,
+            target_pick,
+            intent,
+        }) => {
+            let mut goal = row["goal"]
+                .as_str()
+                .and_then(SourceGoal::read)
+                .ok_or_else(Error::missing)?;
+            goal.text = None;
+            goal.message = None;
+            goal.target_pick = target_pick;
+            goal.model_intent = intent;
+            if !goal.edits.is_empty() || !matches!(edit, SourceEdit::Replace { .. }) {
+                return Err(Error::missing());
+            }
+            goal.edits.push(edit);
+            goal.validate()?;
             let base = row["base_preview_id"].as_str().ok_or_else(Error::missing)?;
             let (commit, tree) =
                 verified_tree(store.root(), &tx, base)?.ok_or_else(Error::missing)?;
@@ -890,7 +903,7 @@ pub(crate) async fn plan(
                 Ok(Outcome::Reply(text)) => ("completed", format!("模型回复（未建模） · {text}")),
                 Err(reason) if root => ("failed", format!("未新建模型。{reason}")),
                 Err(reason) => ("failed", format!("未修改所选版本。{reason}")),
-                _ => unreachable!(),
+                _ => return Err(Error::missing()),
             };
             store::event(
                 &tx,

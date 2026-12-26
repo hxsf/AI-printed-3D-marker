@@ -74,6 +74,27 @@ stateDiagram-v2
 
 ## 受管容器生命周期
 
+### 项目模式
+
+```mermaid
+stateDiagram-v2
+    [*] --> Absent
+    Absent --> Active: 首次 plan 或 stage，创建项目容器与专属网络
+    Active --> Idle: 本次 exec 正常退出，无其他调用
+    Idle --> Active: 同项目任一会话，新 exec
+    Idle --> Absent: 空闲约 10 分钟，回收容器与网络
+    Active --> Retiring: 执行中断、超时或断连
+    Retiring --> Absent: 已确认移除
+    Retiring --> Pending: 无法确认清理，阻止该项目新调用
+    Pending --> Absent: 按原资源标签完成清理
+```
+
+API 按 `project_sessions` 解析项目，未归组会话使用自身 ID。共享 Web 与 API，各项目独立容器。每轮在新进程中读取 API 绑定的会话上下文与选区。`plan` 每次请求模型都要取得 API 的 `permit`，`stage` 只准备冻结源码。`build` 使用单独的一次性离线 runner，不改变项目容器的空闲条件。
+
+项目写入许可仍按[会话和尝试](#项目内的写入许可)判断。尝试结束时，API 等待已登记构建排空，再由 manager 以项目和尝试 ID 确认 `settle`。空闲容器不持有写入许可。验收时，同项目两个会话在空闲期内应复用容器、分别启动进程，跨项目应使用不同容器，已停止的旧修订不能归档。
+
+### 单机 managed
+
 ```mermaid
 stateDiagram-v2
     [*] --> Launching: API 建立当前尝试与受限 socket
@@ -95,7 +116,7 @@ stateDiagram-v2
 
 ```mermaid
 flowchart LR
-    Request["BuildSource 校验 / scope 登记"] --> Requested["requested 观察"]
+    Request["API 复核冻结源码与 BuildSource · scope 登记"] --> Requested["requested 观察"]
     Requested --> Runner["原 runner 与清理屏障"]
     Runner --> Finished["finished 观察 · 含结果/清理状态"]
     Finished --> Validate["原写入围栏 / 源码与快照核验"]
@@ -112,13 +133,16 @@ flowchart LR
 flowchart LR
     Running["精确 sid / aid / revision 的当前受管目标"] --> Accepted["持久受理 · attempt failed / session idle · cleanup pending"]
     Accepted --> Barrier["阻止新受管目标 · 关闭 CAD scope · 等待可确认的启动与清理"]
-    Barrier -->|"持久记录清理完成"| Cleaned["cleanup cleaned · 释放准入占位"]
+    Barrier -->|"单机 · 相关资源已清理"| Cleaned["cleanup cleaned · 释放准入占位"]
     Barrier -->|"启动不确定或清理失败"| Blocked["cleanup blocked · 保留准入占位"]
-    Barrier -->|"实际停止目标 · 启动已确认 · socket 已关闭 · CAD 已排空"| Proof["持久 recovery_ready · 原停止及精确 Agent CID"]
+    Barrier -->|"项目模式 · CAD 已排空且 settle 确认"| Cleaned
+    Barrier -->|"单机 · 实际停止目标 · socket 已关闭 · CAD 已排空"| Proof["持久 recovery_ready · 原停止及精确 Agent CID"]
     Proof -->|"删除 Agent 并持久记录完成"| Cleaned
-    Accepted -->|"API 重启且无 cleaned 回执"| Recover["持受管锁核对原失败围栏、证据与 daemon"]
+    Accepted -->|"项目模式重启 · reset 已清理本部署受管资源"| Cleaned
+    Blocked -->|"项目模式重启 · reset 成功"| Cleaned
+    Accepted -->|"单机 API 重启且无 cleaned 回执"| Recover["持受管锁核对原失败围栏、证据与 daemon"]
     Proof -->|"API 在后半清理窗口中断后重启"| Recover
-    Blocked -->|"重启重新核对原证据"| Recover
+    Blocked -->|"单机重启重新核对原证据"| Recover
     Recover -->|"完整证据 · 精确 CID 已移除/不存在 · 无额外容器反证"| Cleaned
     Recover -->|"缺证据、绑定矛盾或清理未确认"| Blocked
     Cleaned -. "用户另行提交明确新要求" .-> New["既有入口创建新尝试与修订"]
@@ -126,11 +150,15 @@ flowchart LR
 
 首次返回 202 pending；相同停止请求只读回原接受事件及最新清理事件，pending 为 202、cleaned/blocked 为 200，永不转向后继尝试。停止也覆盖尚未启动的排队目标，须先确认前驱清理。若最终归档已先完成，停止按旧尝试拒绝；中间预览仍保留。受理停止后不走意外退出的自动接替，failed 也不能通过 `/resume` 变回 running。
 
-`attempt_stop_recovery_ready` 是内部证据，不是新增尝试状态或公开操作。它仅由原实际执行在启动确认、私有 socket 关闭、CAD scope 关闭且 drain 成功后记录，绑定原停止事件/修订、数据根 owner、daemon 和唯一完整 Agent CID。记录后仅按该完整 CID 删除 Agent，确认移除并再次核对 daemon 后才用原 `attempt_stop_cleanup` 记 cleaned。证明阶段任何身份、daemon 或存储错误均保留 blocked，不按名称兜底为成功。
+单机 managed 用 `attempt_stop_recovery_ready` 记录内部清理证据。它仅由原实际执行在启动确认、私有 socket 关闭、CAD scope 关闭且 drain 成功后记录，绑定原停止事件/修订、数据根 owner、daemon 和唯一完整 Agent CID。记录后仅按该完整 CID 删除 Agent，确认移除并再次核对 daemon 后才用原 `attempt_stop_cleanup` 记 cleaned。证明阶段任何身份、daemon 或存储错误均保留 blocked，不按名称兜底为成功。
 
-重启只在完整证据与原 current failed/session idle 仍相符、同 daemon、精确 CID 清理确认且无额外同 attempt 容器反证时，将原 pending/blocked 结算为 cleaned。无证据的旧停止、排队目标、启动失败或排空不明继续保留阻塞，不从空容器列表推断完成，不回填证明。新要求须在清理完成后从明确归档基准进入原消息/参数流程，旧检查点只保留审查用途。当前无 UI 或自然语言停止解析。[运行与恢复边界](architecture.md)保留历史边界；[运行与恢复边界](architecture.md)说明恢复所需证据。
+单机重启只在完整证据与原 current failed/session idle 仍相符、同 daemon、精确 CID 清理确认且无额外同 attempt 容器反证时，将原 pending/blocked 结算为 cleaned。无证据的旧停止、排队目标、启动失败或排空不明继续保留阻塞，不从空容器列表推断完成，不回填证明。新要求须在清理完成后从明确归档基准进入原消息/参数流程，旧检查点只保留审查用途。详见[停止与恢复边界](architecture.md#用户主动停止受管目标)。
 
 ### API SIGKILL 后的启动结算
+
+项目模式先持写入锁并请求 manager `reset`。确认 manager 清理本部署的项目容器、网络与 runner 后，API 将仍在运行的当前对话或参数尝试记为失败，结算待处理的停止回执。独立 STEP 任务由原领取协议恢复。启动不重发模型请求，未确认清理则不开放服务。
+
+单机 managed 按以下容器证据结算。
 
 ```mermaid
 flowchart LR
@@ -173,7 +201,7 @@ stateDiagram-v2
     Text --> Text: 累计前缀
     Thinking --> Preparing: 工具名
     Text --> Preparing: 说明后发出调用
-    Preparing --> Running: 宿主开始查询
+    Preparing --> Running: 开始工具调用
     Running --> Thinking: 带回工具结果
     Thinking --> Cleared
     Preparing --> Cleared
@@ -182,11 +210,11 @@ stateDiagram-v2
     Cleared --> [*]
 ```
 
-草稿绑定当前会话、执行与输入修订。收到终态、连接断开或切会话时撤掉，不能替代正式回复、授权或检查点。截断不触发工具。
+项目 `plan` 将可见增量和工具名传回 API，API 核对配置代次后发布。草稿绑定当前会话、执行与输入修订。收到终态、连接断开或切会话时撤掉，不能替代正式回复、授权或检查点。截断不触发工具。
 
 「已接收 · 启动中」来自尝试写事务中的同一个会话事件。POST 回执、订阅与刷新按事件 ID 合并。旧容器启动或清理期间也可接受多次纠偏。清理完成后监督器选择最新目标执行。受管构建由 API 记录 `cad_build` 进展，清理或启动失败沿用原有失败事件。旧修订的候选写入始终由事务围栏拦截。
 
-生产 API 正常关停时先停止接收新请求，再终止本进程管理的 Agent；独立源码 CAD 使用相同的取消与清理屏障，等待已登记构建结束并取得清理结果。无法确认移除时记录需重启清理，不将 API 退出当成清理成功。已接受且仍在运行的 CAD 尝试结算为失败，保留上次成功预览。完成的切片及队列按原 ID 恢复。 [单机关停说明](single-host-deployment.md)
+生产 API 正常关停时先停止接收新请求，再终止本次执行、等待已登记构建结束并取得清理结果。项目模式另等 manager 确认收尾，单机模式直接移除协调容器。无法确认移除时记录需重启清理，不将 API 退出当成清理成功。已接受且仍在运行的 CAD 尝试结算为失败，保留上次成功预览。完成的切片及队列按原 ID 恢复。 [单机关停说明](single-host-deployment.md)
 
 ## 对话提交与历史回放
 
@@ -249,8 +277,8 @@ flowchart LR
     Q -->|明确补答，原版与原提交| Check
     Q -->|过期或目标不符| StopReply["拒绝续接，保留草稿"]
     Q -->|另发新要求| Fresh["按新消息独立处理"]
-    R -->|create_and_build · 冻结引擎与 model.py| Root["Agent 写入首件源码"]
-    Root --> Fenced
+    R -->|create_and_build · 冻结引擎与 model.py| Root["协调器暂存冻结的首件源码"]
+    Root --> Verify["API 核对冻结文件或精确补丁"]
     R -->|普通回答或无效操作| Done
     S["固定预览 ID 和源 commit"] -->|工作台口令通过 · 手调已声明字段| E["读取并应用本轮编辑"]
     Redo["用户在受管子版选择纠正，打开其父版"] -->|父版与所选候选匹配 · 发送补充| S
@@ -269,8 +297,9 @@ flowchart LR
     P -->|补丁不匹配，按剩余预算继续| P
     P -->|唯一替换，复核设置、修订与目标工件| E
     P -->|模型答复或未通过校验| Done["结束，不创建预览"]
-    E --> Fenced["早期核对修订 · 登记到尝试 CAD scope"]
-    Fenced --> B["隔离容器完整重算"]
+    E --> Verify
+    Verify --> Fenced["早期核对修订 · 登记到尝试 CAD scope"]
+    Fenced --> B["一次性离线 CAD runner 完整重算"]
     B -->|模型生成的 FreeCAD 首件 · 可定位的首次错误| Repair["已清理 runner · 消耗一次修正机会"]
     Repair -->|同配置和修订 · 唯一单行替换| B
     Repair -->|未得到有效补丁| F

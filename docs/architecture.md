@@ -1,6 +1,23 @@
 # API / Agent 架构
 
-正式建模走 managed。浏览器把用户输入、选定版本与标注提交到 `POST /v1/sessions/{id}/messages`。API 用当前授权配置请求模型，模型决定答复、追问、读取、测量或提交源码。API 负责校验、隔离调度和归档。配置和凭据留在宿主机。
+正式建模共用一套[受管对话循环](agent-runtime.md)。浏览器把原文、选定版本与标注提交到 `POST /v1/sessions/{id}/messages`。模型决定答复、追问、读取、测量或提交源码。API 负责授权、核验和归档。
+
+## 共享 Web 和 API 的项目 Worker
+
+```mermaid
+flowchart LR
+    Web["共享 Web · 各项目和会话"] --> API["共享 API · project_sessions 定位项目"]
+    API --> DB["SQLite 与 Git · 会话、检查点和归档"]
+    API <-->|私有 Unix socket| M["受信 manager · 连接 rootless Docker"]
+    M <-->|按需创建 · 每次独立 exec| A["项目 A 容器 · plan 或 stage"]
+    M <-->|独立容器和网络| B["项目 B 容器"]
+    A <-->|plan 逐次获得 permit 后调用| L["HTTPS Responses"]
+    M <-->|build · 每次新建| CAD["离线 CAD runner · 执行用户源码"]
+```
+
+Compose 在 `--single-worker` 上显式启用 `--project-manager-socket`。API 按尝试和会话查询 `project_sessions`，独立会话以自身 ID 隔离。浏览器不能指定容器。每个项目按需保留一个容器，同项目各会话复用容器，各轮独立启动进程。源码、对话记忆和标注按本次会话与冻结版本提供，不跨项目共享。空闲约 10 分钟后回收容器及专属网络，历史仍由 API 保存。
+
+`deploy/project-manager.py` 仅接受固定操作。项目模式下只有 manager 连接 rootless Docker，API 与项目容器都不挂载 Docker socket。项目容器不挂载数据库、归档、宿主工作区或调度 socket。`plan` 可访问模型服务，`stage` 只在临时目录整理源码。用户源码仅在单独的无网络、无宿主挂载 runner 中执行。
 
 ## 单机生产入口
 
@@ -45,19 +62,19 @@ flowchart LR
 
 ## 可选的单 Worker 模式
 
-[单 Worker Compose](compose-deployment.md) 提供 STEP 导入、归档复核和可选切片。API 独占数据库和归档，Worker 独占其工作卷，串行执行受控转换和切片。API 不向容器提供宿主 Docker socket。首次启动不预装模型，不提供模型配置、建模调度或任务看板。原有资产按原身份只读保留。
+仅启用 `--single-worker` 的 [Compose](compose-deployment.md) 提供 STEP 导入、归档复核和可选切片。API 独占数据库和归档，Worker 独占其工作卷，串行执行受控转换和切片。API 不向容器提供宿主 Docker socket。首次启动不预装模型，不提供模型配置、建模调度或任务看板。原有资产按原身份只读保留。
 
 ## 所有权与边界
 
 - **API** 是持久状态的唯一写入方。它接收完整快照，从清单、源码包和索引派生参数、`source_python` 和几何引用；不再接受这些字段与模型分别写入。资产字节、原始 CAD 身份、API 预览关联、当前指针及事件在同一事务提交。下载只读数据库中的归档字节。
 - **CAD producer** 负责正确生成并冻结同一构建的 manifest、模型、索引、源代码与派生证据。当前 API 假设 producer 可信，检查清单一致性与受支持的文件结构；不会证明 producer 身份、重新执行源代码或核验 CAD 几何语义。
-- **Agent** 只把 API 冻结的首件源码或精确补丁写入本次尝试目录，通过私有 socket 请求构建。CAD 代码仅在独立 runner 内执行。
-- **执行目录** 由 API 按会话/尝试分配。请求传入原始文件字节和包内相对名称，不接受宿主机文件路径。目录内容是可变暂存；接受后重写暂存模型、索引或源码不会改变已归档结果。
+- **Agent** 在项目模式下由 `plan` 执行工具循环，由 `stage` 准备 API 冻结的源码。单机 managed 在 API 内运行相同循环，独立 `cad-agent` 经本次尝试的私有 socket 请求构建。
+- **执行目录** 由 API 按会话与尝试分配。项目容器不使用此目录，`stage` 在自己的 `/tmp` 临时目录中操作。请求传入原始文件字节和包内相对名称，不接受宿主机文件路径。目录内容是可变暂存；接受后重写暂存模型、索引或源码不会改变已归档结果。
 - **CAD 查询** 由 API 从 SQLite 读取指定预览的归档清单和模型资产，单独暂存后调用仓库内 `cad_samples.review`。进程只接收 API 暂存的输入和本次查询参数，归档中的 Python 源不执行。查询结束后清理暂存文件，结果随 HTTP 返回。查询计算期间不持有 SQLite 锁，结果不写入候选或事件。3D 测量复用同一进程完成已选 CAD 几何的吸附和解析圆读数。剖面测量可直接消费当次截线的端点、解析类型与半径。运行环境仍为可信本机进程。 面边最短距离由 OCCT 在两个裁剪后的几何元素上求解，API 按原顺序核对两条引用、最近点坐标与长度。
 - **普通剖面** 由 API 按需启动一个只读 Python 子进程，复用已加载的 CadQuery 和 OCP。每次仍走同一 CLI 解析、快照校验、BREP 读入和输出核验。相交可能改变内存形体的顶点容差，跨请求复用形体会使相同剖面的摘要依赖操作顺序。进程间只用私有管道传递 API 构造的参数与单次回执，不开放新端口，不连接建模队列。并发、超时和回收见[只读剖面进程](state-machines.md#只读剖面进程)。
 - **浏览器** 从某个 API 预览读取 GLB/STL 和索引。面/边标注显式绑定预览 UUID 与 `part_id/element_id`；`resolve` 从同一快照取出完整 CAD reference 和索引定位信息。无需外部 sidecar，也不猜测跨版本面/边映射。工作台用 Three.js + WebGL 2 显示模型并拾取原版几何。 零件树与只读导航器都读取正在聚焦的 Viewer，显隐与独看是该 Viewer 的显示状态。分屏标签先完成自身点击再激活对应 Viewer，父窗格不能在手势中抢先激活旧标签并滚动目标；活动标签的键盘焦点仍同步当前分组。[Viewer 状态边界](state-machines.md)。拾取只接受可见零件中的原生几何，精确剖面与审批仍读取完整归档。停靠、工具栏、主题、分屏和通用查看器不持有会话或附件数据。审查模块管理会话草稿，草稿与历史共用附件标签及定位动作，历史剖面复用剖面查看器的只读模式。
 - **对话提交** 由 API 按会话和提交 UUID 幂等落库。API 核对原预览归属，读取已有标注或调用相同 CAD worker 验证边环和截线。计算期间不持有 SQLite 事务。通过验证后原子写入文字和附件，回执仅在提交成功后返回。剖面历史保存验证过的截线显示数据、原切面修订、显示基与观察状态。圈选、画笔、文字及箭头在同一消息记录中冻结原画幅、归一化点列和模型相机或精确剖面，回放使用这些记录。模型笔迹也会冻结捕获时的零件显隐。文字和箭头的可选吸附引用按原模型索引或原截线校验。[对话提交契约](api-contract.md#对话消息与附件)
-- **Docker 与工具** 在受管模式下，API 拥有 rootless Docker 接口。每个活动尝试只有自己的可写 hostpath、只读镜像、独立 PID 命名空间和本地临时目录。Agent 通过尝试专属的 Unix socket 下载冻结输入，API 为它限制可读的基准和可写的尝试。Docker socket、SQLite 和其他会话目录在容器之外。
+- **单机 Docker 与工具** 仅在宿主机直接运行的 managed 模式下，API 连接本机 rootless Docker。每个活动尝试只有自己的可写 hostpath、只读镜像、独立 PID 命名空间和本地临时目录。Agent 通过尝试专属的 Unix socket 下载冻结输入，API 为它限制可读的基准和可写的尝试。Docker socket、SQLite 和其他会话目录在容器之外。
 
 ## 版本化源码
 
@@ -79,10 +96,10 @@ flowchart LR
     Ask -->|同一配置和原基准，恢复选区与回执| Read
     Ask -->|过期或换版| Halt["保留草稿，回到原版或另发要求"]
     Upload["空会话明确导入 model.py"] -->|冻结原始源码| Writer
-    Root -->|冻结首件源码| Writer["受管 Agent 在独立目录写入文件"]
-    Writer -->|受限 socket| V
+    Root -->|冻结首件源码| Writer["协调器在独立目录准备首件源码"]
+    Writer -->|返回准备好的源码| V
     U["用户选择归档父版和标注"] --> A["API 冻结基准、commit 和输入修订"]
-    A -->|手调已声明参数 · 核验工作台口令| G["受管 Agent · 只读取指定文件，在尝试目录打补丁"]
+    A -->|手调已声明参数 · 核验工作台口令| G["协调器 · 只对选定文件应用冻结补丁"]
     Redo["纠正指定子版 · 显示原父版与标注"] -->|同会话回查原消息及差异| A
     A -->|授权对话 · 核实同版标注| Read["模型看到编号、修订和局部几何摘要"]
     Read -->|按需读选区、源码或修正补丁，共用请求预算| Read
@@ -94,7 +111,7 @@ flowchart LR
     Common -->|仅展示实测回执或明确失败| End
     Read -->|窗口内唯一匹配 · 冻结补丁和目标工件| G
     Read -->|直接回复或校验失败| End["不构建，保留原版"]
-    G -->|"受限 socket · 本轮变更"| V["API 复核冻结源码或补丁"]
+    G -->|"仅本轮变更"| V["API 复核冻结源码或补丁"]
     V -->|"早期修订围栏 · 登记本次 build"| Scope["API · 按尝试持有 CAD 运行 scope"]
     Scope -->|"stdin · 完整可运行源码"| C["独立 rootless CAD runner · 无挂载、无网络"]
     C -->|FreeCAD| N["系统 Python 写入 FCStd · 新进程重开并导出 BREP"]
@@ -117,9 +134,9 @@ flowchart LR
 
 受管对话根据发送时已勾选的标注顺序编号。精确求交只接受该版选区中的不同工件。API 核对内核回执和输入修订后先写入测量事件，再将修订号、两件名称、交集体积、最小间隙和是否重叠交回模型。后续模型调用失败不丢失这条实测证据。宿主在该版索引内核实所属零件、面或边。新建原生索引记录平面法向、直边切向及圆边或圆柱面的解析几何，旧索引缺项留空。已核实的 `native_bore` 可提供长度线索，不决定能否修改或如何修改。多件引用用一次性编号指明唯一写入目标，构建与归档再次从原消息解析。同一件内部的影响由用户通过父子差异审阅。
 
-CAD runner 独立于有尝试 socket 的协调 Agent。API 通过 stdin 交给 runner 输入，通过有上限的 stdout 接收结果并复用完整快照校验。源码容器没有工作区、API、Git 或 Docker 挂载。 [工具契约](agent-tools.md)
+CAD runner 独立于协调 Agent。API 通过标准输入输出传递构建内容并限制结果大小，项目模式由 manager 转发。两种模式共用完整快照校验。源码容器没有工作区、API、Git 或 Docker 挂载。 [工具契约](agent-tools.md)
 
-独立 runner 的存活期由 API 的每尝试 CAD scope 管理，不能仅依赖协调 Agent 或请求 future 存活。构建在创建容器前核对当前修订并登记；scope 关闭后不再接收 build，已登记任务收到取消。正在执行的 Docker create 必须得到可确认结果，不能因取消而直接丢弃其 future；随后停止并确认移除对应容器。监督器等待该 scope 的所有构建结束、清理结果确定，才允许启动接替协调 Agent。清理无法确认时保留阻塞占位并使受管目标失败，不继续启动同会话的替代工作。其他会话有独立的 scope。API 正常关停也等待同一清理屏障；失败会明确记录需重启清理，API 退出不等于所有容器已移除。此进程内屏障不扩展为 API 强杀后的自动任务恢复；重启只执行上面的有限结算。
+API 为每个尝试管理独立的 CAD scope。项目模式下 manager 在清理 runner 后才返回构建结果，API 还会按项目与尝试请求 `settle` 确认收尾。单机模式下 API 直接管理容器。构建在创建容器前核对当前修订并登记；scope 关闭后不再接收 build，已登记任务收到取消。正在执行的 Docker create 必须得到可确认结果，不能因取消而直接丢弃其 future；随后停止并确认移除对应容器。监督器等待该 scope 的所有构建结束、清理结果确定，才允许启动接替协调 Agent。清理无法确认时保留阻塞占位并使受管目标失败，不继续启动同会话的替代工作。其他会话有独立的 scope。API 正常关停也等待同一清理屏障；失败会明确记录需重启清理，API 退出不等于所有容器已移除。此进程内屏障不扩展为 API 强杀后的自动任务恢复；重启仅执行[对应模式的启动结算](#api-强杀后的有限启动结算)。
 
 ## 手调参数与候选归档
 
@@ -153,9 +170,10 @@ SQLite 写入钩子只唤醒订阅者。API 通过同一连接锁在事务结束
 
 ```mermaid
 flowchart LR
-    P[HTTPS Responses] -->|SSE 或单次 JSON| I[隔离传输进程]
-    I -->|可见文字增量与工具名| L[会话内存快照]
-    I -->|完整输出且成功退出| V[版本与参数校验]
+    H["API · 每次核验配置代次与修订"] -->|permit| I["项目 plan 或单机模型循环"]
+    I <-->|HTTPS · SSE 或单次 JSON| P[Responses]
+    I -->|可见文字增量与工具名| L[API 会话内存快照]
+    I -->|完整结果| V[API 版本与参数校验]
     V -->|正式回复和工具回执| D[SQLite 事件日志]
     V -->|受控操作| C[CAD 执行器]
     L --> S[会话订阅]
@@ -163,7 +181,7 @@ flowchart LR
     S --> W[浏览器对话区]
 ```
 
-模型进程以逐行 JSON 输出草稿和最终结果。每个会话只保留一份活动快照，慢连接跳到最近前缀。切换设置或取消尝试后，旧任务不能替换新任务的草稿。只有持久事件使用回放游标。对话区独立订阅，文字增量不驱动三维场景重建。
+授权设置暂存在 API 内存。每次模型请求前，API 校验尝试、修订、目标及配置代次。`plan` 获准后经私有管道取得本次 URL、模型名与 Key，在项目容器内启动 Responses 传输进程。草稿和工具名流回 API，凭据不进入 `stage`、CAD runner 或事件。每个会话只保留一份活动快照，慢连接跳到最近前缀。切换设置或取消尝试后，旧任务不能替换新任务的草稿。只有持久事件使用回放游标。对话区独立订阅，文字增量不驱动三维场景重建。
 
 ### 原事件中的阶段观察
 
@@ -177,15 +195,17 @@ API 准入和服务端 CAD 协调分别在既有 attempt 事件中记录有界�
 
 监督器在同一准入协调下设置 stopping，阻止首件和其他受管新目标；随后复用独立 CAD scope 的关闭与清理屏障。正在执行的 Docker 启动不能被直接丢弃，排队目标也要等前驱退场。持久写入 `attempt_stop_cleanup: cleaned` 后才释放占位；启动或清理结果不确定时记录 blocked 并保留阻塞。HTTP 接受回执与资源清理结果分别可见，数据库 idle 不是资源完成凭证。旧 Agent 因主动停止失去资格后，不进入崩溃自动接替。
 
-后半清理窗口有窄范围的持久恢复证据：只有 Agent 启动已经确认、私有 socket 已关闭、实际执行就是停止目标（没有排队前驱）、CAD scope 已关闭且全部构建成功 drain，监督器才在事件表写入 `attempt_stop_recovery_ready`，随后按返回的完整 CID 删除 Agent。其 `managed-stop-recovery/v1` payload 绑定原停止事件 ID、修订、规范化数据根原始路径字节的 owner 摘要、Docker daemon ID、完整 Agent CID 与 `cad_scope:"drained"`；session/attempt 由事件信封绑定。这说明资源集合已收敛为该 Agent，不是已完成删除的回执。证明阶段任何 daemon、归属或存储错误都会保留清理错误与 blocked，不按名称兜底删除后视为成功；精确 CID 清理后还须再次核对 daemon 身份。
+项目模式下，API 等待本次构建排空和 manager 的 `settle` 确认。复用中的项目容器可以保留。单机模式下，后半清理窗口有窄范围的持久恢复证据。只有 Agent 启动已经确认、私有 socket 已关闭、实际执行就是停止目标（没有排队前驱）、CAD scope 已关闭且全部构建成功 drain，监督器才在事件表写入 `attempt_stop_recovery_ready`，随后按返回的完整 CID 删除 Agent。其 `managed-stop-recovery/v1` payload 绑定原停止事件 ID、修订、规范化数据根原始路径字节的 owner 摘要、Docker daemon ID、完整 Agent CID 与 `cad_scope:"drained"`；session/attempt 由事件信封绑定。这说明资源集合已收敛为该 Agent，不是已完成删除的回执。证明阶段任何 daemon、归属或存储错误都会保留清理错误与 blocked，不按名称兜底删除后视为成功；精确 CID 清理后还须再次核对 daemon 身份。
 
-启动持有该数据根的受管锁，先执行原 owner 清扫并保留清扫前的精确容器观察；对未 cleaned 的停止，在原 current failed/session idle 围栏下验证唯一证明、同 owner/daemon 及完整 CID，拒绝额外同 attempt 容器等矛盾证据。只有该 CID 被确认移除或精确查明已不存在，才持久写原 cleaned 并释放这一会话。缺证明、旧版本停止、排队/启动不明、CAD 排空失败、daemon 改变或记录矛盾继续 blocked；空容器列表不构成证明，不自动补写缺失证据。没有新增公共恢复接口、数据库迁移或通用资源账本。
+单机 managed 启动时持有该数据根的受管锁，先执行原 owner 清扫并保留清扫前的精确容器观察；对未 cleaned 的停止，在原 current failed/session idle 围栏下验证唯一证明、同 owner/daemon 及完整 CID，拒绝额外同 attempt 容器等矛盾证据。只有该 CID 被确认移除或精确查明已不存在，才持久写原 cleaned 并释放这一会话。缺证明、旧版本停止、排队/启动不明、CAD 排空失败、daemon 改变或记录矛盾继续 blocked；空容器列表不构成证明，不自动补写缺失证据。没有新增公共恢复接口、数据库迁移或通用资源账本。
 
-恢复只完成停止清理，不启动 Agent/CAD 或复制检查点。用户后续建模仍经既有消息/参数入口创建新尝试，从明确归档基准和本轮输入开始，不把停止前未归档补丁或追问自动带入。停止与恢复证据不加入 Agent 私有 socket，也没有前端或模型工具接线。[运行与恢复边界](architecture.md)与[运行与恢复边界](architecture.md)分别记录历史和本次范围。
+恢复只完成停止清理，不启动 Agent/CAD 或复制检查点。用户后续建模仍经既有消息/参数入口创建新尝试，从明确归档基准和本轮输入开始，不把停止前未归档补丁或追问自动带入。停止与恢复证据不加入 Agent 私有 socket 或模型工具。见[停止与清理回执](state-machines.md#用户主动停止与清理回执)。
 
 ### API 强杀后的有限启动结算
 
-API 进程中的监督任务不会跨 SIGKILL 保留。受管 API 重启时，以规范化数据根路径的 SHA-256 生成精确 `io.marker.api-owner`，持有该数据目录的监督器锁后列出并 inspect 本 owner 的遗留容器。仅当容器的 session/attempt 标签与数据库当前且仍为 `running`、修订一致的尝试匹配时，才有依据把该受管尝试持久结算为 `failed`、会话置为 `idle`。同一尝试只追加一次 `attempt_finished`；原输入修订、当前尝试指针、检查点和预览指针保留。失败状态本身撤销旧写入资格，无需伪造新修订或候选。
+项目模式下，API 持写入锁向 manager 请求 `reset`，确认清理该 manager 在本部署创建的容器与网络后，结算中断的受管对话和参数尝试，保留原预览。STEP 领取记录独立恢复。不会重放模型请求或重新构建。
+
+单机 managed 的监督任务不会跨 SIGKILL 保留。宿主 API 重启时，以规范化数据根路径的 SHA-256 生成精确 `io.marker.api-owner`，持有该数据目录的监督器锁后列出并 inspect 本 owner 的遗留容器。仅当容器的 session/attempt 标签与数据库当前且仍为 `running`、修订一致的尝试匹配时，才有依据把该受管尝试持久结算为 `failed`、会话置为 `idle`。同一尝试只追加一次 `attempt_finished`；原输入修订、当前尝试指针、检查点和预览指针保留。失败状态本身撤销旧写入资格，无需伪造新修订或候选。
 
 结算先于按不可变容器 ID 的移除确认，全部本 owner 容器清理完成后才输出 `LISTENING` 并提供 HTTP 服务。已完成或过期尝试的同 owner 容器仍会清理，但不改写其数据库历史；非本 owner 容器不处理。清理失败不能继续提供服务，已经落库的失败结算也不会恢复成 `running`。启动不自动 resume、不生成新候选；保留检查点不代表 failed 尝试可以直接调用 `/resume` 恢复，后续明确新请求另行创建尝试和修订。
 
@@ -220,10 +240,10 @@ data/
   agent-supervisor.lock        同一数据目录的监督进程单例锁
   slice-writer.lock             同一数据目录最多一个切片写入者
   slice-work-<slice_id>/       一次切片的私有暂存，由正常结束的 API 清理
-  agent-sockets/               丢弃式的每尝试 Unix socket
+  agent-sockets/               单机 managed 每次尝试的 Unix socket
   workspaces/
     <session_id>/
-      <attempt_id>/            本次 Agent 可写暂存
+      <attempt_id>/            单次暂存，仅单机 managed 挂给协调器
 ```
 
 升级前成对保留原数据目录和程序。旧预览缺少可复核声明或结构时，保留已归档的原始资产，不推测或补写源码与权限。
@@ -232,7 +252,7 @@ data/
 
 ### 本机反馈快照边界
 
-显式 HTTP 动作记录与 Agent 事件分开：全当前 API store 共用 200 条/65,536 字节容量，API 按 session 验证引用并只导出所选会话。当前没有 project ID，不按会话清单的项目显示名扩大范围；数据目录边界不新增项目权限。创建反馈在同一 SQLite 事务中绑定选中 event 的 attempt 与其已归档 base/result preview，再冻结允许字段的历史窗口和显式证据。源消息只取 `conversation_source_inputs.attempt_id` 的精确绑定，不沿恢复/接替链猜回溯；显式旧版证据仍属于旧 preview。原一次性 `/feedback` 可引用 running、completed、failed，但仍要求归档版本；即时捕获的可空版本规则见下。
+显式 HTTP 动作记录与 Agent 事件分开：全当前 API store 共用 200 条/65,536 字节容量，API 按 session 验证引用并只导出所选会话。反馈动作记录按会话校验，不按项目显示名扩大范围；数据目录边界不新增项目权限。创建反馈在同一 SQLite 事务中绑定选中 event 的 attempt 与其已归档 base/result preview，再冻结允许字段的历史窗口和显式证据。源消息只取 `conversation_source_inputs.attempt_id` 的精确绑定，不沿恢复/接替链猜回溯；显式旧版证据仍属于旧 preview。原一次性 `/feedback` 可引用 running、completed、failed，但仍要求归档版本；即时捕获的可空版本规则见下。
 
 工作台通过现有历史条目/对话预览卡的显式打开回调报告 `preview_opened`，并在已保存几何标注加入草稿、或核验引用后显式定位已有标注时报告 `annotation_selected`。目标先验证为已知绑定归档，异步定位受过期检查约束；发送 helper 固定原 preview 的 session/ID，不随之后会话切换重绑。仅发送类型和已有 ID，不收文字、原始几何或普通焦点/自动载入/轮询/刷新/未保存拾取/切片事件。
 

@@ -1,15 +1,24 @@
 //! Apply frozen creates or exact replacements to a fresh workspace. Only the API
 //! can launch the isolated builder and bind the result to this input revision.
 use super::{Api, Attempt, Result};
+#[path = "stage_wire.rs"]
+mod wire;
+use marker_m1 as marker;
 use marker_m1::{
-    operation_trace::{StageClock, ToolName, ToolStatus},
-    source_edit::{SourceEdit, SourceGoal, SourceObservation, validate_edit},
+    operation_trace::StageClock,
+    source_edit::{SourceEdit, SourceGoal, validate_edit},
     source_project::ManagedRoot,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, fs, path::Path, time::Duration};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{self, Read, Write},
+    path::Path,
+    time::Duration,
+};
 
 #[derive(Deserialize)]
 struct SourceFile {
@@ -58,6 +67,51 @@ impl Archive {
     }
 }
 
+fn stage_edit(directory: &Path, edit: &SourceEdit, original: Option<&str>) -> Result<String> {
+    validate_edit(edit).map_err(|error| error.message)?;
+    let content = edit.apply(original).map_err(|error| error.message)?;
+    let destination = directory.join(edit.path());
+    fs::create_dir_all(destination.parent().ok_or("Source path has no parent")?)?;
+    fs::write(&destination, content)?;
+    Ok(fs::read_to_string(destination)?)
+}
+
+/// The manager forwards one frame and closes the child's stdin. No API client,
+/// caller-supplied paths, credentials or project mounts are needed here.
+pub(super) fn serve_stage() -> Result<()> {
+    let mut request = Vec::new();
+    io::stdin()
+        .lock()
+        .take((wire::MAX_FRAME + 1) as u64)
+        .read_to_end(&mut request)?;
+    let ops = wire::decode::<wire::Operation>(&request).ok_or("Invalid stage request")?;
+    let scratch = tempfile::tempdir_in("/tmp")?;
+    let mut files = Vec::with_capacity(ops.len());
+    for (index, operation) in ops.into_iter().enumerate() {
+        let path = format!("slot-{index}.py");
+        let (edit, original) = match operation {
+            wire::Operation::Create { text } => (SourceEdit::Create { path, text }, None),
+            wire::Operation::Replace {
+                original,
+                before,
+                after,
+            } => (
+                SourceEdit::Replace {
+                    path,
+                    before,
+                    after,
+                },
+                Some(original),
+            ),
+        };
+        files.push(stage_edit(scratch.path(), &edit, original.as_deref())?);
+    }
+    scratch.close()?;
+    let reply = wire::encode(&files).ok_or("Stage result exceeds frame limit")?;
+    io::stdout().lock().write_all(&reply)?;
+    Ok(())
+}
+
 pub(super) fn run(api: &Api, path: &str, attempt: &Attempt, workspace: &Path) -> Result<bool> {
     let (parent, edits) = if let Some(preview) = &attempt.base_preview_id {
         let goal = SourceGoal::read(&attempt.goal).ok_or("Missing frozen source patch")?;
@@ -86,53 +140,35 @@ pub(super) fn run(api: &Api, path: &str, attempt: &Attempt, workspace: &Path) ->
     let mut files = BTreeMap::new();
     for edit in edits {
         let clock = StageClock::start();
-        validate_edit(&edit).map_err(|error| error.message)?;
         let name = edit.path();
         let original = match &parent {
             Some(archive) => archive.original(api, &edit)?,
             None => None,
         };
-        let content = edit
-            .apply(original.as_deref())
-            .map_err(|error| error.message)?;
-        let destination = directory.join(name);
-        fs::create_dir_all(destination.parent().ok_or("Source path has no parent")?)?;
-        fs::write(&destination, content)?;
-        let staged = fs::read_to_string(destination)?;
+        let staged = stage_edit(&directory, &edit, original.as_deref())?;
         if parent.is_none() {
-            api.post(&format!("{path}/events"), json!({
-                "input_revision": revision, "stage": "source_tool", "message": format!("已创建 {name}。"),
-                "source_tool": SourceObservation::CreateSourceFile {
-                    path: name.into(), sha256: format!("{:x}", Sha256::digest(staged.as_bytes())), byte_length: staged.len(),
-                },
-                "tool_timing": clock.tool(ToolName::CreateSourceFile, ToolStatus::Completed),
-            }))?.error_for_status()?;
+            api.post(
+                &format!("{path}/events"),
+                wire::created(revision, name, &staged, &clock),
+            )?
+            .error_for_status()?;
         }
         files.insert(name.to_owned(), staged);
     }
-    let timing = StageClock::start().tool(ToolName::BuildSource, ToolStatus::Started);
-    let (plan_source, timeout, message) = if parent.is_some() {
-        (
-            "versioned_source",
-            150,
-            "已读取选定版本并应用源码变更，正在隔离环境重算 CAD。",
-        )
+    let (event, call_id) = wire::starting(revision, parent.is_none());
+    api.post(&format!("{path}/events"), event)?
+        .error_for_status()?;
+    let (plan_source, timeout) = if parent.is_some() {
+        ("versioned_source", 150)
     } else {
         // A generated root may include one supervised correction and rebuild.
-        (
-            "initial_source_project",
-            325,
-            "已创建第一份项目源码，正在隔离环境生成 CAD。",
-        )
+        ("initial_source_project", 325)
     };
-    api.post(&format!("{path}/events"), json!({
-        "input_revision": revision, "stage": "cad_build", "message": message, "tool_timing": timing,
-    }))?.error_for_status()?;
     let response = api
         .client
         .post(format!("{}{path}/build-source", api.url))
         .timeout(Duration::from_secs(timeout))
-        .json(&json!({"input_revision": revision, "files": files, "tool_call_id": timing.call_id}))
+        .json(&json!({"input_revision": revision, "files": files, "tool_call_id": call_id}))
         .send()?;
     let status = response.status();
     let body: Value = response.json()?;

@@ -97,7 +97,6 @@ pub(super) fn open(
         attempt_id: id.into(),
         revision,
         message_id,
-        text,
         resume: None,
     })
 }
@@ -108,12 +107,12 @@ struct Ask {
     question: String,
 }
 
-pub(super) fn pause(arguments: &str, mut turn: Question, input: &Value) -> Plan<Outcome> {
+pub(super) fn pause(arguments: &str, input: &Value) -> Plan<Outcome> {
     let Ask { question } = serde_json::from_str(arguments).map_err(|_| INVALID)?;
     if question.trim().is_empty() || question.len() > 512 {
         return Err(INVALID);
     }
-    let mut clarification = json!({"text":turn.text,"question":question});
+    let mut clarification = json!({"text":input["text"],"question":question});
     if let Some(added) = input.get("added_picks") {
         clarification["added_picks"] = added.clone();
     }
@@ -140,8 +139,7 @@ pub(super) fn pause(arguments: &str, mut turn: Question, input: &Value) -> Plan<
     if let Some(read) = input.get("read") {
         resume["read"] = json!({"path":read["path"],"first_line":read["first_line"],"last_line":read["last_line"]});
     }
-    turn.resume = Some(resume);
-    Ok(Outcome::Ask(question, turn))
+    Ok(Outcome::Ask(question, resume))
 }
 
 pub(super) fn restore_read(project: &Project, input: &mut Value) -> Plan<Option<(String, String)>> {

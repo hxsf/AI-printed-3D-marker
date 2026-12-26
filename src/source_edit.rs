@@ -487,6 +487,7 @@ fn unresolved_pick() -> Error {
     Error::new(422, "source_pick", "请在所选版本上重新勾选面、边或零件。")
 }
 
+#[derive(Serialize, Deserialize)]
 pub(crate) struct Pick {
     // Original session-scoped locator. Never expose it as a model argument.
     pub reference: GeometryReference,
@@ -495,6 +496,7 @@ pub(crate) struct Pick {
     pub detail: Value,
 }
 
+#[derive(Serialize, Deserialize)]
 pub(crate) struct Picks {
     pub items: Vec<Pick>,
     pub owners: Vec<String>,

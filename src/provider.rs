@@ -46,7 +46,6 @@ struct Question {
     attempt_id: String,
     revision: i64,
     message_id: i64,
-    text: String,
     // The managed tool loop pauses within this settings generation only.
     resume: Option<Value>,
 }
@@ -241,7 +240,7 @@ impl Selection {
 }
 async fn transport(
     payload: Vec<u8>,
-    (turn, selection): (&live::Turn, &Selection),
+    emit: impl FnMut(&str, &str, Option<&str>) -> std::result::Result<(), &'static str>,
 ) -> std::result::Result<live::Output, &'static str> {
     let mut cmd = tokio::process::Command::new("python3");
     cmd.env_clear().env("PATH", "/usr/local/bin:/usr/bin:/bin");
@@ -257,7 +256,7 @@ async fn transport(
             .kill_on_drop(true)
             .spawn()?;
         child.stdin.take().unwrap().write_all(&payload).await?;
-        match live::read(child.stdout.take().unwrap(), turn, selection).await {
+        match live::read(child.stdout.take().unwrap(), emit).await {
             Err(reason) => Ok::<_, std::io::Error>(Err(reason)),
             Ok(output) => Ok(Ok((child.wait().await?, output))),
         }

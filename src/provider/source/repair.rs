@@ -1,6 +1,6 @@
 //! One local repair of a generated FreeCAD root. No runner text crosses the
 //! provider boundary: the API takes the failing line from its own checkpoint.
-use super::{Patch, Selection, Turn, Wire, authorized, progress, transport};
+use super::{Host, Outcome, Patch, Selection, Task, Turn, Work, authorized, progress};
 use crate::{
     snapshot::hash,
     source_edit::{SourceEdit, SourceObservation, validate_edit},
@@ -42,11 +42,12 @@ impl DraftError {
 
     pub(crate) async fn repair(
         self,
-        store: &Store,
+        store: &std::sync::Arc<Store>,
         id: &str,
         rev: i64,
         source: &str,
         selected: Selection,
+        scope: Option<&crate::project_runtime::Scope>,
     ) -> Result<String> {
         const MAX_LINE: usize = 384;
         let invalid = || Error::invalid("No applicable local FreeCAD correction");
@@ -68,11 +69,11 @@ impl DraftError {
             }
             Ok(row)
         };
-        let payload = {
+        let row = {
             let db = store.connection()?;
             let row = frozen(&db)?;
             let state = selected.config.lock().unwrap();
-            let c = state
+            state
                 .as_ref()
                 .filter(|c| c.version == selected.version)
                 .ok_or_else(invalid)?;
@@ -87,21 +88,28 @@ impl DraftError {
                     sha256: hash(source.as_bytes()),
                 },
             )?;
-            serde_json::to_vec(&json!({"base":c.base,"key":c.key,"model":c.model,
-                "freecad":true,
-                "input":{"build_error":self,"read":{"path":ENTRYPOINT,"first_line":self.line,"lines":line}}}))?
+            row
         };
         let live = Turn::begin(store, id, rev)?;
-        let raw = transport(payload, (&live, &selected))
-            .await
-            .map_err(|_| invalid())?
-            .raw;
-        let Ok(Wire::Call { tool, arguments }) = serde_json::from_slice(&raw) else {
+        let work = Work {
+            task: Task::Repair,
+            project: None,
+            input: json!({"build_error":self,
+            "read":{"path":ENTRYPOINT,"first_line":self.line,"lines":line}}),
+        };
+        let host = Host {
+            store,
+            row: &row,
+            selected: &selected,
+            live: &live,
+            cad: None,
+            work: &work,
+        };
+        let Outcome::Repair(arguments) = host.execute(scope).await.map_err(|_| invalid())? else {
             return Err(invalid());
         };
         let Patch { before, after } = serde_json::from_str(&arguments).map_err(|_| invalid())?;
-        if tool != "patch_and_build"
-            || before != line
+        if before != line
             || after.trim().is_empty()
             || after.len() > MAX_LINE
             || after.contains(['\r', '\n'])

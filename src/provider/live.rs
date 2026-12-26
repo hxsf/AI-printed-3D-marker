@@ -1,6 +1,6 @@
 //! The browser observes a *draft*, never a tool invocation. One coalescing
 //! snapshot per active session; SQLite owns only completed model messages.
-use super::{RESTART, Selection, Store};
+use super::Store;
 use crate::store::{self, Error, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -75,7 +75,7 @@ impl Turn {
         Ok(Self { channel, identity })
     }
 
-    fn publish(&self, phase: &str, text: &str, tool: Option<&str>) {
+    pub(super) fn publish(&self, phase: &str, text: &str, tool: Option<&str>) {
         let mut frame = self.identity.clone();
         frame["phase"] = json!(phase);
         if !text.is_empty() {
@@ -95,10 +95,6 @@ impl Turn {
             *current = Some(Arc::new(frame));
             true
         });
-    }
-
-    pub(super) fn running(&self, tool: &str) {
-        self.publish("running", "", Some(tool));
     }
 }
 
@@ -132,8 +128,7 @@ pub(super) struct Output {
 // a successful process exit is never eligible for execution.
 pub(super) async fn read(
     stdout: impl AsyncRead + Unpin,
-    turn: &Turn,
-    selection: &Selection,
+    mut emit: impl FnMut(&str, &str, Option<&str>) -> std::result::Result<(), &'static str>,
 ) -> std::result::Result<Option<Output>, &'static str> {
     const MAX_PIPE: u64 = 512 * 1024;
     let mut bounded = stdout.take(MAX_PIPE + 1);
@@ -141,19 +136,10 @@ pub(super) async fn read(
     let mut text = String::new();
     let mut tool = None;
     let mut result = None;
-    turn.publish("thinking", "", None);
+    emit("thinking", "", None)?;
     while let Some(line) = lines.next_line().await.map_err(|_| "network")? {
         if result.is_some() {
             return Err("format");
-        }
-        if selection
-            .config
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_none_or(|c| c.version != selection.version)
-        {
-            return Err(RESTART);
         }
         match serde_json::from_str::<Change>(&line).map_err(|_| "format")? {
             Change::Text { delta } if text.len() + delta.len() <= 4 * 4096 => text.push_str(&delta),
@@ -174,11 +160,11 @@ pub(super) async fn read(
             }
             _ => return Err("format"),
         }
-        turn.publish(
+        emit(
             if tool.is_some() { "preparing" } else { "text" },
             &text,
             tool.as_deref(),
-        );
+        )?;
     }
     if bounded.limit() == 0 {
         return Err("format");

@@ -85,6 +85,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut docker_socket_supplied = false;
     let mut review_only = false;
     let mut single_worker = false;
+    let mut project_manager: Option<PathBuf> = None;
     let mut feedback_limit = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -118,6 +119,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--review-only" => review_only = true,
             "--single-worker" => single_worker = true,
+            "--project-manager-socket" => {
+                project_manager = Some(
+                    args.next()
+                        .ok_or("Missing --project-manager-socket value")?
+                        .into(),
+                );
+            }
             "--docker-socket" => {
                 docker_socket = args.next().ok_or("Missing --docker-socket value")?.into();
                 docker_socket_supplied = true;
@@ -130,7 +138,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--help" | "-h" => {
                 println!(
-                    "marker-api [--data-dir DIR] [--bind 127.0.0.1:3000] [--feedback-storage-bytes BYTES] [--web-dir DIST] [--cad-python PYTHON] [--review-only | --single-worker] [--agent-image IMAGE] [--source-agent-image IMAGE] [--docker-socket PATH] [--bambu-studio PATH --bambu-profiles DIR]\nLocal, trusted-client API. Managed Agents require a prebuilt image and rootless Docker. Feedback budget defaults to 64 MiB for a new store; omission preserves the stored limit.\n--review-only requires --web-dir and --cad-python for production Web and real CAD queries; no modeling or slicing. Agent, Docker socket and Bambu options are prohibited. --single-worker requires production Web and CAD queries, and imports read-only STEP files using a separate Worker. It excludes review-only and managed Docker. Optional slicing requires both Bambu options. No automatic worker takeover. Container listeners may bind 0.0.0.0; publish the host port on loopback only."
+                    "marker-api [--data-dir DIR] [--bind 127.0.0.1:3000] [--feedback-storage-bytes BYTES] [--web-dir DIST] [--cad-python PYTHON] [--review-only | --single-worker [--project-manager-socket PATH]] [--agent-image IMAGE] [--source-agent-image IMAGE] [--docker-socket PATH] [--bambu-studio PATH --bambu-profiles DIR]\nLocal, trusted-client API. Managed Agents require a prebuilt image and rootless Docker. Feedback budget defaults to 64 MiB for a new store; omission preserves the stored limit.\n--review-only requires --web-dir and --cad-python for production Web and real CAD queries; no modeling or slicing. Agent, Docker socket and Bambu options are prohibited. --single-worker requires production Web and CAD queries, and imports read-only STEP files using a separate Worker. It excludes review-only and direct Docker access. --project-manager-socket adds isolated project Workers through the Compose broker, with MARKER_PROVIDER_ACCESS_FILE required. Optional slicing requires both Bambu options. No automatic worker takeover. Container listeners may bind 0.0.0.0; publish the host port on loopback only."
                 );
                 return Ok(());
             }
@@ -160,6 +168,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ("--docker-socket", docker_socket_supplied),
         ],
     )?;
+    if project_manager.is_some()
+        && (!single_worker || std::env::var_os("MARKER_PROVIDER_ACCESS_FILE").is_none())
+    {
+        return Err(
+            "Project Workers require --single-worker and MARKER_PROVIDER_ACCESS_FILE".into(),
+        );
+    }
     let managed_source =
         agent_image.is_some() && std::env::var_os("MARKER_PROVIDER_ACCESS_FILE").is_some();
     if source_agent_image.is_some() && !managed_source {
@@ -227,7 +242,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map_err(|e| format!("Data directory {}: {}", root.display(), e.message))?,
     );
     // Hold the local Worker owner lock through shutdown.
-    let _worker_owner = single_worker
+    let _worker_owner = (single_worker && project_manager.is_none())
         .then(|| store.start_single_worker())
         .transpose()
         .map_err(|e| e.message)?;
@@ -251,27 +266,41 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         (None, None) => None,
         _ => return Err("Pass both --bambu-studio and --bambu-profiles to enable slicing".into()),
     };
-    let supervisor = match agent_image {
-        Some(image) => Some(
-            AgentSupervisor::open(
+    let supervisor = if let Some(socket) = project_manager {
+        Some(
+            AgentSupervisor::open_projects(
                 store.clone(),
-                docker_socket,
-                image,
-                web_dir.is_some(),
-                cad_python.clone(),
-                SourceAgentOptions {
-                    image: source_agent_image,
-                },
+                socket,
+                cad_python
+                    .clone()
+                    .ok_or("Project Workers require --cad-python")?,
             )
             .await
             .map_err(|error| error.message)?,
-        ),
-        None => None,
+        )
+    } else {
+        match agent_image {
+            Some(image) => Some(
+                AgentSupervisor::open(
+                    store.clone(),
+                    docker_socket,
+                    image,
+                    web_dir.is_some(),
+                    cad_python.clone(),
+                    SourceAgentOptions {
+                        image: source_agent_image,
+                    },
+                )
+                .await
+                .map_err(|error| error.message)?,
+            ),
+            None => None,
+        }
     };
     let data_dir = root.canonicalize()?;
     let stream_shutdown = store.clone();
     let api = if single_worker {
-        api::router_with_remote_worker(store, cad_python, slicer)
+        api::router_with_project_workers(store, cad_python, supervisor.clone(), slicer)
     } else {
         api::router_with_services(store, cad_python, supervisor.clone(), slicer)
     };

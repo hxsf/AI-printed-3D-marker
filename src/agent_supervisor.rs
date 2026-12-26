@@ -1,4 +1,6 @@
-//! Single-host lifecycle of managed CAD Agent containers.
+//! Shared admission, cancellation and archive ownership across managed runtimes.
+mod project;
+use crate::project_runtime::Scope;
 use crate::{
     api::agent_socket_router,
     cad_review::CadWorker,
@@ -10,6 +12,7 @@ use crate::{
     source_edit::{BuildSource, is_source_goal},
     store::{Error, Result, Store},
 };
+use project::Runtime;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -193,6 +196,26 @@ impl Default for CadRunnerObservation {
 }
 
 impl CadRunnerObservation {
+    fn decode(&mut self, bytes: &[u8]) -> Result<SnapshotInput> {
+        if bytes.len() <= 128
+            && let Ok(fault) = serde_json::from_slice(bytes)
+        {
+            self.draft_error = Some(fault);
+            return Err(Error::new(
+                422,
+                "source_build_failed",
+                "FreeCAD draft failed during authoring",
+            ));
+        }
+        serde_json::from_slice(bytes).map_err(|_| {
+            Error::new(
+                422,
+                "source_build_failed",
+                "CAD runner output was not a snapshot",
+            )
+        })
+    }
+
     fn value(&self) -> Value {
         json!({"status":self.status,"container_id":self.container_id,"elapsed_ms":self.elapsed_ms})
     }
@@ -267,6 +290,7 @@ struct BuildState {
 
 /// One actual Agent invocation, never the session's changing desired target.
 struct AttemptBuilds {
+    project: Option<Scope>,
     session_id: String,
     attempt_id: String,
     cancel: watch::Sender<bool>,
@@ -279,6 +303,7 @@ impl AttemptBuilds {
     fn new(session_id: &str, attempt_id: &str) -> Self {
         let (cancel, _) = watch::channel(false);
         Self {
+            project: None,
             session_id: session_id.into(),
             attempt_id: attempt_id.into(),
             cancel,
@@ -318,7 +343,7 @@ impl AttemptBuilds {
 
     // Called once by this attempt's supervisor, after close. Completed handles
     // stay registered until here, so an earlier cleanup failure cannot be lost.
-    async fn drain(&self, docker: &Docker) -> Result<()> {
+    async fn drain(&self, docker: Option<&Docker>) -> Result<()> {
         let jobs = {
             let mut state = self.state.lock().await;
             debug_assert!(state.closed);
@@ -330,7 +355,9 @@ impl AttemptBuilds {
                 Ok(result) => result,
                 Err(error) => {
                     // A panic is not proof of cleanup, even if removal succeeds.
-                    let _ = docker.remove(&job.name).await;
+                    if let Some(docker) = docker {
+                        let _ = docker.remove(&job.name).await;
+                    }
                     Err(cleanup_pending(format!(
                         "CAD cleanup task did not finish for {}: {error}",
                         job.name
@@ -870,17 +897,7 @@ impl Docker {
                         "Isolated CAD runner failed to return a snapshot",
                     )
                 })?;
-            if bytes.len() <= 128 && let Ok(fault) = serde_json::from_slice(&bytes) {
-                observation.draft_error = Some(fault);
-                return Err(Error::new(422, "source_build_failed", "FreeCAD draft failed during authoring"));
-            }
-            serde_json::from_slice(&bytes).map_err(|_| {
-                Error::new(
-                    422,
-                    "source_build_failed",
-                    "CAD runner output was not a snapshot",
-                )
-            })
+            observation.decode(&bytes)
         }
         .await;
         observation.returned(&result);
@@ -1064,7 +1081,7 @@ enum Preparation {
 }
 
 enum Exit {
-    Import,
+    NoCoordinator,
     Stopped,
     Revised,
     LaunchFailed(Option<Error>),
@@ -1085,8 +1102,7 @@ struct ManagedSession {
 pub struct AgentSupervisor {
     store: Arc<Store>,
     cad: Option<Arc<CadWorker>>,
-    docker: Docker,
-    socket_dir: PathBuf,
+    runtime: Runtime,
     _lock: File,
     sessions: Mutex<HashMap<String, ManagedSession>>,
     shutdown: watch::Sender<bool>,
@@ -1229,8 +1245,7 @@ impl AgentSupervisor {
         Ok(Arc::new(Self {
             store,
             cad: cad_python.map(CadWorker::new).map(Arc::new),
-            docker,
-            socket_dir,
+            runtime: Runtime::Desktop(docker, socket_dir),
             _lock: lock,
             sessions: Mutex::new(sessions),
             shutdown,
@@ -1367,7 +1382,7 @@ impl AgentSupervisor {
                     )
                     .await;
                     let (snapshot, cleanup, observation) =
-                        self.docker
+                        self.runtime
                             .build_source(&job, &name, &scope, cancel.clone())
                             .await;
                     // Finished means the runner/cleanup phase only; validation and
@@ -1399,7 +1414,7 @@ impl AgentSupervisor {
                         let patch = tokio::select! {
                             biased;
                             _ = cancelled(&mut cancel) => return (Err(cancelled_build()), cleanup),
-                            result = fault.repair(&self.store, &id, revision, source, selected) => result,
+                            result = fault.repair(&self.store, &id, revision, source, selected, scope.project.as_ref()) => result,
                         };
                         if let Ok(corrected) = patch {
                             // The first container has been removed. Keep the same
@@ -1506,7 +1521,7 @@ impl AgentSupervisor {
         let response = builds
             .register(name.clone(), async move {
                 let (result, cleanup, _) = manager
-                    .docker
+                    .runtime
                     .build_source(&job, &name, &scope, scope.cancel.subscribe())
                     .await;
                 let value = match result {
@@ -1719,60 +1734,72 @@ impl AgentSupervisor {
                 self.fail_target(&attempt);
                 continue;
             }
-            let preparing = planning.take().map(|(_, action)| action);
-            let importing = matches!(preparing, Some(Preparation::ImportFcstd));
-            let attempt = if let Some(Preparation::Model(selected)) = preparing {
-                tokio::select! {
-                    biased;
-                    _ = shutdown.changed() => continue,
-                    _ = latest.changed() => continue,
-                    decision = crate::provider::source::plan(self.store.clone(), &attempt, selected.clone(), self.cad_worker()) => {
-                        match decision {
-                            Ok(Some(patched)) => {
-                                if patched["base_preview_id"].is_null() && patched["checkpoint"]["engine"] == "freecad" {
-                                    repair = Some(selected);
-                                }
-                                patched
-                            },
-                            Ok(None) => continue,
-                            Err(_) => {
-                                self.fail_target(&attempt);
-                                continue;
-                            }
-                        }
-                    }
-                }
-            } else {
-                attempt
-            };
             let id = attempt["id"].as_str().unwrap();
             let name = format!("marker-agent-{id}");
             let mut builds = AttemptBuilds::new(sid, id);
+            builds.project = match self.runtime.bind(&self.store, sid, id) {
+                Ok(binding) => binding,
+                Err(_) => {
+                    self.fail_target(&attempt);
+                    continue;
+                }
+            };
+            let preparing = planning.take().map(|(_, action)| action);
+            let importing = matches!(preparing, Some(Preparation::ImportFcstd));
+            let mut job = Some(&attempt);
+            let planned;
+            if let Some(Preparation::Model(selected)) = preparing {
+                let result = tokio::select! {
+                    biased;
+                    _=shutdown.changed()=>Ok(None),
+                    _=latest.changed()=>Ok(None),
+                    result=crate::provider::source::plan(self.store.clone(),&attempt,selected.clone(),
+                        self.cad_worker(),builds.project.as_ref())=>result,
+                };
+                planned = match result {
+                    Ok(value) => value,
+                    Err(error) => {
+                        eprintln!("Agent plan failed: {}", error.code);
+                        self.fail_target(&attempt);
+                        None
+                    }
+                };
+                job = planned.as_ref();
+                if job.is_some_and(|a| {
+                    a["base_preview_id"].is_null() && a["checkpoint"]["engine"] == "freecad"
+                }) {
+                    repair = Some(selected);
+                }
+            }
             *builds.repair.get_mut() = repair;
             let builds = Arc::new(builds);
-            let exit = if importing || attempt.get("box_edit").is_some() {
-                tokio::select! {
-                    biased;
-                    _ = shutdown.changed() => (),
-                    _ = latest.changed() => (),
-                    result = self.process_fcstd(builds.clone(), &attempt) => {
-                        if let Err(error) = result {
-                            eprintln!("FCStd import stopped: {}", error.code);
-                            self.fail_target(&attempt);
+            let exit = match job {
+                None => Exit::NoCoordinator,
+                Some(job) if importing || job.get("box_edit").is_some() => {
+                    tokio::select! {
+                        biased;
+                        _=shutdown.changed()=>(),
+                        _=latest.changed()=>(),
+                        result=self.process_fcstd(builds.clone(),job)=>{
+                            if let Err(error)=result{
+                                eprintln!("FCStd import stopped: {}",error.code);
+                                self.fail_target(job);
+                            }
                         }
                     }
+                    Exit::NoCoordinator
                 }
-                Exit::Import
-            } else {
-                self.run_agent(
-                    &attempt,
-                    &name,
-                    builds.clone(),
-                    &mut latest,
-                    &mut requests,
-                    &mut shutdown,
-                )
-                .await
+                Some(job) => {
+                    self.run_agent(
+                        job,
+                        &name,
+                        builds.clone(),
+                        &mut latest,
+                        &mut requests,
+                        &mut shutdown,
+                    )
+                    .await
+                }
             };
             if *shutdown.borrow() {
                 // Stop must fence the same revision before cancelling its CAD,
@@ -1813,42 +1840,56 @@ impl AgentSupervisor {
                     && slot.target.borrow()["id"] == id
                     && !matches!(exit, Exit::LaunchFailed(_))
             };
-            let cleanup = if matches!(exit, Exit::Import) {
-                // Only the CAD runner existed for this job.
-                builds.drain(&self.docker).await
-            } else if seal_current_stop {
-                // Seal only the known, fully drained actual invocation. A
-                // queued target or uncertain launch keeps the old fail-closed
-                // behavior. Agent removal follows the durable seal so restart
-                // can confirm its exact remaining resource without guessing.
-                match builds.drain(&self.docker).await {
-                    Err(error) => self.clean_agent(&name, &exit).await.and(Err(error)),
-                    Ok(()) => {
-                        // A changed daemon or ownership mismatch is not just
-                        // missing evidence. Preserve the barrier and never
-                        // fall back to deleting a possibly different name.
-                        match self
-                            .docker
-                            .seal_stopped_agent(&self.store, &attempt, &name)
-                            .await
-                        {
-                            Err(error) => Err(error),
-                            Ok(cid) => {
-                                let removed = self.docker.remove_id(&cid).await;
-                                match self.docker.call(&["info", "--format", "{{.ID}}"]).await {
-                                    Ok(daemon) if daemon == self.docker.daemon_id => removed,
-                                    _ => Err(cleanup_pending(
-                                        "Docker daemon changed during Agent cleanup",
-                                    )),
+            let cleanup = match &self.runtime {
+                Runtime::Projects(_) => {
+                    // Closing the plan/stage pipe cancels a Docker exec. The broker
+                    // acknowledges after that invocation and its runner are gone.
+                    let drained = builds.drain(None).await;
+                    let settled = match &builds.project {
+                        Some(scope) => scope.settle().await,
+                        None => Err(Error::missing()),
+                    };
+                    drained.and(settled)
+                }
+                Runtime::Desktop(docker, _) => {
+                    if matches!(exit, Exit::NoCoordinator) {
+                        builds.drain(Some(docker)).await
+                    } else if seal_current_stop {
+                        // Seal only the known, fully drained actual invocation. A
+                        // queued target or uncertain launch keeps the old fail-closed
+                        // behavior. Agent removal follows the durable seal so restart
+                        // can confirm its exact remaining resource without guessing.
+                        match builds.drain(Some(docker)).await {
+                            Err(error) => self.clean_agent(&name, &exit).await.and(Err(error)),
+                            Ok(()) => {
+                                // A changed daemon or ownership mismatch is not just
+                                // missing evidence. Preserve the barrier and never
+                                // fall back to deleting a possibly different name.
+                                match docker
+                                    .seal_stopped_agent(&self.store, &attempt, &name)
+                                    .await
+                                {
+                                    Err(error) => Err(error),
+                                    Ok(cid) => {
+                                        let removed = docker.remove_id(&cid).await;
+                                        match docker.call(&["info", "--format", "{{.ID}}"]).await {
+                                            Ok(daemon) if daemon == docker.daemon_id => removed,
+                                            _ => Err(cleanup_pending(
+                                                "Docker daemon changed during Agent cleanup",
+                                            )),
+                                        }
+                                    }
                                 }
                             }
                         }
+                    } else {
+                        let (agent, cad) = tokio::join!(
+                            self.clean_agent(&name, &exit),
+                            builds.drain(Some(docker))
+                        );
+                        agent.and(cad)
                     }
                 }
-            } else {
-                let (agent, cad) =
-                    tokio::join!(self.clean_agent(&name, &exit), builds.drain(&self.docker));
-                agent.and(cad)
             };
             let launch_unconfirmed = matches!(exit, Exit::LaunchFailed(Some(_)));
             let resume_reply = match exit {
@@ -1918,6 +1959,27 @@ impl AgentSupervisor {
     ) -> Exit {
         let id = attempt["id"].as_str().unwrap();
         let sid = attempt["session_id"].as_str().unwrap();
+        let Runtime::Desktop(docker, socket_dir) = &self.runtime else {
+            let work = self.stage_project(attempt, builds);
+            tokio::pin!(work);
+            loop {
+                tokio::select! {
+                    biased;
+                    _=shutdown.changed()=>return Exit::Stopped,
+                    _=latest.changed()=>return Exit::Revised,
+                    Some(request)=requests.recv()=>{
+                        if let Some(exit)=self.resume_request(sid,id,request).await{return exit;}
+                    }
+                    result=&mut work=>{
+                        if let Err(error)=result{
+                            eprintln!("Project build failed: {}",error.code);
+                            self.fail_target(attempt);
+                        }
+                        return Exit::NoCoordinator;
+                    }
+                }
+            }
+        };
         let goal = attempt["goal"].as_str().unwrap();
         let source_build = self.store.connection().is_ok_and(|db| {
             if crate::source_project::ManagedRoot::for_attempt(attempt).is_some() {
@@ -1946,7 +2008,7 @@ impl AgentSupervisor {
         let socket = match AgentSocket::bind(
             self.store.clone(),
             self.cad_worker(),
-            &self.socket_dir,
+            socket_dir,
             attempt,
             source_build.then(|| SourceRunner {
                 supervisor: self.clone(),
@@ -1961,13 +2023,13 @@ impl AgentSupervisor {
         };
         // Do not cancel Docker run when the target changes. The daemon may
         // still be creating this name. Wait for the outcome before removal.
-        if let Err(error) = self.docker.launch(name, attempt, &socket.path).await {
+        if let Err(error) = docker.launch(name, attempt, &socket.path).await {
             eprintln!("Could not launch managed Agent: {}", error.message);
             return Exit::LaunchFailed(Some(error));
         }
 
         let wait_args = ["wait", name];
-        let wait = self.docker.output(&wait_args);
+        let wait = docker.output(&wait_args);
         tokio::pin!(wait);
         let mut poll = interval(Duration::from_millis(500));
         loop {
@@ -1976,22 +2038,7 @@ impl AgentSupervisor {
                 _ = shutdown.changed() => break Exit::Stopped,
                 _ = latest.changed() => break Exit::Revised,
                 Some(request) = requests.recv() => {
-                    if request.attempt_id != id {
-                        let _ = request.response.send(Err(Error::new(409, "stale_attempt", "Attempt no longer owns the Agent")));
-                        continue;
-                    }
-                    let resumed = {
-                        let sessions = self.sessions.lock().await;
-                        self.ready_session(&sessions, sid, &request.attempt_id).and_then(|slot| {
-                            let next = self.store.resume_attempt(&request.attempt_id, request.input)?;
-                            slot.target.send_replace(next.clone());
-                            Ok(next)
-                        })
-                    };
-                    match resumed {
-                        Ok(next) => break Exit::Resumed(next, request.response),
-                        Err(error) => { let _ = request.response.send(Err(error)); }
-                    }
+                    if let Some(exit)=self.resume_request(sid,id,request).await{break exit;}
                 }
                 status = &mut wait => {
                     break match status {
@@ -2011,16 +2058,41 @@ impl AgentSupervisor {
         }
     }
 
+    async fn resume_request(&self, sid: &str, id: &str, request: ResumeRequest) -> Option<Exit> {
+        let resumed = if request.attempt_id != id {
+            Err(Error::new(
+                409,
+                "stale_attempt",
+                "Attempt no longer owns the Agent",
+            ))
+        } else {
+            let sessions = self.sessions.lock().await;
+            self.ready_session(&sessions, sid, id).and_then(|slot| {
+                let next = self.store.resume_attempt(id, request.input)?;
+                slot.target.send_replace(next.clone());
+                Ok(next)
+            })
+        };
+        match resumed {
+            Ok(next) => Some(Exit::Resumed(next, request.response)),
+            Err(error) => {
+                let _ = request.response.send(Err(error));
+                None
+            }
+        }
+    }
+
     async fn clean_agent(&self, name: &str, exit: &Exit) -> Result<()> {
+        let Runtime::Desktop(docker, _) = &self.runtime else {
+            return Err(Error::missing());
+        };
         if matches!(exit, Exit::LaunchFailed(None)) {
             return Ok(());
         }
         if let Exit::Unplanned(Some(code)) = exit
             && let Ok(Ok(logs)) = timeout(
                 Duration::from_secs(5),
-                self.docker
-                    .command(&["logs", "--tail", "10", name])
-                    .output(),
+                docker.command(&["logs", "--tail", "10", name]).output(),
             )
             .await
         {
@@ -2030,7 +2102,7 @@ impl AgentSupervisor {
                 String::from_utf8_lossy(&logs.stderr).trim()
             );
         }
-        let cleanup = self.docker.remove(name).await;
+        let cleanup = docker.remove(name).await;
         if let Exit::LaunchFailed(Some(error)) = exit
             && error.code == "docker_timeout"
         {
@@ -2335,7 +2407,7 @@ mod tests {
         );
         builds.close().await;
         for _ in 0..2 {
-            let error = builds.drain(&unused_docker()).await.unwrap_err();
+            let error = builds.drain(Some(&unused_docker())).await.unwrap_err();
             assert_eq!(error.code, "agent_cleanup_pending");
             assert_eq!(error.message, "remove was not confirmed");
         }
@@ -2358,7 +2430,7 @@ mod tests {
         drop(response);
         builds.close().await;
         let docker = unused_docker();
-        let drain = builds.drain(&docker);
+        let drain = builds.drain(Some(&docker));
         tokio::pin!(drain);
         assert!(
             timeout(Duration::from_millis(20), &mut drain)
@@ -2389,10 +2461,9 @@ mod tests {
         let docker = unused_docker();
         let manager = Arc::new(AgentSupervisor {
             _lock: File::create(store.root().join("unit-supervisor.lock")).unwrap(),
-            socket_dir: store.root().join("unused-sockets"),
+            runtime: Runtime::Desktop(docker, store.root().join("unused-sockets")),
             store: store.clone(),
             cad: None,
-            docker,
             sessions: Mutex::new(HashMap::from([(
                 sid.to_owned(),
                 ManagedSession {

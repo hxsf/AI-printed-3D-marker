@@ -58,6 +58,18 @@ fn main() {
 }
 
 fn run() -> Result<bool> {
+    if env::args().skip(1).eq(["plan"]) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        return runtime
+            .block_on(marker_m1::run_project_harness())
+            .map(|()| true)
+            .map_err(Into::into);
+    }
+    if env::args().skip(1).eq(["stage"]) {
+        return source::serve_stage().map(|()| true);
+    }
     let mut api_url = None;
     let mut api_socket = None;
     let mut workspace_override = None;
@@ -78,6 +90,7 @@ fn run() -> Result<bool> {
             }
             "--attempt" => attempt_id = Some(args.next().ok_or("--attempt requires an ID")?),
             "--help" | "-h" => {
+                println!("cad-agent stage");
                 println!("cad-agent --api URL --attempt ID [--api-socket PATH --workspace PATH]");
                 return Ok(true);
             }
