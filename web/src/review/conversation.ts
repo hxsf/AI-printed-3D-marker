@@ -153,7 +153,7 @@ function resolveSourceAsk(session: SessionReview | undefined, messages: Message[
         (!retry && (session.previews.length || session.status.current_preview_id !== null))) return unresolved
   } else {
     if (dispatch.decision === 'provider_source' ? !base.source_commit_id || base.source_commit_id !== ctx.source_commit_id
-          : ctx.source_commit_id !== null || base.source_commit_id || !original.attachments.length ||
+          : ctx.source_commit_id !== null || base.source_commit_id ||
             base.cad_identity?.version !== 'fcstd-frozen-v1') return unresolved
     if (!savedPicksMatch(base, original.attachments)) return unresolved
   }
@@ -526,8 +526,9 @@ export function useConversation(session?: SessionReview, projectId?: string) {
       const base = session?.previews.find(p => p.id === sourceContext?.base_preview_id)
       const imported = base?.cad_identity?.version === 'fcstd-frozen-v1' && !base.source_commit_id
       const tagged = payload.attachments.length > 0
-      if (imported && (!tagged || (!payload.text.trim() && !reply))) {
-        // Store plain chat without a target. A reply may add a pick without text.
+      if (imported && !payload.text.trim() && !reply) {
+        // Save marks alone without requesting an action. Explicit questions
+        // about this revision can start without picks and acquire them on reply.
         delete pending.providerVersion
         delete payload.source_context
       } else if (tagged && (payload.text.trim() || reply)) {

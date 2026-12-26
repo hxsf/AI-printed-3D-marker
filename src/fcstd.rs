@@ -33,10 +33,7 @@ fn invalid() -> Error {
 
 impl Target {
     pub fn read(db: &Connection, sid: &str, base: &str, tags: &Value) -> Result<(Self, Picks)> {
-        let tags = tags
-            .as_array()
-            .filter(|a| !a.is_empty())
-            .ok_or_else(invalid)?;
+        let tags = tags.as_array().ok_or_else(invalid)?;
         let (identity, rev, parameters): (Value, i64, Value) = db
             .query_row(
                 "SELECT b.cad_identity,p.input_revision,p.parameters

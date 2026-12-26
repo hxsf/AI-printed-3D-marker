@@ -137,7 +137,7 @@ function FrozenFcstd({ message, preview }: { message: Message; preview: Preview 
   })
   return <div className="conversation-reply" data-fcstd-preview={preview.id}>
     <strong>FreeCAD 只读基线 · 修订 {preview.input_revision}</strong><br/>
-    {parts.join('、')}<br/>点击上方附件可下载原件。打开预览，勾选同版标注，可向模型询问几何信息。
+    {parts.join('、')}<br/>点击上方附件可下载原件。打开预览即可询问整版尺寸，勾选同版标注可查局部几何。
     {Object.keys(preview.parameters?.boxes ?? {}).length > 0
       ? '只选同一件已识别的独立长方体时，还可改长、宽或高。副本保留工件名称、尺寸和位置，不复制视图或文档元数据。'
       : '本版仅支持只读检查。'}
@@ -644,7 +644,7 @@ export function Conversation({
         FreeCAD 修订 {importedBase.input_revision} · {!sourceAsk && refs?.length
           ? refs.map((item, i) => (i + 1) + ' · ' + pickName(item, multipart)).join('，') + ' · ' : null}
         {!refs ? '请只勾选本版的有效标注'
-          : !marks?.length ? '未勾选标注，发送仅保存消息。勾选后可询问模型。'
+          : !marks?.length ? '可直接询问工件和整版尺寸。查看局部细节请勾选标注。'
           : !owners.size ? '可询问原视图。要修改零件，请勾选该件的几何标注。'
           : selectedBox ? <>{boxName} · 长 × 宽 × 高 {selectedBox.Length} × {selectedBox.Width} × {selectedBox.Height} mm · 可检查或单改一项，另存副本</>
           : <>{[...owners].join('、')} · 只读几何检查</>}

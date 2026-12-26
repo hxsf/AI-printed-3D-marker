@@ -235,10 +235,12 @@ pub(crate) fn accept(
         .is_some_and(|s| !s.trim().is_empty())
         || (context.clarification_of.is_some() && marked);
     let base = context.base_preview_id.as_deref();
-    let imported = base.is_some() && context.source_commit_id.is_none() && marked;
+    // A frozen FCStd is inspectable without an edit target. Target::read still
+    // checks the archive identity and grants field edits only for a picked part.
+    let imported = base.is_some() && context.source_commit_id.is_none();
     if !has_input
         || (marked && base.is_none())
-        || (!imported && base.is_some() != context.source_commit_id.is_some())
+        || (base.is_none() && context.source_commit_id.is_some())
     {
         return save_dispatch(conn, record, context, &json!({"status":"no_action"}), None);
     }
