@@ -1,20 +1,22 @@
-//! Private control plane. Only the broker owns a Docker endpoint. The API
-//! derives the project from its own membership table, never the HTTP payload.
-use crate::store::{Error, Result, Store};
-use serde_json::json;
-use std::{path::PathBuf, time::Duration};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::UnixStream,
-    time::timeout,
-};
+//! The API binds attempts to projects before any isolation backend is called.
+use crate::store::{Result, Store};
+use futures_util::future::BoxFuture;
+use std::{path::PathBuf, sync::Arc};
+use tokio::net::UnixStream;
+
+mod docker;
 
 #[derive(Clone)]
-pub(crate) struct ProjectRuntime(PathBuf);
+pub(crate) struct ProjectRuntime(Arc<dyn ProjectIsolation>);
 
 #[derive(Clone)]
 pub(crate) struct Scope {
-    runtime: ProjectRuntime,
+    isolation: Arc<dyn ProjectIsolation>,
+    binding: Binding,
+}
+
+#[derive(Clone)]
+struct Binding {
     project: String,
     attempt: String,
 }
@@ -25,46 +27,23 @@ pub(crate) enum Operation {
     Stage,
     Query,
     Build,
-    Settle,
 }
 
-fn unavailable() -> Error {
-    Error::new(
-        503,
-        "project_worker_unavailable",
-        "项目 Worker 不可用，请检查项目调度器和 Docker 环境。",
-    )
+/// A connected stream carries only the operation payload. Cleanup acknowledgments
+/// are separate barriers and cannot be requested as data streams.
+trait ProjectIsolation: Send + Sync {
+    fn reset(&self) -> BoxFuture<'_, Result<()>>;
+    fn connect(&self, binding: &Binding, op: Operation) -> BoxFuture<'_, Result<UnixStream>>;
+    fn settle(&self, binding: &Binding) -> BoxFuture<'_, Result<()>>;
 }
 
 impl ProjectRuntime {
     pub(crate) async fn open(path: PathBuf) -> Result<Self> {
-        let runtime = Self(path);
+        let runtime = Self(Arc::new(docker::DockerBroker(path)));
         // An exclusive API process lock must already be held. Old tasks are
         // never adopted or replayed, even after a lost provider response.
-        runtime.connect(json!({"op":"reset"})).await?;
+        runtime.0.reset().await?;
         Ok(runtime)
-    }
-
-    async fn connect(&self, header: serde_json::Value) -> Result<UnixStream> {
-        timeout(Duration::from_secs(120), async {
-            let mut stream = UnixStream::connect(&self.0)
-                .await
-                .map_err(|_| unavailable())?;
-            let mut line = serde_json::to_vec(&header)?;
-            line.push(b'\n');
-            stream.write_all(&line).await.map_err(|_| unavailable())?;
-            let mut ack = [0u8; 3];
-            stream
-                .read_exact(&mut ack)
-                .await
-                .map_err(|_| unavailable())?;
-            if &ack != b"OK\n" {
-                return Err(unavailable());
-            }
-            Ok(stream)
-        })
-        .await
-        .map_err(|_| unavailable())?
     }
 
     pub(crate) fn scope(&self, store: &Store, sid: &str, aid: &str) -> Result<Scope> {
@@ -78,27 +57,21 @@ impl ProjectRuntime {
             |row| row.get(0),
         )?;
         Ok(Scope {
-            runtime: self.clone(),
-            project,
-            attempt: aid.to_owned(),
+            isolation: self.0.clone(),
+            binding: Binding {
+                project,
+                attempt: aid.to_owned(),
+            },
         })
     }
 }
 
 impl Scope {
     pub(crate) async fn connect(&self, operation: Operation) -> Result<UnixStream> {
-        let op = match operation {
-            Operation::Plan => "plan",
-            Operation::Stage => "stage",
-            Operation::Query => "query",
-            Operation::Build => "build",
-            Operation::Settle => "settle",
-        };
-        self.runtime
-            .connect(json!({"op":op, "project":self.project,"attempt":self.attempt}))
-            .await
+        self.isolation.connect(&self.binding, operation).await
     }
+
     pub(crate) async fn settle(&self) -> Result<()> {
-        self.connect(Operation::Settle).await.map(drop)
+        self.isolation.settle(&self.binding).await
     }
 }

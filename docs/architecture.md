@@ -17,6 +17,8 @@ flowchart LR
 
 Compose 在 `--single-worker` 上显式启用 `--project-manager-socket`。API 按尝试和会话查询 `project_sessions`，独立会话以自身 ID 隔离。浏览器不能指定容器。每个项目按需保留一个容器，同项目各会话复用容器，各轮独立启动进程。源码、对话记忆和标注按本次会话与冻结版本提供，不跨项目共享。空闲约 10 分钟后回收容器及专属网络，历史仍由 API 保存。
 
+项目模式在 [`ProjectRuntime::scope`](../src/project_runtime.rs) 绑定项目与尝试。上层通过该作用域选择 `plan`、`stage`、`query` 或 `build`，由 `ProjectIsolation` 提供数据流。启动清理 `reset` 和单次尝试收尾 `settle` 单独等待确认。当前唯一实现 [`DockerBroker`](../src/project_runtime/docker.rs) 封装 Unix socket 握手和调度协议。
+
 `deploy/project-manager.py` 仅接受固定操作。项目模式下只有 manager 连接 rootless Docker，API 与项目容器都不挂载 Docker socket。项目容器不挂载数据库、归档、宿主工作区或调度 socket。`plan` 可访问模型服务，`stage` 只在临时目录整理源码。用户源码仅在单独的无网络、无宿主挂载 runner 中执行。
 
 ## 单机生产入口
