@@ -964,10 +964,15 @@ export function App() {
     const camera = { pose: viewState[view.id]?.pose }
     updateView(view.id, { loop, selection: null, annotationId: undefined })
     updateDraft(view.preview.session_id, draft => {
-      if (draft.attachments.some(item => 'ring' in item && item.previewId === view.preview.id &&
-          item.ring.loop_id === loop.loop_id)) return draft
-      return { ...draft, attachments: [...draft.attachments,
-        { ring: loop, previewId: view.preview.id, checked: true, view: camera, version }] }
+      const existing = draft.attachments.findIndex(item => 'ring' in item && item.previewId === view.preview.id &&
+          item.ring.loop_id === loop.loop_id)
+      const attachments = draft.attachments.slice()
+      if (existing >= 0) {
+        attachments[existing] = { ...attachments[existing], checked: true, view: camera, version }
+      } else {
+        attachments.push({ ring: loop, previewId: view.preview.id, checked: true, view: camera, version })
+      }
+      return { ...draft, attachments }
     })
     setLoopChoice(null)
     setMessage('已将完整 CAD 边环添加到对话草稿')
