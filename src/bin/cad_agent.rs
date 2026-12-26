@@ -28,6 +28,7 @@ impl Api {
         Ok(self
             .client
             .get(format!("{}{path}", self.url))
+            .timeout(Duration::from_secs(30))
             .send()?
             .error_for_status()?)
     }
@@ -36,6 +37,7 @@ impl Api {
         Ok(self
             .client
             .post(format!("{}{path}", self.url))
+            .timeout(Duration::from_secs(30))
             .json(&body)
             .send()?)
     }
@@ -98,7 +100,12 @@ fn run() -> Result<bool> {
         }
     }
 
-    let mut client = Client::builder().timeout(Duration::from_secs(30));
+    // The build RPC includes model deliberation and any further tool runs.
+    // Its lifetime belongs to the supervisor. Bound connection setup and the
+    // ordinary metadata RPCs independently.
+    let mut client = Client::builder()
+        .connect_timeout(Duration::from_secs(30))
+        .timeout(None);
     if let Some(socket) = api_socket {
         client = client.unix_socket(socket);
     }

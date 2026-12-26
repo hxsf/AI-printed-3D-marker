@@ -17,7 +17,6 @@ use std::{
     fs,
     io::{self, Read, Write},
     path::Path,
-    time::Duration,
 };
 
 #[derive(Deserialize)]
@@ -161,16 +160,14 @@ pub(super) fn run(api: &Api, path: &str, attempt: &Attempt, workspace: &Path) ->
     let (event, call_id) = wire::starting(revision, parent.is_none());
     api.post(&format!("{path}/events"), event)?
         .error_for_status()?;
-    let (plan_source, timeout) = if parent.is_some() {
-        ("versioned_source", 150)
+    let plan_source = if parent.is_some() {
+        "versioned_source"
     } else {
-        // A generated root may include one supervised correction and rebuild.
-        ("initial_source_project", 325)
+        "initial_source_project"
     };
     let response = api
         .client
         .post(format!("{}{path}/build-source", api.url))
-        .timeout(Duration::from_secs(timeout))
         .json(&json!({"input_revision": revision, "files": files, "tool_call_id": call_id}))
         .send()?;
     let status = response.status();
