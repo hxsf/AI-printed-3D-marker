@@ -32,6 +32,7 @@ pub(crate) enum Operation {
 /// A connected stream carries only the operation payload. Cleanup acknowledgments
 /// are separate barriers and cannot be requested as data streams.
 trait ProjectIsolation: Send + Sync {
+    fn reachable(&self) -> BoxFuture<'_, Option<bool>>;
     fn reset(&self) -> BoxFuture<'_, Result<()>>;
     fn connect(&self, binding: &Binding, op: Operation) -> BoxFuture<'_, Result<UnixStream>>;
     fn settle(&self, binding: &Binding) -> BoxFuture<'_, Result<()>>;
@@ -44,6 +45,10 @@ impl ProjectRuntime {
         // never adopted or replayed, even after a lost provider response.
         runtime.0.reset().await?;
         Ok(runtime)
+    }
+
+    pub(crate) async fn manager_reachable(&self) -> Option<bool> {
+        self.0.reachable().await
     }
 
     pub(crate) fn scope(&self, store: &Store, sid: &str, aid: &str) -> Result<Scope> {

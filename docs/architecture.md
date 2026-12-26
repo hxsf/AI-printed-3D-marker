@@ -9,6 +9,8 @@ flowchart LR
     Web["共享 Web · 各项目和会话"] --> API["共享 API · project_sessions 定位项目"]
     API --> DB["SQLite 与 Git · 会话、检查点和归档"]
     API <-->|私有 Unix socket| M["受信 manager · 连接 rootless Docker"]
+    Web -. 只读运行状态 .-> API
+    API -. 仅尝试连接 · 不发送命令 .-> M
     M <-->|按需创建 · 每次独立 exec| A["项目 A 容器 · plan 或 stage"]
     M <-->|独立容器和网络| B["项目 B 容器"]
     A <-->|plan 逐次获得 permit 后调用| L["HTTPS Responses"]
@@ -16,6 +18,8 @@ flowchart LR
 ```
 
 Compose 在 `--single-worker` 上显式启用 `--project-manager-socket`。API 按尝试和会话查询 `project_sessions`，独立会话以自身 ID 隔离。浏览器不能指定容器。每个项目按需保留一个容器，同项目各会话复用容器，各轮独立启动进程。源码、对话记忆和标注按本次会话与冻结版本提供，不跨项目共享。空闲约 10 分钟后回收容器及专属网络，历史仍由 API 保存。
+
+[运行状态](api-contract.md#运行状态)按已挂载的入口区分项目栈、宿主机受管服务和复核服务。API 只在项目模式下尝试连接 manager 的私有套接字，随即关闭。能连接不保证 Docker、任务调度或模型可用。切片套接字连接会触发预约，状态查询只读取切片配置。
 
 项目约定由 API 存在 SQLite 的 `project_model_context`。工作台通用偏好保存在单独的 `modeling_preferences`，只有明确启用的项目才会取用。模型收不到其他项目的约定和未启用的偏好。管理界面解锁后可查看和清除设置，正文不写入消息回执。
 

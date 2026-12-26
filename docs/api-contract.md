@@ -33,6 +33,7 @@
 
 | 方法与路径 | 请求 / 返回 |
 | --- | --- |
+| `GET /v1/runtime` | [运行状态](#运行状态)。只读当前启动配置和浏览器授权，`Cache-Control: no-store`。 |
 | `POST /v1/sessions` | `{}`；`201` 新会话，修订号为 `0`。 |
 | `GET /v1/sessions/{id}` | 会话状态、当前执行、当前预览与当前检查点。 |
 | `POST /v1/sessions/{id}/attempts` | `expected_input_revision`、`base_preview_id`、`goal`；`201` 执行及 `workspace_path`。 |
@@ -66,6 +67,19 @@
 标注支持 `part`、`face`、`edge`，必须在该版派生清单中存在。`resolve` 支持 `face`、`edge`，返回的 `cad_reference` 是原始完整引用，`locator` 是原始索引条目；不把同名面/边自动跨版重绑。请求的 API `preview_id` 必须与路径一致。
 
 文字进度可在预览前发送，补充说明可在预览后绑定该执行的某份预览。事件类型为 `progress`、`supplement`，以及 API 产生的 `attempt_started`、`attempt_resumed`、`attempt_corrected`、`checkpoint`、`preview`、`attempt_finished`、`attempt_stop_requested`、`attempt_stop_recovery_ready`、`attempt_stop_cleanup`。保存最后收到的 ID 后，以 `after` 继续读取直至空数组。同一会话的事件 ID 不保证连续。随完整快照导入的剖面可以下载，实时 CAD 查询直接返回辅助结果。
+
+### 运行状态
+
+`GET /health` 只表示 API 存活。`GET /v1/runtime` 返回当次观察结果，不授予权限，也不代替实际请求的准入检查。浏览器仅在已解锁时携带现有 `X-Workbench-Access` 和可选的 `X-Provider-Version`。返回体不含地址、模型 ID、授权版本、路径、口令或 Key。
+
+| 字段 | 含义 |
+| --- | --- |
+| `mode` | `projects` 项目调度栈、`managed` 宿主机受管栈、`queue` 独立 STEP 和复核栈、`review` 仅 CAD 复核、`api` 其他 API 组合。 |
+| `model` | `disabled` 未挂载模型设置入口。`locked` 尚未解锁或口令无效，不披露是否已有配置。解锁后，`unconfigured` 尚未配置，`stale` 需要重新打开设置以取得当前授权，`configured` 当前授权有效。无法判断时为 `unknown`。 |
+| `manager` | 仅项目栈检查。`reachable` 私有套接字能连接，`unreachable` 连接失败，400 ms 内未能判断为 `unknown`。其他模式为 `not_applicable`。 |
+| `cad_review`、`step_import` | 布尔值，分别表示已配置 CAD 查询、已挂载独立 STEP 导入入口。 |
+| `slicing` | `disabled` 未启用，`local` 服务端本机切片，`worker` 已配置独立 Worker 切片通道。 |
+| `model_connection`、`slice_readiness` | 本接口均返回 `unknown`。不向模型发请求，不向切片 Worker 预约位置，也不启动 CAD 或项目容器。 |
 
 ### 会话事件流
 

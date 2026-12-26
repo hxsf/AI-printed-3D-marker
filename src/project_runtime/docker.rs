@@ -45,6 +45,17 @@ impl DockerBroker {
 }
 
 impl ProjectIsolation for DockerBroker {
+    // The broker closes an empty stream without invoking a command. No reset,
+    // project allocation or Docker call. A timeout gives no definite answer.
+    fn reachable(&self) -> BoxFuture<'_, Option<bool>> {
+        Box::pin(async move {
+            timeout(Duration::from_millis(400), UnixStream::connect(&self.0))
+                .await
+                .ok()
+                .map(|stream| stream.is_ok())
+        })
+    }
+
     fn reset(&self) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move { self.handshake(json!({"op":"reset"})).await.map(drop) })
     }

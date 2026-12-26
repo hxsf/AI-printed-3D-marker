@@ -1011,6 +1011,14 @@ impl Drop for WorkDir {
 }
 
 impl Slicer {
+    // Connecting to the slice socket would reserve the Worker.
+    pub(crate) fn configured_mode(&self) -> &'static str {
+        match &self.runtime {
+            Runtime::Local(..) => "local",
+            Runtime::Worker(_) => "worker",
+        }
+    }
+
     pub fn open(store: &Store, studio: PathBuf, profiles: PathBuf) -> Result<Self> {
         let studio = studio.canonicalize()?;
         let profiles = profiles.canonicalize()?;

@@ -107,18 +107,41 @@ impl Provider {
         }
         Ok(())
     }
-    pub fn selected(&self, headers: &HeaderMap) -> Result<Option<Selection>> {
-        let Some(version) = headers.get("x-provider-version") else {
-            return Ok(None);
+    fn matches_version(headers: &HeaderMap, settings: &Config) -> bool {
+        headers.get_all("x-provider-version").iter().count() == 1
+            && headers
+                .get("x-provider-version")
+                .is_some_and(|v| v.as_bytes() == settings.version.as_bytes())
+    }
+
+    // Match the current browser grant without reading the key, granting a
+    // selection, or revealing whether settings exist before unlock.
+    pub(crate) fn runtime_status(&self, headers: &HeaderMap) -> &'static str {
+        if self.authorize(headers).is_err() {
+            return "locked";
+        }
+        let Ok(settings) = self.config.lock() else {
+            return "unknown";
         };
+        let Some(settings) = settings.as_ref() else {
+            return "unconfigured";
+        };
+        if Self::matches_version(headers, settings) {
+            "configured"
+        } else {
+            "stale"
+        }
+    }
+
+    pub fn selected(&self, headers: &HeaderMap) -> Result<Option<Selection>> {
+        if !headers.contains_key("x-provider-version") {
+            return Ok(None);
+        }
         self.authorize(headers)?;
         let state = self.config.lock().unwrap();
         let current = state
             .as_ref()
-            .filter(|c| {
-                headers.get_all("x-provider-version").iter().count() == 1
-                    && version.as_bytes() == c.version.as_bytes()
-            })
+            .filter(|c| Self::matches_version(headers, c))
             .ok_or_else(|| {
                 Error::new(
                     409,

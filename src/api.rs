@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
 
 mod event_stream;
+mod runtime;
 mod slice_tasks;
 
 impl IntoResponse for Error {
@@ -157,7 +158,9 @@ pub fn router_with_project_workers(
         .merge(crate::step_import::routes())
         .layer(middleware::from_fn(no_store))
         .with_state(store.clone());
-    router_with_services(store, python, supervisor, slicer).merge(worker_routes)
+    router_with_services(store, python, supervisor, slicer)
+        .merge(worker_routes)
+        .layer(Extension(runtime::StepQueue))
 }
 
 async fn claim_worker_job(
@@ -228,6 +231,10 @@ fn router_with_worker(
             get(download_slice_artifact),
         )
         .route("/health", get(|| async { Json(json!({"status":"ok"})) }))
+        .route(
+            "/v1/runtime",
+            get(runtime::read).layer(middleware::from_fn(no_store)),
+        )
         .route("/v1/sessions", post(create_session))
         .route(
             "/v1/sessions/{id}",

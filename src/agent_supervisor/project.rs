@@ -69,6 +69,13 @@ impl Runtime {
 }
 
 impl AgentSupervisor {
+    pub(crate) fn project_runtime(&self) -> Option<&ProjectRuntime> {
+        match &self.runtime {
+            Runtime::Desktop(..) => None,
+            Runtime::Projects(runtime) => Some(runtime),
+        }
+    }
+
     /// Compose holds exactly one API writer lock for both project sessions
     /// and the independent read-only STEP queue.
     pub async fn open_projects(
