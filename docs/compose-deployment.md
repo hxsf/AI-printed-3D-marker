@@ -26,6 +26,30 @@ docker compose exec -T api cat /run/marker-auth/access
 - 从旧栈升级须先停服务并备份，在同一 rootless 守护进程上沿用相同 Compose 项目名（`export COMPOSE_PROJECT_NAME=原项目名`）。不同守护进程不共享数据卷。使用新的项目名会创建空卷。项目名只标识部署栈，与浏览器中的项目不同。
 - 启用 H2C 时按下文准备 Bambu Studio，保持同一项目名，使用 `docker compose -f deploy/compose.yml -f deploy/compose.projects.yml -f deploy/compose.bambu.yml up -d --no-build --wait`。停止时也使用相同的三个文件。
 
+### 用同一次发布的 Compose 启动包
+
+在明确开启 `publish` 且已成功发布两张镜像的 [Single-worker images](../.github/workflows/worker-stack-images.yml) 运行中，下载 `marker-compose-<完整提交>-<运行次数>`，在独立目录解压。核对可信运行摘要中的提交、两张 GHCR 镜像的 `@sha256` 和对应文件校验值。这个包只包含启动配置，镜像由 Compose 按摘要拉取。私有包需要先在本机登录 GHCR。
+
+在解压目录执行，以下示例使用固定栈名 `marker`。升级已有安装请沿用原栈名和同一个 rootless 守护进程。
+
+```sh
+sha256sum --check --strict SHA256SUMS
+unset IMAGE_TAG API_IMAGE WORKER_IMAGE
+export MARKER_DOCKER_SOCKET="$XDG_RUNTIME_DIR/docker.sock"
+export DOCKER_HOST="unix://$MARKER_DOCKER_SOCKET"
+export COMPOSE_PROJECT_NAME=marker
+docker compose --env-file stack.env up -d --no-build --wait
+docker compose --env-file stack.env exec -T api cat /run/marker-auth/access
+```
+
+按前述方式在本机打开页面。停止时使用 `docker compose --env-file stack.env down`，保留卷。只启用 STEP 或另行启用 H2C 时，同样在相应命令的 `docker compose` 后加 `--env-file stack.env`。不要将启动包与其他提交的覆盖文件混用。
+
+### CI 覆盖范围
+
+- 构建任务在同一个 rootless Docker 守护进程中构建 linux/amd64 镜像。默认栈叠加 `deploy/compose.build.yml` 和 `deploy/compose.projects.build.yml`，禁止拉取镜像。[检查脚本](../deploy/check-project-stack.py)核对它与根配置的差异仅限本地镜像和构建策略，只有 manager 挂载守护进程 socket。
+- CI 使用临时空卷，通过附件入口明确提交合成的 `model.py`，对照项目 Worker 和一次性执行容器的镜像身份，检查原始源码、FCStd 和 GLB 归档。单独的双服务栈继续检查 STEP 导入和重启读取。这里不调用在线模型。H2C 仍需单独勾选 `verify_h2c`，不能与发布同时执行。
+- 普通构建只记录提交、两张本地镜像的配置 ID 与启动文件校验值。仅显式发布时，发布任务接收同一次构建的两张已检查镜像，核对传输摘要、镜像 ID 和启动清单后发布，拒绝覆盖已有提交标签。发布记录再核对远端 manifest 的配置 ID，生成含 `stack.env` 的启动包。中转镜像归档只保留一天。源码变更和普通 CI 成功均不能证明已有可下载镜像。
+
 ## 只启动 STEP、复核和可选切片
 
 以下命令单独指定 `deploy/compose.yml`，用于只需要导入、复核与切片的情况。这个入口无需项目调度器。

@@ -30,7 +30,13 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 55
+    outputs:
+      api_id: ${{ steps.projects.outputs.api_id }}
+      worker_id: ${{ steps.projects.outputs.worker_id }}
+      startup_sha256: ${{ steps.projects.outputs.startup_sha256 }}
+      transfer_sha256: ${{ steps.transfer.outputs.sha256 }}
+      transfer_id: ${{ steps.upload.outputs.artifact-id }}
     env:
       IMAGE_TAG: ${{ github.sha }}
       COMPOSE_PROJECT_NAME: worker-stack-ci
@@ -41,14 +47,49 @@ jobs:
       - name: Keep optional slicing separate from registry publication
         if: github.event_name == 'workflow_dispatch' && inputs.verify_h2c && inputs.publish
         run: exit 1
+      - name: Use an isolated rootless daemon for both builds and both stacks
+        uses: docker/setup-docker-action@73d4724fbf5a35e09681793722cf06186c27f833 # v5.8.0
+        with:
+          version: v29.10.2
+          rootless: true
+          set-host: true
+          # Use the same single-platform config IDs before and after docker save/load.
+          daemon-config: '{"features":{"containerd-snapshotter":false}}'
       - name: Build both targets from the same commit
+        shell: bash
         run: |
+          set -euo pipefail
           [[ "$IMAGE_TAG" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$IMAGE_TAG"
-          docker buildx create --name worker-stack --use
-          docker buildx build --load -f Dockerfile.worker-stack --target api --build-arg SOURCE_REVISION="$IMAGE_TAG" -t "marker-stack-api:$IMAGE_TAG" .
-          docker buildx build --load -f Dockerfile.worker-stack --target worker --build-arg SOURCE_REVISION="$IMAGE_TAG" -t "marker-stack-worker:$IMAGE_TAG" .
-      - name: Start the actual API and Worker
+          [[ "$DOCKER_HOST" == unix:///* && -S "${DOCKER_HOST#unix://}" ]]
+          docker info --format '{{range .SecurityOptions}}{{println .}}{{end}}' | grep -Fx name=rootless
+          echo "MARKER_DOCKER_SOCKET=${DOCKER_HOST#unix://}" >> "$GITHUB_ENV"
+          for target in api worker; do
+            docker buildx build --load --platform linux/amd64 --provenance=false \
+              -f Dockerfile.worker-stack --target "$target" --build-arg SOURCE_REVISION="$IMAGE_TAG" \
+              -t "marker-stack-$target:$IMAGE_TAG" .
+          done
+      - name: Run the default project manager, project Worker and isolated FreeCAD runner
+        id: projects
+        timeout-minutes: 10
+        env:
+          COMPOSE_PROJECT_NAME: worker-stack-ci-projects
+        run: |
+          set -euo pipefail
+          stack=(docker compose -f deploy/compose.yml -f deploy/compose.projects.yml -f deploy/compose.build.yml -f deploy/compose.projects.build.yml)
+          python3 deploy/check-project-stack.py
+          trap '"${stack[@]}" down --volumes' EXIT
+          "${stack[@]}" up -d --no-build --pull never --wait --wait-timeout 180
+          python3 deploy/check-project-stack.py --live
+          sha256sum compose.yaml deploy/compose.yml deploy/compose.projects.yml deploy/compose.bambu.yml > "$RUNNER_TEMP/startup.sha256"
+          echo "startup_sha256=$(sha256sum "$RUNNER_TEMP/startup.sha256" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          {
+            echo "Rootless default stack · linux/amd64 · $IMAGE_TAG"
+            echo '~~~'
+            cat "$GITHUB_OUTPUT" "$RUNNER_TEMP/startup.sha256"
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Start the separate STEP-only API and queue Worker
         run: |
           docker compose -f deploy/compose.yml -f deploy/compose.build.yml up -d --no-build --pull never --wait --wait-timeout 180
           for service in api worker; do
@@ -98,7 +139,7 @@ jobs:
           "${stack[@]}" up -d --no-build --pull never --wait --wait-timeout 180 api
           python3 tests/compose_h2c.py --reopen "$RUNNER_TEMP/pending.zip"
       - name: Stop this CI stack and remove only its disposable volumes
-        if: always()
+        if: always() && env.MARKER_DOCKER_SOCKET != ''
         run: docker compose -f deploy/compose.yml -f deploy/compose.build.yml down --volumes
 
       - name: Package the already built Worker for the local managed launcher
@@ -125,6 +166,24 @@ jobs:
           compression-level: 1
           if-no-files-found: error
 
+      # Only the explicitly authorized publication needs to transfer large layers.
+      # Preserve the read-only build job and keep registry credentials out of it.
+      - name: Save the verified pair once for the separate publisher
+        id: transfer
+        if: github.event_name == 'workflow_dispatch' && inputs.publish == true && github.repository == 'hxsf/AI-printed-3D-marker'
+        run: |
+          docker image save -o "$RUNNER_TEMP/pair.tar" "marker-stack-api:$IMAGE_TAG" "marker-stack-worker:$IMAGE_TAG"
+          echo "sha256=$(sha256sum "$RUNNER_TEMP/pair.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        id: upload
+        if: steps.transfer.outcome == 'success'
+        with:
+          name: checked-images-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pair.tar
+          retention-days: 1
+          compression-level: 1
+          if-no-files-found: error
+
   publish:
     if: github.event_name == 'workflow_dispatch' && inputs.publish == true && github.repository == 'hxsf/AI-printed-3D-marker'
     needs: build
@@ -137,29 +196,39 @@ jobs:
       IMAGE_TAG: ${{ github.sha }}
       API_REPOSITORY: ghcr.io/hxsf/ai-printed-3d-marker-api
       WORKER_REPOSITORY: ghcr.io/hxsf/ai-printed-3d-marker-worker
-      COMPOSE_PROJECT_NAME: worker-stack-publish-check
+      API_ID: ${{ needs.build.outputs.api_id }}
+      WORKER_ID: ${{ needs.build.outputs.worker_id }}
+      STARTUP_SHA256: ${{ needs.build.outputs.startup_sha256 }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Build the exact local images to be published
+      - name: Restore into the same rootless Docker image store format
+        uses: docker/setup-docker-action@73d4724fbf5a35e09681793722cf06186c27f833 # v5.8.0
+        with:
+          version: v29.10.2
+          rootless: true
+          set-host: true
+          daemon-config: '{"features":{"containerd-snapshotter":false}}'
+          github-token: ''
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.build.outputs.transfer_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/checked-pair
+      - name: Verify the exact built pair and matching startup files before login
+        env:
+          TRANSFER_SHA256: ${{ needs.build.outputs.transfer_sha256 }}
         run: |
-          [[ "$IMAGE_TAG" =~ ^[0-9a-f]{40}$ ]]
+          set -euo pipefail
           test "$(git rev-parse HEAD)" = "$IMAGE_TAG"
-          docker buildx create --name worker-stack-publish --use
-          docker buildx build --load -f Dockerfile.worker-stack --target api --build-arg SOURCE_REVISION="$IMAGE_TAG" -t "marker-stack-api:$IMAGE_TAG" .
-          docker buildx build --load -f Dockerfile.worker-stack --target worker --build-arg SOURCE_REVISION="$IMAGE_TAG" -t "marker-stack-worker:$IMAGE_TAG" .
-      - name: Verify this exact image pair through Compose
-        run: |
-          docker compose -f deploy/compose.yml -f deploy/compose.build.yml up -d --no-build --pull never --wait --wait-timeout 180
-          for service in api worker; do
-            test "$(docker compose -f deploy/compose.yml -f deploy/compose.build.yml exec -T "$service" id -u)" = 10001
-          done
-          python3 tests/compose_worker_http.py --api http://127.0.0.1:3000 --state /tmp/compose-worker-state.json --phase task
-          docker compose -f deploy/compose.yml -f deploy/compose.build.yml stop worker
-          docker compose -f deploy/compose.yml -f deploy/compose.build.yml restart api
-          docker compose -f deploy/compose.yml -f deploy/compose.build.yml up -d --no-build --pull never --wait --wait-timeout 180 api
-          python3 tests/compose_worker_http.py --api http://127.0.0.1:3000 --state /tmp/compose-worker-state.json --phase reopen
+          [[ "$API_ID" =~ ^sha256:[0-9a-f]{64}$ && "$WORKER_ID" =~ ^sha256:[0-9a-f]{64}$ ]]
+          sha256sum compose.yaml deploy/compose.yml deploy/compose.projects.yml deploy/compose.bambu.yml > "$RUNNER_TEMP/startup.sha256"
+          cd "$RUNNER_TEMP"
+          printf '%s  %s\n' "$STARTUP_SHA256" startup.sha256 "$TRANSFER_SHA256" checked-pair/pair.tar | sha256sum --check --strict
+          docker image load --input checked-pair/pair.tar
+          test "$(docker image inspect "marker-stack-api:$IMAGE_TAG" --format '{{.Id}}')" = "$API_ID"
+          test "$(docker image inspect "marker-stack-worker:$IMAGE_TAG" --format '{{.Id}}')" = "$WORKER_ID"
       - name: Log in only for this explicitly requested publication
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -182,30 +251,64 @@ jobs:
           done
       - name: Push the verified image pair without rebuilding
         run: |
-          docker tag "marker-stack-api:$IMAGE_TAG" "$API_REPOSITORY:$IMAGE_TAG"
-          docker tag "marker-stack-worker:$IMAGE_TAG" "$WORKER_REPOSITORY:$IMAGE_TAG"
+          docker tag "$API_ID" "$API_REPOSITORY:$IMAGE_TAG"
+          docker tag "$WORKER_ID" "$WORKER_REPOSITORY:$IMAGE_TAG"
           docker push "$API_REPOSITORY:$IMAGE_TAG"
           docker push "$WORKER_REPOSITORY:$IMAGE_TAG"
-      - name: Record the immutable digest pair
+      - name: Bind the published manifests to the tested image IDs and startup files
         run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/workbench"
+          mkdir -p "$out/deploy"
+          sha256sum --check --strict "$RUNNER_TEMP/startup.sha256"
+          cp compose.yaml "$out/"
+          cp deploy/compose{,.projects,.bambu}.yml "$out/deploy/"
+          cp "$RUNNER_TEMP/startup.sha256" "$out/SHA256SUMS"
+          cd "$out"
           python3 - <<'PY'
           import json, os, re, subprocess
-          lines = [f"Source commit: `{os.environ['IMAGE_TAG']}`", ""]
-          for name in ('api', 'worker'):
-              repository = os.environ[name.upper() + '_REPOSITORY']
-              result = subprocess.run(['docker', 'image', 'inspect', repository + ':' + os.environ['IMAGE_TAG'],
-                                       '--format', '{{json .RepoDigests}}'], check=True, capture_output=True, text=True)
-              matches = [value for value in json.loads(result.stdout)
-                         if re.fullmatch(re.escape(repository) + r'@sha256:[0-9a-f]{64}', value)]
-              if len(matches) != 1:
-                  raise SystemExit('Cannot identify the published digest for ' + repository)
-              lines.append(f"{name.upper()}_IMAGE={matches[0]}")
-          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as output:
-              output.write('\n'.join(lines) + '\n')
+          def docker(*args):
+              return subprocess.check_output(["docker", *args], text=True).strip()
+          tag = os.environ["IMAGE_TAG"]
+          settings = {"IMAGE_TAG": tag}
+          for key in ("API", "WORKER"):
+              repository = os.environ[key + "_REPOSITORY"]
+              digests = json.loads(docker("image", "inspect", repository + ":" + tag,
+                                          "--format", "{{json .RepoDigests}}"))
+              ref, = [item for item in digests if re.fullmatch(re.escape(repository) + r"@sha256:[a-f0-9]{64}", item)]
+              manifest = json.loads(docker("buildx", "imagetools", "inspect", "--raw", ref))
+              if manifest["config"]["digest"] != os.environ[key + "_ID"]:
+                  raise SystemExit("Published image differs from verified " + key)
+              settings[key + "_IMAGE"] = ref
+          with open("stack.env", "w") as out:
+              for key, value in settings.items():
+                  print(f"{key}={value}", file=out)
           PY
+          sha256sum stack.env >> SHA256SUMS
+          docker compose --env-file stack.env -p marker-release config --format json | python3 -c '
+          import json, sys
+          settings = dict(line.strip().split("=", 1) for line in open("stack.env"))
+          services = json.load(sys.stdin)["services"]
+          if (services["api"]["image"] != settings["API_IMAGE"]
+                  or any(services[key]["image"] != settings["WORKER_IMAGE"] for key in ("worker", "manager"))
+                  or services["manager"]["environment"]["MARKER_WORKER_IMAGE"] != settings["WORKER_IMAGE"]):
+              raise SystemExit("The startup files do not pin the published image pair")
+          '
+          {
+            echo 'Default rootless Compose · linux/amd64 · no rebuild'
+            echo '~~~'
+            cat stack.env
+            echo "API_ID=$API_ID"
+            echo "WORKER_ID=$WORKER_ID"
+            echo "STARTUP_SHA256=$STARTUP_SHA256"
+            cat SHA256SUMS
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: marker-compose-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/workbench/
+          if-no-files-found: error
       - name: Remove the local registry session
         if: always()
         run: docker logout ghcr.io
-      - name: Remove only this publication check's disposable stack
-        if: always()
-        run: docker compose -f deploy/compose.yml -f deploy/compose.build.yml down --volumes

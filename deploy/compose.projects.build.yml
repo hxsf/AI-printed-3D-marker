@@ -1,0 +1,8 @@
+# Local default-stack check. Merge after compose.projects.yml and compose.build.yml.
+# The manager runs AND resolves its dynamic containers from this exact local tag.
+services:
+  manager:
+    image: &local_worker "marker-stack-worker:${IMAGE_TAG:?Set IMAGE_TAG to the complete commit SHA}"
+    pull_policy: never
+    environment:
+      MARKER_WORKER_IMAGE: *local_worker
