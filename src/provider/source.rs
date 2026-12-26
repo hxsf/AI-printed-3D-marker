@@ -1,6 +1,6 @@
 //! Managed planning submits one root file or a patch from one bounded read.
 //! Only the existing mount-free CAD runner executes project source.
-use super::{RESTART, Selection, creation::Wire, decide, transport_message};
+use super::{RESTART, Selection, creation::Wire, live::Turn, transport, transport_message};
 use crate::{
     cad_review::CadWorker,
     contract::CadReviewInput,
@@ -402,10 +402,11 @@ async fn propose_root(
     store: &Store,
     row: &Value,
     selected: &Selection,
+    live: &Turn,
 ) -> std::result::Result<Outcome, &'static str> {
     let mut input = json!({});
     let turn = dialogue::open(store, row, selected, &mut input)?;
-    match request(store, row, selected, &input, false, false).await? {
+    match request(store, row, selected, live, &input, false, false).await? {
         Wire::Call { tool, arguments } if tool == "create_and_build" => {
             let Create { engine, model_py } =
                 serde_json::from_str(&arguments).map_err(|_| INVALID)?;
@@ -428,6 +429,7 @@ async fn request(
     store: &Store,
     row: &Value,
     selected: &Selection,
+    live: &Turn,
     input: &Value,
     freecad: bool,
     can_read: bool,
@@ -443,18 +445,36 @@ async fn request(
             .filter(|c| c.version == selected.version)
             .ok_or(RESTART)?;
         serde_json::to_vec(&json!({"base":c.base,"key":c.key,"model":c.model,
-                "managed_root":row["base_preview_id"].is_null(), "managed_source":true,
+                "managed_root":row["base_preview_id"].is_null(), "managed_source":true,"stream":true,
                 "freecad":freecad,"can_read":can_read,"input":input}))
         .map_err(|_| INVALID)?
     };
-    let raw = decide(payload).await.map_err(transport_message)?;
-    serde_json::from_slice(&raw).map_err(|_| INVALID)
+    let output = transport(payload, Some((live, selected)))
+        .await
+        .map_err(transport_message)?;
+    let wire = serde_json::from_slice(&output.raw).map_err(|_| INVALID)?;
+    // A completed explanation belongs in history even if a later tool fails.
+    // The provisional prefix cannot create a reply or supply arguments.
+    if let Some(text) = output.comment.filter(|v| !v.trim().is_empty()) {
+        let db = store.connection().map_err(|_| RESTART)?;
+        let frozen = store::fence(&db, id, rev, true).map_err(|_| RESTART)?;
+        let state = selected.config.lock().unwrap();
+        if state.as_ref().is_none_or(|c| c.version != selected.version) {
+            return Err(RESTART);
+        }
+        let sid = frozen["session_id"].as_str().ok_or(RESTART)?;
+        store::event(&db, sid, id, None, "progress",
+            json!({"input_revision": rev, "stage": "model_comment","message":text}))
+            .map_err(|_| RESTART)?;
+    }
+    Ok(wire)
 }
 
 async fn propose_box(
     store: &Store,
     row: &Value,
     selected: &Selection,
+    live: &Turn,
 ) -> std::result::Result<Outcome, &'static str> {
     let (target, text) = {
         let db = store.connection().map_err(|_| RESTART)?;
@@ -464,7 +484,7 @@ async fn propose_box(
         "part":target.part,"mm":target.params["boxes"][&target.part]
     }});
     let turn = dialogue::open(store, row, selected, &mut input)?;
-    match request(store, row, selected, &input, true, false).await? {
+    match request(store, row, selected, live, &input, true, false).await? {
         Wire::Call { tool, arguments } if tool == "ask" => {
             dialogue::pause(&arguments, turn, &input)
         }
@@ -561,6 +581,7 @@ async fn propose(
     store: &Arc<Store>,
     row: &Value,
     selected: &Selection,
+    live: &Turn,
     cad: Option<Arc<CadWorker>>,
 ) -> std::result::Result<Outcome, &'static str> {
     let mut goal = row["goal"]
@@ -608,7 +629,16 @@ async fn propose(
     for remaining in (0..MAX_CALLS).rev() {
         input["calls_after_this"] = json!(remaining);
         input["reads_left"] = json!(MAX_READS - reads);
-        let wire = request(store, row, selected, &input, freecad, reads < MAX_READS).await?;
+        let wire = request(
+            store,
+            row,
+            selected,
+            live,
+            &input,
+            freecad,
+            reads < MAX_READS,
+        )
+        .await?;
         input.as_object_mut().unwrap().remove("error");
         if let Wire::Call { tool, .. } = &wire {
             input["last_tool"] = json!(tool);
@@ -631,6 +661,7 @@ async fn propose(
                         json!({"tool":tool,"ok":false,"code":"invalid_pair","retry":retry});
                     continue;
                 };
+                live.running(&tool);
                 input.as_object_mut().unwrap().remove("can_measure");
                 input["measurement"] =
                     measure(store, row, &project, cad.as_deref().ok_or(RESTART)?, parts).await?;
@@ -649,6 +680,20 @@ async fn propose(
                     input["error"] = json!({"tool":tool,"ok":false,"code":"unknown_pick","retry":"Use a number in picks."});
                     continue;
                 };
+                live.running(&tool);
+                let db = store.connection().map_err(|_| RESTART)?;
+                let frozen = store::fence(&db, id, rev, true).map_err(|_| RESTART)?;
+                let sid = frozen["session_id"].as_str().ok_or(RESTART)?;
+                store::event(
+                    &db,
+                    sid,
+                    id,
+                    None,
+                    "progress",
+                    json!({"input_revision":rev,"stage":"source_tool","tool":tool,
+                           "message":format!("已读取标注 {pick} 的几何信息 · {}", item.part)}),
+                )
+                .map_err(|_| RESTART)?;
                 input["geometry"][pick.to_string()] =
                     json!({"tool":tool,"ok":true,"data":item.detail});
             }
@@ -665,6 +710,7 @@ async fn propose(
                     None => return Err(INVALID),
                 };
                 let file = files.get(&path).ok_or(INVALID)?;
+                live.running(&tool);
                 reads += 1;
                 let window = if freecad && path == "model.py" {
                     native_window(file, first_line, last_line, &find)
@@ -766,15 +812,16 @@ pub(crate) async fn plan(
     let rev = row["input_revision"].as_i64().ok_or_else(Error::missing)?;
     let root = row["base_preview_id"].is_null();
     let box_copy = row["goal"] == crate::fcstd_box::GOAL;
+    let live = Turn::begin(&store, id, rev)?;
     let result = if box_copy {
-        propose_box(&store, row, &selected).await
+        propose_box(&store, row, &selected, &live).await
     } else if root {
         if !authorized(&*store.connection()?, id, row) || !row["checkpoint"].is_null() {
             return Err(Error::missing());
         }
-        propose_root(&store, row, &selected).await
+        propose_root(&store, row, &selected, &live).await
     } else {
-        propose(&store, row, &selected, cad).await
+        propose(&store, row, &selected, &live, cad).await
     };
     let mut db = store.connection()?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;

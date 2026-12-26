@@ -258,6 +258,26 @@ stateDiagram-v2
 
 验收时在同一会话保持 HTTP/2 下行打开，确认同连接另一条流能提交消息或进度并收到回执。依次断开下行和 WS，检查 WS、SSE 各从已合入游标续接，每条进度只展示一次，写请求没有因降级而重发。[会话事件契约](api-contract.md#会话事件流)
 
+### 临时模型状态
+
+```mermaid
+stateDiagram-v2
+    [*] --> Thinking
+    Thinking --> Text: 可见回复
+    Text --> Text: 累计前缀
+    Thinking --> Preparing: 工具名
+    Text --> Preparing: 说明后发出调用
+    Preparing --> Running: 宿主开始查询
+    Running --> Thinking: 带回工具结果
+    Thinking --> Cleared
+    Preparing --> Cleared
+    Running --> Cleared
+    Text --> Cleared
+    Cleared --> [*]
+```
+
+草稿绑定当前会话、执行与输入修订。收到终态、连接断开或切会话时撤掉，不能替代正式回复、授权或检查点。验收时分别在正文与函数调用过程中暂停上游，检查先显示前缀和准备状态，完成后只留下正式回执。截断不触发工具。
+
 「已接收 · 启动中」来自尝试写事务中的同一个会话事件。POST 回执、订阅与刷新按事件 ID 合并。旧容器启动或清理期间也可接受多次纠偏。清理完成后监督器选择最新目标执行。确实开始执行的 Agent 单独提交 `cad_build` 进展，清理或启动失败沿用原有失败事件。旧修订的候选写入始终由事务围栏拦截。
 
 生产 API 正常关停时先停止接收新请求，再终止本进程管理的 Agent；独立源码 CAD 使用相同的取消与清理屏障，等待已登记构建结束并取得清理结果。无法确认移除时记录需重启清理，不将 API 退出当成清理成功。已接受且仍在运行的 CAD 尝试结算为失败，保留上次成功预览。完成的切片及队列按原 ID 恢复。 [单机关停验收](single-host-deployment.md)

@@ -16,6 +16,7 @@ use std::{
 };
 use tokio::io::AsyncWriteExt;
 mod creation;
+pub(crate) mod live;
 use creation::Choice;
 use initial::InitialPlan;
 pub(crate) mod initial;
@@ -359,7 +360,7 @@ impl Selection {
                 resume: None,
             });
         let mut request = json!({
-            "base":config.base,"key":config.key,"model":config.model,"input":input
+            "base":config.base,"key":config.key,"model":config.model,"input":input,"stream":true
         });
         // Private transport hint. The model sees the original evidence and
         // the narrowed schema, never the archive or authorization metadata.
@@ -375,7 +376,15 @@ impl Selection {
     }
 }
 
+#[cfg(feature = "pcb-inspect")]
 async fn decide(payload: Vec<u8>) -> std::result::Result<Vec<u8>, &'static str> {
+    transport(payload, None).await.map(|output| output.raw)
+}
+
+async fn transport(
+    payload: Vec<u8>,
+    streaming: Option<(&live::Turn, &Selection)>,
+) -> std::result::Result<live::Output, &'static str> {
     let mut cmd = tokio::process::Command::new("python3");
     cmd.env_clear().env("PATH", "/usr/local/bin:/usr/bin:/bin");
     if let Some(ca) = std::env::var_os("SSL_CERT_FILE") {
@@ -390,14 +399,29 @@ async fn decide(payload: Vec<u8>) -> std::result::Result<Vec<u8>, &'static str> 
             .kill_on_drop(true)
             .spawn()?;
         child.stdin.take().unwrap().write_all(&payload).await?;
-        child.wait_with_output().await
+        if let Some((turn, selection)) = streaming {
+            let output = live::read(child.stdout.take().unwrap(), turn, selection).await;
+            match output {
+                Err(reason) => Ok::<_, std::io::Error>(Err(reason)),
+                Ok(output) => Ok(Ok((child.wait().await?, output))),
+            }
+        } else {
+            let out = child.wait_with_output().await?;
+            Ok(Ok((
+                out.status,
+                Some(live::Output {
+                    raw: out.stdout,
+                    comment: None,
+                }),
+            )))
+        }
     };
-    let out = tokio::time::timeout(Duration::from_secs(25), io)
+    let (status, output) = tokio::time::timeout(Duration::from_secs(25), io)
         .await
         .map_err(|_| "timeout")?
-        .map_err(|_| "start")?;
-    match out.status.code() {
-        Some(0) => Ok(out.stdout),
+        .map_err(|_| "start")??;
+    match status.code() {
+        Some(0) => output.ok_or("incomplete"),
         Some(1) => Err("network"),
         Some(2) => Err("timeout"),
         Some(3) => Err("denied"),
@@ -412,6 +436,7 @@ async fn decide(payload: Vec<u8>) -> std::result::Result<Vec<u8>, &'static str> 
 
 fn transport_message(reason: &str) -> &'static str {
     match reason {
+        RESTART => RESTART,
         "network" => "HTTPS 连接失败，请检查地址和证书",
         "timeout" => "模型请求超时",
         "denied" => "模型服务拒绝请求，请检查地址和模型 ID",
@@ -448,16 +473,28 @@ pub(crate) async fn dispatch(
         .as_ref()
         .map_err(|_| RESTART)
         .and_then(|o| selected.prepare(&id, o));
+    let live = if let Ok(row) = &obs {
+        Some(live::Turn::begin(
+            &store,
+            &id,
+            row["input_revision"].as_i64().ok_or_else(Error::missing)?,
+        )?)
+    } else {
+        None
+    };
     let (decision, next) = match prepared {
         Ok(Prepared {
             payload,
             input,
             next,
         }) => (
-            decide(payload)
-                .await
-                .map_err(transport_message)
-                .map(|raw| (raw, input)),
+            transport(
+                payload,
+                Some((live.as_ref().ok_or_else(Error::missing)?, &selected)),
+            )
+            .await
+            .map_err(transport_message)
+            .map(|output| (output.raw, input)),
             next,
         ),
         Err(reason) => (Err(reason), None),

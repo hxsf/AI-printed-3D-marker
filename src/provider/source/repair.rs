@@ -1,6 +1,6 @@
 //! One local repair of a generated FreeCAD root. No runner text crosses the
 //! provider boundary: the API takes the failing line from its own checkpoint.
-use super::{Patch, Selection, Wire, authorized, decide, progress};
+use super::{Patch, Selection, Turn, Wire, authorized, progress, transport};
 use crate::{
     snapshot::hash,
     source_edit::{SourceEdit, SourceObservation, validate_edit},
@@ -88,10 +88,14 @@ impl DraftError {
                 },
             )?;
             serde_json::to_vec(&json!({"base":c.base,"key":c.key,"model":c.model,
-                "managed_source":true,"freecad":true,"can_read":false,
+                "managed_source":true,"stream":true,"freecad":true,"can_read":false,
                 "input":{"build_error":self,"read":{"path":ENTRYPOINT,"first_line":self.line,"lines":line}}}))?
         };
-        let raw = decide(payload).await.map_err(|_| invalid())?;
+        let live = Turn::begin(store, id, rev)?;
+        let raw = transport(payload, Some((&live, &selected)))
+            .await
+            .map_err(|_| invalid())?
+            .raw;
         let Ok(Wire::Call { tool, arguments }) = serde_json::from_slice(&raw) else {
             return Err(invalid());
         };

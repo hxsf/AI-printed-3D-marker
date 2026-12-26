@@ -220,6 +220,20 @@ API 从 manifest 派生参数，从已校验的 `source/model.py` 派生 `source
 
 序列化事件超过 32 KiB 时下发 `{"type":"refresh","session_id":"…","id":123}`，客户端从最后成功合入的游标 GET 补取，不能直接将通知 ID 当作已读。重连、切换传输只恢复读取。写入、停止和审批继续用现有 HTTP 接口，未确认的写回执沿用原处理方式。[订阅状态](state-machines.md#会话事件订阅)
 
+#### 生成中的回复和工具
+
+除已归档事件外，三种订阅可收到 `type: "model_live"`。这是一条可覆盖的快照，包含 `session_id`、`attempt_id`、`input_revision`、`phase`，以及可选 `text`（累计可见正文）和 `tool`（工具名）。它没有持久事件 ID，不推进 `after`，也不重置 SSE 的 Last-Event-ID。新订阅者可直接取得尚在生成的最新快照。普通 GET 历史不包含草稿。
+
+| phase | 含义 |
+| --- | --- |
+| `thinking` | 正在请求本轮模型。 |
+| `text` | 替换显示当前回复前缀。 |
+| `preparing` | 模型正在准备工具调用，参数尚未获准执行。 |
+| `running` | 宿主开始处理通过相应检查的工具请求。构建进度仍以执行器原有事件为准。 |
+| `clear` | 清除这一尝试的临时内容。最终文字和工具回执从持久事件读取。 |
+
+普通模型对话向已配置的 HTTPS Responses 端点请求 `stream: true`。仅处理与助手消息对应的可见文本增量和本轮声明的工具名。推理内容、函数参数增量、内部错误体不转发。只有 `response.completed` 中完整有效的结果能进入原决策链，截断或失败不提交半个调用。受管模型随单个工具调用给出的已完成说明以 `progress` 的 `stage: "model_comment"` 保存，不能充当内核测量。若上游直接返回完整 JSON，仍在同一次请求中解析，无自动重发。整个上游 SSE 最多 1 MiB，单事件或非流式响应最多 256 KiB，可见正文上限 4096 个字符。
+
 ### 原事件内的操作阶段观察
 
 不新增追踪端点、事件总线或表。新普通消息实际接受为建模尝试时，API 在原 `attempt_started` / `attempt_corrected` 事件的同一未提交事务内补 `api_acceptance`（`api-message-admission/v1`）：以消息 `submission_id` 为 `operation_id`，带消息 ID、开始时间、耗时和固定 observer/scope。聊天不伪造建模准入；相同 HTTP 提交返回原回执，不重复写观察。该时长从已解码消息进入校验起，到准入记录、最终 COMMIT 前止，不包含请求传输、JSON 解码、COMMIT 完成或 Agent 启动。

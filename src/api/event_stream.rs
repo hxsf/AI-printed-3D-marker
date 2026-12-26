@@ -1,5 +1,5 @@
 //! The browser can send ordinary commands while this independent response
-//! streams committed session events. Reconnecting never issues a command.
+//! streams committed session events and replaceable model drafts. Reconnecting never issues a command.
 use super::{Cursor, run};
 use crate::store::{Error, Result, Store};
 use axum::{
@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use std::{convert::Infallible, sync::Arc, time::Duration};
 use tokio::{
     sync::watch,
-    time::{Instant, timeout, timeout_at},
+    time::{Instant, sleep_until, timeout},
 };
 
 const PAGE: usize = 32;
@@ -28,6 +28,7 @@ type Position = std::result::Result<Query<Cursor>, QueryRejection>;
 enum Frame {
     KeepAlive,
     Event(i64, String),
+    Live(String),
 }
 
 // No per-client event queue: the journal owns the backlog. The watch channel
@@ -36,6 +37,7 @@ struct Feed {
     store: Arc<Store>,
     session: String,
     changes: watch::Receiver<Option<i64>>,
+    live: crate::provider::live::Subscription,
     after: i64,
     page: std::vec::IntoIter<Value>,
     more: bool,
@@ -75,10 +77,10 @@ impl Feed {
                 if Instant::now() >= deadline {
                     return Some((Frame::KeepAlive, self));
                 }
-                match timeout_at(deadline, self.changes.changed()).await {
-                    Err(_) => return Some((Frame::KeepAlive, self)),
-                    Ok(Err(_)) => return None,
-                    Ok(Ok(())) => {}
+                tokio::select! {
+                    _ = sleep_until(deadline) => return Some((Frame::KeepAlive, self)),
+                    result = self.changes.changed() => result.ok()?,
+                    draft = self.live.changed() => return Some((Frame::Live(draft), self)),
                 }
             }
             // Mark the wake *before* reading. A write concurrent with the read
@@ -110,6 +112,7 @@ async fn subscribe(
         .ok_or_else(|| Error::invalid("Invalid Last-Event-ID"))?;
     let mut feed = Feed {
         changes: store.subscribe_events(),
+        live: store.model_streams.subscribe(&session),
         store,
         session,
         after: cursor.after.max(reconnect),
@@ -138,7 +141,7 @@ pub(super) async fn http(
 ) -> Result<Response> {
     let records = subscribe(store, id, position, None).await?.map(|frame| {
         let mut line = match frame {
-            Frame::Event(_, data) => data,
+            Frame::Event(_, data) | Frame::Live(data) => data,
             Frame::KeepAlive => String::new(),
         };
         line.push('\n');
@@ -168,6 +171,7 @@ pub(super) async fn sse(
         Ok::<_, Infallible>(match frame {
             Frame::KeepAlive => Event::default().comment("keepalive"),
             Frame::Event(id, data) => Event::default().id(id.to_string()).data(data),
+            Frame::Live(data) => Event::default().data(data),
         })
     });
     Ok(unbuffered(Sse::new(records).into_response()))
@@ -218,7 +222,7 @@ pub(super) async fn socket(
             loop {
                 let frame = tokio::select! {
                     next = feed.next() => match next {
-                        Some(Frame::Event(_, json)) => Message::Text(json.into()),
+                        Some(Frame::Event(_, json) | Frame::Live(json)) => Message::Text(json.into()),
                         Some(Frame::KeepAlive) if !awaiting_pong => {
                             awaiting_pong = true;
                             Message::Ping(Default::default())

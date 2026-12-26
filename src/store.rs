@@ -9,6 +9,7 @@ use uuid::Uuid;
 pub struct Store {
     connection: Mutex<Connection>,
     event_wake: tokio::sync::watch::Sender<Option<i64>>,
+    pub(crate) model_streams: crate::provider::live::Streams,
     root: PathBuf,
     pub(crate) managed_writers: crate::projects::ManagedWriters,
     pub(crate) claim_rejections: crate::remote_worker::ClaimRejections,
@@ -241,6 +242,7 @@ impl Store {
         Ok(Self {
             connection: Mutex::new(connection),
             event_wake,
+            model_streams: Default::default(),
             managed_writers: Default::default(),
             claim_rejections: Default::default(),
             root,
