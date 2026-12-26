@@ -330,12 +330,18 @@ flowchart LR
     E --> Verify
     Verify --> Fenced["早期核对修订 · 登记到尝试 CAD scope"]
     Fenced --> B["一次性离线 CAD runner 完整重算"]
-    B -->|模型首件或受管续改触及行 · 可定位的 FreeCAD 错误| Repair["已清理 runner · 交回本次草稿诊断"]
-    Repair -->|同配置与修订 · 唯一单行替换 · 续改只修唯一命中项| B
-    Repair -->|未得到有效补丁| F
+    B -->|可识别的 FreeCAD 程序或几何错误| Repair["已清理 runner · 交回本次草稿诊断"]
+    Repair -->|读取草稿片段或返回可恢复错误| Repair
+    Repair -->|同配置与修订 · 核对修改范围| B
+    Repair -->|追问 · 无有效稿| Q
+    Repair -->|答复 · 无有效稿| Done
+    Repair -->|未完成后续修改| Retain{"已有本轮有效稿且授权和清理有效"}
+    Retain -->|是 · 保留稿与其源码和回执| A
+    Retain -->|是 · 另有追问| NewQ
+    Retain -->|否| F
     B -->|FreeCAD| Native["核对可编辑特征与重开后 BREP"]
     Native -->|版本、特征、选定工件和其余工件核过| Draft
-    Native -->|缺失或不一致| F
+    Native -->|缺失或不一致| Retain
     B -->|CadQuery 校验通过| Draft{"已核验草稿 · 是否属于当前授权的模型回合"}
     DataOnly["导入 FCStd 的已授权原生数值操作"] -->|隔离重算，核对父档和预期参数| Draft
     Review -->|数据型副本仅再调原字段| DataOnly
@@ -347,7 +353,7 @@ flowchart LR
     Review -->|ask · 归档并锁定此候选| NewQ["等待补答 · 新版本重新选择几何"]
     NewQ -->|核对此版和源码提交| Check
     E -->|冲突| F["失败 · 现有候选保留"]
-    B -->|构建或校验失败| F
+    B -->|构建或校验失败| Retain
     Fenced -->|修订失效或 scope 已关闭| X["拒绝构建或归档 · 现有候选保留"]
     B -->|修订失效| X
 ```

@@ -1394,7 +1394,7 @@ impl AgentSupervisor {
         let mut cancel = builds.cancel.subscribe();
         let owner = name.clone();
         let work = async move {
-            use crate::provider::source::Decision;
+            use crate::provider::source::{Decision, RepairDecision};
             let mut review = scope.review.lock().await.take();
             let mut retried = false;
             loop {
@@ -1441,13 +1441,35 @@ impl AgentSupervisor {
                             _ = cancelled(&mut cancel) => return (Err(cancelled_build()), cleanup),
                             result = fault.repair(&self.store, &id, revision, &job, grant, scope.project.as_ref()) => result,
                         };
-                        if let Ok(corrected) = patch {
-                            // The previous container has been removed. Keep the same
-                            // cancellation/cleanup owner but record a new run.
-                            job.files
-                                .insert(crate::source_project::ENTRYPOINT.into(), corrected);
-                            trace.clock = StageClock::start();
-                            continue;
+                        match patch {
+                            Ok(RepairDecision::Rebuild(corrected)) => {
+                                // The old container is gone. The same attempt
+                                // owns the next run and its stop signal.
+                                job.files
+                                    .insert(crate::source_project::ENTRYPOINT.into(), corrected);
+                                trace.clock = StageClock::start();
+                                continue;
+                            }
+                            Ok(RepairDecision::Finish(done)) => {
+                                let failure = snapshot.err().expect("failed CAD operation");
+                                let result = crate::api::run(self.store.clone(), move |s| {
+                                    if *scope.cancel.borrow() {
+                                        return Err(cancelled_build());
+                                    }
+                                    let model = review.ok_or_else(Error::missing)?;
+                                    if model.has_draft() {
+                                        return model.retain(s, failure, Some(done));
+                                    }
+                                    // The model may ask or explain even without
+                                    // a preview. The private build RPC must not
+                                    // pass an invented snapshot to the caller.
+                                    model.finish_failed(s, done)?;
+                                    Err(failure)
+                                })
+                                .await;
+                                return (result, cleanup);
+                            }
+                            Err(_) => {}
                         }
                     }
                     if retried && !review.as_ref().is_some_and(|m| m.has_draft()) {
@@ -2078,7 +2100,7 @@ impl AgentSupervisor {
                         if let Some(exit)=self.resume_request(sid,id,request).await{return exit;}
                     }
                     result=&mut work=>{
-                        if let Err(error)=result{
+                        if let Err(error)=result && self.is_running(id) {
                             eprintln!("Project build failed: {}",error.code);
                             self.fail_target(attempt);
                         }

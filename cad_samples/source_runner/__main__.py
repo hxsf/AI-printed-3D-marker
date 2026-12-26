@@ -76,14 +76,14 @@ def native_document(root, directory):
     for phase in ("author", "readback"):
         command = ["/usr/bin/python3", "-I", "-B", str(worker), phase]
         with TemporaryFile(dir=root) as diagnostic:
-            fds = (diagnostic.fileno(),) if phase == "author" else ()
+            fds = (diagnostic.fileno(),)
             child = subprocess.run([*command, *map(str, fds)], cwd=root, env=env, pass_fds=fds,
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=20)
-            if phase == "author" and child.returncode == 65:
+            if child.returncode == 65:
                 diagnostic.seek(0)
                 payload = diagnostic.read(129)
                 if 0 < len(payload) <= 128:
-                    # The supervisor accepts only a typed line and error class.
+                    # The supervisor decodes a closed fault schema in either phase.
                     sys.stdout.buffer.write(payload)
                     raise SystemExit(0)
             child.check_returncode()

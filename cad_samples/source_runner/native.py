@@ -19,6 +19,25 @@ PRIMITIVES = {"Part::Box", "Part::Cylinder", "Part::Cone", "Part::Sphere", "Part
 FEATURES = PRIMITIVES | {"Part::Cut", "Part::Fuse", "Part::Common", "Part::MultiFuse",
                          "Part::MultiCommon", "Part::Fillet", "Part::Chamfer"}
 DOCUMENT = Path("model.FCStd")
+BOOLEANS = {"Part::Cut", "Part::Fuse", "Part::Common", "Part::MultiFuse", "Part::MultiCommon"}
+
+
+class DraftFault(Exception):
+    """Only small, typed modelling failures travel back across the runner boundary."""
+    def __init__(self, kind, **where):
+        self.data = {"kind": kind, **where}
+
+
+def check_geometry(doc):
+    try:
+        recompute(doc)
+    except (Part.OCCError, ValueError):
+        for ordinal, obj in enumerate(doc.Objects, 1):
+            if not obj.isValid():
+                if obj.TypeId in BOOLEANS:
+                    raise DraftFault("BooleanFailed", object=ordinal, operation=obj.TypeId) from None
+                raise DraftFault("RecomputeFailed", object=ordinal) from None
+        raise DraftFault("RecomputeFailed") from None
 
 
 def inspect(doc, names):
@@ -26,9 +45,9 @@ def inspect(doc, names):
     if (not isinstance(names, list) or not 1 <= len(names) <= 8 or
             len(set(names)) != len(names) or not 1 <= len(doc.Objects) <= 100):
         raise ValueError("Expected distinct final FreeCAD features")
-    recompute(doc)
+    check_geometry(doc)
     owned, drivers, tips, parts = set(), {}, [], []
-    for name in names:
+    for number, name in enumerate(names, 1):
         tip = doc.getObject(name)
         if tip is None or tip.Name != name or (len(names) > 1 and (
                 name == "model" or not name.isascii() or not name.isidentifier() or len(name) > 100)):
@@ -47,8 +66,17 @@ def inspect(doc, names):
                 for prop in obj.PropertiesList:
                     if obj.getTypeIdOfProperty(prop) == "App::PropertyLength" and not obj.getEditorMode(prop):
                         lengths[f"{obj.Name}.{prop}"] = getattr(obj, prop).Value
-        if not lengths or not tip.Shape.isValid() or len(tip.Shape.Solids) != 1 or tip.Shape.Volume <= 0:
-            raise ValueError("Each FreeCAD part must be one editable solid")
+        if not lengths:
+            raise ValueError("Each FreeCAD part must be editable")
+        operation = {"operation": tip.TypeId} if tip.TypeId in BOOLEANS else {}
+        try:
+            shape = tip.Shape
+            if shape.isNull() or not shape.Solids:
+                raise DraftFault("EmptySolid", part=number, **operation)
+            if not shape.isValid() or len(shape.Solids) != 1 or shape.Volume <= 0:
+                raise DraftFault("InvalidSolid", part=number, **operation)
+        except Part.OCCError:
+            raise DraftFault("InvalidSolid", part=number, **operation) from None
         drivers.update(lengths)
         tips.append(tip)
         parts.append({"tip": name, "driver": next(iter(lengths))})
@@ -66,14 +94,12 @@ def author():
         if (len(sys.argv) != 3 or not exc.lineno or
                 exc.filename != str(Path.cwd() / "cad_project/model.py")):
             raise
-        fault = {"kind": "SyntaxError", "line": exc.lineno}
-        os.write(int(sys.argv[2]), json.dumps(fault).encode("ascii"))
-        raise SystemExit(65) from None
+        raise DraftFault("SyntaxError", line=exc.lineno) from None
     doc = App.newDocument("Model")
     try:
         try:
             output = make_model(doc)
-        except (AttributeError, TypeError, ValueError, NameError) as exc:
+        except (AttributeError, TypeError, ValueError, NameError, Part.OCCError) as exc:
             # Only a failure in the draft itself can invite a patch. Never
             # forward exception text, locals, paths or a FreeCAD console log.
             frame = exc.__traceback__
@@ -82,10 +108,11 @@ def author():
             if (len(sys.argv) != 3 or
                     frame.tb_frame.f_code.co_filename != str(Path.cwd() / "cad_project/model.py")):
                 raise
-            fault = {"kind": type(exc).__name__, "line": frame.tb_lineno}
-            os.write(int(sys.argv[2]), json.dumps(fault).encode("ascii"))
-            raise SystemExit(65) from None
+            kind = "KernelError" if isinstance(exc, Part.OCCError) else type(exc).__name__
+            raise DraftFault(kind, line=frame.tb_lineno) from None
         outputs = output if isinstance(output, (list, tuple)) else [output]
+        if not outputs or any(obj is None for obj in outputs):
+            raise DraftFault("EmptySolid")
         names = [obj.Name for obj in outputs]
         inspect(doc, names)
         for obj in doc.Objects:
@@ -143,11 +170,14 @@ def readback():
         brep = Path("model.brep")
         body.exportBrep(str(brep.resolve()))
         shape = Part.read(str(brep.resolve()))
-        if not shape.isValid() or len(shape.Solids) != len(tips):
-            raise ValueError("Incorrect number of saved solids")
-        for original, solid, part in zip(bodies, shape.Solids, parts, strict=True):
-            if original.cut(solid).Volume > 1e-5 or solid.cut(original).Volume > 1e-5:
-                raise ValueError("Saved solid differs from its native feature tree")
+        if shape.isNull() or not shape.isValid() or len(shape.Solids) != len(tips):
+            raise DraftFault("ReadbackMismatch")
+        for number, (original, solid, part) in enumerate(zip(bodies, shape.Solids, parts, strict=True), 1):
+            try:
+                if original.cut(solid).Volume > 1e-5 or solid.cut(original).Volume > 1e-5:
+                    raise DraftFault("ReadbackMismatch", part=number)
+            except Part.OCCError:
+                raise DraftFault("ReadbackMismatch", part=number) from None
             if multi:
                 part.update(volume_mm3=solid.Volume, center_mm=list(solid.CenterOfMass))
         provenance = {"parts": parts} if multi else parts[0]
@@ -164,4 +194,12 @@ def readback():
 
 
 if __name__ == "__main__":
-    {"author": author, "readback": readback}[sys.argv[1]]()
+    phase = sys.argv[1]
+    try:
+        {"author": author, "readback": readback}[phase]()
+    except DraftFault as exc:
+        # No traceback, paths, labels, stringified objects or kernel text.
+        # File, process and policy failures deliberately bypass this channel.
+        payload = json.dumps(dict(exc.data, phase=phase), separators=(",", ":"))
+        os.write(int(sys.argv[2]), payload.encode("ascii"))
+        raise SystemExit(65) from None

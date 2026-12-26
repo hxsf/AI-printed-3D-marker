@@ -136,6 +136,9 @@ impl Host<'_> {
                     );
                 }
                 Request::InspectModel | Request::InspectPart(_) => {
+                    if matches!(self.work.task, super::Task::Repair { .. }) {
+                        return Err(INVALID);
+                    }
                     let archived = project()?;
                     let (receipt, message) = if let Request::InspectPart(number) = &req {
                         (
@@ -193,7 +196,9 @@ impl Host<'_> {
                         self.row,
                         &format!(
                             "读取{} {path} 第 {first_line}–{last_line} 行",
-                            if self.candidate.is_some() {
+                            if matches!(self.work.task, super::Task::Repair { .. }) {
+                                "失败草稿"
+                            } else if self.candidate.is_some() {
                                 "本轮草稿"
                             } else {
                                 "所选版本"

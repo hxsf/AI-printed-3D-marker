@@ -148,6 +148,42 @@ impl SourceEdit {
         Ok(ranges)
     }
 
+    /// Rebase the live edit grant onto a corrected draft. A quoted fragment may
+    /// include immutable context for uniqueness, but its changed bytes must
+    /// belong to one surviving replacement. Never widen the grant to the quote.
+    pub(crate) fn corrected_ranges(
+        &self,
+        draft: &str,
+        allowed: &[Range<usize>],
+    ) -> Result<Vec<Range<usize>>> {
+        let mut next = allowed.to_vec();
+        for edit in self.locate(draft)? {
+            let range = edit.original;
+            let owner = allowed
+                .iter()
+                .position(|span| {
+                    let start = range.start.max(span.start);
+                    let end = range.end.min(span.end);
+                    start < end
+                        && edit
+                            .after
+                            .strip_prefix(&draft[range.start..start])
+                            .is_some_and(|rest| rest.ends_with(&draft[end..range.end]))
+                })
+                .ok_or_else(conflict)?;
+            for (index, span) in allowed.iter().enumerate() {
+                if index == owner {
+                    next[index].end = next[index].end + edit.after.len() - range.len();
+                } else if span.start >= allowed[owner].end {
+                    next[index].start = next[index].start + edit.after.len() - range.len();
+                    next[index].end = next[index].end + edit.after.len() - range.len();
+                }
+            }
+        }
+        next.retain(|span| !span.is_empty());
+        Ok(next)
+    }
+
     pub fn apply(&self, source: Option<&str>) -> Result<String> {
         match (self, source) {
             (Self::Create { text, .. }, None) => Ok(text.clone()),

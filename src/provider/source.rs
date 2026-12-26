@@ -26,7 +26,7 @@ mod measurement;
 mod repair;
 mod review;
 use repair::RepairGrant;
-pub(crate) use repair::{DraftError, repair_failed};
+pub(crate) use repair::{DraftError, RepairDecision, repair_failed};
 pub(crate) use review::{Decision, ReviewGrant, Subject};
 
 #[derive(Deserialize)]
@@ -361,12 +361,6 @@ fn native_window(
     Ok(Some((from + 1, to, rows[from..to].join("\n"))))
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Patch {
-    changes: Vec<Replacement>,
-}
-
 // Serialize the tool fields from the same type that decodes the call.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -439,7 +433,6 @@ enum Outcome {
     },
     Create(ManagedRoot),
     Ask(String, Value),
-    Repair(String),
 }
 
 fn progress(db: &Connection, row: &Value, message: &str, tool: SourceObservation) -> Result<()> {
@@ -496,7 +489,10 @@ enum Task {
     Source,
     Imported,
     Review,
-    Repair,
+    Repair {
+        // Private Worker field. Only line hints travel to the provider.
+        writable: Option<Vec<std::ops::Range<usize>>>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -610,21 +606,6 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
     if matches!(work.task, Task::Create) {
         return propose_root(worker, &work.input).await;
     }
-    if matches!(work.task, Task::Repair) {
-        return match worker.request(&work.input, false, true).await? {
-            Wire::Call { tool, arguments } if tool == "patch_and_build" => {
-                Ok(Outcome::Repair(arguments))
-            }
-            Wire::Reply { reply } if !reply.trim().is_empty() => {
-                // Keep the explanation separate from the measured build result.
-                worker
-                    .call(Request::Comment(reply.trim().chars().take(320).collect()))
-                    .await?;
-                Err(INVALID)
-            }
-            _ => Err(INVALID),
-        };
-    }
     let mut input = work.input.clone();
     let project = work.project.as_ref().ok_or(INVALID)?;
     let files = &project.files;
@@ -632,7 +613,7 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
     let picks = &project.picks;
     let elements = measurement::eligible_elements(picks);
     dialogue::restore_reads(project, &mut input)?;
-    let reviewing = matches!(work.task, Task::Review);
+    let reviewing = matches!(work.task, Task::Review | Task::Repair { .. });
     // The model can reply, ask or propose a build. The supervisor may cancel
     // at any await. A measurement or a conflict always returns to the model.
     loop {
@@ -749,7 +730,9 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                     gaps.remove(0);
                 }
             }
-            Wire::Call { tool, arguments } if tool == "inspect_model" => {
+            Wire::Call { tool, arguments }
+                if tool == "inspect_model" && input.get("revision").is_some() =>
+            {
                 if serde_json::from_str::<Value>(&arguments).ok() != Some(json!({})) {
                     input["error"] = json!({"tool":tool,"ok":false,"code":"invalid_arguments",
                         "retry":"The revision is bound. Use {}."});
@@ -866,7 +849,16 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                         "retry":"Quote unique non-overlapping fragments from the visible reads. All changes use the original file."});
                     continue;
                 };
-                if !matches!(work.task, Task::Source | Task::Review) {
+                if let Task::Repair {
+                    writable: Some(spans),
+                } = &work.task
+                    && edit.corrected_ranges(&files[edit.path()], spans).is_err()
+                {
+                    input["error"] = json!({"tool":tool,"ok":false,"code":"outside_edit",
+                        "retry":"Change only text introduced by the failed patch. Preserve all surrounding context or explain the conflict."});
+                    continue;
+                }
+                if !matches!(work.task, Task::Source | Task::Review | Task::Repair { .. }) {
                     return Err(INVALID);
                 }
                 let intent = intent.trim();
