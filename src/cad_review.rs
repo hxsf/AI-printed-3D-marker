@@ -18,6 +18,7 @@ use std::{
 use tempfile::TempDir;
 use tokio::{process::Command, sync::Semaphore, time::timeout};
 
+mod project;
 mod warm_section;
 
 const DEADLINE: Duration = Duration::from_secs(30);

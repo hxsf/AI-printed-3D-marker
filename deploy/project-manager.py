@@ -22,6 +22,7 @@ IDLE_SECONDS = 600
 MIB = 1024 * 1024
 # Maximum request and response bytes per frame, then execution deadline in seconds.
 BUDGET = {"plan": (6 * MIB, 4 * MIB, 180), "stage": (4 * MIB, 4 * MIB, 30),
+          "query": (16 * MIB, 4 * MIB, 60),
           "build": (64 * MIB, 12 * MIB, 90)}
 AGENT = "/app/bin/cad-agent"
 # Match Docker::build_source. Only this one-shot container executes project code.
@@ -102,7 +103,9 @@ class Manager:
     async def docker(self, *args):
         child = await self.spawn(*args)
         try:
-            out, _ = await asyncio.wait_for(child.communicate(), 15)
+            # VFS rootless daemons may need longer to copy the FreeCAD image.
+            deadline = 90 if args[0] in ("create", "rm") else 15
+            out, _ = await asyncio.wait_for(child.communicate(), deadline)
             if child.returncode:
                 raise RuntimeError
             return out.decode("ascii").strip()
@@ -118,6 +121,11 @@ class Manager:
                                     "--", os.environ["MARKER_WORKER_IMAGE"])
         image, volumes = details.split(" ", 1)
         if not re.fullmatch("sha256:[a-f0-9]{64}", image) or json.loads(volumes):
+            raise RuntimeError
+        expected = os.environ["MARKER_IMAGE_TAG"]
+        actual = await self.docker("image", "inspect", "--format",
+                                   '{{index .Config.Labels "org.opencontainers.image.revision"}}', image)
+        if not re.fullmatch("[0-9a-f]{40}", expected) or actual != expected:
             raise RuntimeError
         self.image = image
         await self.sweep()
@@ -239,7 +247,8 @@ class Manager:
             else:
                 worker = await self.acquire(key)
                 cid = worker.cid
-                command = ("exec", "-i", cid, AGENT, op)
+                command = (("exec", "-i", cid, "python", "-I", "-B", "/app/cad_samples/review/project.py")
+                           if op == "query" else ("exec", "-i", cid, AGENT, op))
             if reader.at_eof():
                 raise ConnectionError
             child = await self.spawn(*command, interactive=True)

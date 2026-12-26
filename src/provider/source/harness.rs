@@ -72,7 +72,7 @@ impl Host<'_> {
         Ok(())
     }
 
-    async fn call(&self, req: Request) -> Reply<Value> {
+    async fn call(&self, req: Request, scope: Option<&Scope>) -> Reply<Value> {
         let id = self.row["id"].as_str().ok_or(RESTART)?;
         let rev = self.row["input_revision"].as_i64().ok_or(RESTART)?;
         let sid = self.row["session_id"].as_str().ok_or(RESTART)?;
@@ -151,13 +151,13 @@ impl Host<'_> {
                         .iter()
                         .all(|n| measurement::eligible_elements(&project.picks).contains(n)) =>
             {
-                measurement::gap(self.store, self.row, project, cad, pair).await
+                measurement::gap(self.store, self.row, project, cad, pair, scope).await
             }
             Request::Interference(parts)
                 if parts[0] != parts[1]
                     && parts.iter().all(|p| project.picks.owners.contains(p)) =>
             {
-                measurement::interference(self.store, self.row, project, cad, parts).await
+                measurement::interference(self.store, self.row, project, cad, parts, scope).await
             }
             _ => Err(INVALID),
         }
@@ -207,14 +207,16 @@ impl Host<'_> {
                         if calls > MAX_CALLS || exchanges > MAX_CALLS * 3 {
                             return Err(INVALID.into());
                         }
-                        let data = self.call(req).await?;
+                        let data = self.call(req, Some(scope)).await?;
                         let mut line = serde_json::to_vec(&data).map_err(|_| INVALID)?;
                         line.push(b'\n');
                         io.get_mut().write_all(&line).await.map_err(|_| BROKEN)?;
                     }
                     Frame::Done(result) => {
                         // No partial decision can create a revision.
-                        if calls == 0 || io.read_u8().await.is_ok() {
+                        if calls == 0
+                            || !matches!(io.read_u8().await, Err(e) if e.kind()==std::io::ErrorKind::UnexpectedEof)
+                        {
                             return Err(BROKEN.into());
                         }
                         return result;
@@ -267,7 +269,7 @@ impl Worker<'_> {
     }
     pub(super) async fn call(&self, req: Request) -> Reply<Value> {
         match self {
-            Self::Local(host) => host.call(req).await,
+            Self::Local(host) => host.call(req, None).await,
             Self::Project => {
                 send(Frame::Request(req))?;
                 read(MAX_FRAME)

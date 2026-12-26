@@ -58,11 +58,14 @@ def measure_distance(snapshot, points):
 
 
 def measure_gap(snapshot, references):
+    return measure_gap_on_shape(*load_snapshot(snapshot), references)
+
+
+def measure_gap_on_shape(manifest, index, shape, references):
     """One closest pair on the trimmed elements, in reference order. Zero does not imply overlap."""
     if (not isinstance(references, list) or len(references) != 2
             or not all(isinstance(ref, dict) for ref in references) or references[0] == references[1]):
         raise ValueError("Select two different CAD faces or edges")
-    manifest, index, shape = load_snapshot(snapshot)
     if index["units"] != "mm":
         raise ValueError("Expected a millimetre snapshot")
     identity = manifest["identity"]
@@ -115,8 +118,11 @@ def measure_circle(snapshot, reference):
 
 
 def interference(directory, left, right):
-    manifest, index, shape = load_snapshot(directory)
-    # load_snapshot checks this order against BREP face and edge ownership.
+    return interference_on_shape(*load_snapshot(directory), left, right)
+
+
+def interference_on_shape(manifest, index, shape, left, right):
+    # Both readers check this order against BREP face and edge ownership.
     # FCStd label maps may be sorted on disk and labels need not be unique.
     names = index.get("parts", [])
     if left == right or left not in names or right not in names or index["units"] != "mm":

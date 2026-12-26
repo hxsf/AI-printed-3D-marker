@@ -43,6 +43,7 @@ pub(super) async fn gap(
     project: &Project,
     cad: &CadWorker,
     pair: [usize; 2],
+    scope: Option<&crate::project_runtime::Scope>,
 ) -> std::result::Result<Value, &'static str> {
     let base = row["base_preview_id"].as_str().ok_or(RESTART)?;
     let [a, b] = pair;
@@ -50,10 +51,11 @@ pub(super) async fn gap(
     let right = project.picks.get(b).ok_or(RESTART)?;
     let references = [left.reference.clone(), right.reference.clone()];
     let checked = cad
-        .query(
+        .model_query(
             store.clone(),
             base.to_owned(),
             CadReviewInput::MeasureGap { references },
+            scope,
         )
         .await
         .map_err(|_| "未能测量这两个面或边的最短距离，请检查标注是否属于同一版。")?;
@@ -105,15 +107,17 @@ pub(super) async fn interference(
     project: &Project,
     cad: &CadWorker,
     parts: [String; 2],
+    scope: Option<&crate::project_runtime::Scope>,
 ) -> std::result::Result<Value, &'static str> {
     let base = row["base_preview_id"].as_str().ok_or(RESTART)?;
     let checked = cad
-        .query(
+        .model_query(
             store.clone(),
             base.to_owned(),
             CadReviewInput::PartInterference {
                 parts: parts.clone(),
             },
+            scope,
         )
         .await
         .map_err(|_| "未能计算同版实体交集，请重新选择两件后重试。")?;

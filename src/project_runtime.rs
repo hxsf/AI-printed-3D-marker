@@ -23,6 +23,7 @@ pub(crate) struct Scope {
 pub(crate) enum Operation {
     Plan,
     Stage,
+    Query,
     Build,
     Settle,
 }
@@ -45,7 +46,7 @@ impl ProjectRuntime {
     }
 
     async fn connect(&self, header: serde_json::Value) -> Result<UnixStream> {
-        timeout(Duration::from_secs(45), async {
+        timeout(Duration::from_secs(120), async {
             let mut stream = UnixStream::connect(&self.0)
                 .await
                 .map_err(|_| unavailable())?;
@@ -89,6 +90,7 @@ impl Scope {
         let op = match operation {
             Operation::Plan => "plan",
             Operation::Stage => "stage",
+            Operation::Query => "query",
             Operation::Build => "build",
             Operation::Settle => "settle",
         };
