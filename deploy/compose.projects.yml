@@ -1,0 +1,50 @@
+# Merge with compose.yml. The scheduler is the only Docker client.
+# The worker image is also the frozen template for each project process
+# and for each disposable, disconnected Python/FreeCAD execution.
+services:
+  api:
+    environment:
+      MARKER_BROKER_SOCKET: /run/marker/manager.sock
+      MARKER_PROVIDER_ACCESS_FILE: /run/marker-auth/access
+    depends_on:
+      manager:
+        condition: service_healthy
+    volumes:
+      - project-control:/run/marker:ro
+      - project-auth:/run/marker-auth
+    stop_grace_period: 75s
+  manager:
+    image: "${WORKER_IMAGE:-ghcr.io/hxsf/ai-printed-3d-marker-worker:${IMAGE_TAG:?Set IMAGE_TAG}}"
+    pull_policy: always
+    # Root *inside the rootless user namespace* maps to the daemon owner.
+    # No ports, daemon network, project files, API data or provider settings.
+    user: "0:10001"
+    network_mode: none
+    entrypoint: ["python", "-I", "-B", "/app/deploy/project-manager.py"]
+    environment:
+      DOCKER_HOST: unix:///run/docker.sock
+      MARKER_STACK_ID: "${COMPOSE_PROJECT_NAME:?Set a Compose project name}"
+      MARKER_IMAGE_TAG: "${IMAGE_TAG:?Set IMAGE_TAG}"
+      MARKER_WORKER_IMAGE: "${WORKER_IMAGE:-ghcr.io/hxsf/ai-printed-3d-marker-worker:${IMAGE_TAG:?Set IMAGE_TAG}}"
+    volumes:
+      - project-control:/run/marker
+      - type: bind
+        source: "${MARKER_DOCKER_SOCKET:-${XDG_RUNTIME_DIR:-/run/user/1000}/docker.sock}"
+        target: /run/docker.sock
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=32m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 90s
+    healthcheck:
+      test: ["CMD","python","-I","-B","-c","import socket; s=socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect('/run/marker/manager.sock'); s.close()"]
+      interval: 5s
+      timeout: 4s
+      start_period: 45s
+      retries: 6
+volumes:
+  project-control:
+  project-auth:

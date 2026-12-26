@@ -1,0 +1,6 @@
+# Default 3D modeling workbench. Run from the repository root with a
+# matching immutable API / Worker pair on the same rootless Docker daemon.
+include:
+  - path:
+      - ./deploy/compose.yml
+      - ./deploy/compose.projects.yml

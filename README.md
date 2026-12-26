@@ -17,7 +17,23 @@
 
 ## 单机启动工作台
 
-**对话建模使用 managed。** 模型自主选择追问、查看几何、读取源码和提交构建。普通消息在未启用模型时只保存原文与附件。
+**默认用 Docker Compose 启动项目建模。** 模型自主选择追问、查看几何、读取源码和提交构建。普通消息在未启用模型时只保存原文与附件。
+
+根目录的 [Compose](docs/compose-deployment.md) 共用一套 Web 和 API，按项目启动 Agent Worker。模型调用、工具循环和 CAD 查询在项目 Worker 中完成，项目代码在同一镜像派生的无网容器中执行。建模会话与标注按项目和版本绑定，默认不共享跨项目记忆。
+
+在 Linux 上使用同一个 rootless Docker 守护进程和 Compose 2.20.3 或更新版本。需要包含项目调度器的同一提交的 API 和 Worker 镜像。先核对发布记录，旧版镜像不会因更新仓库而具备这些能力。
+
+```sh
+export IMAGE_TAG=已发布配对镜像的40位提交SHA
+export MARKER_DOCKER_SOCKET="$XDG_RUNTIME_DIR/docker.sock"
+export DOCKER_HOST="unix://$MARKER_DOCKER_SOCKET"
+docker compose up -d --no-build --wait
+docker compose exec -T api cat /run/marker-auth/access
+```
+
+最后一行在本机显示工作台口令。打开 `http://127.0.0.1:3000`，在「模型设置」解锁并设置模型。不要把口令写进仓库或发给其他人。首次使用、备份和端口配置见[部署指南](docs/compose-deployment.md)。
+
+### 直接在宿主机启动
 
 Debian 13 x86_64 可使用 [Actions 受管建模安装包](docs/single-host-deployment.md#下载-actions-安装包)。从对应提交生成的运行记录下载，解压后执行 `bash managed`，无需自己编译或构建镜像。
 
@@ -29,7 +45,7 @@ Debian 13 x86_64 可使用 [Actions 受管建模安装包](docs/single-host-depl
 
 ### 仅导入、复核和切片
 
-[API + Worker Compose](docs/compose-deployment.md) 支持显式导入 STEP、核对已有归档和可选的本机切片。两服务不接触宿主 Docker socket。需要模型生成或修改源码时，请使用上面的受管入口。
+[API + Worker Compose](docs/compose-deployment.md) 支持显式导入 STEP、核对已有归档和可选的本机切片。两服务不接触宿主 Docker socket。需要对话建模时，使用根目录的 Compose 或上面的宿主机入口。
 
 启用[本地 H2C 切片](docs/compose-deployment.md#可选的-worker-切片)后，可以审批正在查看的归档模型，确认切片并加入本机待打印队列。从队列可复核原版模型和每盘刀路。队列不会向打印机发送作业。
 

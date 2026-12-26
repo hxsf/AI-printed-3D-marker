@@ -1,6 +1,36 @@
-# 单机 API + Worker 部署
+# 单机 Compose 部署
 
-这组容器用于 STEP 导入、归档复核和可选切片。首次启动没有预置项目。API 提供 Web、会话、几何查询和归档。独立 Worker 串行处理 STEP 转换及已授权的切片。此模式没有模型设置或建模任务看板。需要对话建模时使用 [managed 工作台](../deploy/provider.md)。
+## 默认入口 · 按项目运行对话建模
+
+根目录的 `compose.yaml` 合并 `deploy/compose.yml` 和 `deploy/compose.projects.yml`。浏览器共用一个 Web/API，项目归属由 API 从会话记录解析。项目首次需要模型或 CAD 时，manager 启动该项目的 Agent Worker，后续会话可复用同一个容器。每次对话独立启动工具循环，模型获得当前会话的上下文。不同项目有不同容器和网络，不自动共享记忆。空闲约十分钟后回收，历史和版本留在 API 归档中。
+
+在 Linux x86_64 主机准备 **rootless Docker**、Compose 插件 2.20.3 或更新版本，以及包含这套入口的同一提交的 API 和 Worker 镜像。请先从发布记录确认实际可用的镜像和完整 SHA。仓库推送不会自动发布镜像，旧的双容器发布缺少项目调度器。使用专属于工作台的普通系统账号运行 rootless 守护进程。只在本机或受控的 SSH 隧道内访问工作台。
+
+```sh
+# 在仓库根目录执行。若守护进程使用其他路径，替换下面的 socket。
+export MARKER_DOCKER_SOCKET="$XDG_RUNTIME_DIR/docker.sock"
+export DOCKER_HOST="unix://$MARKER_DOCKER_SOCKET"
+export IMAGE_TAG=已发布配对镜像的40位小写提交SHA
+# 可选 export MARKER_PORT=13000
+docker compose up -d --no-build --wait
+docker compose ps
+docker compose exec -T api cat /run/marker-auth/access
+```
+
+最后一条命令仅供本人在可信终端读取口令。打开 `http://127.0.0.1:3000/`（改过端口时使用实际端口），进入「模型设置」，用口令解锁，设置 HTTPS 地址、模型与 Key。刷新后重新解锁，API 重启后重新配置模型。详见[模型设置](../deploy/provider.md)。未启用模型时普通发送只保存消息。不要在局域网明文 HTTP 页面输入口令或 Key。
+
+- `api` 管理 Web、会话、授权、归档和事件，只有它挂载 `api-data` 和私有口令卷 `project-auth`。它仅使用 `project-control` 中的专用 Unix socket 调度。
+- `manager` 是唯一挂载 rootless Docker socket 的受信服务。它没有网络、API 数据卷或对外端口。容器 UID 0 映射到该守护进程的普通宿主用户。它校验 Worker 镜像的提交标签并按本地镜像 ID 创建容器。不要给它系统级 Docker socket。
+- 项目 Worker 运行模型客户端与工具循环、源码操作和几何查询。执行项目代码时使用同一个 Worker 镜像单独创建无网络、无挂载的短命容器。模型配置只交给获准请求的客户端。常驻 `worker` 只处理 STEP 导入和可选切片，不能领取项目建模请求。
+- 停止时在同一目录运行 `docker compose down`，保留数据卷。正常停止会回收动态容器，意外中断时同名栈下次启动清理残留。备份时先停止并保护好 `api-data`、`worker-work` 和 `project-auth`。控制卷只有临时套接字，无需恢复。
+- 从旧栈升级须先停服务并备份，在同一 rootless 守护进程上沿用相同 Compose 项目名（`export COMPOSE_PROJECT_NAME=原项目名`）。不同守护进程不共享数据卷。使用新的项目名会创建空卷。项目名只标识部署栈，与浏览器中的项目不同。
+- 启用 H2C 时按下文准备 Bambu Studio，保持同一项目名，使用 `docker compose -f deploy/compose.yml -f deploy/compose.projects.yml -f deploy/compose.bambu.yml up -d --no-build --wait`。停止时也使用相同的三个文件。
+
+## 只启动 STEP、复核和可选切片
+
+以下命令单独指定 `deploy/compose.yml`，用于只需要导入、复核与切片的情况。这个入口无需项目调度器。
+
+这组容器用于 STEP 导入、归档复核和可选切片。首次启动没有预置项目。API 提供 Web、会话、几何查询和归档。独立 Worker 串行处理 STEP 转换及已授权的切片。此模式没有模型设置或建模任务看板。需要对话建模时使用上方默认入口。
 
 ## 配对升级与执行授权
 

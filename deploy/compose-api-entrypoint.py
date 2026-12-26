@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Initialize only a dedicated single-worker API volume, then serve the API."""
+"""Shared API. The optional project broker has a private control volume."""
 import os
 from pathlib import Path
 import re
+import secrets
 import signal
 import subprocess
 import sys
@@ -34,12 +35,30 @@ def prepare_volume():
 
 def main():
     validate_revision(os.environ.get('MARKER_IMAGE_TAG', ''))
+    broker = os.environ.get("MARKER_BROKER_SOCKET")
+    if broker and os.environ.get("MARKER_API_REVISION") != os.environ["MARKER_IMAGE_TAG"]:
+        raise RuntimeError("API image revision does not match IMAGE_TAG.")
     prepare_volume()
     READY.unlink(missing_ok=True)
     command = [
         '/app/bin/marker-api', '--single-worker', '--web-dir', '/app/web/dist',
         '--cad-python', sys.executable, '--data-dir', str(DATA), '--bind', '0.0.0.0:3000',
     ]
+    if broker:
+        # The user reads this local token explicitly. Never put it in logs,
+        # image metadata, the project database or the shared control directory.
+        access = Path(os.environ["MARKER_PROVIDER_ACCESS_FILE"])
+        if access != Path("/run/marker-auth/access") or not Path(broker).is_socket():
+            raise RuntimeError("Missing dedicated access directory or project manager socket.")
+        try:
+            fd = os.open(access, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            if access.is_symlink() or not access.is_file():
+                raise RuntimeError("Invalid workbench access file")
+        else:
+            with os.fdopen(fd, "w", encoding="ascii") as out:
+                out.write(secrets.token_hex(32) + "\n")
+        command += ["--project-manager-socket", broker]
     child = subprocess.Popen(command, cwd='/app')
 
     def stop(_signum=None, _frame=None):
@@ -51,7 +70,7 @@ def main():
     signal.signal(signal.SIGINT, stop)
     try:
         opener = build_opener(ProxyHandler({}))
-        for _ in range(120):
+        for _ in range(300 if broker else 120):
             if child.poll() is not None:
                 return child.returncode or 1
             try:
@@ -63,12 +82,12 @@ def main():
         else:
             raise RuntimeError('Single-worker API did not become healthy within the startup window.')
         READY.write_text('ready\n')
-        print("Single-worker API ready for review and read-only STEP imports.", flush=True)
+        print("Project modeling API ready." if broker else "STEP import and review API ready.", flush=True)
         return child.wait()
     finally:
         stop()
         try:
-            child.wait(timeout=20)
+            child.wait(timeout=65 if broker else 20)
         except subprocess.TimeoutExpired:
             child.kill()
             child.wait()

@@ -117,7 +117,7 @@ class Manager:
         security = json.loads(await self.docker("info", "--format", "{{json .SecurityOptions}}"))
         if "name=rootless" not in security:
             raise RuntimeError
-        details = await self.docker("image", "inspect", "--format", "{{.Id}} {{json .Config.Volumes}}",
+        details = await self.docker("image", "inspect", "--format", '{{.Id}} {{json (index .Config "Volumes")}}',
                                     "--", os.environ["MARKER_WORKER_IMAGE"])
         image, volumes = details.split(" ", 1)
         if not re.fullmatch("sha256:[a-f0-9]{64}", image) or json.loads(volumes):
