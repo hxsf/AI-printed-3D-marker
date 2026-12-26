@@ -1,7 +1,7 @@
 // The workbench unlock permits local file builds without a configured
 // provider. Only a versioned grant may authorize a model request.
 let fileToken: string | undefined
-let active: { token: string; version: string; managed: boolean } | undefined
+let active: { token: string; version: string } | undefined
 const listeners = new Set<() => void>()
 
 export function subscribeAccess(notify: () => void) {
@@ -13,9 +13,9 @@ export function managedFileToken() { return fileToken }
 export function managedFilesEnabled() { return Boolean(fileToken) }
 export function activeProvider() { return active }
 
-export function unlock(token: string, version?: string, managed = false) {
-  fileToken = managed ? token : undefined
-  active = token && version ? { token, version, managed } : undefined
+export function unlock(token: string, version?: string) {
+  fileToken = token
+  active = token && version ? { token, version } : undefined
   listeners.forEach(notify => notify())
 }
 

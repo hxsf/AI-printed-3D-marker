@@ -9,7 +9,6 @@ web=${MARKER_WEB_DIR:-./web/dist}
 python=${MARKER_CAD_PYTHON:-./.venv/bin/python}
 image=${MARKER_AGENT_IMAGE:-marker-agent:local}
 source_image=${MARKER_SOURCE_AGENT_IMAGE:-}
-initial_project_decision=${MARKER_INITIAL_PROJECT_DECISION:-}
 feedback_storage_bytes=${MARKER_FEEDBACK_STORAGE_BYTES:-}
 socket=${MARKER_DOCKER_SOCKET:-${XDG_RUNTIME_DIR:+${XDG_RUNTIME_DIR}/docker.sock}}
 socket=${socket:-/var/run/docker.sock}
@@ -30,7 +29,7 @@ case ${1:-help} in
     security=$(docker_local info --format '{{range .SecurityOptions}}{{println .}}{{end}}') \
       || fail "Cannot reach rootless Docker at $socket. Set MARKER_DOCKER_SOCKET."
     [[ $'\n'$security$'\n' == *$'\nname=rootless\n'* ]] || fail "Docker at $socket is not rootless."
-    cargo build --locked --release --bins --target-dir target
+    cargo build --locked --release --bin marker-api --bin cad-agent --target-dir target
     npm ci --prefix web
     npm run --prefix web build
     extra=()
@@ -54,15 +53,14 @@ case ${1:-help} in
     if [[ -n $feedback_storage_bytes ]]; then
       options+=(--feedback-storage-bytes "$feedback_storage_bytes")
     fi
+    require "$python"
     if [[ $1 == managed ]]; then
-      [[ ${MARKER_SCRIPTED_REPLAY:-0} == 0 && -z $initial_project_decision ]] \
-        || fail "Managed modelling uses the configured provider. Unset MARKER_SCRIPTED_REPLAY and MARKER_INITIAL_PROJECT_DECISION."
-      require "$python"
       data=${MARKER_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/marker/managed}
-      # The access token unlocks local settings. Never accept a model key on
-      # the command line or put the token in the web tree, data or process log.
-      access=${MARKER_PROVIDER_ACCESS_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/marker/managed-access}
-      python3 -I -B - "$access" "$web" "$data" <<'PY'
+    fi
+    # The access token unlocks local settings. Never accept a model key on
+    # the command line or put the token in the web tree, data or process log.
+    access=${MARKER_PROVIDER_ACCESS_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/marker/managed-access}
+    python3 -I -B - "$access" "$web" "$data" <<'PY'
 import os, secrets, stat, sys
 from pathlib import Path
 
@@ -83,35 +81,17 @@ except FileNotFoundError:
 if not stat.S_ISREG(mode) or mode & 0o077 or not os.access(access, os.R_OK):
     sys.exit("Use a readable private file (0600 or 0400) for the local access token.")
 PY
-      export MARKER_PROVIDER_ACCESS_FILE="$access"
-      printf '本机受管建模 · 数据目录 %s\n' "$data" >&2
-      printf '模型设置的访问口令请在本机查看，勿分享。另开终端运行 cat -- %q\n' "$(realpath -- "$access")" >&2
-    else
+    export MARKER_PROVIDER_ACCESS_FILE="$access"
+    printf '本机受管建模 · 数据目录 %s\n' "$data" >&2
+    printf '模型设置的访问口令请在本机查看，勿分享。另开终端运行 cat -- %q\n' "$(realpath -- "$access")" >&2
+    if [[ $1 == run ]]; then
       [[ -n ${BAMBU_STUDIO:-} ]] || fail "Set BAMBU_STUDIO to the installed Bambu Studio CLI executable."
       [[ -n ${BAMBU_PROFILES:-} ]] || fail "Set BAMBU_PROFILES to the same release's resources/profiles/BBL directory."
       options+=(--bambu-studio "$BAMBU_STUDIO" --bambu-profiles "$BAMBU_PROFILES")
-      if [[ ${MARKER_SCRIPTED_REPLAY:-0} == 1 ]]; then options+=(--scripted-replay); fi
-      if [[ -n $source_image && ${MARKER_SCRIPTED_REPLAY:-0} != 1 ]]; then
-        fail "MARKER_SOURCE_AGENT_IMAGE requires MARKER_SCRIPTED_REPLAY=1 for run. Use managed for model-driven CAD."
-      fi
-      if [[ -n $initial_project_decision ]]; then
-        [[ ${MARKER_SCRIPTED_REPLAY:-0} == 1 ]] \
-          || fail "MARKER_INITIAL_PROJECT_DECISION requires MARKER_SCRIPTED_REPLAY=1."
-        [[ -f $initial_project_decision && -r $initial_project_decision && -x $initial_project_decision ]] \
-          || fail "MARKER_INITIAL_PROJECT_DECISION must name a readable executable file: $initial_project_decision"
-        options+=(--initial-project-decision "$initial_project_decision")
-      fi
     fi
     if [[ -n $source_image ]]; then options+=(--source-agent-image "$source_image"); fi
     exec "$api" --data-dir "$data" --bind "$bind" --web-dir "$web" \
       --cad-python "$python" --docker-socket "$socket" --agent-image "$image" "${options[@]}"
-    ;;
-  seed)
-    require python3
-    [[ -x $bins/fake-agent ]] || fail "Sample importer missing. Run deploy/workbench build."
-    umask 077
-    exec python3 web/scripts/seed-review.py --api "${MARKER_URL:-http://$bind}" \
-      --bin-dir "$bins" --registry "$data/workbench-sessions.json"
     ;;
   import)
     require python3
@@ -127,9 +107,9 @@ PY
     exec python3 "$importer" --api "${MARKER_URL:-http://$bind}" --catalog "$registry" --snapshot "$snapshot" "$@"
     ;;
   help|-h|--help)
-    printf '%s\n' 'Usage: deploy/workbench {build|managed|run|seed|import}' \
+    printf '%s\n' 'Usage: deploy/workbench {build|managed|run|import}' \
       'managed: local FreeCAD modelling with a configured provider and rootless Docker, no slicer required' \
-      'run: full workbench including Bambu Studio' \
+      'run: same managed workbench with Bambu Studio' \
       'Configuration and a cold start example: docs/single-host-deployment.md'
     ;;
   *) fail "Unknown action: $1. See deploy/workbench --help." ;;

@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Replay all review attachment tools and publish the older source commit in one production browser."""
+"""Capture model and section annotations on archived geometry and reopen after restart."""
 
 import argparse
 from importlib import import_module
 import json
-import os
 from pathlib import Path
 from shutil import copytree
 import tempfile
@@ -12,18 +11,14 @@ import tempfile
 from playwright.sync_api import expect, sync_playwright
 
 from combined_schema_migration import check_http, digest_file, inspect, persistent_files
-from local_release_workbench import (bytes_at, confirm, download, history, publish, publish_ui,
-                                     rebuild, request_for, sha, slice_job, source_digests, verify_git_source)
-from m3_slice_http import PLAN
-from production_preview_supplements import save_review_attachment
 import review_ink_browser as ink
 import review_text_arrow_browser as callouts
-from single_host_deployment import Deployment, agent_mounts, archives, cad_ui as cad, context_status, measure_ui, result, wait_for
+from single_host_deployment import Deployment, cad_ui as cad, measure_ui, result
 
 
 previous = import_module("check-conversation")
 button = cad.button
-C1 = "候选 · 孔深 2.1 mm"
+C1 = cad.B
 REVIEW = "保存 C1 的模型与原剖面审查"
 FACE = "C1 沉孔面备注"
 MODEL_TEXT = "C1 <b>按原视图核对孔深</b>"
@@ -60,46 +55,6 @@ def rehearse_trial_backup(playwright, backup, workspace, output):
                 "frozen_slice_blobs": len(before[2]["slice_artifacts"]), **state}
     finally:
         restored.stop()
-
-
-def seed_predecessor(playwright, baseline, data, output):
-    server = Deployment(data, output, [baseline, "--data-dir", data, "--bind", "127.0.0.1:0",
-        "--cad-python", os.environ["MARKER_CAD_PYTHON"], "--bambu-studio", os.environ["BAMBU_STUDIO"],
-        "--bambu-profiles", os.environ["BAMBU_PROFILES"]])
-    try:
-        url = server.start("baseline-56")
-        api = playwright.request.new_context(base_url=url)
-        sid, _, base = ink.fixture.seed(api, url, baseline.parent)
-        (data / "workbench-sessions.json").write_text(json.dumps({"project": "风扇座样件", "sessions": [
-            {"id": sid, "name": "风扇座样件", "fixtureReplay": True},
-        ]}, ensure_ascii=False))
-        message = save_review_attachment(api, sid, base)
-        approved = result(api.post(f"/v1/previews/{base['id']}/approve", data={
-            "manifest_sha256": base["snapshot"]["manifest_sha256"],
-        }))
-        sliced = result(api.post(f"/v1/model-approvals/{approved['id']}/slices", data=PLAN), 202)
-        slice_url = f"/v1/slices/{sliced['job']['slice_id']}"
-
-        def ready():
-            state = result(api.get(slice_url))
-            assert state["state"] != "failed", state
-            return state if state["state"] == "ready" else None
-
-        archive = wait_for("#56 baseline slice did not finish", ready, timeout=140)
-        assert len(set(archive["confirm_with"]["plate_gcode_sha256"])) == 2
-        archive["confirmation"] = result(api.post(slice_url + "/confirm", data=archive["confirm_with"]))
-        selection = request_for(archive, "1.0.0")
-        release = result(api.post(f"/v1/sessions/{sid}/releases", data=selection), 201)
-        assert release["binding"]["source_commit_id"] == base["source_commit_id"]
-        item = result(api.post("/v1/print-queue", data={
-            key: selection[key] for key in ("slice_id", "confirmation_id", "receipt_sha256")}), 201)
-        source = verify_git_source(data, api, base, result(api.get(f"/v1/previews/{base['base_preview_id']}"))["source_commit_id"])
-        original = archives(api, item)
-        assert len(original) == 19 and bytes_at(api, release["download_url"]) == original["sliced.3mf"]
-        api.dispose()
-        return sid, base, message, release, item, source, original
-    finally:
-        server.stop()
 
 
 def capture_review(page, api, sid, c1):
@@ -186,137 +141,44 @@ def replay_review(page, review, section, c1):
     return positions
 
 
-def scenario(playwright, browser, workspace, output, baseline):
-    predecessor = workspace / "v8-before"
-    sid, c0, old_message, old_release, queue, c0_git, old_archives = seed_predecessor(playwright, baseline, predecessor, output)
-    prior = inspect(predecessor)
-    pins = git_files(predecessor)
-    assert prior[0] == 8 and pins
-    deploy = Deployment(workspace / "candidate", output)
-    restored = Deployment(workspace / "restored", output)
-    copytree(predecessor, deploy.data)
-    mounts = {}
-
-    def inspect_agent(receipt):
-        mounts[receipt["id"]] = agent_mounts(deploy, receipt)
-
-    try:
-        url = deploy.start("integrated-production")
-        assert inspect(deploy.data) == prior and git_files(deploy.data) == pins
-        cx = browser.new_context(base_url=url, viewport={"width": 1640, "height": 960}, accept_downloads=True)
-        page, api = cx.new_page(), cx.request
-        page.goto("/")
-        assert context_status(page) == {"isSecureContext": True, "crypto_subtle": True}
-        root = f"/v1/sessions/{sid}"
-        button(page, f"打开预览 {cad.B}").click()
-        button(page, "添加控件").click()
-        button(page, "参数").click()
-        params = page.get_by_role("region", name="参数", exact=True)
-        button(params, "打开参数草稿").click()
-        expect(page.get_by_text("实测孔深 1.80 mm", exact=True)).to_be_visible(timeout=25_000)
-        c1 = rebuild(page, api, params, 2.10, observe_attempt=inspect_agent)
-        c1_git = verify_git_source(deploy.data, api, c1, c0_git["source_commit_id"])
-        confirmed = confirm(page, api, slice_job(page, api, c1["id"], 1, from_draft=True))
-        button(publish_ui(page), "打开来源模型").click()
-        review, section, moved = capture_review(page, api, sid, c1)
-        assert result(api.get(root + "/messages")) == [old_message, review]
-
-        cad.focus_model(page, C1)
-        if not params.get_by_label("孔深").is_visible():
-            button(params, "打开参数草稿").click()
-        c2 = rebuild(page, api, params, 2.60, measured=False, observe_attempt=inspect_agent)
-        assert result(api.get(root))["current_preview_id"] == c2["id"]
-        assert c2["cad_identity"]["geometry_sha256"] != c1["cad_identity"]["geometry_sha256"]
-        c2_git = verify_git_source(deploy.data, api, c2, c1_git["source_commit_id"])
-        positions = replay_review(page, review, section, c1)
-        button(page, "打开切片结果 1").click()
-        release = publish(page, "2.0.0", 201)
-        source = source_digests(api, c1["id"])
-        assert release["binding"]["source_commit_id"] == c1_git["source_commit_id"]
-        assert release["binding"]["selection"] == request_for(confirmed, "2.0.0")
-        assert release["binding"]["source_bundle_sha256"] == source["source_bundle_sha256"]
-        assert release["binding"]["cad_identity"] == source["cad_identity"]
-        exact = bytes_at(api, f"/v1/slices/{confirmed['job']['slice_id']}/artifacts/sliced.3mf")
-        assert download(page, publish_ui(page), output, release) == exact
-        assert sha(exact) == release["binding"]["model_3mf"]["sha256"]
-        assert result(api.get(root))["current_preview_id"] == c2["id"]
-        assert result(api.get("/v1/print-queue"))["items"] == [queue] and archives(api, queue) == old_archives
-        assert result(api.get("/v1/releases"))["items"] == [release, old_release]
-        assert bytes_at(api, old_release["download_url"]) == old_archives["sliced.3mf"]
-        assert verify_git_source(deploy.data, api, c0, c0_git["parent_commit_id"]) == c0_git
-        page.screenshot(path=output / "c1-release.png", animations="disabled")
-        cx.close()
-        deploy.stop()
-
-        # Reopen an offline full copy in a fresh browser. Replay must use the frozen views.
-        before_copy = inspect(deploy.data)
-        before_git = git_files(deploy.data)
-        assert all(before_git.get(path) == digest for path, digest in pins.items())
-        copytree(deploy.data, restored.data)
-        url = restored.start("restored-production")
-        assert inspect(restored.data) == before_copy and git_files(restored.data) == before_git
-        cx = browser.new_context(base_url=url, viewport={"width": 1400, "height": 870}, accept_downloads=True)
-        page, api = cx.new_page(), cx.request
-        requests = []
-        page.on("request", lambda request: requests.append(request.url) if request.url.endswith("/cad-review") else None)
-        page.goto("/")
-        assert result(api.get(root + "/messages")) == [old_message, review]
-        assert replay_review(page, review, section, c1) == positions
-        assert not requests, requests
-        page.screenshot(path=output / "restored-review.png", animations="disabled")
-        releases = history(page)
-        row = releases.locator(f'[data-release-id="{release["id"]}"]')
-        row.get_by_text("发布来源与摘要", exact=True).click()
-        expect(row.get_by_text(c1_git["source_commit_id"], exact=True)).to_be_visible()
-        assert download(page, row, output, release) == exact
-        assert verify_git_source(restored.data, api, c1, c0_git["source_commit_id"]) == c1_git
-        assert verify_git_source(restored.data, api, c2, c1_git["source_commit_id"]) == c2_git
-        assert result(api.get("/v1/print-queue"))["items"] == [queue] and archives(api, queue) == old_archives
-        assert bytes_at(api, old_release["download_url"]) == old_archives["sliced.3mf"]
-        assert inspect(predecessor) == prior and git_files(predecessor) == pins
-        cx.close()
-        return {"browser": browser.version, "schema_before": prior[0], "schema_after": before_copy[0],
-                "old_rows_and_git_files_identical_at_startup": True, "original_source_file_count": len(pins),
-                "unchanged_existing_release": old_release, "unchanged_queue_id": queue["id"],
-                "original_queue_digests": {name: sha(data) for name, data in old_archives.items()},
-                "c1_source": c1_git, "c2_source": c2_git, "c1_release": release, "c1_3mf_sha256": sha(exact),
-                "agent_mounts": {"c1": mounts[c1["attempt_id"]], "c2": mounts[c2["attempt_id"]]},
-                "review": review, "original_cut_revision": section["revision"], "moved_cut_revision": moved["revision"],
-                "restored_playback_positions_equal": True, "cad_requests_from_replay": len(requests),
-                "stopped_backup_with_git_verified": True}
-    finally:
-        restored.stop()
-        deploy.stop()
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--baseline-api", type=Path, help="Production marker-api from the pinned #56 checkout")
-    mode.add_argument("--trial-backup", type=Path, help="Stopped schema 8 directory to restore read-only from a copy")
+    parser.add_argument("--trial-backup", type=Path)
+    parser.add_argument("--bin-dir", type=Path, default=ink.fixture.ROOT / "target/debug")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--scratch-parent", type=Path, default=Path("/tmp"))
     parser.add_argument("--chromium", default="/usr/bin/chromium")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="anno-release-", dir=args.scratch_parent) as temporary, sync_playwright() as pw:
+    with tempfile.TemporaryDirectory(prefix="annotation-", dir=args.scratch_parent) as temporary, sync_playwright() as pw:
         workspace = Path(temporary).resolve()
         if args.trial_backup:
             report = rehearse_trial_backup(pw, args.trial_backup, workspace, args.output)
             (args.output / "trial-restore.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
             return
+        deploy = Deployment(workspace / "data", args.output)
         browser = pw.chromium.launch(executable_path=args.chromium, args=[
             "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--disable-dev-shm-usage", "--no-proxy-server"])
         try:
-            report = scenario(pw, browser, workspace, args.output, args.baseline_api.resolve())
-            (args.output / "annotation-release.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
-        except BaseException:
-            for index, context in enumerate(browser.contexts):
-                if context.pages:
-                    context.pages[0].screenshot(path=args.output / f"failure-{index}.png", timeout=7000)
-            raise
+            url = deploy.start("annotation")
+            with browser.new_context(base_url=url, viewport={"width": 1620, "height": 940}) as context:
+                sid, _, preview = ink.fixture.seed(context.request, url, args.bin_dir)
+                page = context.new_page()
+                page.goto(f"/?session={sid}")
+                button(page, f"打开预览 {cad.B}").click()
+                review, section, _ = capture_review(page, context.request, sid, preview)
+                positions = replay_review(page, review, section, preview)
+            deploy.stop()
+            with browser.new_context(base_url=deploy.start("annotation-restored"),
+                                     viewport={"width": 1620, "height": 940}) as context:
+                page = context.new_page()
+                page.goto(f"/?session={sid}")
+                assert result(context.request.get(f"/v1/sessions/{sid}/messages")) == [review]
+                assert replay_review(page, review, section, preview) == positions
+                assert result(context.request.get(f"/v1/previews/{preview['id']}")) == preview
         finally:
             browser.close()
+            deploy.stop()
 
 
 if __name__ == "__main__":

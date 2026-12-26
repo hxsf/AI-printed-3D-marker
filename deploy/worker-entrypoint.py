@@ -1,18 +1,15 @@
 #!/usr/bin/env python3
-"""Single fixed-producer Worker. API state and CAD scratch never share a volume.
+"""Read-only STEP conversion and optional slicing in a dedicated Worker.
 
-Only an unstarted reservation can be confirmed after restart. Once CAD may
-have started, recovery only reconciles the existing execution.
+Only an unstarted reservation can be confirmed after restart. Once conversion
+may have started, recovery only reconciles the existing execution.
 """
 import argparse
 import base64
-import hashlib
-
-from decimal import Decimal
 import fcntl
+import hashlib
 from http.client import HTTPException
 import json
-import math
 import os
 from pathlib import Path
 import shutil
@@ -32,7 +29,6 @@ TERMINAL = {"completed", "failed", "superseded"}
 JOURNAL_SCHEMA = "fixed-cad-worker-journal/v1"
 IDENTITY_SCHEMA = "fixed-cad-worker-identity/v1"
 MAX_RESPONSE = 1024 * 1024
-WASHER_PROFILE = "cad-source-parameters/v2"
 
 
 class Blocked(Exception):
@@ -151,66 +147,6 @@ class API:
             return value
 
 
-def validate_washer(project, patch=None):
-    """Check the API's frozen permissions and dimensions before spawning CAD."""
-    names = {"side_mm", "hole_diameter_mm", "thickness_mm"}
-    if not isinstance(project, dict) or project.get("command") != "create_cad_source_project":
-        raise Blocked("invalid_initial_project")
-    keys = names | {"command"}
-    editable = {"hole_diameter_mm", "thickness_mm"}
-    if project.get("parameter_schema") == WASHER_PROFILE:
-        keys.add("parameter_schema")
-        editable.add("side_mm")
-        if patch is not None and "through_holes_mm" in project:
-            holes = project["through_holes_mm"]
-            if not isinstance(holes, list) or not 1 <= len(holes) <= 12:
-                raise Blocked("invalid_drill_parent")
-            keys.add("through_holes_mm")
-    elif patch is not None and project.get("diameter_only") is True:
-        keys.add("diameter_only")
-        editable.remove("thickness_mm")
-    if set(project) != keys:
-        raise Blocked("invalid_initial_project")
-
-    def hundredths(value):
-        if type(value) not in {int, float} or not 0 <= value <= 200 or not math.isfinite(value):
-            raise Blocked("invalid_initial_project")
-        units = Decimal(str(value)) * 100
-        if units != units.to_integral_value():
-            raise Blocked("invalid_initial_project")
-        return int(units)
-
-    def valid(dims):
-        return (1000 <= dims["side_mm"] <= 20000 and 100 <= dims["thickness_mm"] <= 3000
-                and 200 <= dims["hole_diameter_mm"] <= dims["side_mm"] - 400)
-
-    dimensions = {name: hundredths(project[name]) for name in names}
-    if not valid(dimensions):
-        raise Blocked("invalid_initial_project")
-    if patch is not None:
-        parameter = patch.get("parameter")
-        if parameter is None and project.get("parameter_schema") == WASHER_PROFILE:
-            edits = patch.get("edits")
-            if (set(patch) != {"command", "source_commit_id", "edits"} or not isinstance(edits, list)
-                    or len(edits) != 1 or not isinstance(edits[0], dict)
-                    or set(edits[0]) != {"kind", "path", "before", "after"}
-                    or edits[0]["kind"] != "replace" or edits[0]["path"] != "model.py"):
-                raise Blocked("invalid_drill_patch")
-            # The agent re-derives the complete source from validated dimensions
-            # and coordinates. No patch text is run as Python.
-            return
-        if (not isinstance(parameter, dict) or set(parameter) != {"parameter_id", "value"}
-                or not isinstance(parameter["parameter_id"], str) or parameter["parameter_id"] not in editable
-                or not isinstance(patch.get("edits"), list) or len(patch["edits"]) != 1):
-            raise Blocked("invalid_washer_patch")
-        name = parameter["parameter_id"]
-        value = hundredths(parameter["value"])
-        if value == dimensions[name] or not valid({**dimensions, name: value}):
-            raise Blocked("invalid_washer_patch")
-        # cad-agent compares the applied patch with the installed exact recipe.
-        # No source from this job is ever passed to the Python CAD runner.
-
-
 def validate_job(job, worker_id):
     if not isinstance(job, dict):
         raise Blocked("invalid_job")
@@ -219,105 +155,38 @@ def validate_job(job, worker_id):
     if job["id"] != job["attempt_id"] or job["worker_id"] != worker_id:
         raise Blocked("job_owner_mismatch")
     revision = job.get("input_revision")
-    if type(revision) is not int or not 0 < revision <= 2**63 - 1:
+    if type(revision) is not int or revision != 1:
         raise Blocked("invalid_job_revision")
     if job.get("state") not in {"reserved", "claimed", "settled"}:
         raise Blocked("invalid_job_state")
-    if "step" in job:
-        step = job["step"]
-        if (not isinstance(step, dict)
-                or set(step) != {"attempt_id", "session_id", "project_id", "sha256", "byte_length"}
-                or step["attempt_id"] != job["id"] or step["session_id"] != job["session_id"]
-                or type(step["byte_length"]) is not int or not 0 < step["byte_length"] <= 512 * 1024
-                or not isinstance(step["sha256"], str) or len(step["sha256"]) != 64
-                or any(c not in "0123456789abcdef" for c in step["sha256"])
-                or revision != 1 or job.get("base_preview_id", "") is not None
-                or job.get("goal") != "导入只读 STEP 几何"):
-            raise Blocked("invalid_step_binding")
-        canonical_uuid(step["project_id"])
-        return job
-    try:
-        goal = json.loads(job["goal"])
-    except (KeyError, TypeError, ValueError):
-        raise Blocked("invalid_fixed_goal") from None
-    kind = job.get("kind", "manual_recess")
-    if kind == "washer_hole":
-        canonical_uuid(job.get("base_preview_id"))
-        canonical_uuid(job.get("model_uid"))
-        if (not isinstance(goal, dict) or goal.get("command") != "edit_cad_source"
-                or not isinstance(job.get("parameter_diff_base"), dict)):
-            raise Blocked("invalid_washer_patch")
-        validate_washer(job.get("frozen_project"), goal)
-        return job
-    if kind in ("initial_square_washer", "initial_rect_pocket"):
-        expected = {"id", "attempt_id", "session_id", "input_revision", "base_preview_id",
-                    "goal", "state", "worker_id", "attempt_state", "kind", "model_uid", "frozen_project"}
-        if set(job) != expected:
-            raise Blocked("invalid_initial_job")
-        canonical_uuid(job["model_uid"])
-        if kind == "initial_rect_pocket" and job["base_preview_id"] is not None:
-            canonical_uuid(job["base_preview_id"])
-            plan = job["frozen_project"]
-            if (not isinstance(goal, dict) or goal.get("command") != "edit_cad_source"
-                    or not isinstance(plan, dict) or plan.get("request_id") != job["attempt_id"]
-                    or plan.get("base_preview_id") != job["base_preview_id"]
-                    or plan.get("source_commit_id") != goal.get("source_commit_id")
-                    or not isinstance(plan.get("inspection"), dict)
-                    or plan["inspection"].get("binding", {}).get("kind") != "rect-pocket-v1"):
-                raise Blocked("invalid_pocket_parent")
-            return job
-        if job["base_preview_id"] is not None:
-            raise Blocked("invalid_initial_job")
-        if (not isinstance(goal, dict) or set(goal) != {"command", "message_id", "clarification_of"}
-                or goal["command"] != "plan_initial_source_project"
-                or type(goal["message_id"]) is not int or not 0 < goal["message_id"] <= 2**63 - 1):
-            raise Blocked("invalid_initial_goal")
-        if goal["clarification_of"] is not None:
-            canonical_uuid(goal["clarification_of"])
-        project = job["frozen_project"]
-        if kind == "initial_rect_pocket":
-            if (not isinstance(project, dict)
-                    or set(project) != {"kind", "dims100", "input_sha256", "chain_sha256"}
-                    or project["kind"] != "rect-pocket-v1"
-                    or not isinstance(project["dims100"], list) or len(project["dims100"]) != 8
-                    or any(type(n) is not int or not 0 < n <= 20000 for n in project["dims100"])):
-                raise Blocked("invalid_pocket_plan")
-        else:
-            validate_washer(project)
-        return job
-    if kind != "manual_recess" or job.get("frozen_project") is not None:
-        raise Blocked("invalid_fixed_goal")
-    canonical_uuid(job.get("base_preview_id"))
-    if not isinstance(goal, dict) or set(goal) != {"command", "depth_mm"}:
-        raise Blocked("invalid_fixed_goal")
-    value = goal["depth_mm"]
-    if (goal["command"] != "set_manual_recess_depth" or type(value) not in {int, float}
-            or not math.isfinite(value) or not 0.10 <= value <= 5.90
-            or abs(value * 100 - round(value * 100)) > 1e-7):
-        raise Blocked("invalid_fixed_goal")
+    if set(job) != {"id", "attempt_id", "session_id", "input_revision", "base_preview_id",
+                   "goal", "state", "worker_id", "attempt_state", "step"}:
+        raise Blocked("unsupported_worker_job")
+    step = job["step"]
+    if (not isinstance(step, dict)
+            or set(step) != {"attempt_id", "session_id", "project_id", "sha256", "byte_length"}
+            or step["attempt_id"] != job["id"] or step["session_id"] != job["session_id"]
+            or type(step["byte_length"]) is not int or not 0 < step["byte_length"] <= 512 * 1024
+            or not isinstance(step["sha256"], str) or len(step["sha256"]) != 64
+            or any(c not in "0123456789abcdef" for c in step["sha256"])
+            or job["base_preview_id"] is not None or not isinstance(job["goal"], str)):
+        raise Blocked("invalid_step_binding")
+    canonical_uuid(step["project_id"])
     return job
 
 
 def step_claim(job):
     return {k: job[k] for k in ("worker_id", "input_revision", "step")}
 
+
 def job_binding(job):
-    """Missing kind only denotes the original, strictly validated manual job."""
-    binding = {key: job[key] for key in ("id", "attempt_id", "session_id", "input_revision",
-                                       "base_preview_id", "goal", "worker_id")}
-    binding["kind"] = job.get("kind", "manual_recess")
-    if binding["kind"] == "washer_hole":
-        binding["parameter_diff_base"] = job["parameter_diff_base"]
-    if binding["kind"] in ("initial_square_washer", "initial_rect_pocket", "washer_hole"):
-        binding.update(model_uid=job["model_uid"], frozen_project=job["frozen_project"])
-    if "step" in job:
-        binding["step"] = job["step"]
-    return binding
+    return {key: job[key] for key in ("id", "attempt_id", "session_id", "input_revision",
+                                      "base_preview_id", "goal", "worker_id", "step")}
 
 
 class Worker:
-    def __init__(self, api, root, cad_agent="/app/bin/cad-agent", python=sys.executable,
-                 producer_dir="/app", poll_seconds=1, task_timeout=180, stop_timeout=10):
+    def __init__(self, api, root, python=sys.executable, producer_dir="/app",
+                 poll_seconds=1, task_timeout=30, stop_timeout=10):
         self.api = api
         self.root = Path(root).resolve()
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -339,7 +208,7 @@ class Worker:
         self.history.mkdir(mode=0o700, exist_ok=True)
         self.workspaces = self.root / "attempts"
         self.workspaces.mkdir(mode=0o700, exist_ok=True)
-        self.cad_agent, self.python, self.producer_dir = cad_agent, python, str(producer_dir)
+        self.python, self.producer_dir = python, str(producer_dir)
         self.poll_seconds, self.task_timeout, self.stop_timeout = poll_seconds, task_timeout, stop_timeout
         self.slice_lane = None
         self.stopping = threading.Event()
@@ -390,17 +259,6 @@ class Worker:
                 raise Blocked("attempt_binding_mismatch")
         if attempt.get("id") != job["attempt_id"]:
             raise Blocked("attempt_binding_mismatch")
-        if job.get("kind") in ("initial_square_washer", "initial_rect_pocket"):
-            schema = ("rect-pocket-create-v1" if job["kind"] == "initial_rect_pocket"
-                      else "initial-source-project/v1")
-            if job["kind"] == "initial_rect_pocket" and job["base_preview_id"] is not None:
-                schema = "rect-pocket-edit-v1"
-            checkpoint = attempt.get("checkpoint")
-            if (attempt.get("model_uid") != job["model_uid"] or not isinstance(checkpoint, dict)
-                    or set(checkpoint) != {"schema", "project"}
-                    or checkpoint["schema"] != schema
-                    or checkpoint["project"] != job["frozen_project"]):
-                raise Blocked("attempt_binding_mismatch")
         if attempt.get("state") not in TERMINAL | {"running"}:
             raise Blocked("attempt_state_unknown")
         return attempt
@@ -446,7 +304,7 @@ class Worker:
 
     def acknowledge(self, journal):
         job = journal["job"]
-        if "step" in job and journal.get("child_group_exited") is True:
+        if journal.get("child_group_exited") is True:
             # Only after reconcile proves group exit. Derive the directory
             # from the validated UUID, never from paths supplied over HTTP.
             scratch = self.workspaces / job["id"] / "scratch"
@@ -517,12 +375,8 @@ class Worker:
             raise Blocked("child_exit_unconfirmed")
         try:
             job = journal["job"]
-            if "step" in job:
-                self.api.request("POST", f"/v1/worker/jobs/{job['id']}/step-result",
-                                 {"outcome": "failed", "claim": step_claim(job)})
-            else:
-                self.api.request("POST", f"/v1/attempts/{job['attempt_id']}/finish",
-                                 {"input_revision": job["input_revision"], "outcome": "failed"})
+            self.api.request("POST", f"/v1/worker/jobs/{job['id']}/step-result",
+                             {"outcome": "failed", "claim": step_claim(job)})
         except APIError as error:
             if error.status != 409 or error.code != "stale_attempt":
                 raise
@@ -556,10 +410,7 @@ class Worker:
             return self.reconcile(journal)
         workspace = self.workspaces / job["attempt_id"]
         workspace.mkdir(mode=0o700)  # Existing scratch is never reused for a new CAD execution.
-        if "step" in job:
-            self.convert_step(journal, workspace)
-        else:
-            self.spawn(journal, workspace)
+        self.convert_step(journal, workspace)
         self.reconcile(journal)
 
     def convert_step(self, journal, workspace):
@@ -591,7 +442,7 @@ class Worker:
             self.api.request("POST", path + "/step-result",
                              {"claim": step_claim(job), "outcome": "ready", "snapshot": snapshot})
 
-    def spawn(self, journal, workspace, source=subprocess.DEVNULL, output=subprocess.DEVNULL):
+    def spawn(self, journal, workspace, source, output):
         job = journal["job"]
         journal.update(phase="spawn_pending", workspace=str(workspace), child_group_exited=False)
         self.save(journal)
@@ -599,20 +450,12 @@ class Worker:
             journal.update(phase="exited", child_group_exited=True, exit_reason="not_spawned")
             self.save(journal)
             return
-        command = [self.cad_agent, "--api", self.api.url, "--attempt", job["attempt_id"],
-                   "--workspace", str(workspace), "--python", self.python]
-        if job.get("kind") in ("initial_square_washer", "initial_rect_pocket", "washer_hole"):
-            command.extend(["--worker-initial-project", "--worker-id", self.worker_id])
-        environment = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/tmp",
-                       "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
-                       "XDG_CACHE_HOME": str(workspace / "cache")}
-        cwd = self.producer_dir
-        if "step" in job:
-            script = Path(self.producer_dir).resolve() / "cad_samples" / "step_origin.py"
-            command = [self.python, "-I", "-B", str(script)]
-            cwd = workspace / "scratch"
-            environment.update(HOME=str(cwd), TMPDIR=str(cwd), XDG_CACHE_HOME=str(cwd / "cache"),
-                               OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")
+        script = Path(self.producer_dir).resolve() / "cad_samples" / "step_origin.py"
+        command = [self.python, "-I", "-B", str(script)]
+        cwd = workspace / "scratch"
+        environment = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
+                       "HOME": str(cwd), "TMPDIR": str(cwd), "XDG_CACHE_HOME": str(cwd / "cache"),
+                       "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"}
         try:
             self.child = subprocess.Popen(command, cwd=cwd, env=environment,
                                           stdin=source, stdout=output,
@@ -630,11 +473,11 @@ class Worker:
                            "pid_namespace": pid_namespace()})
             self.save(journal)
             self.log("cad_started", attempt_id=job["attempt_id"])
-            deadline = time.monotonic() + (min(self.task_timeout, 30) if "step" in job else self.task_timeout)
+            deadline = time.monotonic() + min(self.task_timeout, 30)
             check_at = time.monotonic() + 0.4
             reason = "exited"
             while child.poll() is None and not self.stopping.is_set() and time.monotonic() < deadline:
-                if "step" in job and time.monotonic() >= check_at:
+                if time.monotonic() >= check_at:
                     try:
                         row = self.api.request("GET", f"/v1/attempts/{job['id']}", timeout=0.5)
                         if row.get("state") in TERMINAL:
@@ -726,19 +569,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--api", default=os.environ.get("API_URL", "http://api:3000"))
     parser.add_argument("--work-dir", type=Path, default=os.environ.get("WORKER_ROOT", "/work"))
-    parser.add_argument("--cad-agent", default="/app/bin/cad-agent")
     parser.add_argument("--python", default=sys.executable)
     parser.add_argument("--producer-dir", default="/app")
     parser.add_argument("--poll-seconds", type=float, default=1)
-    parser.add_argument("--task-timeout", type=float, default=180)
+    parser.add_argument("--task-timeout", type=float, default=30)
     parser.add_argument("--stop-timeout", type=float, default=10)
     args = parser.parse_args()
     if min(args.poll_seconds, args.task_timeout, args.stop_timeout) <= 0:
         parser.error("intervals must be positive")
     worker = None
     try:
-        worker = Worker(API(args.api), args.work_dir, args.cad_agent, args.python,
-                        args.producer_dir, args.poll_seconds, args.task_timeout, args.stop_timeout)
+        worker = Worker(API(args.api), args.work_dir, args.python, args.producer_dir,
+                        args.poll_seconds, args.task_timeout, args.stop_timeout)
         signal.signal(signal.SIGTERM, worker.stop)
         signal.signal(signal.SIGINT, worker.stop)
         worker.run()

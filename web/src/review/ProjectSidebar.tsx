@@ -170,7 +170,7 @@ function CreateDialog({ parent, selected, previews, dismiss, created }: {
           </select>
         </label>}
         <small>{archive ? `只读引用选定版本 · 源提交 ${archive.source_commit_id.slice(0, 10)}。不会修改原项目。`
-          : choices.length ? '空白项目不包含样件，也不会自动建模。' : '从空白开始。若要引用已有版本，请先打开有归档的会话。'}</small>
+          : choices.length ? '新建空白项目后，从对话开始。' : '从空白开始。若要引用已有版本，请先打开有归档的会话。'}</small>
       </>}
       {error && <p role="alert" className="error-text">{error}</p>}
       <footer><button type="button" onClick={dismiss} disabled={pending}>取消</button>

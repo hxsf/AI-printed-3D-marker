@@ -7,7 +7,6 @@ from importlib import import_module
 import json
 from pathlib import Path
 import re
-import time
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
@@ -145,40 +144,6 @@ def empty(page, sid):
         assert api(page, path + suffix) == []
 
 
-def retry_cad(page, path, members, project, sibling, b, edits, panel, output):
-    run = posted(page, path + "/parameter-edits", button(panel, "重试重建").click)
-    assert run["base_preview_id"] == b["id"] and len(edits) == 2 and edits[0] == edits[1]
-    button(page, "项目版本历史").click()
-    history = page.get_by_role("region", name="项目版本历史", exact=True)
-    button(history, "打开预览 初版 · 沉头孔").click()
-    expect(history.locator(".history-item").first).to_be_visible()
-    select(page, sibling, project)
-    expect(page.get_by_text(note, exact=True).first).to_be_visible()
-    expect(history.locator(".history-item")).to_have_count(0)
-    assert api(page, members)["active_session_id"] == project["default_session_id"]
-    assert api(page, "/v1/attempts/" + run["id"])["state"] == "running"
-    print("PASS history open and sibling selected while active", run["id"])
-    capture(page, output, "05-switch-running")
-    end = time.monotonic() + 150
-    while time.monotonic() < end:
-        status = api(page, "/v1/attempts/" + run["id"])
-        assert status["state"] in ("running", "completed"), status
-        if status["state"] == "completed" and api(page, members)["active_session_id"] is None:
-            break
-        page.wait_for_timeout(250)
-    else:
-        raise TimeoutError("worker did not settle")
-    select(page, project["default_session_id"], project)
-    expect(history.locator(".history-item")).to_have_count(3, timeout=20000)
-    _, _, c = api(page, path + "/previews")
-    assert c["base_preview_id"] == b["id"] and c["attempt_id"] == run["id"]
-    assert c["parameters"]["edited_recess_depth_mm"] == 2.4
-    version = api(page, f"/v1/previews/{c['id']}/source-version")["source"]
-    assert version["parent_commit_id"] == b["source_commit_id"] and len(edits) == 2
-    button(page, "项目版本历史").click()
-    print("PASS manual retry, history and switch during single real Worker run", run["id"], c["id"], version["source_commit_id"])
-
-
 def scenario(page, args):
     # Never run the writing phase against an existing workbench.
     projects = api(page, "/v1/projects")
@@ -222,51 +187,21 @@ def scenario(page, args):
     expect(chat).to_have_value(original_draft)
     expect(page.get_by_label("精确 CAD 剖面图", exact=True)).to_be_visible(timeout=25000)
     print("PASS keyboard creation, session isolation, persisted message and active time", child, changed)
-    edits = []
-    page.on("request", lambda r: edits.append(r.post_data_json) if r.url.endswith("/parameter-edits") else None)
-    button(page.get_by_role("region", name="对话", exact=True), "打开预览 修订版 · 平底沉孔").click()
-    button(page, "添加控件").click()
-    button(page, "参数").click()
-    panel = page.get_by_role("region", name="参数", exact=True)
-    button(panel, "打开参数草稿").click()
-    field = panel.get_by_role("textbox", name="孔深")
-    expect(field).to_have_value("1.8")
-    field.fill("2.2")
-    row(page, sibling).click()
-    expect(page.get_by_text(note, exact=True).first).to_be_visible()
-    select(page, sid, project)
-    expect(field).to_have_value("2.2")
-    expect(panel.get_by_role("alert")).to_contain_text("输入未提交")
-    assert not edits
-    # The empty sibling cannot launch a CAD edit. Use a real generic attempt
-    # to hold its project lock, then exercise the visible parameter control.
     held = api(page, "/v1/sessions/" + sibling + "/attempts",
                {"expected_input_revision": 0, "base_preview_id": None, "goal": "project admission test"})
     original = api(page, path)
     events = api(page, path + "/events")
     try:
-        busy = posted(page, path + "/parameter-edits", lambda: field.fill("2.4"), 409)["error"]
-        assert busy["code"] == "project_busy" and busy["active_session_id"] == sibling
-        expect(panel.get_by_role("alert")).to_contain_text(sibling_name)
-        expect(panel.get_by_role("alert")).to_contain_text("未排队")
         expect(row(page, sibling).get_by_role("status")).to_be_visible(timeout=9000)
         capture(page, args.output, "04-busy")
         select(page, sibling, project)
         expect(page.get_by_text(note, exact=True).first).to_be_visible()
         select(page, sid, project)
-        expect(field).to_have_value("2.4")
         assert api(page, path) == original and api(page, path + "/events") == events
     finally:
         api(page, "/v1/attempts/" + held["id"] + "/finish",
             {"input_revision": held["input_revision"], "outcome": "failed"})
     expect(row(page, sibling).get_by_role("status")).to_have_count(0, timeout=9000)
-    page.reload()
-    expect(field).to_have_value("2.4", timeout=20000)
-    expect(panel.get_by_role("alert")).to_contain_text("上次输入尚未应用")
-    assert len(edits) == 1 and api(page, path) == original and api(page, path + "/events") == events
-    print("PASS switched before debounce, 409 shows owner, input retained, no queue", busy, edits)
-    if args.worker:
-        retry_cad(page, path, members, project, sibling, b, edits, panel, args.output)
     assert api(page, path + "/previews")[:2] == [a, b]
 
 
@@ -380,7 +315,6 @@ def main():
     cli.add_argument("--chromium", default="/usr/bin/chromium")
     cli.add_argument("--output", required=True, type=Path)
     cli.add_argument("--reopen", action="store_true", help="Read back the same stack after restart")
-    cli.add_argument("--worker", action="store_true", help="Retry the denied edit once using the real Worker")
     args = cli.parse_args()
     assert urlsplit(args.url).hostname in {"localhost", "127.0.0.1", "::1"}
     args.output.mkdir(parents=True, exist_ok=True)

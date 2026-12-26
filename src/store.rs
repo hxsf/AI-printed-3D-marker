@@ -1,6 +1,5 @@
 use crate::contract::*;
 use crate::project_dialogue::ProjectDialogue;
-use crate::source_project::ProjectGoal;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
 use std::{io::Cursor, path::PathBuf, sync::Mutex};
@@ -12,7 +11,6 @@ pub struct Store {
     pub(crate) model_streams: crate::provider::live::Streams,
     root: PathBuf,
     pub(crate) managed_writers: crate::projects::ManagedWriters,
-    pub(crate) claim_rejections: crate::remote_worker::ClaimRejections,
 }
 
 enum AttemptOrigin<'a> {
@@ -135,8 +133,7 @@ impl Store {
             )?;
         }
         // Both v6 branches used the same version for different tables. Run all additive DDL.
-        // The old CHECK allowed only manual_recess. Preserve the durable
-        // claim, owner and rowid (FIFO) while extending the fixed job types.
+        // Preserve old receipts, claim ownership and FIFO while adding STEP fields.
         let upgrade_jobs = version < 23 && tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='remote_worker_jobs')",
             [], |r| r.get::<_,bool>(0),
@@ -191,6 +188,18 @@ impl Store {
                 "INSERT INTO remote_worker_jobs({columns})
                  SELECT {columns} FROM previous_worker_jobs;"
             ))?;
+            if dependents.contains(&"parameter_confirmations") {
+                // Relink immutable historical receipts. New stores have no proposal tables.
+                tx.execute_batch("CREATE TABLE IF NOT EXISTS parameter_confirmations (
+    proposal_id TEXT NOT NULL PRIMARY KEY REFERENCES parameter_proposals(proposal_id),
+    submission_id TEXT NOT NULL UNIQUE,
+    attempt_id TEXT NOT NULL UNIQUE REFERENCES remote_worker_jobs(attempt_id)
+);
+CREATE TRIGGER IF NOT EXISTS immutable_parameter_confirmation_update BEFORE UPDATE ON parameter_confirmations
+BEGIN SELECT RAISE(ABORT,'Parameter confirmations are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_parameter_confirmation_delete BEFORE DELETE ON parameter_confirmations
+BEGIN SELECT RAISE(ABORT,'Parameter confirmations are immutable'); END;")?;
+            }
             for table in dependents {
                 tx.execute_batch(&format!(
                     "INSERT INTO {table} SELECT * FROM previous_{table};
@@ -224,7 +233,6 @@ impl Store {
             event_wake,
             model_streams: Default::default(),
             managed_writers: Default::default(),
-            claim_rejections: Default::default(),
             root,
         })
     }
@@ -268,7 +276,7 @@ impl Store {
         from_message: bool,
     ) -> Result<Value> {
         text(&input.goal, "goal", 32_768)?;
-        if ProjectDialogue::reserved(&input.goal) || ProjectGoal::reserved(&input.goal) {
+        if ProjectDialogue::reserved(&input.goal) {
             return Err(Error::invalid(
                 "Initial dialogue starts from a saved user message",
             ));
@@ -290,20 +298,6 @@ impl Store {
             if belongs.as_deref() != Some(sid) {
                 return Err(Error::reference(
                     "base_preview_id must belong to this session",
-                ));
-            }
-        }
-        if let Some(goal) = RecessGoal::scripted(&input.goal) {
-            let demo = goal
-                .demo
-                .ok_or_else(|| Error::reference("A saved sample annotation is required"))?;
-            let (base, expected) = recess_goal(tx, sid, demo, goal.depth_mm)?;
-            if input.base_preview_id.as_deref() != Some(&base)
-                || expected.annotation_id != goal.annotation_id
-                || expected.dialogue != goal.dialogue
-            {
-                return Err(Error::reference(
-                    "Scripted replay must use its saved public sample annotation",
                 ));
             }
         }
@@ -346,99 +340,6 @@ impl Store {
             None
         };
         self.replace_attempt(tx, sid, input, origin)
-    }
-
-    pub(crate) fn recess_edit_goal(
-        &self,
-        sid: &str,
-        input: StartRecessEdit,
-        scripted: bool,
-    ) -> Result<StartAttempt> {
-        if input.depth_mm.is_none() && !scripted {
-            return Err(Error::invalid(
-                "Text decisions require local scripted replay",
-            ));
-        }
-        let conn = self.connection()?;
-        if session(&conn, sid)?["state"] != "idle" {
-            return Err(Error::new(
-                409,
-                "agent_busy",
-                "Wait for the active attempt or use its correction command",
-            ));
-        }
-        let source = RecessSource {
-            message_id: input.message_id,
-            attachment_id: input.attachment_id,
-        };
-        let (base, mut goal) = recess_goal(&conn, sid, source, input.depth_mm)?;
-        if scripted {
-            goal.command = SCRIPTED_RECESS_COMMAND.into();
-        }
-        Ok(StartAttempt {
-            expected_input_revision: input.expected_input_revision,
-            base_preview_id: Some(base),
-            goal: serde_json::to_string(&goal)?,
-        })
-    }
-
-    pub(crate) fn correct_recess_edit(&self, aid: &str, input: CorrectRecessEdit) -> Result<Value> {
-        let mut conn = self.connection()?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let previous = fence(&tx, aid, input.input_revision, true)?;
-        let goal: RecessGoal = serde_json::from_str(previous["goal"].as_str().unwrap())
-            .ok()
-            .filter(|goal: &RecessGoal| {
-                matches!(
-                    goal.command.as_str(),
-                    RECESS_COMMAND | SCRIPTED_RECESS_COMMAND
-                ) && goal.demo.is_some()
-            })
-            .ok_or_else(|| {
-                Error::invalid("Only the sample recess edit supports depth correction")
-            })?;
-        if input.depth_mm.is_none()
-            && (goal.command != SCRIPTED_RECESS_COMMAND || input.source.is_none())
-        {
-            return Err(Error::invalid(
-                "Text correction requires a new saved message and attachment",
-            ));
-        }
-        if input.depth_mm.is_some() && goal.depth_mm == input.depth_mm {
-            return Err(Error::invalid(
-                "The correction must change the requested depth",
-            ));
-        }
-        let sid = previous["session_id"].as_str().unwrap();
-        let old_source = goal.demo.unwrap();
-        if input
-            .source
-            .as_ref()
-            .is_some_and(|source| source.message_id <= old_source.message_id)
-        {
-            return Err(Error::invalid("Correction must use a newer saved message"));
-        }
-        let (base, mut corrected) =
-            recess_goal(&tx, sid, input.source.unwrap_or(old_source), input.depth_mm)?;
-        corrected.command = goal.command;
-        if previous["base_preview_id"] != base {
-            return Err(Error::reference(
-                "The attempt does not match its saved sample annotation",
-            ));
-        }
-        let next = StartAttempt {
-            expected_input_revision: input.input_revision,
-            base_preview_id: Some(base),
-            goal: serde_json::to_string(&corrected)?,
-        };
-        let result = self.replace_attempt(
-            &tx,
-            sid,
-            next,
-            Some(AttemptOrigin::Correction { previous: aid }),
-        )?;
-        tx.commit()?;
-        Ok(result)
     }
 
     pub(crate) fn editable_parameters(&self, preview: &str) -> Result<Value> {
@@ -575,7 +476,6 @@ impl Store {
         tx: &Connection,
         sid: &str,
         message_id: i64,
-        blocked: bool,
         reply_to: Option<&str>,
     ) -> Result<Option<Value>> {
         let current = session(tx, sid)?;
@@ -591,8 +491,6 @@ impl Store {
                 if need == Some(ClarificationNeed::SourceQuestion) {
                     // Managed ask is explicit. “Send separately” must start with no old context.
                     clarification_of = reply_to.map(str::to_owned);
-                } else if need.is_some_and(ClarificationNeed::is_initial_project) {
-                    clarification_of = Some(id.to_owned());
                 } else if prior["state"] == "running" {
                     correction_of = Some(id);
                     clarification_of = goal.clarification_of;
@@ -600,9 +498,6 @@ impl Store {
             } else if current["state"] == "running" || pending_clarification(&prior).is_some() {
                 return Ok(None);
             }
-        }
-        if blocked {
-            return Err(Error::new(409, "agent_busy", "Managed Agent needs cleanup"));
         }
         let input = StartAttempt {
             expected_input_revision: current["input_revision"].as_i64().unwrap(),
@@ -683,17 +578,8 @@ impl Store {
         }
         let accepted = event(tx, sid, &aid, None, kind, payload)?;
         let mut result = attempt(tx, &aid)?;
-        let sample_edit = serde_json::from_str::<RecessGoal>(&input.goal).is_ok_and(|goal| {
-            matches!(
-                goal.command.as_str(),
-                RECESS_COMMAND | SCRIPTED_RECESS_COMMAND
-            ) && goal.demo.is_some()
-        });
         if matches!(kind, "attempt_started" | "attempt_corrected")
-            && (sample_edit
-                || ManualRecessGoal::read(&input.goal).is_some()
-                || crate::source_edit::SourceGoal::read(&input.goal).is_some()
-                || ProjectGoal::read(&input.goal).is_some())
+            && crate::source_edit::SourceGoal::read(&input.goal).is_some()
         {
             result["acceptance_event"] = accepted;
         }
@@ -705,67 +591,13 @@ impl Store {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         crate::step_import::reject_generic(&tx, aid)?;
         let a = fence(&tx, aid, input.input_revision, true)?;
-        if ProjectGoal::read(a["goal"].as_str().unwrap()).is_some()
-            || ProjectDialogue::read(a["goal"].as_str().unwrap()).is_some()
+        if crate::source_edit::is_source_goal(a["goal"].as_str().unwrap())
+            || a["goal"] == crate::fcstd::GOAL
+            || input.checkpoint["schema"] == CLARIFICATION_SCHEMA
         {
-            return Err(Error::invalid(
-                "An initial project completes as a single build",
-            ));
+            return Err(Error::invalid("Only the API can checkpoint managed turns"));
         }
-        use crate::source_checkpoint::{
-            SOURCE_CHECKPOINT_SCHEMA, SOURCE_PATCH_SCHEMA, SourcePatchRequest,
-        };
-        use crate::source_edit::SourceGoal;
-        let source_goal =
-            SourceGoal::read(a["goal"].as_str().unwrap()).filter(|goal| goal.text.is_some());
-        if let Some(goal) = source_goal {
-            if input.checkpoint["schema"] != SOURCE_PATCH_SCHEMA || input.progress.is_some() {
-                return Err(Error::invalid(
-                    "Source dialogue requires a typed patch checkpoint",
-                ));
-            }
-            let patch: SourcePatchRequest = serde_json::from_value(input.checkpoint)
-                .map_err(|_| Error::invalid("Malformed source patch checkpoint"))?;
-            self.accept_source_patch(&tx, &a, &goal, patch)?;
-            let result = attempt(&tx, aid)?;
-            tx.commit()?;
-            return Ok(result);
-        }
-        if input.checkpoint["schema"] == SOURCE_CHECKPOINT_SCHEMA
-            || input.checkpoint["schema"] == SOURCE_PATCH_SCHEMA
-        {
-            return Err(Error::invalid(
-                "Only a source dialogue can checkpoint a source patch",
-            ));
-        }
-        if input.checkpoint["schema"] == CLARIFICATION_SCHEMA {
-            return Err(Error::invalid(
-                "Only a clarification event can record this checkpoint",
-            ));
-        }
-        if RecessGoal::scripted(a["goal"].as_str().unwrap()).is_some()
-            && (input.checkpoint["completed"]["step"] == "archived"
-                || ScriptedCheckpoint::archived_preview(&a).is_some())
-        {
-            return Err(Error::invalid(
-                "Only snapshot archival records the scripted preview checkpoint",
-            ));
-        }
-        let mut payload = json!({"input_revision":input.input_revision});
-        if let Some(progress) = input.progress {
-            text(&progress.message, "message", 32_768)?;
-            if !matches!(
-                progress.stage,
-                ProgressStage::ScriptedReply | ProgressStage::ScriptedTool
-            ) || RecessGoal::scripted(a["goal"].as_str().unwrap()).is_none()
-            {
-                return Err(Error::invalid(
-                    "Checkpoint progress requires a scripted sample attempt",
-                ));
-            }
-            payload["stage"] = json!(progress.stage);
-            payload["message"] = json!(progress.message);
-        }
+        let payload = json!({"input_revision": input.input_revision});
         tx.execute(
             "UPDATE attempts SET checkpoint=?1 WHERE id=?2",
             params![input.checkpoint.to_string(), aid],
@@ -789,26 +621,10 @@ impl Store {
         crate::step_import::reject_generic(&tx, aid)?;
         let a = fence(&tx, aid, input.input_revision, true)?;
         if matches!(input.outcome, Outcome::Completed)
-            && RecessGoal::scripted(a["goal"].as_str().unwrap()).is_some()
-        {
-            return Err(Error::invalid(
-                "Scripted replay completes by saving the promised section",
-            ));
-        }
-        if matches!(input.outcome, Outcome::Completed)
             && crate::source_edit::is_source_goal(a["goal"].as_str().unwrap())
         {
             return Err(Error::invalid(
                 "Source edits complete by archiving their build",
-            ));
-        }
-        if matches!(input.outcome, Outcome::Completed)
-            && ManualRecessGoal::read(a["goal"].as_str().unwrap()).is_some()
-        {
-            return Err(Error::new(
-                422,
-                "parameter_snapshot_mismatch",
-                "A manual parameter attempt completes by publishing its CAD snapshot",
             ));
         }
         let state = match input.outcome {
@@ -831,51 +647,10 @@ impl Store {
         input: PreviewInput,
         source_build: bool,
     ) -> Result<Value> {
-        self.archive_preview_authorized(aid, input, source_build, None)
-    }
-
-    pub(crate) fn archive_worker_initial(
-        &self,
-        aid: &str,
-        input: PreviewInput,
-        worker: &str,
-    ) -> Result<Value> {
-        self.archive_preview_authorized(aid, input, true, Some(worker))
-    }
-
-    fn archive_preview_authorized(
-        &self,
-        aid: &str,
-        input: PreviewInput,
-        source_build: bool,
-        worker: Option<&str>,
-    ) -> Result<Value> {
         let snapshot = crate::snapshot::validate(input.snapshot)?;
-        if worker.is_none()
-            && (matches!(
-                snapshot.identity["version"].as_str(),
-                Some("rect-pocket-v1" | "rect-pocket-v2")
-            ) || snapshot.identity["model_uid"]
-                .as_str()
-                .is_some_and(|uid| uid.starts_with("local-pocket-")))
-        {
-            return Err(Error::invalid(
-                "Pocket roots require a matching Worker claim or admitted import",
-            ));
-        }
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         crate::step_import::reject_generic(&tx, aid)?;
-        if let Some(worker) = worker {
-            let row = fence(&tx, aid, input.input_revision, true)?;
-            crate::remote_worker::validate_initial_archive(
-                &tx,
-                &row,
-                worker,
-                &snapshot,
-                input.complete,
-            )?;
-        }
         let result = self.archive_validated(
             &tx,
             aid,
@@ -983,9 +758,6 @@ impl Store {
                 "Source snapshots must come from the isolated build runner",
             ));
         }
-        if let Some(project) = ProjectGoal::for_attempt(&a) {
-            project.verify_result(&a["model_uid"], snapshot)?;
-        }
         if let Some(root) = crate::source_project::ManagedRoot::for_attempt(&a) {
             root.verify_result(&a["model_uid"], snapshot)?;
         }
@@ -1042,33 +814,7 @@ impl Store {
         if source_build && snapshot.identity["version"] == native {
             crate::source_project::verify_native(snapshot, part.as_ref())?;
         }
-        crate::parameters::validate_result(tx, &a, snapshot, complete)?;
         let pid = id();
-        if let Some(goal) = RecessGoal::scripted(a["goal"].as_str().unwrap()) {
-            let saved = serde_json::from_value::<ScriptedCheckpoint>(a["checkpoint"].clone()).ok();
-            let Some(mut saved) = saved.filter(|saved| {
-                saved.schema == SCRIPTED_CHECKPOINT_SCHEMA
-                    && a["base_preview_id"] == saved.base_preview_id
-                    && saved.annotation_id == goal.annotation_id
-                    && goal.depth_mm.is_none_or(|depth| depth == saved.depth_mm)
-                    && validate_demo_depth(saved.depth_mm).is_ok()
-                    && matches!(saved.completed, ScriptedStep::Resolved { .. })
-                    && snapshot.parameters["edited_recess_depth_mm"].as_f64()
-                        == Some(saved.depth_mm)
-                    && !complete
-            }) else {
-                return Err(Error::invalid(
-                    "Scripted preview requires its resolved checkpoint and matching depth",
-                ));
-            };
-            saved.completed = ScriptedStep::Archived {
-                preview_id: pid.clone(),
-            };
-            tx.execute(
-                "UPDATE attempts SET checkpoint=?1 WHERE id=?2",
-                params![serde_json::to_string(&saved)?, aid],
-            )?;
-        }
         tx.execute("INSERT INTO previews(id,session_id,attempt_id,input_revision,base_preview_id,source_python,parameters,geometry_refs,stl,sha256) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
             params![pid,sid,aid,revision,a["base_preview_id"].as_str(),snapshot.source_python,snapshot.parameters.to_string(),serde_json::to_string(&snapshot.geometry_refs)?,model.bytes,model.sha256])?;
         tx.execute("INSERT INTO preview_snapshots(preview_id,cad_identity,manifest_sha256) VALUES (?1,?2,?3)",
@@ -1283,56 +1029,15 @@ impl Store {
         let a = fence(tx, aid, input.input_revision, input.clarification.is_some())?;
         let source_dialogue = crate::source_edit::SourceGoal::read(a["goal"].as_str().unwrap())
             .is_some_and(|goal| goal.text.is_some());
-        if let Some(need) = input.clarification {
-            let scripted_text = RecessGoal::scripted(a["goal"].as_str().unwrap())
-                .is_some_and(|goal| goal.dialogue.is_some() && goal.depth_mm.is_none());
-            // Only an authenticated managed model tool can pause its own dialogue.
-            if need == ClarificationNeed::SourceQuestion
-                || !(if need.is_initial_project() {
-                    ProjectDialogue::read(a["goal"].as_str().unwrap()).is_some()
-                        && a["checkpoint"].is_null()
-                } else if need.is_source() {
-                    source_dialogue
-                } else {
-                    scripted_text
-                })
-                || !a["checkpoint"].is_null()
-                || input.source_tool.is_some()
-                || input.tool_timing.is_some()
-                || input.preview_id.is_some()
-                || !matches!(input.stage, Some(ProgressStage::ScriptedReply))
-                || input.message != need.question()
-            {
-                return Err(Error::invalid(
-                    "Clarification requires a matching unresolved text decision",
-                ));
-            }
-            let sid = a["session_id"].as_str().unwrap();
-            let checkpoint = json!({"schema": CLARIFICATION_SCHEMA, "need": need});
-            tx.execute(
-                "UPDATE attempts SET checkpoint=?1 WHERE id=?2",
-                params![checkpoint.to_string(), aid],
-            )?;
-            let result = event(
-                tx,
-                sid,
-                aid,
-                None,
-                "progress",
-                json!({
-                    "stage": ProgressStage::ScriptedReply, "message": input.message,
-                    "clarification": {"need": need}, "input_revision": input.input_revision,
-                }),
-            )?;
-            finish_attempt_as(tx, aid, sid, "completed", "awaiting_input")?;
-            return Ok(result);
+        if input.clarification.is_some() {
+            return Err(Error::invalid("Only the managed ask tool can pause a turn"));
         }
         if matches!(
             input.source_tool,
             Some(crate::source_edit::SourceObservation::PatchSource { .. })
         ) {
             return Err(Error::invalid(
-                "Patch success must be recorded by the checkpoint endpoint",
+                "Patch success is recorded by the managed tool loop",
             ));
         }
         let valid_source_tool = match &input.source_tool {
@@ -1400,14 +1105,8 @@ impl Store {
             if input.preview_id.is_some() || a["state"] != "running" {
                 return Err(Error::invalid("A build stage requires a running attempt"));
             }
-            if matches!(
-                stage,
-                ProgressStage::ScriptedReply | ProgressStage::ScriptedTool
-            ) && RecessGoal::scripted(a["goal"].as_str().unwrap()).is_none()
-            {
-                return Err(Error::invalid(
-                    "Scripted progress requires a scripted sample attempt",
-                ));
+            if matches!(stage, ProgressStage::ModelReply) {
+                return Err(Error::invalid("Only the API can record a model reply"));
             }
             if let Some(observation) = input.source_tool {
                 payload["source_tool"] = json!(observation);
@@ -1453,105 +1152,6 @@ impl Store {
         Ok(stmt.query_map(params![sid,after,limit], |r| Ok(json!({"id":r.get::<_,i64>(0)?,"session_id":sid,"attempt_id":r.get::<_,String>(1)?,"preview_id":r.get::<_,Option<String>>(2)?,"kind":r.get::<_,String>(3)?,"payload":parse(r.get(4)?)?})))?
             .collect::<std::result::Result<Vec<_>,_>>()?)
     }
-}
-
-fn recess_goal(
-    conn: &Connection,
-    sid: &str,
-    demo: RecessSource,
-    depth_mm: Option<f64>,
-) -> Result<(String, RecessGoal)> {
-    let attachment =
-        crate::conversation::saved_attachment(conn, sid, demo.message_id, &demo.attachment_id)?;
-    let pid = attachment["preview_id"]
-        .as_str()
-        .ok_or_else(Error::missing)?;
-    let preview = preview(conn, pid)?;
-    let source = &attachment["source"];
-    let reference = &source["annotation"]["reference"];
-    if source["kind"] != "annotation"
-        || reference["preview_id"] != pid
-        || reference["kind"] != "face"
-        || preview["sample_recess_wall"].is_null()
-        || reference["entity_id"] != preview["sample_recess_wall"]
-    {
-        return Err(Error::reference(
-            "The demo requires a saved annotation on the original B sample counterbore wall",
-        ));
-    }
-    let annotation_id = source["annotation"]["id"]
-        .as_str()
-        .ok_or_else(Error::missing)?;
-    let dialogue = if let Some(depth) = depth_mm {
-        validate_demo_depth(depth)?;
-        None
-    } else {
-        let utterance: String = conn.query_row(
-            "SELECT text FROM conversation_messages WHERE session_id=?1 AND id=?2",
-            params![sid, demo.message_id],
-            |row| row.get(0),
-        )?;
-        Some(RecessDialogue {
-            text: utterance,
-            reference: reference.clone(),
-            clarification: clarification_source(conn, sid, reference, demo.message_id)?,
-        })
-    };
-    let goal = RecessGoal {
-        dialogue,
-        command: RECESS_COMMAND.into(),
-        annotation_id: annotation_id.into(),
-        depth_mm,
-        demo: Some(demo),
-    };
-    Ok((pid.into(), goal))
-}
-
-fn clarification_source(
-    conn: &Connection,
-    sid: &str,
-    reference: &Value,
-    message_id: i64,
-) -> Result<Option<ClarificationSource>> {
-    let current = session(conn, sid)?;
-    let Some(id) = current["current_attempt_id"].as_str() else {
-        return Ok(None);
-    };
-    let previous = attempt(conn, id)?;
-    let Some(need) = pending_clarification(&previous) else {
-        return Ok(None);
-    };
-    let Some(goal) = RecessGoal::scripted(previous["goal"].as_str().unwrap()) else {
-        return Ok(None);
-    };
-    if goal
-        .dialogue
-        .as_ref()
-        .is_none_or(|input| input.reference != *reference)
-    {
-        return Ok(None);
-    }
-    if goal
-        .demo
-        .is_none_or(|source| source.message_id >= message_id)
-    {
-        return Err(Error::invalid(
-            "Clarification requires a newer saved message on the same target",
-        ));
-    }
-    Ok(Some(ClarificationSource {
-        attempt_id: id.to_owned(),
-        need,
-    }))
-}
-
-fn validate_demo_depth(depth_mm: f64) -> Result<()> {
-    if !(depth_mm > 0.0 && depth_mm < 6.0) || depth_mm == 1.8 {
-        return Err(Error::invalid(
-            "Depth must be between 0 and 6 mm and differ from the original 1.8 mm",
-        ));
-    }
-    Ok(())
 }
 
 pub(crate) fn insert_session(tx: &Connection) -> Result<String> {
@@ -1614,26 +1214,6 @@ fn preview(conn: &Connection, pid: &str) -> Result<Value> {
         model["name"] = json!("model.stl");
         artifacts.push(model);
         result["binding_status"] = json!("bound");
-        // Pin the command to the archived public sample and its exact wall reference.
-        let wall: Value = serde_json::from_str(include_str!(
-            "../artifacts/cad-sample/b-counterbore/references/face.json"
-        ))?;
-        if [
-            "model_uid",
-            "preview_id",
-            "part_id",
-            "version",
-            "geometry_sha256",
-        ]
-        .into_iter()
-        .all(|key| identity[key] == wall[key])
-        {
-            result["sample_recess_wall"] = json!(format!(
-                "{}/{}",
-                wall["part_id"].as_str().unwrap(),
-                wall["element_id"].as_str().unwrap()
-            ));
-        }
         result["cad_identity"] = identity;
         if let Some(commit) = crate::source_git::source_commit(conn, pid)? {
             result["source_commit_id"] = json!(commit);
@@ -2310,12 +1890,12 @@ mod tool_timing_event_tests {
         build.tool_timing =
             Some(StageClock::start().tool(ToolName::BuildSource, ToolStatus::Completed));
         assert_eq!(store.append_event(&aid, build).unwrap_err().status, 422);
-        let need = ClarificationNeed::SourceBoreScope;
+        let need = ClarificationNeed::SourceQuestion;
         let input = EventInput {
             input_revision: 1,
             preview_id: None,
-            message: need.question().into(),
-            stage: Some(ProgressStage::ScriptedReply),
+            message: "Which face?".into(),
+            stage: Some(ProgressStage::ModelReply),
             clarification: Some(need),
             source_tool: None,
             tool_timing: Some(

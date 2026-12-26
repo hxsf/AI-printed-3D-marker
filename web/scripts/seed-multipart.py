@@ -132,7 +132,7 @@ def read_catalog(path):
     return catalog
 
 
-def register(path, sid, name, fixture=False):
+def register(path, sid, name):
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -140,8 +140,6 @@ def register(path, sid, name, fixture=False):
         if any(row["id"] == sid for row in catalog["sessions"]):
             return
         row = {"id": sid, "name": name}
-        if fixture:
-            row["fixtureReplay"] = True
         catalog["sessions"].append(row)
         with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as file:
             temp = Path(file.name)
@@ -187,7 +185,7 @@ def main():
                 raise ValueError("The public multipart session is already listed")
             sid, previews = seed(args.api, args.fixture)
             if args.catalog:
-                register(args.catalog, sid, "公开多工件样件", fixture=True)
+                register(args.catalog, sid, "公开多工件样件")
             print(json.dumps({"session": sid, "previews": [preview["id"] for preview in previews]}))
     except HTTPError as error:
         parser.exit(1, f"Import API returned {error.code}: {error.read(2048).decode(errors='replace')}\n")

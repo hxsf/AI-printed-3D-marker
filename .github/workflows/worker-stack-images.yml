@@ -11,7 +11,7 @@ on:
         type: boolean
         default: false
       verify_h2c:
-        description: Slice the offline Responses washer with Bambu Studio and reopen its pending entry (leave publish off)
+        description: Slice the imported STEP with Bambu Studio and reopen its pending entry (leave publish off)
         type: boolean
         default: false
       publish:
@@ -49,8 +49,12 @@ jobs:
           docker buildx build --load -f Dockerfile.worker-stack --target api --build-arg SOURCE_REVISION="$IMAGE_TAG" -t "marker-stack-api:$IMAGE_TAG" .
           docker buildx build --load -f Dockerfile.worker-stack --target worker --build-arg SOURCE_REVISION="$IMAGE_TAG" -t "marker-stack-worker:$IMAGE_TAG" .
       - name: Start the actual API and Worker
-        run: docker compose -f deploy/compose.yml -f deploy/compose.build.yml up -d --no-build --pull never --wait --wait-timeout 180
-      - name: Build one public synthetic revision through HTTP
+        run: |
+          docker compose -f deploy/compose.yml -f deploy/compose.build.yml up -d --no-build --pull never --wait --wait-timeout 180
+          for service in api worker; do
+            test "$(docker compose -f deploy/compose.yml -f deploy/compose.build.yml exec -T "$service" id -u)" = 10001
+          done
+      - name: Import a read-only STEP through HTTP
         run: python3 tests/compose_worker_http.py --api http://127.0.0.1:3000 --state /tmp/compose-worker-state.json --phase task
       - name: Reopen the same archive after API restart with Worker stopped
         run: |
@@ -79,48 +83,20 @@ jobs:
           test -x "$BAMBU_ROOT/bin/bambu-studio"
           test -d "$BAMBU_ROOT/resources/profiles/BBL"
           echo "BAMBU_ROOT=$BAMBU_ROOT" >> "$GITHUB_ENV"
-      - name: Verify one offline Responses archive and optional H2C queue through restart
-        if: github.event_name == 'workflow_dispatch' && !inputs.publish
+      - name: Slice the STEP and reopen its pending entry with Worker stopped
+        if: github.event_name == 'workflow_dispatch' && inputs.verify_h2c && !inputs.publish
         timeout-minutes: 12
-        env:
-          VERIFY_H2C: ${{ inputs.verify_h2c }}
         run: |
           set -euo pipefail
-          dir=$(mktemp -d "$RUNNER_TEMP/provider.XXXXXXXX")
-          mkdir "$dir/demo"
-          openssl rand -hex 32 > "$dir/demo/access"
-          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
-            -addext subjectAltName=IP:127.0.0.1 -keyout "$dir/demo/pem" -out "$dir/demo/cert" 2>/dev/null
-          chmod 400 "$dir"/demo/*
-          sudo chown 10001:10001 "$dir"/demo/*
-          cat > "$dir/check.yml" <<EOF
-          services:
-            api:
-              environment:
-                MARKER_PROVIDER_ACCESS_FILE: /run/demo/access
-                SSL_CERT_FILE: /run/demo/cert
-              volumes:
-                - $dir/demo:/run/demo:ro
-          EOF
-          stack=(docker compose -f deploy/compose.yml -f deploy/compose.build.yml -f "$dir/check.yml")
-          if [[ "$VERIFY_H2C" == true ]]; then
-            stack+=(-f deploy/compose.bambu.yml)
-            trap '"${stack[@]}" logs --tail 30 worker || true' ERR
-            trap '"${stack[@]}" down --volumes' EXIT
-          fi
+          stack=(docker compose -f deploy/compose.yml -f deploy/compose.build.yml -f deploy/compose.bambu.yml)
+          trap '"${stack[@]}" logs --tail 30 worker || true' ERR
+          trap '"${stack[@]}" down --volumes' EXIT
           "${stack[@]}" up -d --no-build --pull never --wait --wait-timeout 180
-          receipt=$("${stack[@]}" exec -T api python - < tests/compose_provider.py)
-          echo "$receipt"
-          if [[ "$VERIFY_H2C" == true ]]; then
-            python3 tests/compose_h2c.py "$dir/pending.zip" <<< "$receipt"
-          fi
+          python3 tests/compose_h2c.py "$RUNNER_TEMP/pending.zip" < /tmp/compose-worker-state.json
           "${stack[@]}" stop worker
           "${stack[@]}" restart api
           "${stack[@]}" up -d --no-build --pull never --wait --wait-timeout 180 api
-          "${stack[@]}" exec -T api python - "$receipt" < tests/compose_provider.py
-          if [[ "$VERIFY_H2C" == true ]]; then
-            python3 tests/compose_h2c.py --reopen "$dir/pending.zip"
-          fi
+          python3 tests/compose_h2c.py --reopen "$RUNNER_TEMP/pending.zip"
       - name: Stop this CI stack and remove only its disposable volumes
         if: always()
         run: docker compose -f deploy/compose.yml -f deploy/compose.build.yml down --volumes
@@ -176,6 +152,9 @@ jobs:
       - name: Verify this exact image pair through Compose
         run: |
           docker compose -f deploy/compose.yml -f deploy/compose.build.yml up -d --no-build --pull never --wait --wait-timeout 180
+          for service in api worker; do
+            test "$(docker compose -f deploy/compose.yml -f deploy/compose.build.yml exec -T "$service" id -u)" = 10001
+          done
           python3 tests/compose_worker_http.py --api http://127.0.0.1:3000 --state /tmp/compose-worker-state.json --phase task
           docker compose -f deploy/compose.yml -f deploy/compose.build.yml stop worker
           docker compose -f deploy/compose.yml -f deploy/compose.build.yml restart api

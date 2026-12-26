@@ -3,9 +3,7 @@
 !cad_samples/
 !cad_samples/**
 **/__pycache__/
-!tests/
-!tests/managed_agent_cad_probe.py
-!tests/source_recovery_gate.sh
+cad_samples/*_fixture/
 !target/
 target/*
 !target/debug/
@@ -14,3 +12,4 @@ target/debug/*
 !target/release/
 target/release/*
 !target/release/cad-agent
+tests/fixtures/fan_seat/

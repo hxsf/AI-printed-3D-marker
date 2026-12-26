@@ -1,7 +1,7 @@
 """Drop a committed 202 from production Web, then retry after an API restart.
 
 Run python3 -B tests/worker_slice_submission_browser.py target/debug web/dist BAMBU_ROOT.
-Uses an offline washer decision, the real Worker and local H2C CLI. No device.
+Uses existing review archives, the real Worker and local H2C CLI. No device.
 """
 from contextlib import contextmanager
 import json
@@ -16,19 +16,18 @@ from uuid import UUID
 
 from playwright.sync_api import expect, sync_playwright
 
-from first_project_parameters_browser import history_item
+from single_host_deployment import history_item
 from m3_slice_http import SlicingHTTP
-from project_sessions_http import ROOT, api, submit
+from project_sessions_http import ROOT, api, archive_revision, submit
 from worker_claim_recovery import ENTRY, local_page, wait
-from worker_project_writes import initial
 
 
 @contextmanager
-def worker(bins, tmp, url, runtime):
+def worker(tmp, url, runtime):
     env = dict(PATH=os.environ["PATH"], HOME=str(tmp), MARKER_SLICE_SCRATCH=str(tmp / "slice"),
                MARKER_BAMBU_ROOT=str(runtime), LD_LIBRARY_PATH=os.environ.get("LD_LIBRARY_PATH", ""))
     proc = subprocess.Popen([sys.executable, ENTRY, "--api", url, "--work-dir", tmp / "worker",
-                             "--producer-dir", ROOT, "--cad-agent", bins / "cad-agent",
+                             "--producer-dir", ROOT,
                              "--python", sys.executable, "--poll-seconds", ".1"], cwd=ROOT, env=env)
     try:
         wait(proc, (tmp / "slice/bambu.sock").is_socket, seconds=40)
@@ -57,26 +56,16 @@ def prepare(page, preview):
 def check(browser, tmp, bins, web, runtime):
     (tmp / "slice").mkdir()
     os.environ["MARKER_SLICE_SCRATCH"] = str(tmp / "slice")
-    options = ("--single-worker", "--web-dir", web, "--cad-python", sys.executable,
-               "--worker-initial-project-decision", ROOT / "tests/fixtures/initial_project_decision.py")
+    options = ("--single-worker", "--web-dir", web, "--cad-python", sys.executable)
     c = SlicingHTTP("runTest")
     errors, posts, lost = [], [], {}
-    with api(bins, tmp / "data", *options) as (get, url), worker(bins, tmp, url, runtime) as proc:
+    with api(bins, tmp / "data", *options) as (get, url), worker(tmp, url, runtime):
         c.url = url
         sid = get("/v1/projects", submit(start=dict(kind="blank")), 201)["default_session_id"]
         root = "/v1/sessions/" + sid
 
-        def build(message):
-            aid = get(root + "/messages", message, 201)["source_dispatch"]["attempt_id"]
-            wait(proc, (tmp / "worker/journals" / f"{aid}.json").is_file, seconds=90)
-            preview = get(root + "/previews")[-1]
-            assert preview["attempt_id"] == aid
-            return preview
-
-        old = build(initial())
-        new = build(submit(text="孔径改为 8.8 mm", attachments=[], source_context=dict(
-            expected_input_revision=old["input_revision"], base_preview_id=old["id"],
-            source_commit_id=old["source_commit_id"])))
+        old = archive_revision(get, root, "v1")
+        new = archive_revision(get, root, "v2", old["id"])
         assert get(root)["current_preview_id"] == new["id"]
         assert new["artifact"]["sha256"] != old["artifact"]["sha256"]
         page = local_page(browser, url)
@@ -151,7 +140,7 @@ def check(browser, tmp, bins, web, runtime):
         fresh = posts[-1]
         assert fresh["submission_id"] not in (body["submission_id"], changed["submission_id"])
         assert fresh == dict(body, submission_id=fresh["submission_id"])
-        with worker(bins, tmp, url, runtime):
+        with worker(tmp, url, runtime):
             second = send()
             assert second.status == 202 and posts == [body, changed, body, body, fresh, fresh]
             other = c.slice_url(second.json())

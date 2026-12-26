@@ -1,6 +1,6 @@
 //! Managed planning submits one root file or a patch from one bounded read.
 //! Only the existing mount-free CAD runner executes project source.
-use super::{RESTART, Selection, creation::Wire, live::Turn, transport, transport_message};
+use super::{RESTART, Selection, live::Turn, transport, transport_message};
 use crate::{
     cad_review::CadWorker,
     project_dialogue::ProjectDialogue,
@@ -21,6 +21,13 @@ mod dialogue;
 mod measurement;
 mod repair;
 pub(crate) use repair::{DraftError, repair_failed};
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Wire {
+    Call { tool: String, arguments: String },
+    Reply { reply: String },
+}
 
 const INVALID: &str = "模型没有给出可核对的工具操作";
 const UNSUPPORTED: &str = "请打开有可读 model.py 和已归档几何的受管源码版本";
@@ -272,8 +279,7 @@ fn project(store: &Store, row: &Value, goal: &SourceGoal) -> Result<Project> {
     }
     if !files.contains_key("model.py")
         || files.len() > 100
-        || files.values().map(String::len).sum::<usize>()
-            > crate::source_checkpoint::MAX_SOURCE_BYTES
+        || files.values().map(String::len).sum::<usize>() > crate::source_edit::MAX_SOURCE_BYTES
     {
         return Err(Error::missing());
     }
@@ -443,7 +449,7 @@ async fn request(
             .filter(|c| c.version == selected.version)
             .ok_or(RESTART)?;
         serde_json::to_vec(&json!({"base":c.base,"key":c.key,"model":c.model,
-                "managed_root":row["base_preview_id"].is_null(), "managed_source":true,
+                "managed_root":row["base_preview_id"].is_null(),
                 "freecad":freecad,"input":input}))
         .map_err(|_| INVALID)?
     };
@@ -892,7 +898,7 @@ pub(crate) async fn plan(
                 id,
                 None,
                 "progress",
-                json!({"input_revision":rev,"stage":"scripted_reply","message":message}),
+                json!({"input_revision":rev,"stage":"model_reply","message":message}),
             )?;
             store::finish_attempt(&tx, id, sid, status)?;
             None

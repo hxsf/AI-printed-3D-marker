@@ -1,8 +1,7 @@
 //! Explicit single-owner, process-local Responses configuration.
 use crate::{
-    message_source::{InitialOrigin, apply_initial},
     snapshot::hash,
-    store::{self, Error, Result, Store},
+    store::{Error, Result, Store},
 };
 use axum::{Extension, Json, body::Bytes, http::HeaderMap};
 use serde::Deserialize;
@@ -15,20 +14,13 @@ use std::{
     time::Duration,
 };
 use tokio::io::AsyncWriteExt;
-mod creation;
 pub(crate) mod live;
-use creation::Choice;
-use initial::InitialPlan;
-pub(crate) mod initial;
-mod parameter;
 pub(crate) mod source;
-pub(crate) use parameter::{interrupted_edits, local_side_target, proposal};
 
 #[derive(Clone)]
 pub(crate) struct Provider {
     access: Option<String>,
     config: Arc<Mutex<Option<Config>>>,
-    pub(crate) managed_source: bool,
 }
 
 struct Config {
@@ -48,7 +40,6 @@ pub(crate) struct Selection {
 }
 
 // Bind a follow-up to the exact settings generation and accepted question.
-// For new parts the authoritative partial specification lives in the checkpoint.
 struct Question {
     session_id: String,
     target: Value,
@@ -56,45 +47,38 @@ struct Question {
     revision: i64,
     message_id: i64,
     text: String,
-    earlier_text: Option<String>,
     // The managed tool loop pauses within this settings generation only.
     resume: Option<Value>,
 }
 
 const MAX_QUESTIONS: usize = 64;
-const MAX_PRIOR_BYTES: usize = 2048;
 const RESTART: &str = "模型设置已更改或追问已失效，请重新发送完整要求";
-const LIMIT: &str = "首件追问已达轮数或长度上限，请在新消息中写明工件和完整尺寸";
 
 impl Provider {
-    pub fn new(enabled: bool) -> Self {
-        let access = std::env::var_os("MARKER_PROVIDER_ACCESS_FILE")
-            .filter(|_| enabled)
-            .map(|path| {
-                let meta = std::fs::metadata(&path).expect("Cannot stat provider access file");
-                assert!(
-                    meta.is_file() && meta.len() <= 256 && meta.permissions().mode() & 0o077 == 0,
-                    "Use a private 0600 provider access file"
-                );
-                let token =
-                    std::fs::read_to_string(path).expect("Cannot read provider access file");
-                let token = token.trim();
-                assert!(
-                    token.len() >= 32 && token.bytes().all(|b| b.is_ascii_graphic()),
-                    "Use a random access token of at least 32 characters"
-                );
-                hash(token.as_bytes())
-            });
+    pub fn new() -> Self {
+        let access = std::env::var_os("MARKER_PROVIDER_ACCESS_FILE").map(|path| {
+            let meta = std::fs::metadata(&path).expect("Cannot stat provider access file");
+            assert!(
+                meta.is_file() && meta.len() <= 256 && meta.permissions().mode() & 0o077 == 0,
+                "Use a private 0600 provider access file"
+            );
+            let token = std::fs::read_to_string(path).expect("Cannot read provider access file");
+            let token = token.trim();
+            assert!(
+                token.len() >= 32 && token.bytes().all(|b| b.is_ascii_graphic()),
+                "Use a random access token of at least 32 characters"
+            );
+            hash(token.as_bytes())
+        });
         Self {
             access,
             config: Default::default(),
-            managed_source: false,
         }
     }
-    // Local file builds require the workbench token, never a model selection.
-    pub(crate) fn authorize_file(provider: Option<&Self>, headers: &HeaderMap) -> Result<()> {
+    // Explicit file builds and parameter edits require workbench access only.
+    pub(crate) fn authorize_workbench(provider: Option<&Self>, headers: &HeaderMap) -> Result<()> {
         let provider = provider
-            .filter(|p| p.managed_source && !headers.contains_key("x-provider-version"))
+            .filter(|_| !headers.contains_key("x-provider-version"))
             .ok_or_else(|| {
                 Error::new(
                     403,
@@ -180,7 +164,7 @@ pub(crate) async fn settings(
             key,
             share_source,
         } => {
-            if share_source != provider.managed_source {
+            if !share_source {
                 return Err(Error::invalid("请确认是否允许按需发送选定的源码片段"));
             }
             let invalid = || Error::invalid("请输入 HTTPS Base URL，不含账号、查询或片段");
@@ -229,29 +213,8 @@ pub(crate) async fn settings(
         None => json!({"configured":false}),
         Some(c) => json!({"configured":true,"base":c.base,"model":c.model,"version":c.version}),
     };
-    if provider.managed_source {
-        result["managed_source"] = json!(true);
-    }
+    result["managed_source"] = json!(true);
     Ok(Json(result))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Envelope<T> {
-    decision: T,
-}
-
-enum Decision {
-    Initial(Choice),
-    Parameter(parameter::Decision),
-}
-
-// Keep the exact, settings-bound input even on the last turn, when a further
-// question is no longer allowed. Never reconstruct it from conversation history.
-struct Prepared {
-    payload: Vec<u8>,
-    input: Value,
-    next: Option<Question>,
 }
 
 impl Config {
@@ -275,95 +238,7 @@ impl Selection {
                     .any(|q| q.session_id == sid && q.attempt_id == id && q.resume.is_some())
         })
     }
-
-    fn prepare(&self, id: &str, obs: &Value) -> std::result::Result<Prepared, &'static str> {
-        let state = self.config.lock().unwrap();
-        let config = state
-            .as_ref()
-            .filter(|c| c.version == self.version)
-            .ok_or(RESTART)?;
-        let sid = obs["session_id"].as_str().ok_or(RESTART)?;
-        let text = obs["text"].as_str().ok_or(RESTART)?;
-        let revision = obs["input_revision"].as_i64().ok_or(RESTART)?;
-        let message_id = obs["message_id"].as_i64().ok_or(RESTART)?;
-        let prior = &obs["clarification"];
-        let mut input = json!({"text":text,"clarification":null});
-        if let Some(parameters) = obs.get("parameters") {
-            input["parameters"] = parameters.clone();
-        }
-        if let Some(drilling) = obs.get("drilling") {
-            input["drilling"] = drilling.clone();
-        }
-        let previous = if prior.is_null() {
-            None
-        } else {
-            // The observation checked the persisted link and question.
-            // Only our own committed ask can authorize forwarding its input.
-            let q = config
-                .pending
-                .iter()
-                .find(|q| {
-                    q.session_id == sid
-                        && q.target == obs["target"]
-                        && prior["attempt_id"] == q.attempt_id
-                        && prior["message_id"] == q.message_id
-                        && prior["text"] == q.text
-                        && prior["input_revision"] == q.revision
-                        && q.revision.checked_add(1) == Some(revision)
-                })
-                .ok_or(RESTART)?;
-            if obs["parameters"]["pocket_depth_mm"].is_object() {
-                input["clarification"] = json!({"question":prior["question"]});
-            } else if obs.get("parameters").is_some() {
-                input["clarification"] = json!({"text":q.text,"question":prior["question"]});
-                if let Some(earlier) = &q.earlier_text {
-                    input["clarification"]["earlier_text"] = json!(earlier);
-                }
-            } else {
-                // Send only this tool's known numbers and remaining fields,
-                // never the transcript, file contents or session identifiers.
-                if !prior["tool"].is_string()
-                    || !prior["known_mm"].is_object()
-                    || !prior["missing"].is_array()
-                {
-                    return Err(RESTART);
-                }
-                creation::bind_answer(&mut input, prior);
-            }
-            Some(q)
-        };
-        // Only fixed parameter recipes use this prior-text format. Managed
-        // requests keep their own bounded dialogue and tool observations.
-        let previous_edit = previous.filter(|_| obs.get("parameters").is_some());
-        let next = (previous_edit.is_none_or(|q| q.earlier_text.is_none())
-            && text.len() + previous.map_or(0, |q| q.text.len()) <= MAX_PRIOR_BYTES)
-            .then(|| Question {
-                session_id: sid.into(),
-                target: obs["target"].clone(),
-                attempt_id: id.into(),
-                revision,
-                message_id,
-                text: text.into(),
-                earlier_text: previous_edit.map(|q| q.text.clone()),
-                resume: None,
-            });
-        let mut request = json!({
-            "base":config.base,"key":config.key,"model":config.model,"input":input
-        });
-        // Private transport hint. The model sees the original evidence and
-        // the narrowed schema, never the archive or authorization metadata.
-        if let Some(parameter) = parameter::absolute_answer(obs) {
-            request["absolute_parameter"] = json!(parameter);
-        }
-        let payload = serde_json::to_vec(&request).unwrap();
-        Ok(Prepared {
-            payload,
-            input,
-            next,
-        })
-    }
 }
-
 async fn transport(
     payload: Vec<u8>,
     (turn, selection): (&live::Turn, &Selection),
@@ -419,192 +294,4 @@ fn transport_message(reason: &str) -> &'static str {
         "start" => "无法启动 HTTPS 客户端",
         _ => "模型请求客户端异常退出",
     }
-}
-
-pub(crate) async fn dispatch(
-    store: Arc<Store>,
-    id: String,
-    selected: Selection,
-    editing: bool,
-) -> Result<()> {
-    let obs = crate::api::run(store.clone(), {
-        let id = id.clone();
-        move |s| {
-            if editing {
-                parameter::observation(s, &id)
-            } else {
-                s.project_observation(&id)
-            }
-        }
-    })
-    .await;
-    // Admission has already committed. A broken binding also needs to finish
-    // the attempt so it cannot leave this project's writer occupied.
-    let prepared = obs
-        .as_ref()
-        .map_err(|_| RESTART)
-        .and_then(|o| selected.prepare(&id, o));
-    let live = if let Ok(row) = &obs {
-        Some(live::Turn::begin(
-            &store,
-            &id,
-            row["input_revision"].as_i64().ok_or_else(Error::missing)?,
-        )?)
-    } else {
-        None
-    };
-    let (decision, next) = match prepared {
-        Ok(Prepared {
-            payload,
-            input,
-            next,
-        }) => (
-            transport(
-                payload,
-                (live.as_ref().ok_or_else(Error::missing)?, &selected),
-            )
-            .await
-            .map_err(transport_message)
-            .map(|output| (output.raw, input)),
-            next,
-        ),
-        Err(reason) => (Err(reason), None),
-    };
-    crate::api::run(store, move |s| {
-        let mut conn = s.connection()?;
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let revision = match &obs {
-            Ok(obs) => obs["input_revision"].as_i64(),
-            Err(_) => store::attempt(&tx, &id)?["input_revision"].as_i64(),
-        }
-        .ok_or_else(Error::missing)?;
-        let row = store::fence(&tx, &id, revision, true)?;
-        if !row["checkpoint"].is_null() {
-            return Err(Error::invalid("已有决策"));
-        }
-        let sid = row["session_id"].as_str().ok_or_else(Error::missing)?;
-        let decision = decision.and_then(|(raw, input)| {
-            let expected = obs.as_ref().map_err(|_| RESTART)?;
-            if editing {
-                parameter::resolve(s, &tx, &row, expected, &raw).map(Decision::Parameter)
-            } else {
-                if s.project_observation_in(&tx, &id).as_ref().ok() != Some(expected) {
-                    return Err(RESTART);
-                }
-                creation::resolve(&raw, &input).map(Decision::Initial)
-            }
-        });
-        // Recheck after HTTPS. Publish a pending binding only with a committed
-        // ask, while settings and the next reader are still excluded.
-        let mut state = selected.config.lock().unwrap();
-        let current = state.as_mut().filter(|c| c.version == selected.version);
-        let decision = match decision {
-            _ if current.is_none() => Err(RESTART),
-            Ok(Decision::Initial(Choice::Call(_, InitialPlan::Ask { .. }))) if next.is_none() => {
-                Err(LIMIT)
-            }
-            Ok(Decision::Parameter(parameter::Decision::Ask(_))) if next.is_none() => {
-                Err("改参追问已达上限，请重新写明一项参数和带 mm 的目标值")
-            }
-            other => other,
-        };
-        let asked = matches!(
-            decision,
-            Ok(Decision::Initial(Choice::Call(_, InitialPlan::Ask { .. }))
-                | Decision::Parameter(parameter::Decision::Ask(_)))
-        );
-        let reply = |reason: &str| {
-            let event = json!({
-                "input_revision": revision, "stage": "scripted_reply",
-                "message": format!("消息已保存，未创建模型。{reason}。")
-            });
-            store::event(&tx, sid, &id, None, "progress", event)
-        };
-        match decision {
-            Ok(Decision::Parameter(action)) => {
-                if matches!(action, parameter::Decision::NoAction) {
-                    reply("未识别出单项改参要求，可在「参数」中手动调整")?;
-                }
-                parameter::apply(s, &tx, &row, action)?;
-            }
-            Ok(Decision::Initial(Choice::Call(tool, plan))) => {
-                apply_initial(s, &tx, &row, plan, InitialOrigin::Model(tool))?;
-            }
-            Ok(Decision::Initial(Choice::Reply(text))) => {
-                store::event(
-                    &tx,
-                    sid,
-                    &id,
-                    None,
-                    "progress",
-                    json!({
-                        "input_revision":revision, "stage":"scripted_reply",
-                        "message":format!("模型回复（未建模） · {text}"),
-                    }),
-                )?;
-                store::finish_attempt(&tx, &id, sid, "completed")?;
-            }
-            Err(reason) => {
-                reply(reason)?;
-                store::finish_attempt(&tx, &id, sid, "failed")?;
-            }
-        }
-        tx.commit()?;
-        if let Some(config) = current {
-            config.remember(sid, if asked { next } else { None });
-        }
-        Ok(())
-    })
-    .await
-}
-
-#[cfg(test)]
-fn washer_call(arguments: &str, input: &Value) -> std::result::Result<Choice, &'static str> {
-    creation::resolve(
-        &serde_json::to_vec(&json!({"tool":"create_square_washer","arguments":arguments})).unwrap(),
-        input,
-    )
-}
-
-#[test]
-fn only_named_valid_washer_decisions() {
-    let input =
-        json!({"text":"做边长47.5毫米厚3.4毫米中心孔直径6.2毫米的方垫片","clarification":null});
-    let raw = r#"{"side_mm":47.5,"thickness_mm":3.4,"hole_diameter_mm":6.2}"#;
-    assert!(washer_call(raw, &input).is_ok());
-    for invalid in [
-        "6.201",
-        "6.2000000000000000000000000000000010",
-        "62e-1",
-        "6.2e00",
-        "43.510",
-        "1.9900",
-        "-1",
-        r#""6.200""#,
-    ] {
-        assert!(washer_call(&raw.replace("6.2", invalid), &input).is_err());
-    }
-    assert!(washer_call("[47,6,3]", &input).is_err());
-    assert!(matches!(
-        washer_call(
-            r#"{"side_mm":47.5,"thickness_mm":3.4,"hole_diameter_mm":null}"#,
-            &json!({"text":"边长47.5毫米厚3.4毫米的方垫片","clarification":null})
-        ),
-        Ok(Choice::Call(_, InitialPlan::Ask { .. }))
-    ));
-}
-
-#[test]
-fn padded_provider_dimensions_preserve_the_exact_washer() {
-    let raw = r#"{"side_mm":47.5100,"thickness_mm":3.000,"hole_diameter_mm":6.200}"#;
-    let dimensions = serde_json::from_str::<crate::source_project::ProjectDimensions>(raw).unwrap();
-    assert!(dimensions.goal().is_err(), "local protocol stays strict");
-    let input = json!({"text":"方垫片，边长47.51，厚3，孔径6.2","clarification":null});
-    let Ok(Choice::Call(_, InitialPlan::Create(dimensions))) = washer_call(raw, &input) else {
-        panic!("expected a valid padded washer");
-    };
-    assert_eq!(
-        dimensions.goal().unwrap().files()["dimensions.py"],
-        "SIDE_MM = 47.51\nHOLE_DIAMETER_MM = 6.2\nTHICKNESS_MM = 3\n"
-    );
 }

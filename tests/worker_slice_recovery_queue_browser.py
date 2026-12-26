@@ -17,12 +17,10 @@ from playwright.sync_api import expect, sync_playwright
 
 from feedback_slice_actions_browser import action_for, plate_button, plate_view
 from m4_queue_http import QUEUE, QueueHTTP, sha
-from project_sessions_http import ROOT, api, race, submit
+from project_sessions_http import api, archive_revision, race, submit
 from queue_review_browser import result, review, row, verify_view
-from single_host_deployment import record_web_crypto
-from worker_claim_recovery import local_page, wait
-from worker_h2c_browser import button, click_post
-from worker_project_writes import initial
+from single_host_deployment import button, click_post, record_web_crypto
+from worker_claim_recovery import local_page
 from worker_slice_submission_browser import prepare, worker
 
 
@@ -284,8 +282,7 @@ def check_queue_status(browser, tmp, bins, web, item):
 def check(browser, tmp, bins, web, runtime):
     (tmp / "slice").mkdir()
     os.environ["MARKER_SLICE_SCRATCH"] = str(tmp / "slice")
-    options = ("--single-worker", "--web-dir", web, "--cad-python", sys.executable,
-               "--worker-initial-project-decision", ROOT / "tests/fixtures/initial_project_decision.py")
+    options = ("--single-worker", "--web-dir", web, "--cad-python", sys.executable)
     c = QueueHTTP("runTest")
     errors, posts, watches, actions, lost = [], [], [], [], {}
 
@@ -298,23 +295,14 @@ def check(browser, tmp, bins, web, runtime):
                 if action["kind"] == "slice_plate_opened":
                     actions.append(action)
 
-    with api(bins, tmp / "data", *options) as (get, url), worker(bins, tmp, url, runtime) as proc:
+    with api(bins, tmp / "data", *options) as (get, url), worker(tmp, url, runtime):
         c.url = url
         project = get("/v1/projects", submit(start=dict(kind="blank")), 201)
         sid = project["default_session_id"]
         root = "/v1/sessions/" + sid
 
-        def build(message):
-            aid = get(root + "/messages", message, 201)["source_dispatch"]["attempt_id"]
-            wait(proc, (tmp / "worker/journals" / f"{aid}.json").is_file, seconds=90)
-            preview = get(root + "/previews")[-1]
-            assert preview["attempt_id"] == aid
-            return preview
-
-        old = build(initial())
-        newer = build(submit(text="孔径改为 8.8 mm", attachments=[], source_context=dict(
-            expected_input_revision=old["input_revision"], base_preview_id=old["id"],
-            source_commit_id=old["source_commit_id"])))
+        old = archive_revision(get, root, "v1")
+        newer = archive_revision(get, root, "v2", old["id"])
         assert get(root)["current_preview_id"] == newer["id"] and old["artifact"] != newer["artifact"]
         page = local_page(browser, url)
         record_web_crypto(page.context)

@@ -1,10 +1,8 @@
 //! Bounded source mutations shared by the trusted Agent and the API.
 use crate::{
-    contract::{ClarificationNeed, GeometryReference, ParameterEdit, StartAttempt},
+    contract::{GeometryReference, ParameterEdit},
     snapshot::safe_name,
-    source_checkpoint::{MAX_SOURCE_BYTES, SourceCheckpoint},
-    source_git::{source_commit, verified_tree},
-    source_scope,
+    source_git::verified_tree,
     store::{Error, Result, Store, fence},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -13,24 +11,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) const MAX_SOURCE_BYTES: usize = 512 * 1024;
 pub const COMMAND: &str = "edit_cad_source";
 pub const WORKFLOW: &str = "cad-source-edit/v1";
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StartSourceEdit {
-    pub expected_input_revision: i64,
-    pub base_preview_id: String,
-    pub edits: Vec<SourceEdit>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StartSourceDialogue {
-    pub expected_input_revision: i64,
-    pub base_preview_id: String,
-    pub text: String,
-}
 
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
@@ -116,19 +99,9 @@ pub struct SourceEvidence {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct SourceMessageClarification {
-    pub attempt_id: String,
-    pub need: ClarificationNeed,
-    pub text: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct SourceMessage {
     pub message_id: i64,
     pub attachments: Vec<SourceEvidence>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub clarification: Option<SourceMessageClarification>,
 }
 
 impl SourceMessage {
@@ -158,15 +131,6 @@ impl SourceMessage {
                     "Source evidence must retain its original preview",
                 ));
             }
-        }
-        if let Some(previous) = &self.clarification
-            && (uuid::Uuid::parse_str(&previous.attempt_id).is_err()
-                || !previous.need.is_source()
-                || previous.text.len() > 2_048)
-        {
-            return Err(Error::invalid(
-                "Source clarification must name a prior source dialogue",
-            ));
         }
         Ok(())
     }
@@ -242,7 +206,11 @@ impl SourceGoal {
             message.validate()?;
         }
         match self.text.as_deref() {
-            Some(text) if self.edits.is_empty() && text.len() <= 2_048 => Ok(()),
+            Some(text)
+                if self.message.is_some() && self.edits.is_empty() && text.len() <= 2_048 =>
+            {
+                Ok(())
+            }
             Some(_) => Err(Error::invalid(
                 "Supply source dialogue text up to 2 KiB without patches",
             )),
@@ -332,7 +300,7 @@ pub fn validate_edit(edit: &SourceEdit) -> Result<()> {
     }
 }
 
-/// One inclusive window shared by the replay Agent and ordinary model calls.
+/// A bounded source window for the model.
 pub fn read_excerpt(file: &str, first: usize, last: usize) -> Result<(String, usize)> {
     if first == 0 || last < first || last - first >= 64 {
         return Err(Error::invalid("ReadSource requires 1–64 lines"));
@@ -372,7 +340,6 @@ pub(crate) struct BuildSource {
 
 pub(crate) fn is_source_goal(goal: &str) -> bool {
     SourceGoal::read(goal).is_some()
-        || crate::source_project::ProjectGoal::read(goal).is_some()
         || crate::project_dialogue::ProjectDialogue::read(goal).is_some()
 }
 
@@ -796,7 +763,7 @@ fn resolve_pick(
         detail["final_object"] = json!(name);
     }
     if parts.len() > 1 {
-        if let Some(center) = serde_json::from_value::<[f64; 3]>(tip["center_mm"].clone()).ok() {
+        if let Ok(center) = serde_json::from_value::<[f64; 3]>(tip["center_mm"].clone()) {
             detail["part_center_mm"] = json!(center);
         }
         if let Some(volume) = tip["volume_mm3"].as_f64() {
@@ -829,91 +796,16 @@ pub(crate) struct BuildJob {
 }
 
 impl Store {
-    pub(crate) fn source_edit_goal(
-        &self,
-        sid: &str,
-        input: StartSourceEdit,
-    ) -> Result<StartAttempt> {
-        self.start_source_goal(
-            sid,
-            input.expected_input_revision,
-            input.base_preview_id,
-            input.edits,
-            None,
-        )
-    }
-
-    pub(crate) fn source_dialogue_goal(
-        &self,
-        sid: &str,
-        input: StartSourceDialogue,
-    ) -> Result<StartAttempt> {
-        self.start_source_goal(
-            sid,
-            input.expected_input_revision,
-            input.base_preview_id,
-            Vec::new(),
-            Some(input.text),
-        )
-    }
-
-    fn start_source_goal(
-        &self,
-        sid: &str,
-        expected_input_revision: i64,
-        base_preview_id: String,
-        edits: Vec<SourceEdit>,
-        text: Option<String>,
-    ) -> Result<StartAttempt> {
-        if self.session(sid)?["state"] != "idle" {
-            return Err(Error::new(409, "agent_busy", "Wait for the active attempt"));
-        }
-        if self.preview(&base_preview_id)?["session_id"] != sid {
-            return Err(Error::reference("Source base must belong to this session"));
-        }
-        let conn = self.connection()?;
-        let commit = source_commit(&conn, &base_preview_id)?.ok_or_else(|| {
-            Error::new(
-                422,
-                "source_unavailable",
-                "Select a preview with archived source",
-            )
-        })?;
-        let goal = SourceGoal {
-            command: COMMAND.into(),
-            source_commit_id: commit,
-            edits,
-            text,
-            message: None,
-            parameter: None,
-            target_pick: None,
-            model_intent: None,
-        };
-        goal.validate()?;
-        Ok(StartAttempt {
-            expected_input_revision,
-            base_preview_id: Some(base_preview_id),
-            goal: serde_json::to_string(&goal)?,
-        })
-    }
-
     pub(crate) fn source_build_job(&self, attempt: &str, input: BuildSource) -> Result<BuildJob> {
         let conn = self.connection()?;
         let row = fence(&conn, attempt, input.input_revision, true)?;
         crate::operation_trace::validate_build_call(&conn, attempt, input.tool_call_id.as_deref())?;
-        if let Some(files) = crate::source_project::initial_files(&row) {
-            use crate::source_project::{ManagedRoot, ProjectGoal};
-            let root_identity = if let Some(project) = ProjectGoal::for_attempt(&row) {
-                project.validate()?;
-                ProjectGoal::identity(&row["model_uid"])
-            } else {
-                if !crate::provider::source::authorized(&conn, attempt, &row) {
-                    return Err(Error::missing());
-                }
-                ManagedRoot::for_attempt(&row)
-                    .ok_or_else(Error::missing)?
-                    .identity(&row["model_uid"])
-            };
+        if let Some(root) = crate::source_project::ManagedRoot::for_attempt(&row) {
+            if !crate::provider::source::authorized(&conn, attempt, &row) {
+                return Err(Error::missing());
+            }
+            let root_identity = root.identity(&row["model_uid"]);
+            let files = root.files();
             if files != input.files {
                 return Err(Error::invalid(
                     "New workspace source differs from the accepted design",
@@ -957,15 +849,12 @@ impl Store {
         } else if crate::provider::source::authorized(&conn, attempt, &row) {
             Some(ParameterDiffBase::managed(&conn, attempt, base, &identity)?)
         } else {
-            None
+            return Err(Error::missing());
         };
-        let changed = if goal.text.is_some() {
-            let saved: SourceCheckpoint = serde_json::from_value(row["checkpoint"].clone())
-                .map_err(|_| Error::invalid("Source dialogue requires a saved patch checkpoint"))?;
-            saved.bind(base, &goal.source_commit_id)?;
-            source_scope::validate_checkpoint(&identity, &goal, &files, &saved)?;
-            saved.files
-        } else {
+        if goal.text.is_some() || goal.edits.is_empty() {
+            return Err(Error::invalid("Missing accepted source patch"));
+        }
+        let changed = {
             let mut changed = BTreeMap::new();
             for edit in goal.edits {
                 let path = edit.path();
@@ -1021,7 +910,6 @@ mod tests {
         goal.message = Some(SourceMessage {
             message_id: 1,
             attachments: vec![],
-            clarification: None,
         });
         assert!(goal.validate().is_err());
         goal.message = None;

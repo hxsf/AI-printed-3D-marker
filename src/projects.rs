@@ -682,7 +682,7 @@ async fn read_member(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contract::{FinishAttempt, Outcome, StartAttempt};
+    use crate::contract::StartAttempt;
 
     fn pair(store: &Store) -> (String, String) {
         let (_, Json(project)) = create(
@@ -768,19 +768,11 @@ mod tests {
         let running = begin(&store, &owner).unwrap();
         let aid = running["id"].as_str().unwrap();
         store.connection().unwrap().execute(
-            "INSERT INTO remote_worker_jobs(attempt_id,kind,state,worker_id) VALUES (?1,'manual_recess','claimed','fixture')",
+            "INSERT INTO remote_worker_jobs(attempt_id,kind,state,worker_id,step_sha256,step_size) VALUES (?1,'frozen_step','claimed','fixture',hex(zeroblob(32)),1)",
             [aid],
         ).unwrap();
         assert!(admit_writer(&store, &store.connection().unwrap(), &owner, true).is_err());
-        store
-            .finish(
-                aid,
-                FinishAttempt {
-                    input_revision: 1,
-                    outcome: Outcome::Failed,
-                },
-            )
-            .unwrap();
+        crate::store::finish_attempt(&store.connection().unwrap(), aid, &owner, "failed").unwrap();
         drop(store);
         let store = Store::open(dir.path().into()).unwrap();
         denied(&store, &idle, &owner);

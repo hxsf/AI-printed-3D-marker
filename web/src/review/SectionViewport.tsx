@@ -89,16 +89,6 @@ export function SupplementSectionViewport({ preview, material, ...props }: Omit<
     replay={{ name: material.title, plane: material.plane, revision: 0 }} placement={sectionPlacement(material.plane)}/>
 }
 
-function verticalMeasure(section?: ExactSection, cut?: CutPlane) {
-  const target = cut?.verticalMeasure
-  if (!target || cut.revision !== 0 || section?.status !== 'intersected') return
-  const close = (a: number, b: number) => Math.abs(a - b) < 1e-7
-  const matches = section.edges.filter(({ geometry_type, start_mm: a, end_mm: b }) =>
-    geometry_type === 'LINE' && close(a[0], target.xMm) && close(b[0], target.xMm) &&
-    close(a[1], b[1]) && close(Math.max(a[2], b[2]), target.topMm))
-  if (matches.length === 1) return { label: target.label, edge: matches[0] }
-}
-
 export function SectionViewport({ id, section, mesh, previewId, cut, adjust, beginDrag, error, timedOut, retry, view, change, motion,
   tool = sectionDefault, interaction, onInteraction, cancelToken, source, onViewport, onFrame, replay, selectContour,
   selectedContour, drawingWindow, hideControls, placement, ink, inkReplay, comparison }: ViewProps & {
@@ -127,7 +117,6 @@ export function SectionViewport({ id, section, mesh, previewId, cut, adjust, beg
   }, [bounds, display, view, aspect, previewId, cut?.revision, replay?.revision])
   const exact = section?.schema === 'cad-plane-section/v1' ? section : undefined
   const status = exact?.status
-  const depth = verticalMeasure(exact, cut)
   const geometryKey = exact && `${exact.identity.preview_id}/${exact.section_id}/${exact.revision}/${exact.brep?.sha256}`
   const current = interaction?.key === geometryKey ? interaction : undefined
   const [hover, setHover] = useState<{ key: string; hit: SectionPick }>()
@@ -166,7 +155,7 @@ export function SectionViewport({ id, section, mesh, previewId, cut, adjust, beg
   }, [Boolean(bounds)])
   const controls = <>
     <span className="section-color" style={cut && { background: `var(${cut.color})` }}/>
-    <span className="section-equation">{replay ? `${replay.name} · 修订 ${replay.revision}` : cut?.name ?? (section?.schema === 'cad-section/v1' ? section.plane.equation : '孔位')}</span>
+    <span className="section-equation">{replay ? `${replay.name} · 修订 ${replay.revision}` : cut?.name ?? (section?.schema === 'cad-section/v1' ? section.plane.equation : '归档剖面')}</span>
     <IconButton label="适合剖面窗口" disabled={Boolean(inkReplay)} onClick={() => change({ ...view, ...sectionHome, flipped: view.flipped })}><Scan size={16}/></IconButton>
     <IconButton label="翻转剖面观察方向" disabled={Boolean(inkReplay)} aria-pressed={view.flipped}
       onClick={() => change({ ...view, flipped: !view.flipped })}><ArrowLeftRight size={16}/></IconButton>
@@ -291,8 +280,7 @@ export function SectionViewport({ id, section, mesh, previewId, cut, adjust, beg
             data-selected={ordinal !== undefined && ((selected === ordinal && !selectedContour?.endpoint) ||
               (picked?.kind === 'edge' && picked.edge?.brep_edge_ordinal === ordinal)) || undefined}
             data-hover={ordinal !== undefined && hovering?.kind === 'edge' && hovering.edge?.brep_edge_ordinal === ordinal || undefined}
-            data-measured={ordinal !== undefined && (ordinal === depth?.edge.brep_edge_ordinal ||
-              (measurement?.phase === 'diameter' && ordinal === measurement.edge)) || undefined}/>
+            data-measured={ordinal !== undefined && measurement?.phase === 'diameter' && ordinal === measurement.edge || undefined}/>
         })}
         {exact?.brep && selectContour && paths.map((points, index) => {
           const ordinal = exact.edges[index].brep_edge_ordinal
@@ -345,7 +333,6 @@ export function SectionViewport({ id, section, mesh, previewId, cut, adjust, beg
     {rough && error && <><span title={error}>{timedOut ? 'CAD 剖切超时' : '无法读取精确剖面'}</span>
       <button type="button" onClick={retry}>重试</button></>}
     {!cut && <span>{replay || inkReplay ? '回放' : '归档'} · 切面只读</span>}
-    {depth && <strong>{depth.label} {depth.edge.length_mm.toFixed(2)} mm</strong>}
     {picked && <span>{picked.kind === 'vertex' ? '剖面端点' : '剖面曲线'} {picked.edge?.brep_edge_ordinal}</span>}
     <span className="status-source">{source}</span></>}>
     <div className="section-stage">

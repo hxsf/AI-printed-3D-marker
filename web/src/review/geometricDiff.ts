@@ -368,12 +368,8 @@ export function diffFocus(highlight: DiffHighlight) {
 export function comparisonCut(pair: DiffPair, id: string, highlight: DiffHighlight): CutPlane {
   const { min, max } = highlight.region.bbox_mm
   const y = Number(((min[1] + max[1]) / 2).toFixed(6))
-  const sampleRecess = pair.base.cad_identity?.version === 'b-counterbore' &&
-    pair.candidate.cad_identity?.model_uid === 'fan-seat-sample' && y === 18 &&
-    Math.abs(max[0] - 21.5) < 1e-6 && Math.abs(min[0] - 14.5) < 1e-6
   return {
     ...createCut(pair.candidate.id, 0, [0, y, 0], presets.XZ),
     id, name: `Y = ${y} mm`,
-    verticalMeasure: sampleRecess ? { xMm: 21.5, topMm: 6, label: '实测孔深' } : undefined,
   }
 }

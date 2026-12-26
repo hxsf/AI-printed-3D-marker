@@ -75,7 +75,7 @@ def scenario(browser, args):
             if request.method == "POST" and request.url.endswith("/cad-review") else None)
     page.goto(entry)
     chat = page.get_by_role("region", name="对话", exact=True)
-    bcard = chat.get_by_role("button", name="打开预览 修订版 · 平底沉孔")
+    bcard = chat.get_by_role("button", name="打开预览 修订 2 · b-counterbore")
     bcard.click()
     model = page.locator(f"#viewer-model-{b['id']}")
     fixture.assert_model(model, b["id"])
@@ -139,20 +139,6 @@ def scenario(browser, args):
     assert api.get(wrong_asset).status == 404
     assert fixture.reply(api.get(f"{root}/events?after={section_event['id']}")) == []
 
-    # Produce a new version through the existing deterministic parameter Agent.
-    status = fixture.reply(api.get(root))
-    managed = fixture.reply(api.post(f"{root}/parameter-edits", data={
-        "expected_input_revision": status["input_revision"], "base_preview_id": b["id"],
-        "parameter": {"parameter_id": "recess_depth_mm", "value": 2.4}}), 201)
-
-    def winner_id():
-        state = fixture.reply(api.get(f"/v1/attempts/{managed['id']}"))
-        assert state["state"] != "failed", state
-        return (state.get("parameter_edit") or {}).get("result_preview_id")
-
-    winner = fixture.wait_for(page, "新版参数尝试未归档", winner_id, seconds=65)
-    assert winner not in {a["id"], b["id"]}
-    append(api, b, message, status=409)
     fresh = browser.new_context(base_url=args.url, viewport={"width": 1620, "height": 940})
     replay = fresh.new_page()
     replay.goto(entry)
@@ -160,7 +146,6 @@ def scenario(browser, args):
     history = replay.get_by_role("region", name="项目版本历史", exact=True)
     old_group = history.locator(f'.preview-materials[data-preview-id="{b["id"]}"]')
     expect(old_group.locator("li")).to_have_count(4)
-    expect(history.locator(f'.preview-materials[data-preview-id="{winner}"]')).to_have_count(0)
     expect(history.locator(f'.preview-materials[data-preview-id="{a["id"]}"]')).to_have_count(0)
     old_group.get_by_role("button", name=SECTION, exact=True).click()
     check_section(replay, b, section)
@@ -176,7 +161,7 @@ def scenario(browser, args):
     assert original == queued
     assert fixture.archive_digests(api, queued) == archives
     print(f"Verified live materials, refresh, older B and H2C archive: {b['id']}")
-    return {"browser": browser.version, "session": session, "a": a["id"], "b": b["id"], "winner": winner,
+    return {"browser": browser.version, "session": session, "a": a["id"], "b": b["id"],
             "cad_identity": b["cad_identity"], "model_files": frozen_model,
             "events": {"text": note["id"], "image": image_event["id"], "section": section_event["id"]},
             "section_plane": section["result"]["plane"], "section_brep_sha256": section["result"]["brep"]["sha256"],

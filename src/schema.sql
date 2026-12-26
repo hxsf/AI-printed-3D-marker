@@ -465,7 +465,8 @@ CREATE TABLE IF NOT EXISTS feedback_budget_settings (
     accounting_version INTEGER NOT NULL CHECK(accounting_version=1)
 );
 
--- Explicit socketless fixture worker. Claims never expire or silently transfer.
+-- Only STEP imports are admitted. Other kinds can occur in migrated journals;
+-- their immutable history and ownership are retained, never re-dispatched.
 CREATE TABLE IF NOT EXISTS remote_worker_owner (
     id INTEGER PRIMARY KEY CHECK(id=1),
     worker_id TEXT NOT NULL UNIQUE
@@ -476,14 +477,14 @@ CREATE TRIGGER IF NOT EXISTS immutable_remote_worker_owner_delete BEFORE DELETE 
 BEGIN SELECT RAISE(ABORT,'Worker ownership is immutable'); END;
 CREATE TABLE IF NOT EXISTS remote_worker_jobs (
     attempt_id TEXT PRIMARY KEY REFERENCES attempts(id),
-    kind TEXT NOT NULL CHECK(kind IN ('manual_recess','frozen_step','initial_square_washer','initial_rect_pocket','washer_hole')),
+    kind TEXT NOT NULL CHECK(length(kind)>0),
     state TEXT NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','claimed','settled')),
     worker_id TEXT,
     step_sha256 TEXT,
     step_size INTEGER,
     step_bytes BLOB,
     cancelled INTEGER NOT NULL DEFAULT 0 CHECK(cancelled IN (0,1)),
-    CHECK((kind IN ('manual_recess','initial_square_washer','initial_rect_pocket','washer_hole') AND step_sha256 IS NULL AND step_size IS NULL
+    CHECK((kind<>'frozen_step' AND step_sha256 IS NULL AND step_size IS NULL
            AND step_bytes IS NULL AND cancelled=0)
        OR (kind='frozen_step' AND step_sha256 IS NOT NULL AND length(step_sha256)=64
            AND step_size IS NOT NULL AND step_size BETWEEN 1 AND 524288
@@ -503,23 +504,3 @@ CREATE TABLE IF NOT EXISTS remote_worker_reservations (
     attempt_id TEXT NOT NULL PRIMARY KEY REFERENCES remote_worker_jobs(attempt_id),
     journal_id TEXT UNIQUE
 );
-
--- The question stays completed. A click starts a distinct, single-use build.
-CREATE TABLE IF NOT EXISTS parameter_proposals (
-    question_id TEXT NOT NULL PRIMARY KEY REFERENCES attempts(id),
-    proposal_id TEXT NOT NULL UNIQUE,
-    plan TEXT NOT NULL CHECK(json_valid(plan))
-);
-CREATE TRIGGER IF NOT EXISTS immutable_parameter_proposal_update BEFORE UPDATE ON parameter_proposals
-BEGIN SELECT RAISE(ABORT,'Parameter proposals are immutable'); END;
-CREATE TRIGGER IF NOT EXISTS immutable_parameter_proposal_delete BEFORE DELETE ON parameter_proposals
-BEGIN SELECT RAISE(ABORT,'Parameter proposals are immutable'); END;
-CREATE TABLE IF NOT EXISTS parameter_confirmations (
-    proposal_id TEXT NOT NULL PRIMARY KEY REFERENCES parameter_proposals(proposal_id),
-    submission_id TEXT NOT NULL UNIQUE,
-    attempt_id TEXT NOT NULL UNIQUE REFERENCES remote_worker_jobs(attempt_id)
-);
-CREATE TRIGGER IF NOT EXISTS immutable_parameter_confirmation_update BEFORE UPDATE ON parameter_confirmations
-BEGIN SELECT RAISE(ABORT,'Parameter confirmations are immutable'); END;
-CREATE TRIGGER IF NOT EXISTS immutable_parameter_confirmation_delete BEFORE DELETE ON parameter_confirmations
-BEGIN SELECT RAISE(ABORT,'Parameter confirmations are immutable'); END;

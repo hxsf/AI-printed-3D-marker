@@ -37,7 +37,7 @@ def stop_api(process):
 
 
 def open_b(page):
-    tab = page.get_by_role("tab", name=f"模型 · 风扇座 · {review.B}", exact=True)
+    tab = page.get_by_role("tab", name=f"模型 · fan-seat · {review.B}", exact=True)
     if not tab.count():
         cad.focus_model(page, review.A)
         button(page, f"打开预览 {review.B}").click()
@@ -67,7 +67,7 @@ def verify_replay(page, original, ring_label, contour_label, message_text):
     sent = message.get_by_label("已发送附件", exact=True)
     expect(sent.get_by_role("button")).to_have_count(2)
     button(sent, ring_label).click()
-    a = page.get_by_role("tab", name=f"模型 · 风扇座 · {review.A}", exact=True)
+    a = page.get_by_role("tab", name=f"模型 · fan-seat · {review.A}", exact=True)
     expect(a).to_have_attribute("aria-selected", "true")
     expect(cad.focused(page).locator(".model-canvas")).to_have_attribute("data-highlighted-edges", "1")
     button(sent, contour_label).click()

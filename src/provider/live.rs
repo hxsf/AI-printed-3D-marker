@@ -146,12 +146,12 @@ pub(super) async fn read(
         if result.is_some() {
             return Err("format");
         }
-        if !selection
+        if selection
             .config
             .lock()
             .unwrap()
             .as_ref()
-            .is_some_and(|c| c.version == selection.version)
+            .is_none_or(|c| c.version != selection.version)
         {
             return Err(RESTART);
         }

@@ -7,8 +7,8 @@ from uuid import uuid4
 
 from playwright.sync_api import Page, expect, sync_playwright
 
-A = "初版 · 沉头孔"
-B = "修订版 · 平底沉孔"
+A = "修订 1 · a-countersink"
+B = "修订 2 · b-counterbore"
 FACE = "face-0011"
 EDGE = "edge-0014"
 
@@ -128,9 +128,9 @@ def main():
         page.get_by_role("textbox", name="对话草稿").fill("保留我尚未发送的修改建议")
         page.get_by_role("checkbox", name=f"附带标注 {face_text}").uncheck()
         choose(page, "布局", "仅前缀")
-        expect(page.get_by_role("tab", name=f"模型 · 风扇座 · {A}")).to_contain_text("模型：风扇座")
+        expect(page.get_by_role("tab", name=f"模型 · fan-seat · {A}")).to_contain_text("模型：fan-seat")
         choose(page, "布局", "两者都显示")
-        expect(page.get_by_role("tab", name=f"模型 · 风扇座 · {A}").locator("svg")).to_be_visible()
+        expect(page.get_by_role("tab", name=f"模型 · fan-seat · {A}").locator("svg")).to_be_visible()
 
         handle = page.get_by_role("separator", name="调整左侧工具窗尺寸")
         x = handle.bounding_box()["x"]
@@ -162,7 +162,7 @@ def main():
         expect(page.locator(".workbench")).to_have_attribute("data-theme", "dark")
         expect(page.get_by_role("textbox", name="对话草稿")).to_have_value("保留我尚未发送的修改建议")
         expect(page.get_by_role("checkbox", name=f"附带标注 {face_text}")).not_to_be_checked()
-        expect(page.get_by_role("tab", name=f"模型 · 风扇座 · {A}")).to_contain_text("模型：风扇座")
+        expect(page.get_by_role("tab", name=f"模型 · fan-seat · {A}")).to_contain_text("模型：fan-seat")
         selected(page, EDGE)
         choose(page, "布局", "恢复默认布局")
         expect(page.locator(".dock-left").get_by_role("region", name="对话")).to_be_visible()
@@ -185,26 +185,26 @@ def main():
         button(page, "关闭已保存标注").click()
 
         # A and B sections remain distinct read-only archives. Adjusting the view is local.
-        page.get_by_role("tab", name=f"剖面 · 孔位 · {A}").click()
+        page.get_by_role("tab", name=f"剖面 · 归档剖面 · {A}").click()
         flipped = button(page, "翻转剖面观察方向")
         flipped.click()
         expect(flipped).to_have_attribute("aria-pressed", "true")
         expect(page.locator(".navigator-caption")).to_contain_text("Y = 18 mm")
-        page.get_by_role("tab", name=f"模型 · 风扇座 · {B}").click()
+        page.get_by_role("tab", name=f"模型 · fan-seat · {B}").click()
         choose(page, "剖面", "打开剖面 归档")
-        expect(page.get_by_role("tab", name=f"剖面 · 孔位 · {B}")).to_have_attribute("aria-selected", "true")
+        expect(page.get_by_role("tab", name=f"剖面 · 归档剖面 · {B}")).to_have_attribute("aria-selected", "true")
         expect(flipped).to_have_attribute("aria-pressed", "false")
-        page.get_by_role("tab", name=f"剖面 · 孔位 · {A}").click()
+        page.get_by_role("tab", name=f"剖面 · 归档剖面 · {A}").click()
         expect(flipped).to_have_attribute("aria-pressed", "true")
-        page.get_by_role("tab", name=f"模型 · 风扇座 · {B}").click()
+        page.get_by_role("tab", name=f"模型 · fan-seat · {B}").click()
         button(page.locator(".editor-pane[data-focused]"), "拆分视图").click()
         button(page, "上下分屏").click()
         expect(page.locator(".split-vertical")).to_be_visible()
         selected(page, "fan-seat")
 
         # Merge the model tabs again by dragging A onto B in the new nested split.
-        tab_a = page.get_by_role("tab", name=f"模型 · 风扇座 · {A}")
-        tab_b = page.get_by_role("tab", name=f"模型 · 风扇座 · {B}")
+        tab_a = page.get_by_role("tab", name=f"模型 · fan-seat · {A}")
+        tab_b = page.get_by_role("tab", name=f"模型 · fan-seat · {B}")
         tab_a.locator("..").drag_to(tab_b)
         expect(tab_a).to_have_attribute("aria-selected", "true")
         selected(page, EDGE)

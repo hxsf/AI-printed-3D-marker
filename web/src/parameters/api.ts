@@ -1,4 +1,5 @@
-import { json } from '../review/api'
+import { managedFileToken } from '../review/providerAccess'
+import { json, RequestError } from '../review/api'
 import type { SessionAttempt, SessionState } from '../review/api'
 import type { FrozenStart } from '../review/projectDirectory'
 
@@ -48,11 +49,14 @@ export interface ParameterRequest {
 
 export function submitParameter(sessionId: string, request: ParameterRequest) {
   const { submissionId: submission_id, expectedRevision, previous, base, parameter } = request
+  const token = managedFileToken()
+  if (!token) throw new RequestError('workbench_locked', '请在「模型设置」中解锁工作台，再重建参数。', 403)
+  const auth = { 'x-workbench-access': token }
   return previous
     ? json<SessionAttempt>(`${attemptPath(previous)}/correct-parameters`, undefined,
-      { submission_id, input_revision: expectedRevision, parameter })
+      { submission_id, input_revision: expectedRevision, parameter }, auth)
     : json<SessionAttempt>(`${sessionPath(sessionId)}/parameter-edits`, undefined,
-      { submission_id, expected_input_revision: expectedRevision, base_preview_id: base, parameter })
+      { submission_id, expected_input_revision: expectedRevision, base_preview_id: base, parameter }, auth)
 }
 
 export function parseParameter(text: string, parameter: Parameter) {

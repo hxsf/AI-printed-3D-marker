@@ -7,7 +7,7 @@ from pathlib import Path
 
 import cadquery as cq
 
-from cad_samples.model import make_model, section_shape
+from tests.fixtures.fan_seat.model import make_model, section_shape
 from cad_samples.multipart_fixture.model import r1_model
 
 TOL = 1e-6
@@ -110,7 +110,7 @@ def correction(run):
         and all(v == {"status": 409, "code": "stale_attempt"} for v in fences.values())
     )
     milestones = {}
-    for key, kind, stage in [("receipt", "attempt_corrected", None), ("first_tool_progress", "checkpoint", "scripted_tool"),
+    for key, kind, stage in [("receipt", "attempt_corrected", None), ("first_tool_progress", "progress", "source_tool"),
                              ("cad_worker_start", "progress", "cad_build"),
                              ("candidate_complete", "attempt_finished", None)]:
         event = next((e for e in winning if e["kind"] == kind and

@@ -82,7 +82,7 @@ function indexDrafts(drafts: Record<string, ParameterDraft>) {
 export function matchesBuild(attempt: SessionAttempt, sessionId: string, build: TrackedBuild) {
   // Never infer ownership from a revision and a matching target. Unkeyed
   // historical builds may only follow the attempt ID they already recorded.
-  return Boolean(build.parameter) && !attempt.source_dialogue && !attempt.sample_recess_edit && attempt.submission_id === build.submissionId &&
+  return Boolean(build.parameter) && !attempt.source_dialogue && attempt.submission_id === build.submissionId &&
     (!build.submissionId || (matchesAcceptance(attempt.acceptance_event, attempt) &&
       attempt.acceptance_event.id === build.acceptanceEventId && attempt.acceptance_event.payload.submission_id === build.submissionId)) &&
     attempt.session_id === sessionId && attempt.id === build.id && attempt.input_revision === build.revision &&
@@ -184,7 +184,7 @@ export function useParameterWorkspace(sessions: SessionReview[], refresh: () => 
         if (build !== initial) writeDraft({ ...draft, build })
         continue
       }
-      // A poll can straddle the transaction that resumes a worker. Wait for
+      // A poll can straddle the transaction that resumes a build. Wait for
       // the corresponding event before deciding that the job was displaced.
       if (attempt.state === 'superseded' &&
           (session.status.input_revision <= build.revision ||
@@ -204,12 +204,6 @@ export function useParameterWorkspace(sessions: SessionReview[], refresh: () => 
       }
       writeDraft({ ...draft, build: undefined, held: undefined })
       if (selected) {
-        // A queued withdrawal shares the failed attempt state, but never ran
-        // CAD. Keep the last applied preview and discard only this input.
-        if (attempt.state === 'failed' && attempt.worker_job?.phase === 'cancelled') {
-          writeInput(draft.id)
-          continue
-        }
         const detail = attempt.state === 'failed' ? 'CAD 重建失败，已保留上次成功版本'
           : attempt.state === 'superseded' ? '本次重建已被接替，已保留上次成功版本'
             : '重建回执与归档不匹配，已保留上次成功版本'

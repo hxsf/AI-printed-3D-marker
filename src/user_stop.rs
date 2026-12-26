@@ -658,7 +658,6 @@ mod tests {
                 Checkpoint {
                     input_revision: 1,
                     checkpoint: json!({"step":"synthetic"}),
-                    progress: None,
                 },
             )
             .unwrap();
@@ -702,7 +701,6 @@ mod tests {
                     Checkpoint {
                         input_revision: 1,
                         checkpoint: json!({"step":"late"}),
-                        progress: None,
                     },
                 )
                 .unwrap_err(),

@@ -38,7 +38,6 @@ export interface Members extends Page<Member> {
 interface Directory {
   projects: Project[]
   unassigned: Member[]
-  fixtures: Set<string>
   selected?: Selection
 }
 const projects = '/v1/projects'
@@ -80,10 +79,10 @@ async function memberOf(project: Project, sid: string, signal?: AbortSignal) {
   return row
 }
 
-function selection(fixtures: Set<string>, member: Member, project?: Project): Selection {
+function selection(member: Member, project?: Project): Selection {
   if (project?.project_id !== member.project_id) throw new Error('会话归属不符')
   return { project, member, source: { id: member.session_id, name: member.name,
-    projectId: project?.project_id, fixtureReplay: fixtures.has(member.session_id) } }
+    projectId: project?.project_id } }
 }
 
 function remembered(): { project?: string; session?: string } {
@@ -103,12 +102,8 @@ async function readDirectory(signal: AbortSignal): Promise<Directory | undefined
     if (error instanceof RequestError && [404, 405].includes(error.status ?? 0)) return undefined
     throw error
   }
-  const [unassigned, catalog] = await Promise.all([
-    directoryRows<Member>('/v1/unassigned-sessions', signal),
-    json<{ sessions: SessionSource[] }>('/workbench-sessions.json', signal).catch(() => undefined),
-  ])
-  const fixtures = new Set(catalog?.sessions?.filter(row => row.fixtureReplay).map(row => row.id))
-  const result: Directory = { projects: list, unassigned, fixtures }
+  const result: Directory = { projects: list, unassigned: await directoryRows<Member>('/v1/unassigned-sessions', signal) }
+  const { unassigned } = result
   const query = new URLSearchParams(location.search)
   const explicit = query.has('session') || query.has('project')
   const saved = remembered()
@@ -118,20 +113,20 @@ async function readDirectory(signal: AbortSignal): Promise<Directory | undefined
   const legacy = unassigned.find(item => item.session_id === sid)
   if (project) {
     try {
-      result.selected = selection(fixtures, await memberOf(project, sid ?? project.default_session_id, signal), project)
+      result.selected = selection(await memberOf(project, sid ?? project.default_session_id, signal), project)
       return result
     } catch (error) {
       if (!(error instanceof RequestError && error.status === 404)) throw error
     }
   } else if (!pid && legacy) {
-    result.selected = selection(fixtures, legacy)
+    result.selected = selection(legacy)
     return result
   } else if (!pid && sid) {
     // A pre-directory link may identify a non-default member. Never guess its owner.
     const first = list.find(p => p.default_session_id === sid)
     for (const candidate of first ? [first] : list) {
       try {
-        result.selected = selection(fixtures, await memberOf(candidate, sid, signal), candidate)
+        result.selected = selection(await memberOf(candidate, sid, signal), candidate)
         return result
       } catch (error) {
         if (!(error instanceof RequestError && error.status === 404)) throw error
@@ -140,10 +135,9 @@ async function readDirectory(signal: AbortSignal): Promise<Directory | undefined
   }
   if (explicit) return result
   const initial = list[0]
-  if (initial) result.selected = selection(fixtures, await memberOf(initial, initial.default_session_id, signal), initial)
+  if (initial) result.selected = selection(await memberOf(initial, initial.default_session_id, signal), initial)
   else if (unassigned.length) {
-    const known = unassigned.find(row => row.session_id === catalog?.sessions?.[0]?.id)
-    result.selected = selection(fixtures, known ?? unassigned[0])
+    result.selected = selection(unassigned[0])
   }
   return result
 }
@@ -178,7 +172,7 @@ export function useProjectDirectory() {
   }, [unassigned, activity])
   function select(member: Member, project?: Project) {
     if (!directory) return
-    const selected = selection(directory.fixtures, member, project)
+    const selected = selection(member, project)
     const known = directory.projects.some(row => row.project_id === project?.project_id)
     setDirectory({ ...directory, selected, projects: !project || known ? directory.projects : [project, ...directory.projects] })
     const url = new URL(location.href)

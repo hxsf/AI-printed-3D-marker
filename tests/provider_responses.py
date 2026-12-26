@@ -1,4 +1,4 @@
-"""Offline checks for the one-shot transport embedded by src/provider.rs."""
+"""Check response framing and errors for the managed provider transport."""
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 TRANSPORT = Path(__file__).resolve().parents[1] / "src" / "responses.py"
 PRIVATE = "synthetic vendor diagnostic"
-DECISION = '{"decision":{"create":{"dimensions":{"side_mm":47.500,"thickness_mm":3.400,"hole_diameter_mm":6.200}}}}'
+REPLY = "Measured dimensions in mm: 47.500, 3.400, 6.200"
 
 
 def message(**part):
@@ -20,7 +20,7 @@ def message(**part):
 class Responses(unittest.TestCase):
     def check_transport(self, code, *, reply=None, status=200, failure=None, text=""):
         config = dict(base="https://offline.invalid/v1", key="synthetic-key", model="offline",
-                      input=dict(text="private request", clarification=None))
+                      managed_root=True, input=dict(text="private request", clarification=None))
         out, err = StringIO(), StringIO()
         with (patch("http.client.HTTPSConnection") as connect,
               patch("sys.stdin", StringIO(json.dumps(config))),
@@ -45,7 +45,7 @@ class Responses(unittest.TestCase):
             response.read.assert_not_called()
 
     def test_incomplete_never_consumes_a_partial_decision(self):
-        output = [message(type="output_text", text=DECISION)]
+        output = [message(type="output_text", text=REPLY)]
         for reason, code in [("max_output_tokens", 6), (PRIVATE, 7)]:
             self.check_transport(code, reply=dict(status="incomplete", output=output,
                                                   incomplete_details=dict(reason=reason)))
@@ -67,8 +67,8 @@ class Responses(unittest.TestCase):
         self.check_transport(2, failure=TimeoutError(PRIVATE))
 
     def test_completed_text_preserves_original_number_tokens_for_rust(self):
-        output = [dict(type="reasoning", summary=[PRIVATE]), message(type="output_text", text=DECISION)]
-        self.check_transport(0, reply=dict(status="completed", output=output), text=DECISION)
+        output = [dict(type="reasoning", summary=[PRIVATE]), message(type="output_text", text=REPLY)]
+        self.check_transport(0, reply=dict(status="completed", output=output), text=REPLY)
 
 
 if __name__ == "__main__":

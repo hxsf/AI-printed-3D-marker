@@ -20,7 +20,7 @@ def cut_tab(page, index, source=B):
 
 
 def focus_model(page, source=B):
-    page.get_by_role("tab", name=f"模型 · 风扇座 · {source}", exact=True).click()
+    page.get_by_role("tab", name=f"模型 · fan-seat · {source}", exact=True).click()
     expect(page.locator(".editor-pane[data-focused] .model-stage")).to_have_attribute("data-state", "ready")
 
 

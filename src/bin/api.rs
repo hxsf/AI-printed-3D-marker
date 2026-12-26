@@ -4,9 +4,7 @@ use marker_m1::{
     slicing::Slicer,
     store::Store,
 };
-use std::{
-    net::SocketAddr, os::unix::fs::PermissionsExt, path::PathBuf, sync::Arc, time::Duration,
-};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 use tokio::{process::Command, time::timeout};
 
 #[path = "api/workbench_web.rs"]
@@ -81,15 +79,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut cad_python = None;
     let mut agent_image = None;
     let mut source_agent_image = None;
-    let mut initial_project_decision = None;
     let mut bambu_studio = None;
     let mut bambu_profiles = None;
     let mut docker_socket = PathBuf::from("/var/run/docker.sock");
     let mut docker_socket_supplied = false;
-    let mut scripted_replay = false;
     let mut review_only = false;
     let mut single_worker = false;
-    let mut worker_initial_decision: Option<PathBuf> = None;
     let mut feedback_limit = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -121,21 +116,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--source-agent-image" => {
                 source_agent_image = Some(args.next().ok_or("Missing --source-agent-image value")?)
             }
-            "--initial-project-decision" => {
-                initial_project_decision = Some(PathBuf::from(
-                    args.next()
-                        .ok_or("Missing --initial-project-decision executable")?,
-                ));
-            }
-            "--scripted-replay" => scripted_replay = true,
             "--review-only" => review_only = true,
             "--single-worker" => single_worker = true,
-            "--worker-initial-project-decision" => {
-                worker_initial_decision = Some(PathBuf::from(
-                    args.next()
-                        .ok_or("--worker-initial-project-decision requires an executable")?,
-                ))
-            }
             "--docker-socket" => {
                 docker_socket = args.next().ok_or("Missing --docker-socket value")?.into();
                 docker_socket_supplied = true;
@@ -148,7 +130,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--help" | "-h" => {
                 println!(
-                    "marker-api [--data-dir DIR] [--bind 127.0.0.1:3000] [--feedback-storage-bytes BYTES] [--web-dir DIST] [--cad-python PYTHON] [--review-only | --single-worker] [--agent-image IMAGE] [--source-agent-image IMAGE] [--scripted-replay [--initial-project-decision EXEC]] [--docker-socket PATH] [--bambu-studio PATH --bambu-profiles DIR]\nLocal, trusted-client API. Managed Agents require a prebuilt image and rootless Docker. Feedback budget defaults to 64 MiB for a new store; omission preserves the stored limit.\n--review-only requires --web-dir and --cad-python for production Web and real CAD queries; no modeling or slicing. Agent, replay, decision, Docker socket and Bambu options are prohibited. --single-worker requires production Web and CAD queries, and queues fixed-template edits, bounded read-only STEP origins and optionally a frozen initial washer (--worker-initial-project-decision EXEC) for a separate trusted Worker. It excludes review-only, managed Docker, replay, and managed decision. Optional slicing requires both Bambu options. No automatic worker takeover. Container listeners may bind 0.0.0.0; publish the host port on loopback only."
+                    "marker-api [--data-dir DIR] [--bind 127.0.0.1:3000] [--feedback-storage-bytes BYTES] [--web-dir DIST] [--cad-python PYTHON] [--review-only | --single-worker] [--agent-image IMAGE] [--source-agent-image IMAGE] [--docker-socket PATH] [--bambu-studio PATH --bambu-profiles DIR]\nLocal, trusted-client API. Managed Agents require a prebuilt image and rootless Docker. Feedback budget defaults to 64 MiB for a new store; omission preserves the stored limit.\n--review-only requires --web-dir and --cad-python for production Web and real CAD queries; no modeling or slicing. Agent, Docker socket and Bambu options are prohibited. --single-worker requires production Web and CAD queries, and imports read-only STEP files using a separate Worker. It excludes review-only and managed Docker. Optional slicing requires both Bambu options. No automatic worker takeover. Container listeners may bind 0.0.0.0; publish the host port on loopback only."
                 );
                 return Ok(());
             }
@@ -162,11 +144,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &[
             ("--agent-image", agent_image.is_some()),
             ("--source-agent-image", source_agent_image.is_some()),
-            ("--scripted-replay", scripted_replay),
-            (
-                "--initial-project-decision",
-                initial_project_decision.is_some(),
-            ),
             ("--docker-socket", docker_socket_supplied),
             ("--bambu-studio", bambu_studio.is_some()),
             ("--bambu-profiles", bambu_profiles.is_some()),
@@ -180,73 +157,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ("--review-only", review_only),
             ("--agent-image", agent_image.is_some()),
             ("--source-agent-image", source_agent_image.is_some()),
-            ("--scripted-replay", scripted_replay),
-            (
-                "--initial-project-decision",
-                initial_project_decision.is_some(),
-            ),
             ("--docker-socket", docker_socket_supplied),
         ],
     )?;
-    let worker_initial_decision = if let Some(path) = worker_initial_decision {
-        if !single_worker {
-            return Err("--worker-initial-project-decision requires --single-worker".into());
-        }
-        let path = path
-            .canonicalize()
-            .map_err(|_| "Worker initial decision executable is unavailable")?;
-        let metadata = path.metadata()?;
-        if !metadata.is_file()
-            || metadata.permissions().mode() & 0o111 == 0
-            || path.to_str().is_none()
-        {
-            return Err("Worker initial decision must be an executable UTF-8 file path".into());
-        }
-        Some(path)
-    } else {
-        None
-    };
-    let initial_project_decision = if let Some(path) = initial_project_decision {
-        if !scripted_replay {
-            return Err("--initial-project-decision requires --scripted-replay".into());
-        }
-        let path = path.canonicalize().map_err(|error| {
-            format!(
-                "Initial project decision executable {}: {error}",
-                path.display()
-            )
-        })?;
-        let metadata = path.metadata().map_err(|error| {
-            format!(
-                "Initial project decision executable {}: {error}",
-                path.display()
-            )
-        })?;
-        if !metadata.is_file()
-            || metadata.permissions().mode() & 0o111 == 0
-            || path.to_str().is_none_or(|path| path.contains(','))
-        {
-            return Err("Initial project decision must be an executable file with a UTF-8 path without commas".into());
-        }
-        Some(path)
-    } else {
-        None
-    };
-    if scripted_replay
-        && (!bind.ip().is_loopback() || agent_image.is_none() || cad_python.is_none())
-    {
-        return Err(
-            "Scripted replay requires a loopback listener, managed Agent image and CAD Python"
-                .into(),
-        );
-    }
-    let managed_source = agent_image.is_some()
-        && !scripted_replay
-        && std::env::var_os("MARKER_PROVIDER_ACCESS_FILE").is_some();
-    if source_agent_image.is_some() && !scripted_replay && !managed_source {
-        return Err(
-            "--source-agent-image requires managed source access or --scripted-replay".into(),
-        );
+    let managed_source =
+        agent_image.is_some() && std::env::var_os("MARKER_PROVIDER_ACCESS_FILE").is_some();
+    if source_agent_image.is_some() && !managed_source {
+        return Err("--source-agent-image requires managed source access".into());
     }
     if managed_source && !bind.ip().is_loopback() {
         return Err("Managed source model access requires a loopback listener".into());
@@ -309,8 +226,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Store::open_with_feedback_budget(root.clone(), feedback_limit)
             .map_err(|e| format!("Data directory {}: {}", root.display(), e.message))?,
     );
-    // Hold the local owner lock through shutdown. A second server must not
-    // mistake an in-flight provider request for an interrupted one.
+    // Hold the local Worker owner lock through shutdown.
     let _worker_owner = single_worker
         .then(|| store.start_single_worker())
         .transpose()
@@ -343,10 +259,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 image,
                 web_dir.is_some(),
                 cad_python.clone(),
-                scripted_replay,
                 SourceAgentOptions {
                     image: source_agent_image,
-                    initial_project_decision,
                 },
             )
             .await
@@ -357,7 +271,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let data_dir = root.canonicalize()?;
     let stream_shutdown = store.clone();
     let api = if single_worker {
-        api::router_with_remote_initial(store, cad_python, worker_initial_decision, slicer)
+        api::router_with_remote_worker(store, cad_python, slicer)
     } else {
         api::router_with_services(store, cad_python, supervisor.clone(), slicer)
     };
@@ -399,8 +313,6 @@ mod tests {
             "--review-only",
             "--agent-image",
             "--source-agent-image",
-            "--scripted-replay",
-            "--initial-project-decision",
             "--docker-socket",
         ] {
             assert_eq!(
@@ -428,8 +340,6 @@ mod tests {
         for option in [
             "--agent-image",
             "--source-agent-image",
-            "--scripted-replay",
-            "--initial-project-decision",
             "--docker-socket",
             "--bambu-studio",
             "--bambu-profiles",

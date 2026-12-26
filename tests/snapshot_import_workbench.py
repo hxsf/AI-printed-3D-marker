@@ -23,7 +23,7 @@ def inspect(browser, url, receipt, output, label):
         page = context.new_page()
         page.goto("/")
         catalog = result(page.request.get("/workbench-sessions.json"))
-        assert catalog["sessions"] == [{"id": receipt["session"], "name": "公开双工件导入", "fixtureReplay": False}]
+        assert catalog["sessions"] == [{"id": receipt["session"], "name": "公开双工件导入"}]
         preview = result(page.request.get(f"/v1/previews/{receipt['preview']}"))
         assert preview["session_id"] == receipt["session"] and preview["source_commit_id"]
         cad.button(page, "打开预览 fixture-v1").click()
@@ -54,7 +54,6 @@ def main():
         root = Path(directory)
         build(root / "export")
         deploy = Deployment(root / "data", args.output)
-        deploy.env.pop("MARKER_SCRIPTED_REPLAY", None)
         browser = pw.chromium.launch(executable_path="/usr/bin/chromium", args=[
             "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--disable-dev-shm-usage",
         ])

@@ -1,7 +1,7 @@
-"""Run one real Worker slice on the archive returned by compose_provider.py.
+"""Slice the read-only STEP imported by compose_worker_http.py.
 
-Use only a disposable stack. Read the first message's CAD receipt on stdin.
-After stopping Worker and restarting API, --reopen uses the saved queue bytes.
+Read the import state on stdin. After restarting without Worker, --reopen
+checks the archived queue bytes.
 """
 import argparse
 import json
@@ -10,17 +10,6 @@ import sys
 from zipfile import ZipFile
 
 from m4_queue_http import PLAN, QUEUE, QueueHTTP, sha
-
-
-def first_preview(c, first):
-    preview, = c.request("GET", first["root"] + "/previews")
-    c.assertEqual(first["root"], "/v1/sessions/" + preview["session_id"])
-    c.assertEqual(preview["id"], first["preview"])
-    c.assertEqual(preview["attempt_id"], first["attempt"])
-    c.assertEqual(preview["source_commit_id"], first["source"])
-    c.assertEqual(preview["snapshot"]["manifest_sha256"], first["manifest"])
-    c.assertEqual(preview["artifact"]["sha256"], first["hashes"]["model.stl"])
-    return preview
 
 
 def check_slice(c, preview, approval, ready):
@@ -62,10 +51,14 @@ def check_pending(c, item, files):
 
 def slice_first(c, first, state):
     c.assertEqual(c.request("GET", QUEUE)["items"], [])
-    preview = first_preview(c, first)
+    receipt = first["receipt"]
+    preview, = c.request("GET", f"/v1/sessions/{receipt['session_id']}/previews")
+    c.assertEqual(preview, first["preview"])
+    c.assertEqual(preview["id"], receipt["preview_id"])
+    c.assertEqual(preview["attempt_id"], receipt["attempt_id"])
     approval = c.approve(preview)
-    c.assertEqual(approval["preview_id"], first["preview"])
-    c.assertEqual(approval["manifest_sha256"], first["manifest"])
+    c.assertEqual(approval["preview_id"], receipt["preview_id"])
+    c.assertEqual(approval["manifest_sha256"], first["hashes"]["manifest.json"])
     c.assertEqual(approval["model_stl_sha256"], first["hashes"]["model.stl"])
     path = c.submit(approval, {**PLAN, "plates": PLAN["plates"][:1]})
     ready = c.settle(path)

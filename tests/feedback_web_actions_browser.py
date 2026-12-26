@@ -18,11 +18,11 @@ from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
 
-from annotation_agent_boundary_browser import measure
+from single_host_deployment import measure_ui as measure
 from feedback_capture_http import CaptureHTTP, capture, capture_body, capture_path, read_package
 from feedback_snapshot_http import archive_hashes, tree_hashes
-from first_project_parameters_browser import open_history
-from focused_source_target_browser import mark_visible
+from single_host_deployment import open_history
+from single_host_deployment import mark_visible
 from multipart_diff_consumer_browser import ConsumerWorkbench, seed
 from multipart_source_release_workbench import LoopbackWorkbench
 from single_host_deployment import cad_ui as cad, record_web_crypto
@@ -98,7 +98,7 @@ def conversation_panel(page):
 def conversation_card(page, preview):
     # Existing conversation contains one card for each imported preview.
     panel = conversation_panel(page)
-    label = {'a-countersink': '初版 · 沉头孔', 'b-counterbore': '修订版 · 平底沉孔'}[preview['cad_identity']['version']]
+    label = f"修订 {preview['input_revision']} · {preview['cad_identity']['version']}"
     card = panel.get_by_role('button', name='打开预览 ' + label, exact=True)
     expect(card).to_have_count(1)
     card.click()
@@ -135,7 +135,7 @@ def run(page, http, deploy, args, report):
         sessions.append({'id': sid, 'name': '公开反馈会话 ' + label, 'previews': [first, second]})
     report['sessions'] = sessions
     write(args.data / 'workbench-sessions.json', {'project': '公开反馈操作验收',
-          'sessions': [{'id': row['id'], 'name': row['name'], 'fixtureReplay': True} for row in sessions]})
+          'sessions': [{'id': row['id'], 'name': row['name']} for row in sessions]})
     before_archives = archive_hashes(http, [preview for row in sessions for preview in row['previews']])
     report['archive_hashes_before'] = before_archives
     a, b = sessions

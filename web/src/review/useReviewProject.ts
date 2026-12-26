@@ -104,11 +104,8 @@ export function useReviewProject(target?: Selection | null) {
         setResult(old => ({ key: scope, data: old?.key === scope ? old.data : undefined, error: errorMessage(error) }))
       }
       busy = false
-      // Worker reservation, claim rejection TTL and final settlement need
-      // prompt status reads even when they produce no new event.
       const sessions = previous()?.sessions
-      const active = sessions?.some(({ status }) => status.state === 'running' ||
-        status.worker_job?.phase === 'settling' || status.worker_job?.phase === 'queued')
+      const active = sessions?.some(({ status }) => status.state === 'running')
       if (!failed && (catchUp || queued.length)) schedule(32)
       else if (failed || sessions?.length) schedule(active ? 500 : live && !failed ? 12_000 : 1800)
     }

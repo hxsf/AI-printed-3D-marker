@@ -227,7 +227,7 @@ async fn stage(
     };
     let name = display_name(&req, media);
     if media != "model/step" {
-        Provider::authorize_file(provider.as_ref().map(|p| &p.0), req.headers())?;
+        Provider::authorize_workbench(provider.as_ref().map(|p| &p.0), req.headers())?;
         if name.is_none()
             || req.headers().contains_key(header::CONTENT_ENCODING)
             || req.headers().get_all(header::CONTENT_TYPE).iter().count() != 1

@@ -33,8 +33,8 @@ def main():
     if registry.exists():
         saved = json.loads(registry.read_bytes())
         sessions = saved.get("sessions", [])
-        demo = len(sessions) == 1 and sessions[0].get("fixtureReplay") and saved.get("project") == "风扇座样件"
-        if args.registry and not demo:
+        demo = len(sessions) == 1 and saved.get("project") == "风扇座样件" and sessions[0].get("name") == "风扇座评审"
+        if not demo:
             parser.exit(1, f"Sample import would replace an existing catalog: {registry}\n")
         try:
             catalog = request(f"/v1/sessions/{sessions[0]['id']}/previews")
@@ -80,7 +80,7 @@ def main():
     with tempfile.NamedTemporaryFile(mode="w", dir=registry.parent, delete=False) as output:
         json.dump({
             "project": "风扇座样件",
-            "sessions": [{"id": session["id"], "name": "风扇座评审", "fixtureReplay": True}],
+            "sessions": [{"id": session["id"], "name": "风扇座评审"}],
         }, output, ensure_ascii=False)
     Path(output.name).replace(registry)
     print("Configured the public A/B review.")

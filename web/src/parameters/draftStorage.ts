@@ -38,7 +38,7 @@ export function saveRecord<T>(key: string, id: string, previous?: T, record?: T)
 const owners = new Map<string, string>()
 const ownerKey = (session: string) => `marker-workbench/parameter-owner-v1/${session}`
 
-export function submissionClaims(session: string) {
+function submissionClaims(session: string) {
   let claims = owners.get(session)
   try {
     // A same-origin popup can inherit the opener's sessionStorage. Without
@@ -52,7 +52,7 @@ export function submissionClaims(session: string) {
 
 // A page owns its lock until it leaves or the request settles. Never queue
 // a takeover behind another tab: a denied click must not take effect later.
-export function lockSubmission(id: string, lifetime: AbortSignal) {
+function lockSubmission(id: string, lifetime: AbortSignal) {
   return new Promise<boolean>(resolve => {
     void navigator.locks.request(`${draftKey}/${id}`, { ifAvailable: true }, lock => {
       if (!lock || lifetime.aborted) return resolve(false)

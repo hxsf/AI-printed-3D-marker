@@ -88,7 +88,7 @@ impl DraftError {
                 },
             )?;
             serde_json::to_vec(&json!({"base":c.base,"key":c.key,"model":c.model,
-                "managed_source":true,"freecad":true,
+                "freecad":true,
                 "input":{"build_error":self,"read":{"path":ENTRYPOINT,"first_line":self.line,"lines":line}}}))?
         };
         let live = Turn::begin(store, id, rev)?;
@@ -124,10 +124,7 @@ impl DraftError {
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let row = frozen(&tx)?;
         let state = selected.config.lock().unwrap();
-        if !state
-            .as_ref()
-            .is_some_and(|c| c.version == selected.version)
-        {
+        if state.as_ref().is_none_or(|c| c.version != selected.version) {
             return Err(invalid());
         }
         tx.execute(
@@ -166,7 +163,7 @@ pub(crate) fn repair_failed(
         id,
         None,
         "progress",
-        json!({"input_revision":rev,"stage":"scripted_reply",
+        json!({"input_revision":rev,"stage":"model_reply",
                "message":format!("{detail}。未生成版本，已停止自动修正。请在本会话重新发送零件要求，写明关键尺寸和特征。")}),
     )?;
     tx.commit()?;

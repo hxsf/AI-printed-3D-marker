@@ -19,7 +19,7 @@ from feedback_slice_actions_browser import business_state
 from feedback_web_actions_browser import conversation_card, wait
 from m4_queue_http import PLAN, QUEUE, QueueHTTP
 from single_host_deployment import record_web_crypto, secure_model
-from worker_h2c_browser import button
+from single_host_deployment import button
 
 
 def row(page, item):

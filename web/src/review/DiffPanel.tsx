@@ -39,7 +39,7 @@ export function DiffPanel({ candidate, previews, selected, openRegion, openSecti
               {[...groups.values()].map(items => {
                 const { change } = items[0]
                 return <div key={change.change_id} className="diff-change">
-                  <strong>{changeNames[change.type]} · {change.part_id === 'fan-seat' ? '风扇座' : change.part_id}</strong>
+                  <strong>{changeNames[change.type]} · {change.part_id}</strong>
                   {items.map(row => <button type="button" key={row.key} aria-pressed={row.key === selected?.key}
                     onClick={() => openRegion(row)}>
                     <span className="diff-marker" data-side={row.side}>{diffSideName[row.side]}</span>
@@ -52,7 +52,7 @@ export function DiffPanel({ candidate, previews, selected, openRegion, openSecti
                 </div>
               })}
             </div>}
-    {sectionRegion && <button type="button" className="sample-section-button" onClick={() => openSections(sectionRegion)}>
+    {sectionRegion && <button type="button" className="review-action" onClick={() => openSections(sectionRegion)}>
       <Layers2 size={14}/>并排精确剖面
     </button>}
   </div>

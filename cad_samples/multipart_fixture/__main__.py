@@ -10,7 +10,7 @@ import cadquery as cq
 
 from ..generate import compare_parts, artifacts, empty_directory, export_step
 from ..mesh import export_meshes
-from ..model import SECTION, bbox, describe
+from ..model import CAD_COORDINATES, bbox, describe
 from ..snapshot import digest, part_ids_for_shape, write_json
 from .model import model, r1_model
 
@@ -52,7 +52,7 @@ def build(root: Path, base_height=6, case="pin"):
                     "preview_id": "preview-" + hashlib.sha256(fingerprint).hexdigest(), "geometry_sha256": geometry}
         mesh = export_meshes(solid, out, identity, part_ids=owners)
         index = {"schema": "cad-geometry-index/v1", "identity": identity, "parts": parts,
-                 "units": "mm", "coordinate_system": SECTION["coordinate_system"]}
+                 "units": "mm", "coordinate_system": CAD_COORDINATES}
         for kind, elements in (("face", solid.Faces()), ("edge", solid.Edges())):
             rows = []
             for ordinal, element in enumerate(elements, 1):

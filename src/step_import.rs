@@ -70,28 +70,11 @@ pub(crate) fn binding(conn: &Connection, aid: &str) -> Result<Option<Binding>> {
 }
 
 pub(crate) fn reject_generic(conn: &Connection, aid: &str) -> Result<()> {
-    let Some(job) = remote_worker::dispatch(conn, aid)? else {
-        return Ok(());
-    };
-    if job.kind == "frozen_step" {
+    if remote_worker::dispatch(conn, aid)?.is_some() {
         return Err(Error::new(
             409,
             "step_claim_required",
             "Only the claimed STEP worker can finish this attempt",
-        ));
-    }
-    if matches!(job.state.as_str(), "queued" | "reserved") {
-        return Err(Error::new(
-            409,
-            "worker_confirmation_required",
-            "Worker execution has not been confirmed",
-        ));
-    }
-    if job.state == "settled" {
-        return Err(Error::new(
-            409,
-            "stale_attempt",
-            "This Worker job has already been settled",
         ));
     }
     Ok(())

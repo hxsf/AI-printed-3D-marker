@@ -98,7 +98,6 @@ pub(super) fn open(
         revision,
         message_id,
         text,
-        earlier_text: None,
         resume: None,
     })
 }

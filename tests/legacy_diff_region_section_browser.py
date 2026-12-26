@@ -24,8 +24,8 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
-from first_project_parameters_browser import open_history
-from message_source_dialogue_browser import api, download_archive, state
+from single_host_deployment import open_history
+from single_host_deployment import api, download_archive, state
 from multipart_diff_consumer_browser import ConsumerWorkbench, cad
 from single_host_deployment import record_web_crypto
 

@@ -84,7 +84,7 @@ def exercise(page, output, prepare=None, *, preview_id=None, open_source=None):
     chat = page.get_by_role("region", name="对话", exact=True)
     if prepare is None:
         chat.get_by_text("准备切片", exact=True).click()
-        chat.get_by_label("归档模型").select_option(label="修订版 · 平底沉孔")
+        chat.get_by_label("归档模型").select_option(label="修订 2 · b-counterbore")
     else:
         prepare()
         expect(chat.get_by_label("归档模型")).to_have_value(preview_id)

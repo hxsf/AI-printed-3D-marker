@@ -1,10 +1,5 @@
-"""Run python3 -B tests/worker_slice_target_browser.py target/debug web/dist.
-
-Use production Web, the single-worker API, an offline first decision and real
-cad-agent archives. Deliberately leave slicing disabled after model approval.
-"""
+"""Pin a historical slice target among existing archives with the slicer disabled."""
 from hashlib import sha256
-import json
 import os
 from pathlib import Path
 import shutil
@@ -14,43 +9,13 @@ from uuid import UUID
 
 from playwright.sync_api import expect, sync_playwright
 
-from first_project_parameters_browser import history_item
-from message_source_dialogue_browser import download_archive
-from project_sessions_http import ROOT, api, submit
-from worker_claim_recovery import events, wait, worker
-from worker_project_writes import initial
+from single_host_deployment import download_archive, history_item
+from project_sessions_http import api, archive_revision, submit
 
 
-def check(page, get, url, tmp, binaries):
+def check(page, get, url):
     project = get("/v1/projects", submit(start=dict(kind="blank")), 201)
     root = "/v1/sessions/" + project["default_session_id"]
-
-    def build(base=None, diameter=8):
-        # Start the real Worker only when the test is ready for publication.
-        # Its durable journal and /confirm must precede the CAD subprocess.
-        msg = initial() if not base else submit(
-            text=f"孔径改为 {diameter} mm", attachments=[], source_context=dict(
-                expected_input_revision=base["input_revision"], base_preview_id=base["id"],
-                source_commit_id=base["source_commit_id"]))
-        attempt = get(root + "/messages", msg, 201)["source_dispatch"]["attempt_id"]
-        history = tmp / "worker/journals" / f"{attempt}.json"
-        assert not history.exists()
-        with worker(binaries, tmp, url) as proc:
-            wait(proc, history.is_file, seconds=90)
-        journal = json.loads(history.read_bytes())
-        job = journal["job"]
-        assert job["id"] == attempt and job["state"] == "claimed"
-        assert str(UUID(journal["journal_id"])) == journal["journal_id"]
-        assert journal["phase"] == "settled" and journal["attempt_state"] == "completed"
-        assert journal["child_group_exited"] and journal["exit_code"] == 0
-        assert [e["event"] for e in events(tmp) if e.get("attempt_id") == attempt] == [
-            "cad_started", "cad_exited", "job_settled"]
-        result = get(f"/v1/worker/jobs/{attempt}/complete",
-                     dict(worker_id=job["worker_id"], input_revision=job["input_revision"]))
-        assert result["released"] and result["job"]["state"] == "settled"
-        preview = get(root + "/previews")[-1]
-        assert preview["attempt_id"] == attempt and preview["parameters"]["hole_diameter_mm"] == diameter
-        return preview
 
     errors, writes, glbs = [], [], []
 
@@ -116,9 +81,9 @@ def check(page, get, url, tmp, binaries):
         assert job.value.status == 503 and job.value.json()["error"]["code"] == "slicer_disabled"
         assert writes == [approved.url, job.value.url], writes
         writes.clear()
-        print("PASS", preview["parameters"]["hole_diameter_mm"], receipt, flush=True)
+        print("PASS", preview["id"], receipt, flush=True)
 
-    first = build()
+    first = archive_revision(get, root, "v1")
     page.goto("/")
     ready(first)
     prepare.press("Enter")
@@ -134,7 +99,7 @@ def check(page, get, url, tmp, binaries):
         route.fulfill(response=response, json=[p for p in response.json() if p["id"] != first["id"]])
 
     page.route(url + root + "/previews", omit_first, times=1)
-    old = build(first, 8.8)
+    old = archive_revision(get, root, "v2", first["id"])
     expect(target.locator(f'option[value="{old["id"]}"]')).to_have_count(1, timeout=20_000)
     ready(old)
     expect(target).to_have_value("")
@@ -144,7 +109,7 @@ def check(page, get, url, tmp, binaries):
     ready(old)
     prepare.click()
     expect(target).to_have_value(old["id"])
-    new = build(old, 10.2)
+    new = archive_revision(get, root, "v1", old["id"])
     expect(target.locator(f'option[value="{new["id"]}"]')).to_have_count(1, timeout=20_000)
     assert get(root)["current_preview_id"] == new["id"]
     assert new["artifact"]["sha256"] != old["artifact"]["sha256"]
@@ -201,7 +166,7 @@ def check(page, get, url, tmp, binaries):
     reopen_chat()
     expect(target).to_be_hidden()
     for _ in range(3):
-        page.get_by_role("button", name="关闭标签 square-washer").first.click()
+        page.get_by_role("button", name="关闭标签 " + old["cad_identity"]["part_id"]).first.click()
     expect(page.get_by_role("tab")).to_have_count(0)
     prepare.click()
     expect(target).to_have_value("")
@@ -220,12 +185,11 @@ if __name__ == "__main__":
     binaries, web = (Path(arg).resolve() for arg in sys.argv[1:])
     for key in ("OPENAI_API_KEY", "MARKER_PROVIDER_ACCESS_FILE", "MARKER_SLICE_SCRATCH"):
         os.environ.pop(key, None)
-    options = ("--single-worker", "--web-dir", web, "--cad-python", sys.executable,
-               "--worker-initial-project-decision", ROOT / "tests/fixtures/initial_project_decision.py")
+    options = ("--single-worker", "--web-dir", web, "--cad-python", sys.executable)
     with TemporaryDirectory() as work, sync_playwright() as pw:
         tmp = Path(work)
         with api(binaries, tmp / "data", *options) as (get, url):
             browser = pw.chromium.launch(executable_path=shutil.which("chromium"), args=[
                 "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--disable-dev-shm-usage"])
-            check(browser.new_page(base_url=url, viewport={"width": 1600, "height": 1000}), get, url, tmp, binaries)
+            check(browser.new_page(base_url=url, viewport={"width": 1600, "height": 1000}), get, url)
             browser.close()

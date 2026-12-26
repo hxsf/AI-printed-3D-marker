@@ -20,113 +20,6 @@ def strings(*values):
     return dict(type="string", enum=list(values))
 
 
-# The socketless single worker can only execute installed recipes.
-# Managed source projects use source_root_request and source_request.
-INITIAL_TOOLS = {
-    "create_square_washer": ("Square washer, one centered round through hole. Side 10–200, thickness 1–30, bore 2 to side−4.",
-                             ("side_mm", "thickness_mm", "hole_diameter_mm")),
-    "create_pocket_plate": ("Plate, one centered rectangular blind pocket on top. Length/width 10–200, thickness 3–50, walls ≥1, floor >1.",
-                            ("stock_length_mm", "stock_width_mm", "stock_thickness_mm",
-                             "pocket_length_mm", "pocket_width_mm", "pocket_depth_mm")),
-}
-
-
-def initial_request(data):
-    if set(data) != {"text", "clarification"} or not data["text"].strip():
-        raise ValueError
-    prior = data["clarification"]
-    available = INITIAL_TOOLS if prior is None else [prior["tool"]]
-    tools = []
-    for name in available:
-        description, fields = INITIAL_TOOLS[name]
-        pending = fields if prior is None else prior["missing"]
-        if not pending or not set(pending) <= set(fields):
-            raise ValueError
-        args = obj(**{key: {"type": ["number", "null"]} for key in pending})
-        tools.append(dict(type="function", name=name, description=description,
-                          parameters=args, strict=True))
-    return dict(
-        tools=tools, tool_choice="auto", parallel_tool_calls=False,
-        instructions=("Choose one tool only for an explicit matching build or its bound answer. "
-                      "Copy stated mm values (≤2 decimals); use null for every missing value so the app asks. "
-                      "Never invent or convert. A bare value answers one missing field only. "
-                      "For ordinary chat, conflicts or unsupported features, reply briefly without a call. "
-                      "Never claim execution."),
-        input=json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")))
-
-
-def pocket_edit(data):
-    # A selected archive authorizes just one editable dimension.
-    tool = dict(type="function", name="edit_pocket_depth", strict=True,
-                description="Deepen the selected blind pocket only. set = final depth, add = positive increase.",
-                parameters=obj(operation=strings("set", "add"), value_mm={"type": ["number", "null"]}))
-    return dict(tools=[tool], tool_choice="auto", parallel_tool_calls=False,
-                instructions=("Only call for an explicit depth change or its bound answer. Copy the mm number "
-                              "or use null if missing. Never infer a value. Otherwise reply briefly without calling."),
-                input=json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")))
-
-
-def washer_edit(config):
-    if set(config["input"]) - {"drilling"} != {"text", "clarification", "parameters"}:
-        raise ValueError
-    number = dict(type="number")
-    ids = [entry["id"] for entry in config["input"]["parameters"]]
-    needs = ["source_washer_parameter"]
-    if "thickness_mm" in ids:
-        needs.append("source_washer_thickness")
-    absolute = config.get("absolute_parameter")
-    if absolute is not None and absolute not in ids:
-        raise ValueError
-    targets = ids if absolute is None else [absolute]
-    choices = [obj(edit=obj(parameter_id=dict(type="string", enum=targets), value=number))]
-    if absolute is None:
-        choices.append(obj(adjust=obj(
-            parameter_id=dict(type="string", enum=ids),
-            operation=dict(type="string", enum=["increase", "decrease"]),
-            unit=dict(type="string", enum=["mm"]), current_value=number, amount=number)))
-    choices.extend([
-        obj(ask=obj(need=dict(type="string", enum=needs))),
-        dict(type="string", enum=["no_action"]),
-    ])
-    instructions = (
-        "Only edit one declared parameter of the selected square washer. Parameters are current values "
-        "and limits, never requested values. Use clarification only for the pending question. "
-        "The latest text must explicitly supply one mm operand, at most two decimal places. "
-        "Use edit only for a requested absolute target (=), within range and step. "
-        "Use adjust for an explicit increase (+=) or decrease (-=). Copy the declared current_value "
-        "from that parameter's value and the positive amount from the user. Do not compute the result. "
-        "Never infer, round, convert units, or treat a change amount as a target. "
-        "Ask source_washer_thickness for a missing thickness value if declared. Ask source_washer_parameter "
-        "for unclear targets, multiple changes or missing units. For unrelated text or unsupported edits "
-        "use no_action. Never issue code or change the target archive.")
-    if absolute is None and "side_mm" in ids:
-        instructions += (
-            " 边长 and 外形边长 mean side_mm, the outer length of each side of the square. "
-            "Never substitute hole diameter or thickness. For 边长改为/改到/改成 and 增加到/减少到 "
-            "use edit with the final length. For 边长增加 or 边长减少 use adjust with the declared "
-            "side_mm value and the user's positive delta. Require an explicitly named side. "
-            "Respect its declared limits. Ask source_washer_parameter "
-            "for an unclear side request. Do not propose a change for a negation.")
-    elif "side_mm" not in ids:
-        instructions += " Outer side length (边长) is not editable here. Never substitute another parameter."
-    if absolute is not None:
-        instructions = (
-            "The latest text answers the pending question with one absolute target in mm. "
-            "Use edit only for the parameter allowed by the schema. Copy the number from text "
-            "exactly, up to two decimal places. Parameters give current values and limits. "
-            "Never infer, round or convert units. Ask if outside the declared range or step. "
-            "Use no_action for unsupported edits. Never issue code or change the target archive.")
-    if "drilling" in config["input"] and absolute is None:
-        choices.append(obj(reply=dict(type="string")))
-        instructions = (
-            "Selected square washer, mm. For new through holes only, call add_through_holes once. "
-            "Require stated diameters and unambiguous positions. Derive centers from explicit offsets or pitch. "
-            "For missing details reply briefly asking for the complete layout. "
-            "For a single existing dimension use edit (absolute) or adjust (positive delta with current_value). "
-            "Ask for a missing target. Otherwise reply without editing. Never claim execution.")
-    return "washer", config["input"], instructions, choices
-
-
 def ask_tool():
     return dict(type="function", name="ask", strict=True,
                 description="Pause for missing information. Ask one concise question in the user's language. "
@@ -327,32 +220,10 @@ def main():
     if (endpoint.scheme != "https" or not endpoint.hostname or endpoint.username is not None
             or endpoint.query or endpoint.fragment or "\\" in config["base"]):
         return REJECTED
-    source = config.get("managed_source") is True
-    initial = "parameters" not in config["input"]
-    pocket = (not initial
-              and isinstance(config["input"]["parameters"], dict)
-              and set(config["input"]["parameters"]) == {"pocket_depth_mm"})
     root = config.get("managed_root") is True
-    if root:
-        request = source_root_request(config["input"])
-    elif source:
-        request = source_request(config["input"], config.get("freecad") is True)
-    elif initial or pocket:
-        request = (initial_request if initial else pocket_edit)(config["input"])
-    else:
-        name, data, instructions, choices = washer_edit(config)
-        request = dict(instructions=instructions, input=json.dumps(data, ensure_ascii=False, allow_nan=False),
-                       text=dict(format=dict(type="json_schema", name=name, strict=True,
-                                             schema=obj(decision=dict(anyOf=choices)))))
-        if "drilling" in data and "absolute_parameter" not in config:
-            number = dict(type="number")
-            hole = obj(x_mm=number, y_mm=number, diameter_mm=number)
-            request.update(tool_choice="auto", parallel_tool_calls=False, tools=[dict(
-                name="add_through_holes", type="function", strict=True,
-                description="Append new holes through Z. XY origin at part center. No overlaps. 0.01 mm.",
-                parameters=obj(holes=dict(type="array", items=hole, minItems=1,
-                                          maxItems=data["drilling"]["remaining"])))])
-    if (root or source) and config["input"].get("clarification"):
+    request = (source_root_request(config["input"]) if root else
+               source_request(config["input"], config.get("freecad") is True))
+    if config["input"].get("clarification"):
         request["instructions"] += (" Resume the same task. clarification contains the previous user text "
                                     "and your question. text is the latest answer. Reuse the provided results.")
         if config["input"].get("added_picks"):
@@ -389,7 +260,7 @@ def main():
     items = [item for item in reply["output"] if item["type"] != "reasoning"]
     # A managed call may include one completed assistant explanation. Only
     # the single, independently validated function call can drive execution.
-    if not 1 <= len(items) <= (2 if root or source else 1):
+    if not 1 <= len(items) <= 2:
         return INVALID
     messages = [item for item in items if item["type"] != "function_call"]
     if messages:
@@ -401,14 +272,14 @@ def main():
             return REFUSAL
         if part["type"] != "output_text" or not isinstance(part["text"], str) or len(part["text"]) > 4096:
             return INVALID
-        result = json.dumps(dict(reply=part["text"])) if initial or pocket else part["text"]
+        result = json.dumps(dict(reply=part["text"]))
     calls = [item for item in items if item["type"] == "function_call"]
     if calls:
         call, = calls
         name, arguments = call["name"], call["arguments"]
         if (call.get("status") != "completed" or name not in {t["name"] for t in request.get("tools", [])}
                 or (announced is not None and name != announced)
-                or not isinstance(arguments, str) or len(arguments) > (8192 if root else 4096 if source else 2048)
+                or not isinstance(arguments, str) or len(arguments) > (8192 if root else 4096)
                 or not isinstance(decode(arguments), dict)):
             return INVALID
         if announced is None:

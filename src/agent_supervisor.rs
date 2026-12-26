@@ -3,11 +3,10 @@ use crate::{
     api::agent_socket_router,
     cad_review::CadWorker,
     contract::{
-        CorrectParameterEdit, CorrectRecessEdit, FinishAttempt, Outcome, ParameterSubmission,
-        PreviewInput, RecessGoal, ResumeAttempt, SnapshotInput, StartAttempt, StartParameterEdit,
+        CorrectParameterEdit, FinishAttempt, Outcome, ParameterSubmission, PreviewInput,
+        ResumeAttempt, SnapshotInput, StartParameterEdit,
     },
     operation_trace::{self, StageClock},
-    project_dialogue::ProjectDialogue,
     source_edit::{BuildSource, is_source_goal},
     store::{Error, Result, Store},
 };
@@ -36,12 +35,10 @@ const DOCKER_TIMEOUT: Duration = Duration::from_secs(30);
 const DOCKER_LAUNCH_TIMEOUT: Duration = Duration::from_secs(120);
 const OWNER_LABEL: &str = "io.marker.api-owner";
 const CONTAINER_SOCKET: &str = "/run/marker-agent.sock";
-const CONTAINER_DECISION: &str = "/run/initial-project-decision";
 
 #[derive(Default)]
 pub struct SourceAgentOptions {
     pub image: Option<String>,
-    pub initial_project_decision: Option<PathBuf>,
 }
 
 struct OwnedContainer {
@@ -380,7 +377,6 @@ struct Docker {
     image: String,
     source_agent_image: Option<String>,
     bundled_agent: bool,
-    initial_project_decision: Option<PathBuf>,
     owner: String,
     user: Option<String>,
 }
@@ -677,20 +673,6 @@ impl Docker {
         );
         let id = attempt["id"].as_str().unwrap();
         let attempt_label = format!("io.marker.attempt={id}");
-        let decision_mount = if ProjectDialogue::read(attempt["goal"].as_str().unwrap()).is_some()
-            && crate::source_project::ManagedRoot::for_attempt(attempt).is_none()
-        {
-            let path = self
-                .initial_project_decision
-                .as_ref()
-                .ok_or_else(|| Error::invalid("Initial project decision is not configured"))?;
-            Some(format!(
-                "type=bind,source={},target={CONTAINER_DECISION},readonly",
-                path.display()
-            ))
-        } else {
-            None
-        };
         let mut args = vec![
             "run",
             "--detach",
@@ -724,9 +706,6 @@ impl Docker {
         if self.bundled_agent && coordinator.is_none() {
             args.extend(["--entrypoint", "/app/bin/cad-agent"]);
         }
-        if let Some(mount) = &decision_mount {
-            args.extend(["--mount", mount]);
-        }
         args.extend([
             image,
             "--attempt",
@@ -738,9 +717,6 @@ impl Docker {
             "--workspace",
             "/work",
         ]);
-        if decision_mount.is_some() {
-            args.extend(["--initial-project-decision", CONTAINER_DECISION]);
-        }
         self.bounded(DOCKER_LAUNCH_TIMEOUT, &args).await?;
         Ok(())
     }
@@ -1109,7 +1085,6 @@ struct ManagedSession {
 pub struct AgentSupervisor {
     store: Arc<Store>,
     cad: Option<Arc<CadWorker>>,
-    scripted_replay: bool,
     docker: Docker,
     socket_dir: PathBuf,
     _lock: File,
@@ -1119,10 +1094,6 @@ pub struct AgentSupervisor {
 }
 
 impl AgentSupervisor {
-    pub(crate) fn scripted_replay(&self) -> bool {
-        self.scripted_replay
-    }
-
     pub(crate) fn cad_worker(&self) -> Option<Arc<CadWorker>> {
         self.cad.clone()
     }
@@ -1133,7 +1104,6 @@ impl AgentSupervisor {
         image: String,
         check_mounts: bool,
         cad_python: Option<PathBuf>,
-        scripted_replay: bool,
         source_options: SourceAgentOptions,
     ) -> Result<Arc<Self>> {
         let lock = OpenOptions::new()
@@ -1155,7 +1125,6 @@ impl AgentSupervisor {
             image,
             source_agent_image: None,
             bundled_agent: false,
-            initial_project_decision: source_options.initial_project_decision,
             user: None,
             owner: format!(
                 "{OWNER_LABEL}={:x}",
@@ -1183,7 +1152,7 @@ impl AgentSupervisor {
         // Published workbench images include both the coordinator and the
         // isolated exporter but normally boot the API or the queue poller.
         // Resolve the immutable image first. Keep standalone Agent entrypoints.
-        if !scripted_replay && std::env::var_os("MARKER_PROVIDER_ACCESS_FILE").is_some() {
+        if std::env::var_os("MARKER_PROVIDER_ACCESS_FILE").is_some() {
             let entry = docker
                 .call(&[
                     "image",
@@ -1260,7 +1229,6 @@ impl AgentSupervisor {
         Ok(Arc::new(Self {
             store,
             cad: cad_python.map(CadWorker::new).map(Arc::new),
-            scripted_replay,
             docker,
             socket_dir,
             _lock: lock,
@@ -1268,26 +1236,6 @@ impl AgentSupervisor {
             shutdown,
             changed: Notify::new(),
         }))
-    }
-
-    pub async fn start(self: Arc<Self>, sid: String, input: StartAttempt) -> Result<Value> {
-        if (RecessGoal::scripted(&input.goal).is_some() || is_source_goal(&input.goal))
-            && !self.scripted_replay
-        {
-            return Err(Error::invalid("Scripted replay is disabled"));
-        }
-        if input.base_preview_id.is_none() {
-            return Err(Error::new(
-                422,
-                "bad_input",
-                "Managed CAD requires a base preview",
-            ));
-        }
-        let mut sessions = self.sessions.lock().await;
-        self.check_start(&sessions, &sid)?;
-        let attempt = self.store.start_attempt(&sid, input)?;
-        self.register(&mut sessions, sid, attempt.clone(), None);
-        Ok(attempt)
     }
 
     pub(crate) async fn start_parameters(
@@ -1299,13 +1247,6 @@ impl AgentSupervisor {
         let (created, attempt) =
             crate::parameters::submit(&self.store, &sid, input, |tx, edit| {
                 let goal = self.store.parameter_edit_goal_in(tx, &sid, edit)?;
-                if !self.scripted_replay && is_source_goal(&goal.goal) {
-                    return Err(Error::new(
-                        503,
-                        "source_edit_disabled",
-                        "Enable managed local scripted replay",
-                    ));
-                }
                 self.check_start(&sessions, &sid)?;
                 self.store.start_attempt_in(tx, &sid, goal, false)
             })?;
@@ -1358,24 +1299,13 @@ impl AgentSupervisor {
         let mut sessions = self.sessions.lock().await;
         let stopped = *self.shutdown.borrow();
         let admission = crate::conversation::MessageAdmission {
-            source_enabled: self.scripted_replay,
-            initial_enabled: self.scripted_replay && self.docker.initial_project_decision.is_some(),
             busy: stopped || sessions.contains_key(&input.sid),
             blocked: stopped
                 || sessions
                     .get(&input.sid)
                     .is_some_and(|slot| slot.blocked || slot.stopping),
         };
-        let result = if model.is_some() {
-            if self.scripted_replay {
-                return Err(Error::invalid(
-                    "Model source access is disabled during replay",
-                ));
-            }
-            crate::conversation::persist_with_remote(&self.store, input, admission, true, None)?
-        } else {
-            crate::conversation::persist(&self.store, input, admission)?
-        };
+        let result = crate::conversation::persist(&self.store, input, admission, model.is_some())?;
         let dispatch = &result.1["source_dispatch"];
         if result.0
             && matches!(
@@ -1397,66 +1327,8 @@ impl AgentSupervisor {
                 model.map(Preparation::Model)
             };
             self.register(&mut sessions, sid, attempt, prepare);
-        } else if model.is_none() {
-            self.follow_message_locked(&mut sessions, &result.1)?;
         }
         Ok(result)
-    }
-
-    pub(crate) async fn follow_message(self: Arc<Self>, message: &Value) -> Result<()> {
-        let mut sessions = self.sessions.lock().await;
-        self.follow_message_locked(&mut sessions, message)
-    }
-
-    fn follow_message_locked(
-        self: &Arc<Self>,
-        sessions: &mut HashMap<String, ManagedSession>,
-        message: &Value,
-    ) -> Result<()> {
-        if !self.scripted_replay || *self.shutdown.borrow() {
-            return Ok(());
-        }
-        let Some(id) = crate::message_source::dispatched_attempt(&self.store, message)? else {
-            return Ok(());
-        };
-        let attempt = self.store.attempt(&id)?;
-        let sid = attempt["session_id"]
-            .as_str()
-            .ok_or_else(Error::missing)?
-            .to_owned();
-        if attempt["state"] != "running" {
-            return Ok(());
-        }
-        if ProjectDialogue::read(attempt["goal"].as_str().unwrap()).is_some()
-            && self.docker.initial_project_decision.is_none()
-        {
-            return Ok(());
-        }
-        if let Some(slot) = sessions.get(&sid) {
-            if !slot.blocked && !slot.stopping && slot.target.borrow()["id"] != id {
-                // Admission already durably fenced the previous attempt. The
-                // existing supervisor drains its CAD scope before replacement.
-                slot.target.send_replace(attempt);
-            }
-            return Ok(());
-        }
-        // A replay can recover acceptance interrupted before supervision started.
-        // The immutable message outcome always points to the same attempt.
-        let (resume, requests) = mpsc::channel(1);
-        let (target, latest) = watch::channel(attempt);
-        sessions.insert(
-            sid.clone(),
-            ManagedSession {
-                _writer: self.store.managed_writers.hold(&sid),
-                target,
-                resume,
-                blocked: false,
-                stopping: false,
-            },
-        );
-        let manager = self.clone();
-        tokio::spawn(async move { manager.supervise(&sid, latest, requests, None).await });
-        Ok(())
     }
 
     async fn build_source(
@@ -1708,13 +1580,6 @@ impl AgentSupervisor {
         })?
     }
 
-    pub async fn correct(&self, attempt_id: String, input: CorrectRecessEdit) -> Result<Value> {
-        self.accept_correction(&attempt_id, |store, id| {
-            store.correct_recess_edit(id, input)
-        })
-        .await
-    }
-
     pub async fn correct_parameters(
         &self,
         attempt_id: String,
@@ -1745,21 +1610,6 @@ impl AgentSupervisor {
         if let Some(target) = target {
             target.send_replace(receipt.1.clone());
         }
-        Ok(receipt)
-    }
-
-    async fn accept_correction(
-        &self,
-        id: &str,
-        commit: impl FnOnce(&Store, &str) -> Result<Value>,
-    ) -> Result<Value> {
-        let attempt = self.running_attempt(id)?;
-        let sessions = self.sessions.lock().await;
-        let slot = self.ready_session(&sessions, attempt["session_id"].as_str().unwrap(), id)?;
-        // The Store transaction fences the previous revision before this
-        // receipt is returned, even if Docker has not finished its first run.
-        let receipt = commit(&self.store, id)?;
-        slot.target.send_replace(receipt.clone());
         Ok(receipt)
     }
 
@@ -2069,19 +1919,30 @@ impl AgentSupervisor {
         let id = attempt["id"].as_str().unwrap();
         let sid = attempt["session_id"].as_str().unwrap();
         let goal = attempt["goal"].as_str().unwrap();
-        let source_build = if self.scripted_replay {
-            is_source_goal(goal)
-        } else {
-            let ready = crate::source_project::ManagedRoot::for_attempt(attempt).is_some()
-                || crate::source_edit::SourceGoal::read(goal).is_some_and(|patch| {
-                    patch.text.is_none() && patch.parameter.is_none() && patch.validate().is_ok()
-                });
-            ready
-                && self
-                    .store
-                    .connection()
-                    .is_ok_and(|db| crate::provider::source::authorized(&db, id, attempt))
-        };
+        let source_build = self.store.connection().is_ok_and(|db| {
+            if crate::source_project::ManagedRoot::for_attempt(attempt).is_some() {
+                return crate::provider::source::authorized(&db, id, attempt);
+            }
+            let Some(patch) = crate::source_edit::SourceGoal::read(goal) else {
+                return false;
+            };
+            if patch.text.is_some() || patch.validate().is_err() {
+                return false;
+            }
+            match &patch.parameter {
+                Some(parameter) => attempt["base_preview_id"].as_str().is_some_and(|base| {
+                    crate::parameters::verify_source_goal(
+                        self.store.root(),
+                        &db,
+                        base,
+                        &patch,
+                        parameter,
+                    )
+                    .is_ok()
+                }),
+                None => crate::provider::source::authorized(&db, id, attempt),
+            }
+        });
         let socket = match AgentSocket::bind(
             self.store.clone(),
             self.cad_worker(),
@@ -2219,7 +2080,6 @@ mod tests {
             image: String::new(),
             source_agent_image: None,
             bundled_agent: false,
-            initial_project_decision: None,
             owner: String::new(),
             user: None,
         }
@@ -2229,7 +2089,7 @@ mod tests {
         store
             .start_attempt(
                 sid,
-                StartAttempt {
+                crate::contract::StartAttempt {
                     expected_input_revision: revision,
                     base_preview_id: None,
                     goal: "Synthetic supervisor state fixture".into(),
@@ -2262,7 +2122,6 @@ mod tests {
                 Checkpoint {
                     input_revision: revision,
                     checkpoint: saved.clone(),
-                    progress: None,
                 },
             )
             .unwrap();
@@ -2316,7 +2175,6 @@ mod tests {
                     Checkpoint {
                         input_revision: revision,
                         checkpoint: json!({"late": true}),
-                        progress: None,
                     }
                 )
                 .unwrap_err()
@@ -2528,14 +2386,12 @@ mod tests {
         let (target, latest) = watch::channel(attempt);
         let (resume, requests) = mpsc::channel(1);
         let (shutdown, _) = watch::channel(false);
-        let mut docker = unused_docker();
-        docker.initial_project_decision = Some(PathBuf::from("unused-test-decision"));
+        let docker = unused_docker();
         let manager = Arc::new(AgentSupervisor {
             _lock: File::create(store.root().join("unit-supervisor.lock")).unwrap(),
             socket_dir: store.root().join("unused-sockets"),
             store: store.clone(),
             cad: None,
-            scripted_replay: true,
             docker,
             sessions: Mutex::new(HashMap::from([(
                 sid.to_owned(),
@@ -2617,7 +2473,6 @@ mod tests {
                 Checkpoint {
                     input_revision: 3,
                     checkpoint: json!({"test":"saved"}),
-                    progress: None,
                 },
             )
             .unwrap();
@@ -2644,7 +2499,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn user_stop_blocks_even_initial_messages_until_cleanup_and_replay_leaves_successor() {
+    async fn user_stop_blocks_new_work_until_cleanup_and_replay_leaves_successor() {
         let data = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::open(data.path().into()).unwrap());
         let sid = store.create_session().unwrap()["id"]
@@ -2661,20 +2516,9 @@ mod tests {
         let (manager, latest, requests) = user_stop_manager(store.clone(), &sid, active.clone());
         let stopped = manager.stop_attempt(&sid, aid, 1).await.unwrap();
         assert_eq!(stopped["cleanup"], "pending");
-        let input = serde_json::from_value(json!({
-            "submission_id": uuid::Uuid::new_v4().to_string(),
-            "text": "Make a synthetic washer", "attachments": [],
-            "source_context": {"base_preview_id":null,"source_commit_id":null,"expected_input_revision":1}
-        })).unwrap();
-        let error = crate::conversation::send(
-            store.clone(),
-            None,
-            sid.clone(),
-            input,
-            Some(manager.clone()),
-        )
-        .await
-        .unwrap_err();
+        let error = manager
+            .check_start(&*manager.sessions.lock().await, &sid)
+            .unwrap_err();
         assert_eq!(error.code, "agent_busy");
         assert!(
             crate::conversation::list(&store, &sid, 0)

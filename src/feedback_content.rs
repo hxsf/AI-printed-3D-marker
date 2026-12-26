@@ -305,9 +305,7 @@ fn event_projection(
             out[key] = json!(stats.text(text, 2048));
         }
     }
-    if let Some(stage @ ("cad_build" | "scripted_reply" | "scripted_tool" | "source_tool")) =
-        payload["stage"].as_str()
-    {
+    if let Some(stage @ ("cad_build" | "model_reply" | "source_tool")) = payload["stage"].as_str() {
         out["stage"] = json!(stage);
     }
     if let Some(revision) = payload["input_revision"].as_u64() {

@@ -19,7 +19,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import cadquery as cq
 import http_contract
-from managed_agent_http import ManagedContract
 from cad_samples.multipart_pose_fixture.__main__ import build
 from cad_samples.snapshot import load_snapshot
 
@@ -36,7 +35,15 @@ def write(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
 
 
-class Client(ManagedContract):
+class Client(http_contract.HttpContract):
+    request_timeout = 75
+
+    def start_api(self):
+        self.api_log = Path(self.temp.name) / "api.stderr"
+        with self.api_log.open("a") as output:
+            self.api_stderr = output
+            super().start_api()
+
     def request(self, method, path, body=None, **kwargs):
         result = super().request(method, path, body, **kwargs)
         record = {"method": method, "path": path, "status": kwargs.get("expected", 200)}

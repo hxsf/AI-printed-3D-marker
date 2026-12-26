@@ -71,7 +71,7 @@ def replay(case, args, work):
     case.assert_snapshot_assets(latest, "v2")
     assert get(root)["current_preview_id"] == latest["id"] != original["id"]
     after = business_state(case.data_dir)
-    expect(button(page, "打开预览 修订版 · 平底沉孔")).to_be_visible(timeout=20_000)
+    expect(button(page, "打开预览 修订 2 · b-counterbore")).to_be_visible(timeout=20_000)
     verify_view(page, item, 2)
     verify_source(page, item, original)
     verify_view(page, item, 2)

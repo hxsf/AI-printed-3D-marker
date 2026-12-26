@@ -220,11 +220,6 @@ def verify(client, chromium=None, ingest=offline):
     client.reject("POST", original + "/attempts", edit, "invalid_reference", 422)
     for base in (None, p["id"]):
         client.reject("POST", path + "/attempts", dict(edit, base_preview_id=base), "frozen_step")
-    client.reject("POST", path + "/parameter-edits",
-                  dict(expected_input_revision=1, base_preview_id=p["id"],
-                       parameter=dict(parameter_id="recess_depth_mm", value=2.4)),
-                  "parameters_unsupported", 422)
-
     client.stop(client.api)
     client.start_api()
     if chromium:

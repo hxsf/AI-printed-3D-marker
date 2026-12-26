@@ -147,7 +147,7 @@ def main():
            "MARKER_CAD_PYTHON": str(args.cad_python), "MARKER_AGENT_IMAGE": args.agent_image,
            "MARKER_DOCKER_SOCKET": args.docker_socket,
            "BAMBU_STUDIO": str(args.bambu_studio), "BAMBU_PROFILES": str(args.bambu_profiles)}
-    # MARKER_BIND and both replay/decision options intentionally remain unset.
+    # Leave MARKER_BIND unset to check the default loopback endpoint.
     report = {"schema": "marker-current-cold-start/v1", "status": "running", "env": env,
               "command": [str(ROOT / "deploy/workbench"), "run"],
               "input_before": files(args.snapshot), "web_before": files(args.web),
@@ -225,8 +225,7 @@ def main():
         session = get("/v1/sessions", {}, 201)
         sid = session["id"]
         session = get(f"/v1/sessions/{sid}")
-        assert not session.get("scripted_replay", False)
-        payload = {"submission_id": str(uuid4()), "text": "做一个方形垫片，厚4毫米，中间孔径4毫米。", "attachments": [],
+        payload = {"submission_id": str(uuid4()), "text": "请说明当前会话中已有的模型。", "attachments": [],
                    "source_context": {"base_preview_id": None, "source_commit_id": None, "expected_input_revision": session["input_revision"]}}
         receipt = get(f"/v1/sessions/{sid}/messages", payload, 201)
         assert receipt["source_dispatch"] == {"status": "disabled"}
@@ -244,7 +243,7 @@ def main():
         assert preview["cad_identity"] == json.loads((args.snapshot / "manifest.json").read_bytes())["identity"]
         before = {"preview": preview, "session": get(f"/v1/sessions/{sid}"), "messages": get(f"/v1/sessions/{sid}/messages"),
                   "catalog": get("/workbench-sessions.json"), "assets": archive(preview)}
-        assert before["catalog"]["sessions"] == [{"id": sid, "name": "公开冷启动样件", "fixtureReplay": False}]
+        assert before["catalog"]["sessions"] == [{"id": sid, "name": "公开冷启动样件"}]
         assert len(get(f"/v1/sessions/{sid}/previews")) == 1
         report["before_restart"] = before
         repository = args.data / "model-sources" / (session["model_uid"] + ".git")

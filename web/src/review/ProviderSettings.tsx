@@ -13,7 +13,6 @@ export function ProviderSettings() {
   const [model, setModel] = useState('')
   const [saved, setSaved] = useState('')
   const [busy, setBusy] = useState(false)
-  const [managed, setManaged] = useState(false)
   const [error, setError] = useState('')
   const operation = useRef<AbortController | null>(null)
   useLayoutEffect(() => () => operation.current?.abort(), [])
@@ -26,7 +25,7 @@ export function ProviderSettings() {
     setBusy(true)
     setError('')
     const body = action === 'save' ? { action, base: base.trim(), model: model.trim(), key: key.current!.value,
-      ...(managed && { share_source: true }) } : { action }
+      share_source: true } : { action }
     if (key.current) key.current.value = ''
     if (access.current) access.current.value = ''
     try {
@@ -38,7 +37,11 @@ export function ProviderSettings() {
       })
       if (controller.signal.aborted) return
       if (!response.ok) {
-        if (response.status === 403) {
+        if (response.status === 404 || response.status === 405) {
+          revokeProvider(grant)
+          setToken('')
+          setError('当前服务不支持对话建模。普通发送仅保存消息，仍可导入 STEP 和切片。')
+        } else if (response.status === 403) {
           revokeProvider(grant)
           setToken('')
           setError('访问口令无效或模型设置未启用，请重新解锁。')
@@ -54,8 +57,13 @@ export function ProviderSettings() {
            typeof data.version !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(data.version)))) {
         throw new Error()
       }
-      setManaged(data.managed_source === true)
-      unlock(auth, data.configured ? data.version : undefined, data.managed_source === true)
+      if (data.managed_source !== true) {
+        revokeProvider(grant)
+        setToken('')
+        setError('当前工作台不支持受管模型。普通发送仅保存消息。')
+        return
+      }
+      unlock(auth, data.configured ? data.version : undefined)
       setToken(auth)
       setBase(data.configured ? data.base : official)
       setSaved(data.configured ? data.base : '')
@@ -87,8 +95,8 @@ export function ProviderSettings() {
       if (access.current) access.current.value = ''
     }}>
       <strong>模型设置 · Responses</strong>
-      <p>{managed ? '解锁后可从附件导入 FCStd 或构建 FreeCAD model.py，无需模型 Key。配置模型后，发送时会分享本次文字。补答会沿用原请求、追问和相关工具结果。对受管源码版本，还会分享修订号、Python 文件名及勾选标注的零件名、几何编号和位置。模型可按需读取源码片段、特征尺寸和选区几何。检查两件时，交集体积和最小间隙也会返回模型。相机和标注备注留在本机。修改另存子版，原版保留。每条消息最多 5 次请求，可能计费。'
-        : '模型需支持 Responses 工具调用。可新建方垫片或居中矩形盲槽板，也可打开已有版本改方垫片参数、按坐标新增通孔或加深盲槽。文字、已知尺寸和选定版本的可改参数及孔位会发给模型，可能计费。刷新需重新解锁，服务重启需重新配置。受管服务解锁后可按需发送所选源码片段。纠偏时会附上原请求、标注引用和改动摘要。'}</p>
+      <p>普通 Compose 支持 STEP 导入和切片。受管工作台解锁后还可导入 FCStd 或构建 FreeCAD model.py。要在对话中建模，请配置支持 Responses 工具调用的模型。刷新后需重新解锁。</p>
+      <p>发送时会分享文字、修订号、源码文件名和勾选标注的零件名、几何编号及位置。模型可按需读取源码片段、特征尺寸、选区几何和测量结果。补答或纠偏会附带原请求和相关工具结果。相机和标注备注留在本机。每条消息可能多次调用模型并计费，修改另存子版。</p>
       {token ? <>
         <label>API Base URL<input value={base} onChange={e => {
           setBase(e.target.value)
@@ -102,7 +110,7 @@ export function ProviderSettings() {
       <div>
         {token ? <>
           <button type="button" disabled={busy || !saved} onClick={() => void apply('clear')}>清除 Key</button>
-          <button type="button" disabled={busy} onClick={() => void apply('save')}>{managed ? '保存并允许发送源码片段' : '保存设置'}</button>
+          <button type="button" disabled={busy} onClick={() => void apply('save')}>保存并允许发送源码片段</button>
         </> : <button type="button" disabled={busy} onClick={() => void apply('read', access.current!.value)}>解锁</button>}
         <button type="button" disabled={busy} onClick={() => dialog.current!.close()}>关闭</button>
       </div>

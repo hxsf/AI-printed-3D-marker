@@ -25,11 +25,11 @@ RUN --mount=from=rust-toolchain,source=/usr/local/rustup,target=/usr/local/rustu
     && export PATH="$1:$PATH" CARGO_HOME=/build/cargo-home \
     && if test -f /run/secrets/build_ca; then export CARGO_HTTP_CAINFO=/run/secrets/build_ca; fi \
     && mkdir /build && cp -a /inputs/. /build/ && cd /build \
-    && cargo build --locked --release --bin marker-api --bin fake-agent --bin cad-agent \
+    && cargo build --locked --release --bin marker-api --bin cad-agent \
     && cargo test --locked --release --lib remote_worker \
     && cargo test --locked --release --bin marker-api \
     && mkdir /binaries \
-    && cp target/release/marker-api target/release/fake-agent target/release/cad-agent /binaries/ \
+    && cp target/release/marker-api target/release/cad-agent /binaries/ \
     && cd / && rm -rf /build /usr/local/cargo/registry
 
 # Both final images share CAD dependencies independently of application changes.
@@ -46,15 +46,13 @@ RUN --mount=type=bind,source=cad_samples/requirements.txt,target=/requirements.t
     && mkdir /data /work /slice && chown 10001:10001 /data /work /slice
 
 RUN --mount=type=bind,source=cad_samples,target=/source/cad_samples,ro \
-    --mount=type=bind,source=web/scripts/seed-review.py,target=/source/seed-review.py,ro \
     --mount=type=bind,source=deploy/compose-api-entrypoint.py,target=/source/compose-api-entrypoint.py,ro \
     --mount=type=bind,source=deploy/worker-entrypoint.py,target=/source/worker-entrypoint.py,ro \
     --mount=from=rust-build,source=/binaries,target=/binaries,ro \
     --mount=from=web-build,source=/web-dist,target=/web-dist,ro \
-    mkdir -p /app/bin /app/deploy /app/web/dist /app/web/scripts \
+    mkdir -p /app/bin /app/deploy /app/web/dist \
     && cp /binaries/* /app/bin/ && cp -a /web-dist/. /app/web/dist/ \
     && cp -a /source/cad_samples /app/cad_samples \
-    && cp /source/seed-review.py /app/web/scripts/ \
     && cp /source/compose-api-entrypoint.py /source/worker-entrypoint.py /app/deploy/ \
     && chmod -R a+rX /app
 ENV PYTHONDONTWRITEBYTECODE=1 XDG_CACHE_HOME=/tmp/cad-cache
@@ -84,4 +82,4 @@ RUN python -I -B -c 'import runpy; runpy.run_path("/app/deploy/worker_slice.py")
 ARG SOURCE_REVISION
 LABEL org.opencontainers.image.source="https://github.com/hxsf/AI-printed-3D-marker" \
       org.opencontainers.image.revision="${SOURCE_REVISION}"
-ENTRYPOINT ["python", "/app/deploy/worker-entrypoint.py", "--api", "http://api:3000", "--work-dir", "/work", "--cad-agent", "/app/bin/cad-agent", "--python", "/usr/local/bin/python3"]
+ENTRYPOINT ["python", "/app/deploy/worker-entrypoint.py", "--api", "http://api:3000", "--work-dir", "/work", "--python", "/usr/local/bin/python3"]

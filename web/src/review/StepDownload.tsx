@@ -30,7 +30,7 @@ function stepTarget(session: SessionReview | undefined, preview: Preview, manage
     if (!parent || parent.id !== managedParent.id || parent.model_uid !== preview.model_uid ||
         parent.source_commit_id !== managedParent.source_commit_id ||
         parent.cad_identity?.part_id !== identity.part_id) return
-  } else if (build.worker_job?.phase !== 'completed' || identity.model_uid !== preview.model_uid) return
+  } else if (build.archived_worker_build !== true || identity.model_uid !== preview.model_uid) return
   const unique = (name: string) => {
     const found = snapshot.artifacts.filter(a => a.name === name)
     if (found.length === 1 && assetUrl(preview, name) && /^[0-9a-f]{64}$/.test(found[0].sha256) &&
@@ -81,7 +81,7 @@ export function StepDownload({ session, preview, managedParent }: { session?: Se
   }
 
   return <div className="step-download">
-    <button type="button" className="sample-section-button" onClick={download} disabled={state === 'checking'}>
+    <button type="button" className="review-action" onClick={download} disabled={state === 'checking'}>
       <Download size={14}/>{state === 'checking' ? '正在核对归档…' : `下载修订 ${preview.input_revision} 的 STEP`}
     </button>
     {state === 'error'

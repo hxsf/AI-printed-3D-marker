@@ -12,7 +12,7 @@ from OCP.GeomAbs import GeomAbs_C0
 from OCP.Precision import Precision
 from OCP.gp import gp_Dir, gp_Pln
 
-from ..model import SECTION
+from ..model import CAD_COORDINATES
 from ..snapshot import digest, load_snapshot, write_json
 from .references import indexed_reference
 
@@ -39,7 +39,7 @@ def make_plane(origin, normal):
     plane = gp_Pln(point.toPnt(), gp_Dir(*unit.toTuple()))
     return plane, {
         "units": "mm",
-        "coordinate_system": SECTION["coordinate_system"],
+        "coordinate_system": CAD_COORDINATES,
         "origin": point.toTuple(),
         "normal": unit.toTuple(),
         "view_direction": unit.toTuple(),

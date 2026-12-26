@@ -160,9 +160,16 @@ fn record(
     {
         return Err(RESTART);
     }
-    store::event(&tx, sid, id, None, "progress", json!({"input_revision":rev,
-        "stage":"scripted_reply","message":message,"measured_preview_id":base,"measurement":receipt}))
-        .map_err(|_| RESTART)?;
+    store::event(
+        &tx,
+        sid,
+        id,
+        None,
+        "progress",
+        json!({"input_revision":rev,
+        "stage":"model_reply","message":message,"measured_preview_id":base,"measurement":receipt}),
+    )
+    .map_err(|_| RESTART)?;
     tx.commit().map_err(|_| RESTART)?;
     Ok(receipt)
 }

@@ -9,7 +9,8 @@ fn mismatch(message: impl Into<String>) -> Error {
     Error::new(422, "parameter_diff_mismatch", message)
 }
 
-pub(crate) fn validate_result(snapshot: &ValidatedSnapshot, before: &Value) -> Result<()> {
+#[cfg(test)]
+fn validate_result(snapshot: &ValidatedSnapshot, before: &Value) -> Result<()> {
     validate_target(snapshot, before, None).map(drop)
 }
 

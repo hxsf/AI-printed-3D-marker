@@ -1,4 +1,5 @@
-import { useId } from 'react'
+import { useId, useSyncExternalStore } from 'react'
+import { managedFilesEnabled, subscribeAccess } from '../review/providerAccess'
 import type { FormEvent } from 'react'
 import { useResource } from '../review/useResource'
 import type { Preview, SessionEvent } from '../review/api'
@@ -7,19 +8,11 @@ import { readDeclaration } from './api'
 import type { Declaration, Parameter } from './api'
 import type { DraftChoice, ParameterDraft, ParameterInput } from './useParameterWorkspace'
 
-const labels: Record<string, string> = { recess_depth_mm: '孔深', side_mm: '边长' }
-const name = (parameter: Parameter) => labels[parameter.id] ?? parameter.id
-
 function choiceLabel({ draft, preview, input }: DraftChoice) {
   if (!preview) return '已应用版本不可用'
-  const values = preview.parameters
-  const thickness = values?.units === 'mm' && 'thickness_mm' in values && typeof values.thickness_mm === 'number'
-    ? values.thickness_mm : undefined
   const status = input?.phase === 'invalid' || input?.phase === 'error' ? '有未应用输入'
     : draft.build || input?.phase === 'sending' ? '重建中' : ''
-  return <>{thickness !== undefined && <>
-    {values?.side_mm !== undefined && <>边长 {values.side_mm} mm · </>}厚 {thickness} mm<br/></>}
-    {previewName(preview)}{status && <><br/>{status}</>}</>
+  return <>{previewName(preview)}{status && <><br/>{status}</>}</>
 }
 
 function ParameterField({ parameter, original, input, buildingValue, change }: {
@@ -34,7 +27,7 @@ function ParameterField({ parameter, original, input, buildingValue, change }: {
     if (input?.phase === 'waiting' || input?.phase === 'error') change(text, true)
   }
   return <form className="parameter-field" onSubmit={submit}>
-    <label htmlFor={id}>{name(parameter)}</label>
+    <label htmlFor={id}>{parameter.id}</label>
     <div className="parameter-number">
       <input id={id} type="text" inputMode="decimal" autoComplete="off" value={text}
         aria-invalid={input?.phase === 'invalid' || undefined}
@@ -48,7 +41,7 @@ function ParameterField({ parameter, original, input, buildingValue, change }: {
     {status && <p id={`${id}-issue`} className="error-text" role="alert">{status}</p>}
     <div className="parameter-field-actions">
       {original !== undefined && (Number(text) !== original || input?.phase === 'invalid') &&
-        <button type="button" onClick={() => change(String(original), true)}>还原 {name(parameter)}</button>}
+        <button type="button" onClick={() => change(String(original), true)}>还原 {parameter.id}</button>}
       {input?.phase === 'error' && <button type="submit">重试重建</button>}
     </div>
   </form>
@@ -62,6 +55,7 @@ export function ParameterPanel({ preview, draft, origin, draftNumber, choices, i
   change: (parameter: Parameter, text: string, immediate?: boolean) => void
   prepareSlice?: () => void
 }) {
+  const unlocked = useSyncExternalStore(subscribeAccess, managedFilesEnabled)
   const source = useResource(preview?.id, signal => readDeclaration(preview!.id, signal))
   if (!preview) return <div className="panel-empty">打开模型或剖面以查看参数</div>
   if (source.error) return <div className="panel-empty" role="alert">无法读取参数声明 · {source.error}
@@ -89,7 +83,7 @@ export function ParameterPanel({ preview, draft, origin, draftNumber, choices, i
       data-agent-progress-event-id={tracking ? progress?.id : undefined}>{status}</p>}
     {prepareSlice && <button type="button" className="parameter-open" onClick={prepareSlice}
       disabled={Boolean(status)}>准备已应用版本切片</button>}
-    {draft && declaration.manual_rebuild_available ? declaration.parameters.map(parameter =>
+    {draft && unlocked && declaration.manual_rebuild_available ? declaration.parameters.map(parameter =>
       <ParameterField key={`${draft.id}/${parameter.id}`} parameter={parameter} original={draft.originalValues[parameter.id]}
         input={input?.parameterId === parameter.id ? input : undefined}
         buildingValue={draft.build?.parameter.parameter_id === parameter.id && !draft.held ? draft.build.parameter.value : undefined}
@@ -97,10 +91,11 @@ export function ParameterPanel({ preview, draft, origin, draftNumber, choices, i
       : <>
         <dl className="parameter-summary">
           {declaration.parameters.map(parameter => <div key={parameter.id}>
-            <dt>{name(parameter)}</dt><dd>{parameter.value.toFixed(2)} {parameter.unit}</dd>
+            <dt>{parameter.id}</dt><dd>{parameter.value.toFixed(2)} {parameter.unit}</dd>
           </div>)}
         </dl>
-        {declaration.manual_rebuild_available ? <>
+        {declaration.manual_rebuild_available && !unlocked ? <p className="parameter-progress">修改前请在「模型设置」解锁工作台。</p>
+          : declaration.manual_rebuild_available ? <>
           <button type="button" className="parameter-open"
             onClick={() => { void open(preview, declaration) }}>
             {choices.length ? `从修订 ${preview.input_revision} 另开草稿` : '打开参数草稿'}
@@ -110,7 +105,7 @@ export function ParameterPanel({ preview, draft, origin, draftNumber, choices, i
             onClick={() => { void open(preview, declaration, choice.draft.id) }}>
             继续草稿 {index + 1} · {choiceLabel(choice)}
           </button>)}
-        </> : <p className="parameter-progress">此工作台未启用 CAD 重建</p>}
+        </> : <p className="parameter-progress">此版本的参数在当前工作台只读</p>}
       </>}
   </div>
 }

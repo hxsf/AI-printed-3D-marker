@@ -1,11 +1,8 @@
 use crate::{
     cad_review::CadWorker,
-    contract::{
-        CadReviewInput, SCRIPTED_SECTION_NORMAL, SCRIPTED_SECTION_ORIGIN, SCRIPTED_SECTION_TITLE,
-        ScriptedCheckpoint,
-    },
+    contract::CadReviewInput,
     snapshot::hash,
-    store::{Error, Result, Store, event, fence, finish_attempt, parse, text},
+    store::{Error, Result, Store, event, fence, parse, text},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{ImageFormat, ImageReader, Limits};
@@ -106,20 +103,9 @@ fn owner(
     attempt: &str,
     preview: &str,
     input: &SupplementInput,
-) -> Result<(String, bool)> {
+) -> Result<String> {
     let attempt_record = fence(conn, attempt, input.input_revision, false)?;
     let session = attempt_record["session_id"].as_str().unwrap().to_owned();
-    if let Some(archived) = ScriptedCheckpoint::archived_preview(&attempt_record) {
-        let promised = matches!(&input.material, Material::Section { title, origin_mm, normal }
-            if title == SCRIPTED_SECTION_TITLE && *origin_mm == SCRIPTED_SECTION_ORIGIN
-                && *normal == SCRIPTED_SECTION_NORMAL);
-        if archived != preview || input.submission_id != preview || !promised {
-            return Err(Error::reference(
-                "Scripted delivery requires the promised section of the checkpointed preview",
-            ));
-        }
-        return Ok((session, true));
-    }
     let eligible = conn
         .query_row(
             "SELECT 1 FROM previews p JOIN preview_snapshots s ON s.preview_id=p.id
@@ -134,7 +120,7 @@ fn owner(
             "Supplement requires an archived preview from this attempt",
         ));
     }
-    Ok((session, false))
+    Ok(session)
 }
 
 fn existing(
@@ -275,7 +261,7 @@ pub(crate) async fn append(
         let mut conn = store.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // A CAD worker or image decode can finish after a newer attempt starts.
-        let (session, completes_replay) = owner(&tx, &attempt, &preview, &input)?;
+        let session = owner(&tx, &attempt, &preview, &input)?;
         if let Some(value) = existing(&tx, &attempt, &id, &digest)? {
             return Ok((false, value));
         }
@@ -286,9 +272,6 @@ pub(crate) async fn append(
             params![preview,id,value["id"].as_i64(),digest,asset.as_ref().map(|asset| &asset.bytes),
                     asset.as_ref().map(|asset| &asset.digest),asset.as_ref().map(|asset| asset.content_type)],
         )?;
-        if completes_replay {
-            finish_attempt(&tx, &attempt, &session, "completed")?;
-        }
         tx.commit()?;
         Ok((true, value))
     }).await

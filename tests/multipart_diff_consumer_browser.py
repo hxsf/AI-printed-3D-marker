@@ -117,7 +117,7 @@ def archive_pair(url, data, before, after):
     sid, base = seed.archive(url, seed.prepare(before, before / "source"))
     _, candidate = seed.archive(url, seed.prepare(after, after / "source"), sid, base["id"])
     write(data / "workbench-sessions.json", {"project": "已归档 CAD 比对验收",
-          "sessions": [{"id": sid, "name": "冻结版本", "fixtureReplay": True}]})
+          "sessions": [{"id": sid, "name": "冻结版本"}]})
     return sid, base, candidate
 
 
@@ -143,15 +143,12 @@ def record_network(page, events, sections):
 
 
 def ordinary_tab(page, preview):
-    part, version = preview["cad_identity"]["part_id"], preview["cad_identity"]["version"]
-    part = "风扇座" if part == "fan-seat" else part
-    version = {"a-countersink": "初版 · 沉头孔", "b-counterbore": "修订版 · 平底沉孔"}.get(version, version)
-    return page.get_by_role("tab", name=f"模型 · {part} · {version}", exact=True)
+    part = preview["cad_identity"]["part_id"]
+    return page.get_by_role("tab", name=f"模型 · {part} · {preview_name(preview)}", exact=True)
 
 
 def preview_name(preview):
-    version = preview["cad_identity"]["version"]
-    return {"a-countersink": "初版 · 沉头孔", "b-counterbore": "修订版 · 平底沉孔"}.get(version, version)
+    return f"修订 {preview['input_revision']} · {preview['cad_identity']['version']}"
 
 
 def open_history_diff(page, base, candidate):

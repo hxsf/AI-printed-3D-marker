@@ -17,6 +17,8 @@ from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 from uuid import uuid4
 
+from cad_snapshot_contract import bundle
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -67,6 +69,16 @@ def race(request, calls):
 
     with ThreadPoolExecutor(len(calls)) as pool:
         return sorted(pool.map(run, calls), key=lambda row: row[0])
+
+
+def archive_revision(request, root, variant, base=None):
+    """Upload a frozen test archive without dispatching a modeling command."""
+    session = request(root)
+    attempt = request(root + "/attempts", dict(
+        expected_input_revision=session["input_revision"], base_preview_id=base,
+        goal="Import review archive"), 201)
+    return request(f"/v1/attempts/{attempt['id']}/previews", dict(
+        input_revision=attempt["input_revision"], snapshot=bundle(variant), complete=True), 201)
 
 
 def snapshots(request, sid):

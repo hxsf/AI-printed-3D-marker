@@ -1,4 +1,4 @@
-"""Acceptance checks through the documented generator and lookup commands."""
+"""Generate isolated geometry fixtures, then query them with the archive CLI."""
 
 from collections import Counter
 import json
@@ -23,14 +23,18 @@ def read_json(path):
     return json.loads(Path(path).read_text())
 
 
-def run_cli(*args, success=True):
+def run_cli(*args, success=True, module="cad_samples"):
     env = {**os.environ, "XDG_CACHE_HOME": "/tmp/cad-sample-test-cache"}
-    result = subprocess.run([sys.executable, "-m", "cad_samples", *map(str, args)],
+    result = subprocess.run([sys.executable, "-m", module, *map(str, args)],
                             cwd=ROOT, env=env, text=True, capture_output=True,
                             timeout=120)
     if success and result.returncode:
         raise AssertionError(f"CLI failed ({result.returncode}): {result.stderr}\n{result.stdout}")
     return result
+
+
+def build_fixture(output, *args, success=True):
+    return run_cli("--output", output, *args, success=success, module="tests.fixtures.fan_seat")
 
 
 def stl_triangles(path):
@@ -104,13 +108,13 @@ class CadSampleAcceptance(unittest.TestCase):
         cls.temp = tempfile.TemporaryDirectory(prefix="cad-acceptance-")
         cls.output = Path(cls.temp.name) / "fine"
         cls.coarse = Path(cls.temp.name) / "coarse"
-        run_cli("build", "--output", cls.output)
-        run_cli("build", "--output", cls.coarse, "--tolerance", "0.3",
-                "--angular-tolerance", "0.5")
+        build_fixture(cls.output)
+        build_fixture(cls.coarse, "--tolerance", "0.3",
+                      "--angular-tolerance", "0.5")
 
     def test_default_build_repeats_the_complete_snapshot(self):
         repeated = Path(self.temp.name) / "repeated"
-        run_cli("build", "--output", repeated)
+        build_fixture(repeated)
         for variant in VARIANTS:
             with self.subTest(variant=variant):
                 first = self.output / variant
@@ -339,7 +343,7 @@ class CadSampleAcceptance(unittest.TestCase):
 
     def test_build_refuses_to_overwrite_existing_snapshot(self):
         before = (self.output / VARIANTS[0] / "model.brep").read_bytes()
-        result = run_cli("build", "--output", self.output, success=False)
+        result = build_fixture(self.output, success=False)
         self.assertEqual(result.returncode, 2)
         self.assertEqual((self.output / VARIANTS[0] / "model.brep").read_bytes(), before)
 

@@ -78,8 +78,7 @@ fn stage_label(stage: Option<&str>) -> &'static str {
     match stage {
         Some("cad_build") => "CAD 构建",
         Some("source_tool") => "源码工具",
-        Some("scripted_reply") => "离线回放回复",
-        Some("scripted_tool") => "离线回放工具",
+        Some("model_reply") => "模型回复",
         _ => "未记录",
     }
 }

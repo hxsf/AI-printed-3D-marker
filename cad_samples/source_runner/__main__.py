@@ -283,19 +283,6 @@ def build(root, job):
     return package(directory, source, manifest, inventory)
 
 
-def build_pocket(root, job):
-    """Run the installed numeric recipe, independent of the managed source loader."""
-    from cad_samples.source_runner.pocket import write_snapshot
-
-    stage = root.resolve(strict=True) / "pocket"
-    manifest, inventory = write_snapshot(stage, job, mesh_and_index)
-    if "edit" not in job:
-        for path in stage.rglob("*"):
-            if path.is_file():
-                path.chmod(0o400)
-    return package(stage / "snapshot", stage / "source", manifest, inventory)
-
-
 def package(directory, source, manifest, inventory):
     return {"manifest_base64": encoded(directory / "manifest.json"),
             "artifacts": {name: encoded(directory / name) for name in manifest["artifacts"]},

@@ -14,3 +14,5 @@ data
 *.zip
 *.bundle
 **/node_modules
+cad_samples/*_fixture/
+tests/fixtures/fan_seat/

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Worker lifecycle tests: synthetic API boundary and tiny local children, no CAD."""
+import base64
 import contextlib
+from hashlib import sha256
 import importlib.util
 import io
 import json
@@ -26,8 +28,8 @@ class FakeAPI:
     """Only the queue/attempt contract. Never serves fake CAD or archive bytes."""
     url = "http://api.invalid:3000"
 
-    def __init__(self, completed=None):
-        self.completed = completed
+    def __init__(self):
+        self.payload = b"synthetic step bytes"
         self.job = None
         self.owner = None
         self.claimed = False
@@ -40,14 +42,14 @@ class FakeAPI:
     def setup(self, owner):
         self.owner = owner
         aid = str(uuid4())
-        self.job = {"id": aid, "attempt_id": aid, "session_id": str(uuid4()),
-                    "input_revision": 3, "base_preview_id": str(uuid4()),
-                    "goal": json.dumps({"command": "set_manual_recess_depth", "depth_mm": 2.4}),
-                    "state": "claimed", "worker_id": owner, "attempt_state": "running"}
+        sid = str(uuid4())
+        self.job = {"id": aid, "attempt_id": aid, "session_id": sid,
+                    "input_revision": 1, "base_preview_id": None, "goal": "Import STEP",
+                    "state": "claimed", "worker_id": owner, "attempt_state": "running",
+                    "step": dict(attempt_id=aid, session_id=sid, project_id=str(uuid4()),
+                                 sha256=sha256(self.payload).hexdigest(), byte_length=len(self.payload))}
 
     def current(self):
-        if self.completed and self.completed.exists():
-            self.attempt_state = "completed"
         return {**self.job, "state": "settled" if self.settled else self.job["state"],
                 "attempt_state": self.attempt_state}
 
@@ -63,7 +65,7 @@ class FakeAPI:
             resumed, self.claimed = self.claimed, True
             return {"job": self.current(), "resumed": resumed}
         if path == f"/v1/worker/jobs/{self.job['id']}/confirm":
-            assert body["worker_id"] == self.owner and body["input_revision"] == 3
+            assert body["worker_id"] == self.owner and body["input_revision"] == 1
             self.job["state"] = "claimed"
             return {"job": self.current(), "journal_id": body["journal_id"]}
         if path.startswith(f"/v1/worker/jobs/{self.job['id']}?"):
@@ -71,8 +73,16 @@ class FakeAPI:
             return {"job": self.current()}
         if path == f"/v1/attempts/{self.job['id']}":
             return {**self.current(), "state": self.attempt_state}
-        if path == f"/v1/attempts/{self.job['id']}/finish":
-            assert body == {"input_revision": 3, "outcome": "failed"}
+        if path == f"/v1/worker/jobs/{self.job['id']}/step-input":
+            assert body == worker.step_claim(self.job)
+            return {"data_base64": base64.b64encode(self.payload).decode()}
+        if path == f"/v1/worker/jobs/{self.job['id']}/step-result":
+            assert body["claim"] == worker.step_claim(self.job)
+            if body["outcome"] == "ready":
+                assert body["snapshot"] == {"synthetic": True}
+                self.attempt_state = "completed"
+                return self.current()
+            assert body["outcome"] == "failed"
             if self.on_finish:
                 self.on_finish()
             self.attempt_state = "failed"
@@ -80,7 +90,7 @@ class FakeAPI:
         if path == f"/v1/worker/jobs/{self.job['id']}/complete":
             if self.fail_complete:
                 raise worker.APIError(None, "api_unreachable")
-            assert body == {"worker_id": self.owner, "input_revision": 3}
+            assert body == {"worker_id": self.owner, "input_revision": 1}
             assert self.attempt_state in worker.TERMINAL
             self.settled = True
             return {"job": self.current(), "released": True}
@@ -89,38 +99,34 @@ class FakeAPI:
 
 class WorkerTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="fixed-worker-test-")
+        self.temp = tempfile.TemporaryDirectory(prefix="step-worker-test-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.completed = self.root / "completed"
-        self.api = FakeAPI(self.completed)
+        self.api = FakeAPI()
         self.output = io.StringIO()
         self.capture = contextlib.redirect_stdout(self.output)
         self.capture.__enter__()
         self.addCleanup(self.capture.__exit__, None, None, None)
 
     def new_worker(self, mode="success"):
-        executable = self.root / "child.py"
-        executable.write_text(f'''#!{sys.executable}
-import argparse, json, os, pathlib, subprocess, sys, time
-p=argparse.ArgumentParser()
-for name in ('api','attempt','workspace','python'): p.add_argument('--'+name)
-a=p.parse_args()
-w=pathlib.Path(a.workspace)
+        executable = self.root / "cad_samples" / "step_origin.py"
+        executable.parent.mkdir(exist_ok=True)
+        executable.write_text(f'''
+import json, os, pathlib, subprocess, sys, time
+assert sys.stdin.buffer.read() == {self.api.payload!r}
+w = pathlib.Path.cwd().parent
 (w/'called').write_text(json.dumps({{'argv':sys.argv[1:],'environment_keys':sorted(os.environ)}}))
-print('PRIVATE_SYNTHETIC_RAW_TOOL_OUTPUT',flush=True)
 print('PRIVATE_SYNTHETIC_RAW_TOOL_ERROR',file=sys.stderr,flush=True)
 mode={mode!r}
-if mode=='success': pathlib.Path({str(self.completed)!r}).touch()
+if mode=='success': print(json.dumps({{'synthetic': True}}))
 if mode=='fail': sys.exit(7)
 if mode=='wait':
     child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)'])
     (w/'grandchild').write_text(str(child.pid))
     time.sleep(60)
 ''')
-        executable.chmod(0o700)
-        instance = worker.Worker(self.api, self.root / "work", str(executable), sys.executable,
-                                 self.root, poll_seconds=.01, task_timeout=3, stop_timeout=1)
+        instance = worker.Worker(self.api, self.root / "work", sys.executable, self.root,
+                                 poll_seconds=.01, task_timeout=3, stop_timeout=1)
         self.addCleanup(instance.close)
         if self.api.job is None:
             self.api.setup(instance.worker_id)
@@ -161,7 +167,8 @@ if mode=='wait':
         self.assertEqual(saved["exit_code"], 0)
         self.assertTrue(saved["child_group_exited"])
         self.assertFalse(instance.active.exists())
-        self.assertFalse(any(path.endswith("/finish") for _, path, _ in self.api.calls))
+        self.assertFalse(any(path.endswith("/step-result") and body["outcome"] == "failed"
+                             for _, path, body in self.api.calls))
 
     def test_failed_child_is_confirmed_dead_before_failure_and_ack(self):
         instance = self.new_worker("fail")
@@ -207,7 +214,8 @@ if mode=='wait':
             self.assertTrue(instance.active.exists())
             self.assertFalse(self.api.settled)
             self.assert_no_spawn()
-        self.assertFalse(any(path.endswith("/finish") for _, path, _ in self.api.calls))
+        self.assertFalse(any(path.endswith("/step-result") and body["outcome"] == "failed"
+                             for _, path, body in self.api.calls))
 
     def test_terminal_other_namespace_only_acknowledges(self):
         instance = self.new_worker()
@@ -269,15 +277,14 @@ if mode=='wait':
         with self.assertRaisesRegex(worker.Blocked, "worker_identity_missing"):
             worker.Worker(self.api, instance.root)
 
-    def test_source_goal_and_wrong_attempt_binding_never_spawn(self):
+    def test_missing_step_and_wrong_attempt_binding_never_spawn(self):
         instance = self.new_worker()
-        original = self.api.job["goal"]
-        self.api.job["goal"] = '{"command":"source-edit","text":"do not execute"}'
-        with self.assertRaisesRegex(worker.Blocked, "invalid_fixed_goal"):
+        original = self.api.job.pop("step")
+        with self.assertRaisesRegex(worker.Blocked, "unsupported_worker_job"):
             instance.step()
         self.assertFalse(self.api.settled)
         self.assert_no_spawn()
-        self.api.job["goal"] = original
+        self.api.job["step"] = original
         journal = self.active(instance, phase="claimed")
         with patch.object(instance, "attempt", side_effect=worker.Blocked("attempt_binding_mismatch")):
             with self.assertRaisesRegex(worker.Blocked, "attempt_binding_mismatch"):

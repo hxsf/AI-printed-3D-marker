@@ -102,7 +102,7 @@ def select_circle(page, point, reference, z):
 
 
 def activate_model(page, version):
-    tab = page.get_by_role("tab", name=f"模型 · 风扇座 · {version}", exact=True)
+    tab = page.get_by_role("tab", name=f"模型 · fan-seat · {version}", exact=True)
     if not tab.count():
         button(page, f"打开预览 {version}").click()
     cad.focus_model(page, version)

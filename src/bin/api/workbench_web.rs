@@ -22,12 +22,9 @@ struct Catalog {
 }
 
 #[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
 struct CatalogSession {
     id: String,
     name: String,
-    #[serde(default)]
-    fixture_replay: bool,
 }
 
 fn read_catalog(path: &Path) -> Result<Catalog, Box<dyn Error>> {
