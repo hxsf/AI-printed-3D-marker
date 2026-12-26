@@ -203,7 +203,7 @@ impl Selection {
                 }
             }
         }
-        // A final measurement can consume the last call without a prose reply.
+        // Older archives can contain a measurement without a prose reply.
         Ok((turn.get("reply").is_some()
             || turn.get("result_revision").is_some()
             || turn.get("measurements").is_some())

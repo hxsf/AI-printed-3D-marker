@@ -2,8 +2,8 @@
 //! Its only API is this turn's private pipe. There is no database, project
 //! storage mount, arbitrary image/command selection or Docker access here.
 use super::{
-    CadWorker, INVALID, MAX_CALLS, Outcome, RESTART, Selection, SourceObservation, Store, Turn,
-    Wire, Work, hash, measurement, progress, propose, store, transport, transport_message,
+    CadWorker, INVALID, Outcome, RECENT_MEASUREMENTS, RESTART, Selection, SourceObservation, Store,
+    Turn, Wire, Work, hash, measurement, progress, propose, store, transport, transport_message,
 };
 use crate::project_runtime::{Operation, Scope};
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,7 @@ use std::{
     io::{BufRead, Read, Write},
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
@@ -62,8 +62,8 @@ pub(super) struct Host<'a> {
     pub candidate: Option<&'a super::review::Candidate>,
     // Keep the exact receipts returned by this host, not model paraphrases.
     pub measurements: std::sync::Mutex<Vec<Value>>,
-    // Count permits at the API for both local and project planning.
-    pub permits: AtomicUsize,
+    // A project worker cannot submit a decision without authorization.
+    pub permitted: AtomicBool,
 }
 
 impl Host<'_> {
@@ -109,10 +109,7 @@ impl Host<'_> {
             };
             match &req {
                 Request::Permit => {
-                    let limit = self.work.limit();
-                    if self.permits.fetch_add(1, Ordering::Relaxed) >= limit {
-                        return Err(INVALID);
-                    }
+                    self.permitted.store(true, Ordering::Relaxed);
                     return Ok(json!({"base":config.base,"key":config.key,"model":config.model}));
                 }
                 Request::Comment(text) => {
@@ -213,7 +210,11 @@ impl Host<'_> {
             }
             _ => Err(INVALID),
         }?;
-        self.measurements.lock().unwrap().push(receipt.clone());
+        let mut recent = self.measurements.lock().unwrap();
+        if recent.len() == RECENT_MEASUREMENTS {
+            recent.remove(0);
+        }
+        recent.push(receipt.clone());
         Ok(receipt)
     }
 
@@ -227,57 +228,51 @@ impl Host<'_> {
                 .map_err(str::to_owned);
         };
         let stream = scope.connect(Operation::Plan).await.map_err(|_| BROKEN)?;
-        let exchange = async {
-            let mut io = BufReader::new(stream);
-            let mut out = serde_json::to_vec(self.work).map_err(|_| INVALID)?;
-            if out.len() >= 6 * 1024 * 1024 {
-                return Err(INVALID.into());
+        let mut io = BufReader::new(stream);
+        let mut out = serde_json::to_vec(self.work).map_err(|_| INVALID)?;
+        if out.len() >= 6 * 1024 * 1024 {
+            return Err(INVALID.into());
+        }
+        out.push(b'\n');
+        plan_io(io.get_mut().write_all(&out)).await?;
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            plan_io((&mut io).take(MAX_FRAME + 1).read_until(b'\n', &mut buf)).await?;
+            if buf.len() as u64 > MAX_FRAME || buf.last() != Some(&b'\n') {
+                return Err(BROKEN.into());
             }
-            out.push(b'\n');
-            io.get_mut().write_all(&out).await.map_err(|_| BROKEN)?;
-            let mut exchanges = 0;
-            let mut buf = Vec::new();
-            loop {
-                buf.clear();
-                (&mut io)
-                    .take(MAX_FRAME + 1)
-                    .read_until(b'\n', &mut buf)
-                    .await
-                    .map_err(|_| BROKEN)?;
-                if buf.len() as u64 > MAX_FRAME || buf.last() != Some(&b'\n') {
-                    return Err(BROKEN.into());
+            let frame: Frame = serde_json::from_slice(&buf).map_err(|_| BROKEN)?;
+            match frame {
+                Frame::Live { phase, text, tool } => {
+                    self.publish(&phase, &text, tool.as_deref())?
                 }
-                let frame: Frame = serde_json::from_slice(&buf).map_err(|_| BROKEN)?;
-                match frame {
-                    Frame::Live { phase, text, tool } => {
-                        self.publish(&phase, &text, tool.as_deref())?
+                Frame::Request(req) => {
+                    let data = self.call(req, Some(scope)).await?;
+                    let mut line = serde_json::to_vec(&data).map_err(|_| INVALID)?;
+                    line.push(b'\n');
+                    plan_io(io.get_mut().write_all(&line)).await?;
+                }
+                Frame::Done(result) => {
+                    // No partial decision can create a revision.
+                    if !self.permitted.load(Ordering::Relaxed)
+                        || plan_io(io.read(&mut [0; 1])).await? != 0
+                    {
+                        return Err(BROKEN.into());
                     }
-                    Frame::Request(req) => {
-                        exchanges += 1;
-                        if exchanges > MAX_CALLS * 3 {
-                            return Err(INVALID.into());
-                        }
-                        let data = self.call(req, Some(scope)).await?;
-                        let mut line = serde_json::to_vec(&data).map_err(|_| INVALID)?;
-                        line.push(b'\n');
-                        io.get_mut().write_all(&line).await.map_err(|_| BROKEN)?;
-                    }
-                    Frame::Done(result) => {
-                        // No partial decision can create a revision.
-                        if self.permits.load(Ordering::Relaxed) == 0
-                            || !matches!(io.read_u8().await, Err(e) if e.kind()==std::io::ErrorKind::UnexpectedEof)
-                        {
-                            return Err(BROKEN.into());
-                        }
-                        return result;
-                    }
+                    return result;
                 }
             }
-        };
-        tokio::time::timeout(Duration::from_secs(180), exchange)
-            .await
-            .map_err(|_| BROKEN)?
+        }
     }
+}
+
+// Bound a stuck pipe, never the duration or number of steps of a live turn.
+async fn plan_io<T>(op: impl Future<Output = std::io::Result<T>>) -> Reply<T> {
+    tokio::time::timeout(Duration::from_secs(180), op)
+        .await
+        .map_err(|_| BROKEN)?
+        .map_err(|_| BROKEN)
 }
 
 pub(super) enum Worker<'a> {

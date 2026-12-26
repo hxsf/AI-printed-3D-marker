@@ -1408,9 +1408,6 @@ impl AgentSupervisor {
                     let permission = scope.repair.lock().await.take();
                     if let (Some(fault), Some(grant)) = (observation.draft_error, permission) {
                         retried = true;
-                        if let Some(model) = &mut review {
-                            model.count_repair();
-                        }
                         let patch = tokio::select! {
                             biased;
                             _ = cancelled(&mut cancel) => return (Err(cancelled_build()), cleanup),

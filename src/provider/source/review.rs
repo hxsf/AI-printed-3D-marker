@@ -16,13 +16,12 @@ use crate::{
 use rusqlite::{TransactionBehavior, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::Arc;
 
 pub(crate) struct ReviewGrant {
     selected: Selection,
     binding: Question,
     context: Value,
-    remaining: usize,
     round: usize,
 }
 
@@ -119,7 +118,6 @@ impl Candidate {
     }
 }
 
-const LIMIT: &str = "本轮模型请求额度已用完。已保存最近通过校验的预览，模型未给出最终答复。";
 const INTERRUPTED: &str = "已保存通过校验的预览。模型未完成复核，可从此版本继续。";
 
 impl ReviewGrant {
@@ -128,7 +126,6 @@ impl ReviewGrant {
         binding: Question,
         input: &Value,
         mut measurements: Vec<Value>,
-        remaining: usize,
     ) -> Self {
         let mut context = json!({});
         for key in [
@@ -159,20 +156,15 @@ impl ReviewGrant {
             facts.append(&mut measurements);
             if !facts.is_empty() {
                 context["parent"]["measurements"] =
-                    json!(&facts[facts.len().saturating_sub(super::MAX_CALLS)..]);
+                    json!(&facts[facts.len().saturating_sub(super::RECENT_MEASUREMENTS)..]);
             }
         }
         Self {
             selected,
             binding,
             context,
-            remaining,
             round: 0,
         }
-    }
-
-    pub(crate) fn count_repair(&mut self) {
-        self.remaining = self.remaining.saturating_sub(1);
     }
 
     pub(crate) async fn advance(
@@ -183,13 +175,6 @@ impl ReviewGrant {
         cad: Option<Arc<CadWorker>>,
         scope: Option<&Scope>,
     ) -> Result<Decision> {
-        // Neither a new build nor the one-shot error repair resets this budget.
-        if self.remaining == 0 {
-            return Ok(Decision::Finish(Completion {
-                result: Err(LIMIT.into()),
-                measurements: vec![],
-            }));
-        }
         self.round += 1;
         let id = &self.binding.attempt_id;
         let rev = self.binding.revision;
@@ -283,9 +268,7 @@ impl ReviewGrant {
             input["model"]["edit_scope"] = json!("refine this unarchived first design");
         }
         let work = Work {
-            task: Task::Review {
-                remaining: self.remaining,
-            },
+            task: Task::Review,
             input,
             project: Some(Project {
                 files,
@@ -310,11 +293,9 @@ impl ReviewGrant {
             live: &live,
             work: &work,
             measurements: Default::default(),
-            permits: Default::default(),
+            permitted: Default::default(),
         };
         let result = host.execute(scope).await;
-        let used = host.permits.load(Ordering::Relaxed);
-        self.remaining = self.remaining.saturating_sub(used);
         let measurements = host.measurements.into_inner().unwrap();
         match (subject, result) {
             (
@@ -324,10 +305,10 @@ impl ReviewGrant {
                     target_pick: None,
                     intent,
                 }),
-            ) if used > 0 => {
+            ) => {
                 self.refine(store, &row, job, edit, intent)?;
             }
-            (Subject::Document(edit), Ok(Outcome::BoxCopy(change))) if used > 0 => {
+            (Subject::Document(edit), Ok(Outcome::BoxCopy(change))) => {
                 let db = store.connection()?;
                 let frozen = store::fence(&db, id, rev, true)?;
                 let (parent, ..) = crate::fcstd::Target::bound(&db, &frozen)?;
@@ -540,8 +521,6 @@ impl ReviewGrant {
             other => {
                 let (message, reply) = match other {
                     Ok(Outcome::Reply(text)) if !text.trim().is_empty() => (text, true),
-                    Ok(Outcome::Reported) => (LIMIT.into(), false),
-                    Err(msg) if msg == LIMIT || msg == super::EXHAUSTED => (LIMIT.into(), false),
                     _ => (INTERRUPTED.into(), false),
                 };
                 let event = store::event(

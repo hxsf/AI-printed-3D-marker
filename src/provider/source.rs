@@ -37,9 +37,8 @@ enum Wire {
 
 const INVALID: &str = "模型没有给出可核对的工具操作";
 const UNSUPPORTED: &str = "请打开有可读 model.py 和已归档几何的受管源码版本";
-const CONFLICT: &str = "改动片段不唯一、存在重叠或未在当前读取范围内，未写入任何改动";
-const MAX_CALLS: usize = 5;
-const EXHAUSTED: &str = "本轮工具请求已用完。未生成新版本，请缩小选区或补充目标后继续。";
+// Sliding context only. Evicting an old measurement never ends an attempt.
+const RECENT_MEASUREMENTS: usize = 8;
 
 // Even a valid direct patch is not an authorization to enable the managed
 // runner. A submission accepted with this exact frozen target is required.
@@ -431,7 +430,6 @@ fn checked_patch(
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Outcome {
     BoxCopy(Value),
-    Reported,
     Reply(String),
     Build {
         edit: SourceEdit,
@@ -499,7 +497,7 @@ enum Task {
     Create,
     Source,
     Imported,
-    Review { remaining: usize },
+    Review,
     Repair,
 }
 
@@ -509,16 +507,6 @@ struct Work {
     task: Task,
     project: Option<Project>,
     input: Value,
-}
-
-impl Work {
-    fn limit(&self) -> usize {
-        match self.task {
-            Task::Repair | Task::Create => 1,
-            Task::Review { remaining } => remaining.min(MAX_CALLS),
-            _ => MAX_CALLS,
-        }
-    }
 }
 
 fn prepare(
@@ -646,9 +634,10 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
     let picks = &project.picks;
     let elements = measurement::eligible_elements(picks);
     dialogue::restore_reads(project, &mut input)?;
-    let reviewing = matches!(work.task, Task::Review { .. });
-    for remaining in (0..work.limit()).rev() {
-        input["calls_after_this"] = json!(remaining);
+    let reviewing = matches!(work.task, Task::Review);
+    // The model can reply, ask or propose a build. The supervisor may cancel
+    // at any await. A measurement or a conflict always returns to the model.
+    loop {
         let wire = worker.request(&input, false, freecad).await?;
         input.as_object_mut().unwrap().remove("error");
         if let Wire::Call { tool, .. } = &wire {
@@ -709,16 +698,11 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                         .as_array_mut()
                         .ok_or(RESTART)?;
                     history.push(previous);
-                    if history.len() > MAX_CALLS {
+                    if history.len() > RECENT_MEASUREMENTS {
                         history.remove(0);
                     }
                 }
                 input["measurement"] = worker.call(Request::Interference(parts)).await?;
-                // A measurement is evidence about the parent, not a request to
-                // edit it. The next action remains the model's choice.
-                if remaining == 0 {
-                    return Ok(Outcome::Reported);
-                }
             }
             Wire::Call { tool, arguments }
                 if tool == "measure_gap" && input.get("gap_picks").is_some() =>
@@ -743,9 +727,6 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                 }
                 worker.publish("running", "", Some(&tool))?;
                 let receipt = worker.call(Request::Gap(pair)).await?;
-                if remaining == 0 {
-                    return Ok(Outcome::Reported);
-                }
                 if elements.len() == 2 {
                     input.as_object_mut().unwrap().remove("gap_picks");
                 }
@@ -757,11 +738,11 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                     .as_array_mut()
                     .ok_or(RESTART)?;
                 gaps.push(receipt);
-                if gaps.len() > MAX_CALLS {
+                if gaps.len() > RECENT_MEASUREMENTS {
                     gaps.remove(0);
                 }
             }
-            Wire::Call { tool, arguments } if tool == "inspect_model" && remaining > 0 => {
+            Wire::Call { tool, arguments } if tool == "inspect_model" => {
                 if serde_json::from_str::<Value>(&arguments).ok() != Some(json!({})) {
                     input["error"] = json!({"tool":tool,"ok":false,"code":"invalid_arguments",
                         "retry":"The revision is bound. Use {}."});
@@ -771,7 +752,7 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                 input["model"] = worker.call(Request::InspectModel).await?;
             }
             Wire::Call { tool, arguments }
-                if tool == "inspect_part" && remaining > 0 && input["model"].is_object() =>
+                if tool == "inspect_part" && input["model"].is_object() =>
             {
                 let Some(InspectPart { part }) = serde_json::from_str::<InspectPart>(&arguments)
                     .ok()
@@ -799,7 +780,7 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                     json!({"tool":tool,"ok":true,"data":item.detail});
             }
             Wire::Call { tool, arguments } if tool == "set_box_dimension" => {
-                if !matches!(work.task, Task::Imported | Task::Review { .. })
+                if !matches!(work.task, Task::Imported | Task::Review)
                     || !input["selected_box"].is_object()
                 {
                     return Err(INVALID);
@@ -866,14 +847,11 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                     continue;
                 }
                 let Some(edit) = checked_patch(&input, files, changes) else {
-                    if remaining == 0 {
-                        return Err(CONFLICT);
-                    }
                     input["error"] = json!({"tool":tool,"ok":false,"code":"patch_conflict",
                         "retry":"Quote unique non-overlapping fragments from the visible reads. All changes use the original file."});
                     continue;
                 };
-                if !matches!(work.task, Task::Source | Task::Review { .. }) {
+                if !matches!(work.task, Task::Source | Task::Review) {
                     return Err(INVALID);
                 }
                 let intent = intent.trim();
@@ -891,7 +869,6 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
             _ => return Err(INVALID),
         }
     }
-    Err(EXHAUSTED)
 }
 
 pub(crate) struct Planned {
@@ -934,10 +911,9 @@ pub(crate) async fn plan(
                 candidate: None,
                 work: &work,
                 measurements: Default::default(),
-                permits: Default::default(),
+                permitted: Default::default(),
             };
             let result = host.execute(scope).await;
-            let used = host.permits.load(std::sync::atomic::Ordering::Relaxed);
             if matches!(
                 result,
                 Ok(Outcome::Build { .. } | Outcome::Create(_) | Outcome::BoxCopy(_))
@@ -947,16 +923,14 @@ pub(crate) async fn plan(
                     question.clone(),
                     &work.input,
                     host.measurements.into_inner().unwrap(),
-                    MAX_CALLS.saturating_sub(used),
                 ));
             }
             binding = Some(question);
-            may_repair = used < MAX_CALLS
-                && (root
-                    || work
-                        .project
-                        .as_ref()
-                        .is_some_and(|p| p.native_parameters.is_some()));
+            may_repair = root
+                || work
+                    .project
+                    .as_ref()
+                    .is_some_and(|p| p.native_parameters.is_some());
             result
         }
         Err(reason) => Err(reason.to_string()),
@@ -1076,10 +1050,6 @@ pub(crate) async fn plan(
                 },
             )?;
             Some(store::attempt(&tx, id)?)
-        }
-        Ok(Outcome::Reported) => {
-            store::finish_attempt(&tx, id, sid, "completed")?;
-            None
         }
         other => {
             let (status, message) = match other {
