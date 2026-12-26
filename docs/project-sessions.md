@@ -30,7 +30,7 @@
 {"submission_id": "a6434dc1-3619-46bf-b2f8-9b4afe8c502d", "name": "孔位探索"}
 ```
 
-首次创建返回 201。同一请求重试返回 200 和原 ID，活动时间按当前记录读取。换项目、改名称、改起点或混用两个创建操作返回 409 `submission_conflict`。空白会话从修订 0 开始，不复制样件、消息或预览，也不创建运行。项目和会话 ID 各自独立。
+首次创建返回 201。同一请求重试返回 200 和原 ID，活动时间按当前记录读取。换项目、改名称、改起点或混用两个创建操作返回 409 `submission_conflict`。空白会话从修订 0 开始，不复制消息或预览，也不创建运行。项目和会话 ID 各自独立。
 
 - 列表都是 `{items,next_before}`，默认 20 条，`limit=1..50`。把返回的非空 `next_before` 原样传入下一页的 `before`。项目和成员按不可变创建序号倒序，游标为正整数。新消息不会把条目移到别页。未归属会话按 ID 倒序，游标为 ID，顺序没有时间含义。非法查询参数 400，越界 422。目录响应 `Cache-Control: no-store`。
 - 成员行含 `project_id, session_id, sequence, name, created_at, last_active_at`。省略名字时按项目内的固定顺序显示「会话 1」「会话 2」等。首项可用 `session_name` 命名。时间为 UTC 毫秒字符串，前端转本地时间。新会话从真实创建时间起算。已提交的用户消息、含文字的 Agent 进度或补充消息、预览归档会更新活跃时间。列表读取、切换、轮询、重复提交和被拒事务不更新。未归属行仅含会话 ID、稳定的短 ID 名称和两个时间。旧库未记时的字段返回 `null`，界面显示「时间未知」。
@@ -59,22 +59,20 @@
 
 启动尝试时，在同一个 SQLite 即时写事务里检查项目占用，再分配工作区、递增修订并接受尝试。若另一会话在运行、Worker 尚未结算或受管清理未完，返回 409 `project_busy`，`error.active_session_id` 指向占用者。客户端可跳到该会话，待其释放后重读修订和几何基准，由用户决定是否重发。冲突请求不会建立排队工作、尝试或待执行的消息。已有同会话校验仍可先返回 `worker_job_pending`、`agent_busy` 或修订冲突。同一拥有者显式纠偏或接替仍须通过原围栏，不能绕过未结算 Worker。
 
-其他会话可以回看、切换、保存普通文字。其他项目使用独立的会话和尝试目录。单 Worker 仍然全库最多领取一个任务，项目独立不代表 CAD 并行。未归属旧会话沿用原会话级规则。详见[状态机](state-machines.md)和[双容器边界](compose-deployment.md)。
+其他会话可以回看、切换、保存普通文字。其他项目使用独立的会话和尝试目录。单 Worker 全库最多领取一个 STEP 导入任务，项目独立不代表 CAD 并行。未归属旧会话沿用原会话级规则。详见[状态机](state-machines.md)和[双容器边界](compose-deployment.md)。
 
 ## 从单实体 STEP 开始只读会话
 
-项目栏只保留常规新建项目和新建会话。文件走[当前会话的消息附件](api-contract.md#对话文件回执)，只在点击发送时上传。将来如需转换，须另由用户在对话内明确发起。
-
-以下保留旧的单实体转换实验和原生单位验收。它在 `--single-worker` 下通过独立 HTTP 调用向既有项目添加一个冻结几何会话。对话上传不调用它。项目栏能找回成功导入的会话、查看模型、做精确剖面并回放标注。Web 不提供此实验的专用导入按钮。已发布镜像未因此更新。
+[单 Worker](compose-deployment.md) 通过单独的 HTTP 调用向已有项目添加冻结几何会话。项目栏可找回已导入的会话。对话中的[文件附件](api-contract.md#对话文件回执)不会触发 STEP 转换。
 
 ### 发起、恢复与取消
 
-客户端为一次导入生成一个规范 UUID，重试沿用这个 UUID 和同一文件的原始字节。下例只使用公开样件。先把 `API` 和 `PID` 设为本机受信任的 API 地址和已打开项目的 ID。
+客户端为一次导入生成一个规范 UUID，重试沿用这个 UUID 和同一文件的原始字节。先把 `API` 和 `PID` 设为本机受信任的 API 地址和已打开项目的 ID。
 
 ```sh
 SUBMISSION=$(python3 -c 'import uuid; print(uuid.uuid4())')
 IMPORT="$API/v1/projects/$PID/step-sessions/$SUBMISSION"
-curl -fsS -X PUT -H 'Content-Type: model/step' --data-binary @artifacts/cad-sample/a-countersink/model.step "$IMPORT"
+curl -fsS -X PUT -H 'Content-Type: model/step' --data-binary @model.step "$IMPORT"
 curl -fsS "$IMPORT"
 ```
 
@@ -90,26 +88,4 @@ curl -fsS "$IMPORT"
 
 API 保留原文件 `origin.step`，原生 BREP 统一使用毫米。GLB 使用米和 Y-up。冻结版本为 `step-frozen-v1`，成员的 `origin` 含 `kind=frozen_step, read_only, preview_id, sha256, byte_length, manifest_sha256`。前一摘要属于原文件，后一摘要属于清单。按 API 预览 ID 读取原文件、BREP、GLB、STL 和索引，精确查询与标注绑定该预览。没有 Python、特征历史、源码提交或可编辑参数。写尝试返回 `409 frozen_step`，参数检查也可先返回 `422 parameters_unsupported`。不能把它当作带源码提交的项目起点。
 
-### 本地复验
-
-需要已有的 Python CAD 环境、Node、Web 依赖和生产 Web 资源。测试使用临时目录、真实回环 API 和独立 Worker。可另加 `--chromium /usr/bin/chromium` 检查项目栏和刷新回放。
-
-```sh
-npm --prefix web run build
-cargo build --locked --bin marker-api
-python3 tests/step_worker_http.py --bin-dir "${CARGO_TARGET_DIR:-target}/debug"
-```
-
-[单位验收](../tests/step_units.py)用同一实体生成两份 STEP。固定内核写入时同时指定文件声明和写出长度比例，检查圆柱半径实际为 3.175 mm 或 0.125 in。导入后从下载的 BREP 验证 50.8 × 25.4 × 12.7 mm，从 Z=6.35 mm 的精确截面验证孔心及 Ø6.35 mm，从 Three.js 场景的世界坐标顶点验证米制边界。重启后分别检查两份原始摘要与孔标注，跨文件不复用边序号。
-
-旧的 [离线例程](../examples/step_origin.rs)继续只接受固定公开样件，仅用于已停 API 的一次性测试库。不得对活动数据目录启动第二个写进程。
-
-## 其他文件类型待单独设计
-
-- FCStd 属于独立的原生文档路径。需要另行约束文档内容、外部链接和重建环境，不执行宏。STEP 导入只提供冻结形体。
-- 网格预览可先研究本地选定的单个二进制 STL 或自包含 GLB。最少记录格式、实际字节数、SHA-256 和只读标志。先限制输入大小、解码预算及三角面数，核验头、长度与结构，拒绝截断和外部依赖。临时预览可取消，刷新后无持久化承诺。要成为可恢复的项目起点，须先有受限的不可变资产存取和完整性校验。
-- 可编辑 CAD 另需经过验证的受支持源、重建入口、版本和参数声明。网格不产生 BRep、可编辑特征或参数历史。不执行用户脚本或宏。取消、无效输入和失败均不创建项目或修改旧会话。
-
-## 复验
-
-`cargo test --locked --test contract project_sessions_through_http` 使用临时库、公开 A/B 和真实 API 进程，覆盖分页、重试、会话名与时间、冲突无副作用、不同项目磁盘目录、重启恢复、旧归档和损坏拒绝。`cargo test --locked --lib projects::tests` 检查双连接争用、Worker 结算及受管清理。HTTP 测试中的通用尝试不运行 CAD。生产 Worker 的 CAD 验收另需独立空 Compose 卷。
+受管模式可在空白会话显式导入 FCStd 或构建 `model.py`，无需调用 STEP 接口。

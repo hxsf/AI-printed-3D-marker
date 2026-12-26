@@ -1,19 +1,8 @@
 # M4 · 本机待打印队列验收
 
+> 历史记录。以下结果限于当时的版本和环境。当前入口见[工作台部署](single-host-deployment.md)及[API 契约](api-contract.md)。
+
 关联 [Issue #23](https://github.com/hxsf/AI-printed-3D-marker/issues/23)。在专用 Codex Cloud 通过 HTTP 跑通公开 CAD 样件 A 圆锥沉头和 B 平底沉孔的模型审批、切片确认、入队、查询、取消及重启下载。真实 CLI 为 Bambu Studio **02.09.02.62**，采用 **H2C 0.4 mm / Bambu PETG Basic / 0.20 mm Standard**，每个正式作业有两个盘。
-
-## 复现
-
-从仓库根目录运行。准备可执行的 Bambu Studio 与该发行版的 BBL 配置目录。解包运行的 AppImage 需由运行环境提供动态库搜索路径。Python 3 验收脚本使用标准库，自己启动 API、真实切片和重放公开 CAD 样件的假 Agent。具体请求形状见 [HTTP 契约](api-contract.md#m4--本机待打印队列)。
-
-```sh
-cargo build --locked --bins
-python3 tests/m4_queue_http.py \
-  --bin-dir target/debug \
-  --bambu-studio "$BAMBU_STUDIO" \
-  --bambu-profiles "$BAMBU_PROFILES" \
-  --evidence /tmp/marker-m4-queue-http.json
-```
 
 ## HTTP 实测结果
 

@@ -1,31 +1,6 @@
 # M1 集成验证
 
-候选分支包含 PR #5 的 WebGL 2、版本化几何标注和剖面设计，PR #6 的 CAD CLI 与固定资产，以及 PR #9 中含 PR #7 的 Rust API 历史。假 Agent、HTTP 验收和 CAD CLI 的归档回读共用 `artifacts/cad-sample/`。该目录的固定文件与 PR #6 提交 `0a31123` 逐字节一致。
-
-## 复现
-
-从仓库根目录运行。实测环境使用 Rust 1.96.0、Python 3.12.14、CadQuery 2.7.0、OCP 7.8.1.1.post1、Playwright 1.62.0、Chromium 156.0.8078.79 和 Three.js r187。
-
-```sh
-python3 -m venv .venv
-. .venv/bin/activate
-python -m pip install -r cad_samples/requirements.txt 'playwright==1.62.0'
-npm ci --prefix tests/browser
-
-cargo fmt --all -- --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked --all-targets
-cargo build --locked --bins
-python -m unittest discover -s tests -v
-
-EVIDENCE=$(mktemp -d)
-python -m cad_samples build --output "$EVIDENCE/pair"
-python tests/snapshot_consumer.py --sample-root "$EVIDENCE/pair" --output "$EVIDENCE/http-rebuilt"
-python tests/snapshot_consumer.py --output "$EVIDENCE/http-fixed"
-python tests/browser_smoke.py "$EVIDENCE/pair" --output "$EVIDENCE/browser"
-```
-
-`--sample-root` 通过真实 HTTP 逐版提交重建包。测试先在同一 SQLite 库中的另一个会话用假 Agent 导入固定 A/B，再导入重建 A/B，验证原始与新身份能够共存。浏览器脚本输出 `browser-report.json` 和 `pair.png`，消费者输出资产、内核定位结果和 `report.json`。文档中的 [curl、假 Agent 与直接导入流程](api-contract.md#运行与-ab-两版读写)也单独执行。
+> 历史记录。以下结果限于当时的版本和环境。当前入口见[工作台部署](single-host-deployment.md)及[API 契约](api-contract.md)。
 
 ## 实测结果
 

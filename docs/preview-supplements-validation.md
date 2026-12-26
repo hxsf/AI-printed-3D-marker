@@ -1,5 +1,7 @@
 # 候选补充材料验收
 
+> 历史记录。以下结果限于当时的版本和环境。当前入口见[工作台部署](single-host-deployment.md)及[API 契约](api-contract.md)。
+
 #46 从 [#41 的固定提交](https://github.com/hxsf/AI-printed-3D-marker/commit/d21dba59056fcb2ded60ffabb8d4d7ec2174c839) 验收 [#43](https://github.com/hxsf/AI-printed-3D-marker/issues/43)。使用 Chromium、公开风扇座 A/B、现有确定性 CAD Agent 和本机 Bambu Studio 02.09.02.62 CLI。
 
 | 检查 | 实测结果 |
@@ -14,28 +16,6 @@
 本表记录 #46 的本机 HTTP 固定样件测试。其他 UE 沿用 #41 的验收。生产合流的独立容器和迁移测试见下节。
 
 [Chromium 断言与归档摘要](../web/evidence/preview-supplements/report.json) · [旧版历史回放](../web/evidence/preview-supplements/history-replay.png) · [现有 5173 入口](../web/evidence/preview-supplements/5173.png)
-
-## 复跑
-
-在仓库根目录构建 Rust 二进制，使用 [切片工具设置](web-mvp-integration-validation.md#复跑) 和本机已构建的标准 Agent 镜像。隔离 API 数据，保留正在试用的数据目录。前端开发入口的操作与 5173 生产构建相同。
-
-```sh
-cargo build --locked --bins
-target/debug/marker-api --data-dir ./data/supplements-test --bind 127.0.0.1:5318 \\
-  --cad-python .venv/bin/python \\
-  --agent-image marker-agent:web-mvp \\
-  --bambu-studio "$BAMBU_STUDIO" --bambu-profiles "$BAMBU_PROFILES"
-```
-
-另开终端运行：
-
-```sh
-MARKER_API_URL=http://127.0.0.1:5318 npm --prefix web run dev -- --port 5174 --strictPort
-python3 web/scripts/check-preview-supplements.py --output /tmp/marker-supplements-evidence
-```
-
-可用 `--bin-dir` 与 `--chromium` 指定二进制。默认契约回归用 `cargo test --locked`。
-
 
 ## 生产合流中的受管 Agent 验收
 
@@ -55,21 +35,3 @@ Chromium 用同源生产入口打开剖面，核对 BREP 结果、坐标与法�
 现有 5173 的数据库已是 schema 6。先用其副本演练生产入口，再停机备份并在原目录启动合流构建。生产入口刷新回放原 B 的演示材料，备份中的 14 张表和会话清单保持一致。范围限公开样件，无模型供应商、凭据、设备连接或用户主机部署实测。
 
 [容器写入、迁移及摘要](evidence/production-managed-supplements.json) · [生产 Chromium 回放](evidence/production-managed-supplements.png)
-
-### 复跑生产验收
-
-在 #44 固定提交的独立检出编译 `marker-api`、`fake-agent`。在合流检出依照 [单机部署](single-host-deployment.md) 构建，配置 `MARKER_CAD_PYTHON`、`BAMBU_STUDIO`、`BAMBU_PROFILES` 并安装 Playwright。下面的镜像只用于隔离测试，`marker-agent:local` 为单机部署生成的标准 Agent 镜像。
-
-```sh
-docker --host unix:///var/run/docker.sock build \
-  -f tests/Dockerfile.preview-supplement-probe \
-  --build-arg BASE_IMAGE=marker-agent:local -t marker-agent:supplement-probe .
-
-MARKER_AGENT_IMAGE=marker-agent:supplement-probe \
-MARKER_DOCKER_SOCKET=/var/run/docker.sock \
-  python3 tests/production_preview_supplements.py \
-  --baseline-api /path/to/pr44/target/release/marker-api \
-  --output /tmp/marker-production-supplements
-```
-
-Docker 仅能挂载工作区时，加 `--scratch-parent` 指向一个较短的共享路径。旧库、新库和测试容器均由测试隔离管理。实际部署的停机备份和恢复沿用单机指南。

@@ -1,15 +1,8 @@
 # CAD 样件验证记录
 
+> 历史记录。以下结果限于当时的版本和环境。当前入口见[工作台部署](single-host-deployment.md)及[API 契约](api-contract.md)。
+
 验证日期：2026-12-08。测试对象为 [固定样件](../artifacts/cad-sample/pair.json) 及其归档源码，运行环境为 Python 3.12.14、CadQuery 2.7.0、cadquery-ocp 7.8.1.1.post1。
-
-## 实际执行
-
-```sh
-python -m cad_samples build --output artifacts/cad-sample
-python -m unittest discover -s tests -v
-npm ci --prefix tests/browser
-python tests/browser_smoke.py artifacts/cad-sample --output docs/evidence/cad-samples
-```
 
 - **12 项 CLI/几何测试通过**（34.510 秒）：两版构建、同版面边解析、跨版双向拒绝、缺少版本字段拒绝、产物损坏/错换拒绝、非空目录拒绝覆盖、STEP/BREP 一致、STL 闭合和朝向、GLB 单位与全部面边映射、真实剖面和实际局部差异、改变网格精度不误报几何变化。
 - 从 `source/` 单独复制成可执行 Python 包，在新目录通过相同入口重放；两版 preview ID、BREP 和 GLB 字节均与固定产物相同。STEP 头包含导出时间，未要求所有文件逐字节一致。

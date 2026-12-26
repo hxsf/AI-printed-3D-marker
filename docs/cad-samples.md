@@ -1,10 +1,6 @@
-# 可复跑 CAD 样件与几何产物
+# 历史 CAD 几何对照
 
-关联 [#2](https://github.com/hxsf/AI-printed-3D-marker/issues/2)，遵循[预览契约](model-review.md)。这里提供 CAD worker 的本地输入、生成入口与验收数据。导入完整快照见 [API 契约](api-contract.md)。
-
-## 打开固定样件
-
-仓库保存一组 [固定验收产物](../artifacts/cad-sample/pair.json)：
+[归档产物](../artifacts/cad-sample/pair.json)仅用于只读比对，不随工作台启动导入。以下信息对应仓库保存的两版历史资产。
 
 | 版本 | 真实交互模型 | CAD 与同位置剖面 |
 | --- | --- | --- |
@@ -17,29 +13,9 @@ GLB 可在支持 glTF 2.0 的查看器旋转、缩放。默认场景显示实体
 
 CAD、STEP、STL、索引与剖面均以 **mm、右手 XYZ、Z 向上** 表示，底面 Z=0。GLB 使用 **m、Y 向上**，变换为 `(x,y,z) → (x,z,-y)/1000`；同一变换也用于差异 GLB。GLB 的 asset extras 记录此变换。所有样件和差异都保留原始位置，查看器不能分别居中后直接叠加。
 
-## 生成与验收入口
-
-支持 Python 3.12；固定 CadQuery 2.7.0 / cadquery-ocp 7.8.1.1.post1。首次在仓库根目录安装：
-
-```sh
-python -m venv .venv
-.venv/bin/python -m pip install -r cad_samples/requirements.txt
-```
-
-以下命令从仓库根目录执行；已有相同依赖的环境可以使用 `python`：
-
-```sh
-.venv/bin/python -m cad_samples build --output /tmp/fan-seat-review
-.venv/bin/python -m unittest discover -s tests -v
-```
-
-生成入口必须使用新目录，非空输出会以状态码 2 拒绝，避免覆盖已有候选。失败可能留下诊断用的部分文件；只有入口成功且存在 `pair.json` 才表示该次构建完成。CLI 输出 JSON，错误写入 stderr 并返回 2。没有服务、账号、私有模型或 API 依赖。
-
-测试从同一个 CLI 生成两组不同网格精度的样件，重新加载 CAD/STEP/STL/GLB/剖面，验证引用、体积与实际差异。浏览器加载及选择测试的命令见 [browser smoke](../tests/browser/README.md)。
-
 ## 目录与最小索引
 
-每组包含 `source/`、`a-countersink/`、`b-counterbore/`、`diff/` 和 `pair.json`。`source/` 是生成时复制的 Python 源与依赖文件，`inventory.json` 记录源码摘要。需要重放归档源码时，将该目录复制为新 Python 路径下的 `cad_samples/`，用同样的 `python -m cad_samples build` 入口运行。
+每组包含 `source/`、`a-countersink/`、`b-counterbore/`、`diff/` 和 `pair.json`。`source/` 是生成时复制的 Python 源与依赖文件，`inventory.json` 记录源码摘要。
 
 每版包含：
 
@@ -50,17 +26,17 @@ python -m venv .venv
 - `references/face.json`、`references/edge.json`：从实际几何唯一识别的修改孔壁面和孔口边。
 - `section.brep`、`section.json`、`section.svg`：从该版 BREP 在 Y=18 mm 执行 `BRepAlgoAPI_Section` 得到的精确截线。两版采用相同平面原点、法向、视向（从 −Y 看向 +Y）、水平/竖直轴和单位；SVG 只绘制内核返回的直线，遇到未支持的曲线会失败，不画猜测弦线。
 
-引用包含 `model_uid`、`part_id`、`version`、`preview_id`、`geometry_sha256`、`kind` 和 `element_id`。新生成的预览 ID 绑定源、精确 BREP、STEP、内核版本、版本标签与网格参数。STEP 的 `FILE_NAME` 时间戳固定为 `1970-01-01T00:00:00`，同一依赖环境重建时不会仅因导出时间改变清单。仓库固定产物保留 PR #6 的原始字节和 ID。面/边 ID **只在该快照内有效**。
+引用包含 `model_uid`、`part_id`、`version`、`preview_id`、`geometry_sha256`、`kind` 和 `element_id`。仓库固定产物保留 PR #6 的原始字节和 ID。面/边 ID **只在该快照内有效**。
 
 ```sh
 .venv/bin/python -m cad_samples resolve \
-  --snapshot /tmp/fan-seat-review/a-countersink \
-  --reference /tmp/fan-seat-review/a-countersink/references/face.json
+  --snapshot artifacts/cad-sample/a-countersink \
+  --reference artifacts/cad-sample/a-countersink/references/face.json
 
 # 明确失败：不能把 A 的面引用悄悄绑定到 B 的同序号面。
 .venv/bin/python -m cad_samples resolve \
-  --snapshot /tmp/fan-seat-review/b-counterbore \
-  --reference /tmp/fan-seat-review/a-countersink/references/face.json
+  --snapshot artifacts/cad-sample/b-counterbore \
+  --reference artifacts/cad-sample/a-countersink/references/face.json
 ```
 
 将 `face.json` 换为 `edge.json` 可验证边。解析先校验产物摘要与完整版本身份，再按归档 BREP 的序号定位，并核对真实几何描述；跨版、缺少版本字段、未知元素、损坏或替换的产物都会失败。即使未改变的孔沿用同序号，也不会跨版自动解析。manifest 的摘要用于一致性检查，不是签名或恶意输入的安全边界。
@@ -69,8 +45,8 @@ python -m venv .venv
 
 ```sh
 .venv/bin/python -m cad_samples compare \
-  --before /tmp/fan-seat-review/a-countersink \
-  --after /tmp/fan-seat-review/b-counterbore \
+  --before artifacts/cad-sample/a-countersink \
+  --after artifacts/cad-sample/b-counterbore \
   --output /tmp/fan-seat-diff
 ```
 
@@ -84,6 +60,4 @@ python -m venv .venv
 
 [任意平面剖面与 CAD 边环查询](cad-review-geometry.md)可直接复用固定样件，结果输出到独立目录。
 
-## 验证边界
-
-固定产物的测试记录与浏览器截图见 [验证记录](cad-samples-validation.md)。本任务不验证 API 冻结快照、Web 工作台保存/刷新标注、发布/入队、切片参数、打印时间、材料或实物装配。这些能力不能从静态样件及几何检查推断。
+[历史验证记录](cad-samples-validation.md)仅对应上述原始归档。

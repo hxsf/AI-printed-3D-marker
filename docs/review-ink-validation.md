@@ -1,5 +1,7 @@
 # UE-05 · 圈选和画笔回放
 
+> 历史记录。以下结果限于当时的版本和环境。当前入口见[工作台部署](single-host-deployment.md)及[API 契约](api-contract.md)。
+
 [#49](https://github.com/hxsf/AI-printed-3D-marker/issues/49) 基于 [#47 固定提交](https://github.com/hxsf/AI-printed-3D-marker/commit/0b410b55ce7467d4ad7c4d687f1373c6a4362fea)，沿用 [已确认的 UI／UE 设计](https://github.com/hxsf/AI-printed-3D-marker/blob/a6c17adde9452b6e5e29da1a78df179d11bd4780/docs/workbench-ui-ue.md#标注审查附件不改模型)。圈选闭合所画区域。画笔保留开放笔迹。完成后两者进入现有对话附件列表，默认勾选。查看器中的回放使用独立只读标签。
 
 | UE-05 检查 | Chromium 实际动作和断言 |
@@ -15,14 +17,3 @@
 笔迹使用现有对话消息附件 JSON，数据库仍是 schema 6。文字、箭头的扩展未纳入本轮。测试使用公开本地样件、真实离线切片和本机队列，未连接打印机或模型供应商。
 
 [浏览器报告](../web/evidence/review-ink/ue05-ink.json) · [缩放后分屏](../web/evidence/review-ink/original-section-resized.png) · [重启后历史](../web/evidence/review-ink/history-after-restart.png)
-
-## 复跑
-
-在 [单机生产工作台](single-host-deployment.md) 完成构建并配置本地 CAD、Bambu Studio 与 Chromium，安装 Playwright。脚本通过生产启动器使用临时数据目录，自动导入 A/B。
-
-```sh
-python3 tests/review_ink_browser.py --output /tmp/marker-review-ink
-cargo +1.96.0 fmt --all -- --check
-cargo +1.96.0 clippy --locked --all-targets -- -D warnings
-cargo +1.96.0 test --locked --all-targets
-```

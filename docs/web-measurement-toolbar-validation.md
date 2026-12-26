@@ -1,5 +1,7 @@
 # 工作台工具栏和测量浏览器验收
 
+> 历史记录。以下结果限于当时的版本和环境。当前入口见[工作台部署](single-host-deployment.md)及[API 契约](api-contract.md)。
+
 从 [#36 的合流基线](https://github.com/hxsf/AI-printed-3D-marker/commit/c83c01d) 实现 [#32](https://github.com/hxsf/AI-printed-3D-marker/issues/32) 与 [#33](https://github.com/hxsf/AI-printed-3D-marker/issues/33)。布局、交互和 SVG 依据已确认的 [UI / UE 规格](https://github.com/hxsf/AI-printed-3D-marker/blob/a6c17adde9452b6e5e29da1a78df179d11bd4780/docs/workbench-ui-ue.md)。公开风扇座 A/B 的 GLB 和 BREP 分别用于可见性拾取和精确查询。
 
 | 用例 | Chromium 实际操作 | 观察与断言 |
@@ -12,12 +14,3 @@
 测量结果只在当前工作台运行期间保留。台肩斜视验证实际取的是远侧可见弧段，测距使用实际吸附位置和内核重定位的结果。当前索引的 3D API 引用是面或边。直线 CAD 边的端点以顶点位置显示，提交时用原生边引用加模型坐标。
 
 [浏览器断言](../web/evidence/measurement-toolbar/report.json) · [亮色正交孔口](../web/evidence/measurement-toolbar/model-top-light.png) · [暗色斜视台肩](../web/evidence/measurement-toolbar/model-shoulder-dark.png) · [窄窗双行](../web/evidence/measurement-toolbar/double-dark-narrow-start.png) · [A 剖面](../web/evidence/measurement-toolbar/section-a.png) · [B 剖面](../web/evidence/measurement-toolbar/section-b.png)
-
-## 复跑
-
-按 [工作台启动说明](../web/README.md) 用独立 API 数据目录载入公开 A/B 样件。以下脚本需要 Chromium 和 Python Playwright，会为公开样件写入测试标注和对话：
-
-```sh
-npm run --prefix web build
-python3 web/scripts/check-measurement-toolbar.py --output /tmp/workbench-measurement
-```

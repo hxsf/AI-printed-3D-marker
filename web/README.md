@@ -1,4 +1,4 @@
-# M1 Web 审查工作台
+# Web 建模与审查工作台
 
 工作台通过现有 Rust API 加载不可变 CAD 快照。工作台支持 GLB 查看、CAD 面／边／零件拾取、文字标注和按原快照回看。支持同版 BREP 任意剖切、CAD 闭合边环和可回看的对话附件。
 
@@ -13,15 +13,16 @@ python3 -m venv .venv
 target/debug/marker-api --data-dir ./data/workbench --bind 127.0.0.1:3000 --cad-python .venv/bin/python
 ```
 
-在另一个终端载入仓库的公开 A/B 样件并启动 5173。
+在另一个终端启动 Web 开发服务。
 
 ```sh
-python3 web/scripts/seed-review.py
 npm ci --prefix web
 npm run --prefix web dev
 ```
 
-打开 `http://localhost:5173/`。保持 API 数据目录可在 API 重启后回读标注。载入脚本将会话入口写入本地忽略的 `web/public/workbench-sessions.json`，重复运行会复用已成功载入的样件。也可以用 `/?session=<API 会话 ID>` 打开现有会话。API 使用其他端口时同时调整载入脚本的 `--api` 和 Vite 的 `MARKER_API_URL`。模型和总览使用浏览器的 WebGL 2。使用云环境的 HTTP 预览时，可通过 `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS` 传入该预览的完整主机名。
+打开 `http://localhost:5173/`，新建项目或打开已有会话。API 使用其他端口时，请设置 Vite 的 `MARKER_API_URL`。也可以用 `/?session=<API 会话 ID>` 打开已有会话。三维显示需要 WebGL 2。
+
+以上命令用于开发查看器。要在对话中建模，请依照仓库部署说明启动受管工作台，进入「模型设置」解锁并配置支持 Responses 工具调用的模型。未启用模型时普通发送只保存消息。工作台解锁后，无需配置模型即可通过附件明确导入 FCStd 或构建 model.py。
 
 ## 审查操作
 
@@ -38,7 +39,10 @@ npm run --prefix web dev
 
 ## 验证
 
+仅在独立的测试数据目录运行下列脚本，其中 `seed-review.py` 为查看器检查准备两份已有归档。正常使用无需导入测试数据。
+
 ```sh
+python3 web/scripts/seed-review.py
 npm run --prefix web build
 cargo test --locked --all-targets
 python3 tests/cad_review_http.py
@@ -55,7 +59,7 @@ python3 web/scripts/check-mesh-section.py --url http://127.0.0.1:5173/ --output 
 
 网格回归使用同一套公开 A/B 样件，在浏览器拦截首个和松手后的求交请求，再恢复真实查询并点击圆边核实直径。输出逐次滑块输入到 SVG 路径变化及下一次动画帧回调的耗时。帧回调不代表显示器实际呈现时间。测试不会保存测量或发送标注。
 
-切面编辑状态与未提交草稿保存在浏览器。用户消息和选中附件通过 API 持久化，已有单面／单边文字标注通过原 API 保存。边环及剖面轮廓随消息冻结。公开样件导入标示为回放，新提交的文字显示为用户消息。
+切面编辑状态与未提交草稿保存在浏览器。用户消息和选中附件通过 API 持久化，已有单面／单边文字标注通过原 API 保存。边环及剖面轮廓随消息冻结。
 
 公开样件的实测记录见[浏览器报告](evidence/browser-report.json)、[亮色工作台](evidence/workbench-light.png)、[暗色拾边与附件](evidence/workbench-dark-annotation.png)及[重启 API 后回看原标注](evidence/workbench-reopened.png)。
 
@@ -71,7 +75,3 @@ python3 web/scripts/check-conversation.py --output /tmp/marker-conversation-evid
 ```
 
 [对话浏览器报告](evidence/conversation-report.json)与[只读剖面回放](evidence/conversation-section-replay.png)记录失败重试、提交回执晚到、原版边环与剖面重启读回。验收注入一次发送失败，随后重试与历史读取使用真实 API。
-
-## 样件演示 · 孔深纠偏
-
-参照 [M2 工作台复现](../docs/m2-workbench-validation.md) 同时启用受管 Agent 和 CAD 查询。在对话回放打开「修订版 · 平底沉孔」，用「选择 → 表面」选择 (18, 18) mm 孔的内侧圆柱壁，添加并发送文字标注。展开发送后的「样件演示 · 修改孔深」。显示「正在构建」后输入新值并「提交纠偏」。候选归档后可打开 3D 和孔位精确剖面，点回历史标注可重访原 B 快照。

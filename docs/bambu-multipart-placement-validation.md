@@ -1,5 +1,7 @@
 # H2C 异高多工件翻转盘
 
+> 历史记录。以下结果限于当时的版本和环境。当前入口见[工作台部署](single-host-deployment.md)及[API 契约](api-contract.md)。
+
 关联 [#59](https://github.com/hxsf/AI-printed-3D-marker/issues/59)。原公开样件包含同底面的 4 mm 高长方体和 6 mm 高圆柱，归档 STL 的 SHA-256 为 `554d9a3fb2c0f01e4c6057535c8edec211db3c47c78b862c834152e60aca92e7`。两盘各输入同一份完整 STL 作为一个模型实例，保留两个分离的实体。翻转盘绕 X 旋转 180°，整个实例的最低面贴床，因此长方体翻转后底面离床 2 mm。
 
 以 #57 的 `66953c2aa9cd8f41f0cbbe226ad9ae1ceb08699a` 用真实 Bambu Studio 02.09.02.62 重现。相同版本源码分别读取 [CLI 对象包围盒](https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/BambuStudio.cpp#L8401-L8420)和[首层截片或 brim 边界](https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/Print.cpp#L2113-L2132)。盘 2 的报告模型边界及从导出 3MF 网格、组件与 build 矩阵计算得到的模型边界均与计划一致，实例也留在原指定盘。原校验拿启用支撑时的首层足迹对比完整 CAD 模型的 XY 边界，因此拒绝归档。盘 2 输入 build 变换的平移为 `[502.5, 130, 6]` mm，导出为 `[500, 130, 3]` mm。导出网格本地坐标同时重新居中，应用翻转和平移后的模型坐标一致。CLI 的 X 坐标包含第二盘的 396 mm 偏移。 [原版实测](../web/evidence/bambu-multipart-placement/baseline.json)
@@ -19,13 +21,3 @@ Chromium 156 从工作台审批异高和等高两种快照，均实际切出 H2C
 云磁盘不足，生产启动器未完成 Docker 挂载探针。Chromium 使用本机临时同源入口提供原 Web 构建，`/v1` 转发给真实 Rust API，CAD 和切片仍使用原宿主工具。5173 与原试用数据保持原样。
 
 已有风扇座 A/B 的 M3 真实 HTTP 回归通过，覆盖双盘、单盘、支撑切换、摘要错配及重启。 [M3 回归](../web/evidence/bambu-multipart-placement/m3-compatibility.json)
-
-## 复跑
-
-使用[单机启动配置](single-host-deployment.md)中的工具链。各脚本使用独立数据目录。
-
-```sh
-python3 tests/bambu_multipart_placement.py --studio "$BAMBU_STUDIO" --profiles "$BAMBU_PROFILES" --output /tmp/multipart-placement-guard
-python3 tests/multipart_review_browser.py --base-height 4 --output /tmp/multipart-placement-unequal
-python3 tests/multipart_review_browser.py --base-height 6 --output /tmp/multipart-placement-equal
-```
