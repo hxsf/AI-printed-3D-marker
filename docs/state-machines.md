@@ -195,6 +195,7 @@ flowchart LR
 ```mermaid
 stateDiagram-v2
     [*] --> Snapshot
+    Snapshot --> Snapshot: 按 before_revision 补齐旧页，保留实时游标
     Snapshot --> Stream: 单会话已协商 h2 或 h3
     Snapshot --> WS: 单会话协议未知或 HTTP/1
     Stream --> WS: 下行中断或超时
@@ -202,6 +203,8 @@ stateDiagram-v2
     SSE --> Poll: 建连失败或断开
     Poll --> Snapshot: 退避重连
 ```
+
+旧页补读与订阅并行。首屏的 `event_cursor` 是同一会话的已提交事件上界，旧页的 `before_revision` 是下一页的排他修订上界。补旧页只合并历史记录，不能推进实时游标或替换当前尝试。按预览、尝试和事件的各自 ID 去重，回到旧版时仍按精确 ID 选取。
 
 连接状态独立于尝试状态。订阅从最后成功合入的 ID 续接。断线、大事件通知或积压时用 GET 补取，按会话和事件 ID 去重，永不因此重发 POST。切会话或卸载时取消旧读请求、订阅和定时器。全页刷新从 API 恢复，旧的多会话目录沿用轮询。
 

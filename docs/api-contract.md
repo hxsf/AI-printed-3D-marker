@@ -44,6 +44,7 @@
 | `POST /v1/attempts/{id}/resume` | `input_revision`。返回 `201` 和复制了检查点的新执行。 |
 | `POST /v1/attempts/{id}/previews` | `input_revision`、完整 `snapshot`、可选 `complete`（默认 false）。返回 `201` 和冻结的预览。 |
 | `GET /v1/sessions/{id}/previews` | 按创建顺序返回历史预览数组。 |
+| `GET /v1/sessions/{id}/review-history` | 同一会话的 `status`、`attempts`、`previews` 和 `events`。首屏从最近 12 次尝试起，附当前预览、对应基准和归档来源。用 `?before_revision=N` 向前读到 `before_revision:null`。另用 `?after=event_cursor` 向后追赶，最多 1000 条，`has_more_events` 表示还有增量。两个游标互斥。保留追问和手调受理身份，省略源码、工作目录和原始检查点。 |
 | `GET /v1/previews/{id}` | 一个预览的元数据、绑定身份与资产清单。 |
 | `GET /v1/previews/{id}/model.stl` | 原始 STL，`model/stl`；保留旧路径。 |
 | `GET /v1/previews/{id}/model.glb` | 原始 GLB，`model/gltf-binary`。 |

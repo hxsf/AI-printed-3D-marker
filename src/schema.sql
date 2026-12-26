@@ -44,6 +44,8 @@ CREATE TABLE IF NOT EXISTS events (
     payload TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS previews_session ON previews(session_id);
+CREATE INDEX IF NOT EXISTS previews_by_attempt ON previews(session_id,attempt_id);
+CREATE INDEX IF NOT EXISTS events_by_attempt ON events(session_id,attempt_id);
 CREATE INDEX IF NOT EXISTS annotations_preview ON annotations(preview_id);
 CREATE INDEX IF NOT EXISTS events_session ON events(session_id,id);
 CREATE TRIGGER IF NOT EXISTS immutable_preview_update BEFORE UPDATE ON previews

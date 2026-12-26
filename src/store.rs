@@ -862,12 +862,7 @@ BEGIN SELECT RAISE(ABORT,'Parameter confirmations are immutable'); END;")?;
     pub fn previews(&self, sid: &str) -> Result<Vec<Value>> {
         let conn = self.connection()?;
         session(&conn, sid)?;
-        let mut stmt =
-            conn.prepare("SELECT id FROM previews WHERE session_id=?1 ORDER BY rowid")?;
-        let ids = stmt
-            .query_map([sid], |r| r.get::<_, String>(0))?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        ids.iter().map(|id| preview(&conn, id)).collect()
+        preview_rows(&conn, "p.session_id=?1", [sid], true)
     }
 
     pub fn model(&self, pid: &str) -> Result<(Vec<u8>, String)> {
@@ -1148,10 +1143,26 @@ BEGIN SELECT RAISE(ABORT,'Parameter confirmations are immutable'); END;")?;
         }
         let conn = self.connection()?;
         session(&conn, sid)?;
-        let mut stmt = conn.prepare("SELECT id,attempt_id,preview_id,kind,payload FROM events WHERE session_id=?1 AND id>?2 ORDER BY id LIMIT ?3")?;
-        Ok(stmt.query_map(params![sid,after,limit], |r| Ok(json!({"id":r.get::<_,i64>(0)?,"session_id":sid,"attempt_id":r.get::<_,String>(1)?,"preview_id":r.get::<_,Option<String>>(2)?,"kind":r.get::<_,String>(3)?,"payload":parse(r.get(4)?)?})))?
-            .collect::<std::result::Result<Vec<_>,_>>()?)
+        events_after(&conn, sid, after, limit)
     }
+}
+
+pub(crate) fn event_row(row: &rusqlite::Row<'_>, sid: &str) -> rusqlite::Result<Value> {
+    Ok(json!({"id":row.get::<_,i64>(0)?, "session_id":sid,
+        "attempt_id":row.get::<_,String>(1)?, "preview_id":row.get::<_,Option<String>>(2)?,
+        "kind":row.get::<_,String>(3)?, "payload":parse(row.get(4)?)?}))
+}
+
+pub(crate) fn events_after(
+    conn: &Connection,
+    sid: &str,
+    after: i64,
+    limit: usize,
+) -> Result<Vec<Value>> {
+    let mut stmt = conn.prepare("SELECT id,attempt_id,preview_id,kind,payload FROM events WHERE session_id=?1 AND id>?2 ORDER BY id LIMIT ?3")?;
+    Ok(stmt
+        .query_map(params![sid, after, limit], |row| event_row(row, sid))?
+        .collect::<std::result::Result<Vec<_>, _>>()?)
 }
 
 pub(crate) fn insert_session(tx: &Connection) -> Result<String> {
@@ -1201,31 +1212,78 @@ pub(crate) fn attempt(conn: &Connection, aid: &str) -> Result<Value> {
 }
 
 fn preview(conn: &Connection, pid: &str) -> Result<Value> {
-    let mut result = conn.query_row("SELECT p.session_id,s.model_uid,p.attempt_id,p.input_revision,p.base_preview_id,p.source_python,p.parameters,p.geometry_refs,p.sha256,length(p.stl) FROM previews p JOIN sessions s ON s.id=p.session_id WHERE p.id=?1", [pid], |r| {
-        Ok(json!({"id":pid,"session_id":r.get::<_,String>(0)?,"model_uid":r.get::<_,String>(1)?,"attempt_id":r.get::<_,String>(2)?,"input_revision":r.get::<_,i64>(3)?,"base_preview_id":r.get::<_,Option<String>>(4)?,"source_python":r.get::<_,String>(5)?,"parameters":parse(r.get(6)?)?,"geometry_refs":parse(r.get(7)?)?,"artifact":{"sha256":r.get::<_,String>(8)?,"byte_length":r.get::<_,i64>(9)?,"media_type":"model/stl","download_url":format!("/v1/previews/{pid}/model.stl")}}))
-    }).optional()?.ok_or_else(Error::missing)?;
-    if let Some((identity, digest)) = snapshot_binding(conn, pid)? {
-        let mut stmt = conn.prepare("SELECT name,sha256,length(content),media_type FROM snapshot_artifacts WHERE preview_id=?1 ORDER BY name")?;
-        let mut artifacts = stmt.query_map([pid], |row| {
-            let name: String = row.get(0)?;
-            Ok(json!({"name":name,"sha256":row.get::<_,String>(1)?,"byte_length":row.get::<_,i64>(2)?,"media_type":row.get::<_,String>(3)?,"download_url":format!("/v1/previews/{pid}/artifacts/{name}")}))
-        })?.collect::<std::result::Result<Vec<_>,_>>()?;
-        let mut model = result["artifact"].clone();
-        model["name"] = json!("model.stl");
-        artifacts.push(model);
-        result["binding_status"] = json!("bound");
-        result["cad_identity"] = identity;
-        if let Some(commit) = crate::source_git::source_commit(conn, pid)? {
-            result["source_commit_id"] = json!(commit);
-        }
-        result["snapshot"] = json!({"manifest_sha256":digest,"artifacts":artifacts,
-            "manifest_url":format!("/v1/previews/{pid}/artifacts/manifest.json")});
-    } else {
-        result["binding_status"] = json!("legacy_unverified");
-        result["cad_identity"] = Value::Null;
-        result["snapshot"] = Value::Null;
+    preview_rows(conn, "p.id=?1", [pid], true)?
+        .pop()
+        .ok_or_else(Error::missing)
+}
+
+pub(crate) fn review_previews(conn: &Connection, sid: &str, ids: &[String]) -> Result<Vec<Value>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(result)
+    preview_rows(
+        conn,
+        "p.session_id=?1 AND p.id IN (SELECT value FROM json_each(?2))",
+        params![sid, serde_json::to_string(ids)?],
+        false,
+    )
+}
+
+// Only fixed predicates are supplied here. Read the immutable binding, source
+// pointer and sorted asset metadata in the same statement, never the blobs.
+fn preview_rows(
+    conn: &Connection,
+    filter: &'static str,
+    args: impl rusqlite::Params,
+    full: bool,
+) -> Result<Vec<Value>> {
+    let source = if full { "p.source_python" } else { "NULL" };
+    let mut stmt = conn.prepare(&format!(
+        "SELECT p.id,p.session_id,s.model_uid,p.attempt_id,p.input_revision,p.base_preview_id,
+                p.parameters,p.geometry_refs,p.sha256,length(p.stl),{source},
+                b.cad_identity,b.manifest_sha256,c.commit_id,
+                (SELECT json_group_array(json_object('name',name,'sha256',sha256,'byte_length',size,'media_type',media_type))
+                 FROM (SELECT name,sha256,length(content) AS size,media_type FROM snapshot_artifacts
+                       WHERE preview_id=p.id ORDER BY name))
+         FROM previews p JOIN sessions s ON s.id=p.session_id
+         LEFT JOIN preview_snapshots b ON b.preview_id=p.id
+         LEFT JOIN preview_source_commits c ON c.preview_id=p.id
+         WHERE {filter} ORDER BY p.rowid"
+    ))?;
+    let mut rows = stmt.query(args)?;
+    let mut results = Vec::new();
+    while let Some(row) = rows.next()? {
+        let pid: String = row.get(0)?;
+        let mut result = json!({"id":pid, "session_id":row.get::<_,String>(1)?,
+            "model_uid":row.get::<_,String>(2)?, "attempt_id":row.get::<_,String>(3)?,
+            "input_revision":row.get::<_,i64>(4)?, "base_preview_id":row.get::<_,Option<String>>(5)?,
+            "parameters":parse(row.get(6)?)?, "geometry_refs":parse(row.get(7)?)?,
+            "binding_status":"legacy_unverified", "cad_identity":null, "snapshot":null});
+        let mut model = json!({"sha256":row.get::<_,String>(8)?, "byte_length":row.get::<_,i64>(9)?,
+            "media_type":"model/stl", "download_url":format!("/v1/previews/{pid}/model.stl")});
+        if full {
+            result["source_python"] = json!(row.get::<_, String>(10)?);
+            result["artifact"] = model.clone();
+        }
+        if let Some(identity) = row.get::<_, Option<String>>(11)? {
+            let mut artifacts: Vec<Value> = serde_json::from_str(&row.get::<_, String>(14)?)?;
+            for item in &mut artifacts {
+                let name = item["name"].as_str().unwrap();
+                item["download_url"] = json!(format!("/v1/previews/{pid}/artifacts/{name}"));
+            }
+            model["name"] = json!("model.stl");
+            artifacts.push(model);
+            result["binding_status"] = json!("bound");
+            result["cad_identity"] = parse(identity)?;
+            if let Some(commit) = row.get::<_, Option<String>>(13)? {
+                result["source_commit_id"] = json!(commit);
+            }
+            result["snapshot"] = json!({"manifest_sha256":row.get::<_,String>(12)?, "artifacts":artifacts,
+                "manifest_url":format!("/v1/previews/{pid}/artifacts/manifest.json")});
+        }
+        results.push(result);
+    }
+    Ok(results)
 }
 
 fn snapshot_binding(conn: &Connection, pid: &str) -> Result<Option<(Value, String)>> {

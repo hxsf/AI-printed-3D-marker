@@ -165,7 +165,9 @@ sequenceDiagram
     participant Web as 浏览器
     participant API as API
     participant DB as SQLite
-    Web->>API: GET 事件快照
+    Web->>API: GET review-history 首屏
+    API->>DB: 按执行修订批量读归档、事件和尝试
+    API-->>Web: 当前状态、历史页和事件游标 N
     par 下行流持续打开
         Web->>API: GET events/stream?after=N
         API-->>Web: NDJSON 首行及空闲心跳

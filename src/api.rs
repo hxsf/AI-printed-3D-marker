@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
 
 mod event_stream;
+mod review_history;
 mod runtime;
 mod slice_tasks;
 
@@ -257,6 +258,10 @@ fn router_with_worker(
             "/v1/attempts/{id}/correct-parameters",
             post(correct_parameter_edit),
         )
+        .route(
+            "/v1/sessions/{id}/review-history",
+            get(review_history::read).layer(middleware::from_fn(no_store)),
+        )
         .route("/v1/sessions/{id}/previews", get(list_previews))
         .route("/v1/sessions/{id}/events", get(list_events))
         .route("/v1/sessions/{id}/events/stream", get(event_stream::http))
@@ -417,22 +422,26 @@ async fn read_attempt(State(s): State<Arc<Store>>, Path(id): Path<String>) -> Re
         {
             attempt["archived_worker_build"] = json!(true);
         }
-        if let Some(source) = attempt["goal"]
-            .as_str()
-            .and_then(crate::source_edit::SourceGoal::read)
-            .and_then(|goal| goal.message)
-        {
-            attempt["source_dialogue"] = json!({"message_id":source.message_id});
-        }
-        if let Some(need) = pending_clarification(&attempt) {
-            attempt["state"] = json!("awaiting_input");
-            attempt["source_dialogue"] = json!({"message_id":attempt["checkpoint"]["message_id"],
-                "clarification":{"need":need,"message":attempt["checkpoint"]["question"]}});
-        }
+        project_dialogue(&mut attempt);
         Ok(Json(attempt))
     })
     .await
 }
+fn project_dialogue(attempt: &mut Value) {
+    if let Some(source) = attempt["goal"]
+        .as_str()
+        .and_then(crate::source_edit::SourceGoal::read)
+        .and_then(|goal| goal.message)
+    {
+        attempt["source_dialogue"] = json!({"message_id":source.message_id});
+    }
+    if let Some(need) = pending_clarification(attempt) {
+        attempt["state"] = json!("awaiting_input");
+        attempt["source_dialogue"] = json!({"message_id":attempt["checkpoint"]["message_id"],
+                "clarification":{"need":need,"message":attempt["checkpoint"]["question"]}});
+    }
+}
+
 async fn start_attempt(
     State(s): State<Arc<Store>>,
     Path(id): Path<String>,
