@@ -7,7 +7,7 @@ from pathlib import Path
 import cadquery as cq
 from OCP.TopTools import TopTools_IndexedMapOfShape
 
-from .model import describe
+from .model import describe_indexed
 
 
 def digest(path: Path) -> str:
@@ -102,7 +102,7 @@ def resolve(directory: Path, reference: dict) -> dict:
     entry = matches[0]
     elements = shape.Faces() if kind == "face" else shape.Edges()
     element = elements[entry["ordinal"] - 1]
-    actual = describe(element, kind)
+    actual = describe_indexed(element, kind, entry["description"])
     # The index is tied to these exact BREP bytes, not a newly built shape.
     if actual != entry["description"]:
         raise ValueError("Geometry index does not match the stored BREP")

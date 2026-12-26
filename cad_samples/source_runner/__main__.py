@@ -128,7 +128,7 @@ def mesh_and_index(shape, directory, identity, mesh_settings, names):
         for ordinal, element in enumerate(elements, 1):
             element_id = f"{kind}-{ordinal:04d}"
             owner = owners[element_id] if owners else identity["part_id"]
-            description = describe(element, kind)
+            description = describe(element, kind, directions=identity["version"] == "managed-freecad-v1")
             row = {"element_id": element_id, "ordinal": ordinal,
                    "reference": {**identity, "part_id": owner, "kind": kind, "element_id": element_id},
                    "description": description, **mesh[kind + "s"][element_id]}
@@ -136,11 +136,6 @@ def mesh_and_index(shape, directory, identity, mesh_settings, names):
                 # Review compares description exactly to describe() on the BREP.
                 if facts := round_geometry(element, kind, description["geometry_type"]):
                     row["analytic"] = facts
-                # A constant direction only. A curved surface requires a point.
-                if kind == "face" and description["geometry_type"] == "PLANE":
-                    description["normal_xyz"] = list(element.normalAt().toTuple())
-                elif kind == "edge" and description["geometry_type"] == "LINE":
-                    description["tangent_xyz"] = list(element.tangentAt(0.5).toTuple())
             index[kind + "s"].append(row)
     return shape, index
 

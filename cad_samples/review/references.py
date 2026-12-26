@@ -1,6 +1,6 @@
 """Map snapshot references to elements of the archived BREP."""
 
-from ..model import describe
+from ..model import describe_indexed
 from ..snapshot import reference_in_snapshot
 
 
@@ -11,7 +11,7 @@ def indexed_reference(entry, element, identity, kind, ordinal):
         entry["ordinal"] != ordinal
         or entry["element_id"] != element_id
         or entry["reference"] != expected
-        or entry["description"] != describe(element, kind)
+        or entry["description"] != describe_indexed(element, kind, entry["description"])
     ):
         raise ValueError("Geometry index does not match the stored BREP")
     return expected
