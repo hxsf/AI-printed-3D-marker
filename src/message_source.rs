@@ -56,7 +56,7 @@ fn evidence(conn: &Connection, attachments: &[Value]) -> Result<Vec<SourceEviden
                 )
                 .optional()?;
             Ok(SourceEvidence {
-                attachment: attachment.clone(),
+                attachment: SourceEvidence::locator(attachment)?,
                 source_commit_id: source_commit(conn, id)?,
                 cad_identity: identity,
             })
@@ -188,6 +188,17 @@ pub(crate) fn bind_answer(
                 || match a["kind"].as_str() {
                     Some("annotation") => a["annotation"] != b["annotation"],
                     Some("edge_loop") => a["ring"] != b["ring"],
+                    Some("section_contour") => [
+                        "section_id",
+                        "revision",
+                        "plane",
+                        "brep_sha256",
+                        "edge_ordinal",
+                        "endpoint",
+                    ]
+                    .iter()
+                    .any(|field| a[*field] != b[*field]),
+                    Some("view_ink") => a != b,
                     _ => true,
                 }
             {
@@ -200,7 +211,7 @@ pub(crate) fn bind_answer(
     if marks.iter().any(|m| {
         !matches!(
             m["source"]["kind"].as_str(),
-            Some("annotation" | "edge_loop")
+            Some("annotation" | "edge_loop" | "section_contour" | "view_ink")
         ) || m["preview_id"].as_str() != context.base_preview_id.as_deref()
     }) {
         return Err(stale());

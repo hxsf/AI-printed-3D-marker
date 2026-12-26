@@ -229,18 +229,27 @@ fn project(store: &Store, row: &Value, goal: &SourceGoal) -> Result<Project> {
         return Err(Error::missing());
     }
     let message = goal.message.as_ref().ok_or_else(Error::missing)?;
-    let (identity, revision, redo): (Value, i64, Option<String>) = db.query_row(
-        "SELECT s.cad_identity,p.input_revision,json_extract(i.context,'$.correction_of')
+    let (identity, revision, redo, frozen): (Value, i64, Option<String>, Value) = db.query_row(
+        "SELECT s.cad_identity,p.input_revision,json_extract(i.context,'$.correction_of'),m.attachments
          FROM preview_snapshots s JOIN previews p ON p.id=s.preview_id
-         JOIN conversation_source_inputs i ON i.attempt_id=?2 WHERE p.id=?1",
-        params![base, id],
-        |r| Ok((store::parse(r.get(0)?)?, r.get(1)?, r.get(2)?)),
+         JOIN conversation_source_inputs i ON i.attempt_id=?2
+         JOIN conversation_messages m ON m.id=i.message_id AND m.session_id=p.session_id
+         WHERE p.id=?1 AND i.message_id=?3",
+        params![base, id, message.message_id],
+        |r| Ok((store::parse(r.get(0)?)?, r.get(1)?, r.get(2)?,store::parse(r.get(3)?)?)),
     )?;
     let (commit, tree) = verified_tree(store.root(), &db, base)?.ok_or_else(Error::missing)?;
     if commit != goal.source_commit_id {
         return Err(Error::missing());
     }
-    let picks = Picks::for_message(&db, base, &identity, &commit, &message.attachments)?;
+    let picks = Picks::for_message(
+        &db,
+        base,
+        &identity,
+        &commit,
+        &message.attachments,
+        frozen.as_array().ok_or_else(Error::missing)?,
+    )?;
     let correction = redo
         .map(|candidate| {
             correction(
@@ -525,9 +534,11 @@ fn prepare(
             pick: json!({"type":"integer","minimum":1,"maximum":picks.items.len()})
         });
     }
-    if picks.multipart() && matches!(access, Task::Source) {
-        input["multipart"] = json!(true);
-        if picks.owners.is_empty() {
+    if matches!(access, Task::Source) {
+        if picks.multipart() {
+            input["multipart"] = json!(true);
+        }
+        if picks.owners.is_empty() && (picks.multipart() || !picks.items.is_empty()) {
             input["edit_blocked"] = json!("Select a part, face, edge or loop to edit.");
         }
         if picks.owners.len() > 1 {

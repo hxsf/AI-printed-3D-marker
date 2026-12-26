@@ -116,6 +116,10 @@ def source_request(data, freecad):
         entry = "CadQuery make_model(variant). Keep one solid. "
     if data.get("multipart"):
         entry += "Preserve part names and order. Change only one selected part. "
+    if any(p["kind"] == "view_ink" for p in picks):
+        entry += "Ink marks indicate screen regions only, never CAD points or edit targets. "
+    if any(p["kind"] == "section_contour" for p in picks):
+        entry += "Section curves belong to a cut, not the original edges. "
     if "redo" in data:
         entry += ("Redo from the pinned parent. redo describes the previous candidate, not the base. "
                   "Apply the user's correction to the original request. Only current picks are editable. ")

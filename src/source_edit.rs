@@ -99,6 +99,19 @@ pub struct SourceEvidence {
     pub cad_identity: Option<Value>,
 }
 
+impl SourceEvidence {
+    // A frozen drawing can be much larger than the attempt goal. Bind that
+    // message row by digest; never copy its polylines or strokes to the goal.
+    pub(crate) fn locator(item: &Value) -> Result<Value> {
+        if item["source"]["kind"] == "annotation" {
+            return Ok(item.clone());
+        }
+        Ok(json!({"id":item["id"], "preview_id":item["preview_id"],
+            "source":{"kind":item["source"]["kind"]},
+            "frozen_sha256":crate::snapshot::hash(&serde_json::to_vec(item)?)}))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourceMessage {
@@ -516,20 +529,21 @@ impl Picks {
         identity: &Value,
         commit: &str,
         tags: &[SourceEvidence],
+        frozen: &[Value],
     ) -> Result<Self> {
-        if tags.iter().any(|tag| {
-            tag.cad_identity.as_ref() != Some(identity)
-                || tag.source_commit_id.as_deref() != Some(commit)
-        }) {
+        if tags.len() != frozen.len() {
             return Err(unresolved_pick());
         }
+        for (tag, saved) in tags.iter().zip(frozen) {
+            if tag.cad_identity.as_ref() != Some(identity)
+                || tag.source_commit_id.as_deref() != Some(commit)
+                || tag.attachment != SourceEvidence::locator(saved)?
+            {
+                return Err(unresolved_pick());
+            }
+        }
         let (_, index, manifest) = verified_geometry(conn, preview, identity)?;
-        Self::resolve(
-            preview,
-            &index,
-            &manifest,
-            tags.iter().map(|t| &t.attachment),
-        )
+        Self::resolve(preview, &index, &manifest, frozen.iter())
     }
 
     pub(crate) fn resolve<'a>(
@@ -668,6 +682,8 @@ fn resolve_pick(
     let source = &tag["source"];
     match source["kind"].as_str() {
         Some("edge_loop") => return picks::edge_loop(n, &source["ring"], index, parts),
+        Some("section_contour") => return picks::contour(n, source, index, parts),
+        Some("view_ink") => return picks::ink(n, source, index, manifest),
         Some("annotation") => {}
         _ => return Err(unresolved_pick()),
     }

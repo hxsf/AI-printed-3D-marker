@@ -137,6 +137,168 @@ pub(super) fn edge_loop(n: usize, ring: &Value, index: &Value, parts: &[String])
     })
 }
 
+fn xyz(value: &Value) -> Result<[f64; 3]> {
+    serde_json::from_value(value.clone()).map_err(|_| unresolved_pick())
+}
+
+// freeze verified the section BREP bytes. Its edge ordinals are local to
+// this cut, never ordinals in the model. Display axes may rotate in-plane.
+fn check_cut(capture: &Value, section: &Value, index: &Value) -> Result<()> {
+    if section["schema"] != "cad-plane-section/v1"
+        || section["identity"] != index["identity"]
+        || section.get("comparison").is_some()
+        || section["section_id"] != capture["section_id"]
+        || section["revision"] != capture["revision"]
+        || section["plane"]["units"] != "mm"
+        || section["brep"]["sha256"] != capture["brep_sha256"]
+        || !capture["brep_sha256"]
+            .as_str()
+            .is_some_and(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err(unresolved_pick());
+    }
+    for key in ["origin", "normal"] {
+        let saved = xyz(&capture["plane"][key])?;
+        let exact = xyz(&section["plane"][key])?;
+        if saved.iter().zip(exact).any(|(a, b)| (a - b).abs() > 1e-7) {
+            return Err(unresolved_pick());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn contour(n: usize, source: &Value, index: &Value, parts: &[String]) -> Result<Pick> {
+    let section = &source["section"];
+    check_cut(source, section, index)?;
+    let ordinal = source["edge_ordinal"]
+        .as_u64()
+        .and_then(|i| usize::try_from(i).ok())
+        .filter(|i| *i > 0)
+        .ok_or_else(unresolved_pick)?;
+    let edge = &section["edges"][ordinal - 1];
+    if edge["brep_edge_ordinal"] != ordinal {
+        return Err(unresolved_pick());
+    }
+    let closed = edge["closed"].as_bool().ok_or_else(unresolved_pick)?;
+    let geometry = edge["geometry_type"]
+        .as_str()
+        .filter(|s| s.len() <= 32 && s.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'))
+        .ok_or_else(unresolved_pick)?;
+    let length = edge["length_mm"]
+        .as_f64()
+        .filter(|s| *s > 0.)
+        .ok_or_else(unresolved_pick)?;
+    let start = xyz(&edge["start_mm"])?;
+    let end = xyz(&edge["end_mm"])?;
+    let mut summary = json!({"pick":n, "kind":"section_contour","geometry":geometry,
+        "section_edge":ordinal,"section_revision":section["revision"]});
+    // A cut over an assembly does not identify the originating solid.
+    let part = if let [only] = parts {
+        summary["part"] = json!(only);
+        Some(only.clone())
+    } else {
+        None
+    };
+    if let Some(endpoint) = source.get("endpoint") {
+        let point = match (closed, endpoint.as_str()) {
+            (false, Some("start")) => start,
+            (false, Some("end")) => end,
+            _ => return Err(unresolved_pick()),
+        };
+        summary["endpoint"] = endpoint.clone();
+        summary["point_mm"] = json!(point);
+    }
+    let mut detail = summary.clone();
+    detail["origin_mm"] = section["plane"]["origin"].clone();
+    detail["normal_xyz"] = section["plane"]["normal"].clone();
+    detail["length_mm"] = json!(length);
+    detail["closed"] = json!(closed);
+    detail["start_mm"] = json!(start);
+    detail["end_mm"] = json!(end);
+    if matches!(geometry, "CIRCLE" | "ELLIPSE") {
+        detail["center_mm"] = json!(xyz(&edge["centre_mm"])?);
+        for key in ["radius_mm", "major_radius_mm", "minor_radius_mm"] {
+            if let Some(value) = edge[key].as_f64().filter(|r| *r > 0.) {
+                detail[key] = json!(value);
+            }
+        }
+    }
+    Ok(Pick {
+        reference: None,
+        part,
+        summary,
+        detail,
+    })
+}
+
+// A stroke stays in the viewport. Report just its coarse location and
+// orientation, never label text, raw paths, snapped entities or CAD lengths.
+pub(super) fn ink(n: usize, source: &Value, index: &Value, manifest: &Value) -> Result<Pick> {
+    let frame = &source["frame"];
+    let points: Vec<[f64; 2]> =
+        serde_json::from_value(source["points"].clone()).map_err(|_| unresolved_pick())?;
+    let drawing = source["drawing"].as_str().ok_or_else(unresolved_pick)?;
+    let mut low = [1.0_f64; 2];
+    let mut high = [0.0_f64; 2];
+    for point in &points {
+        for axis in 0..2 {
+            if !(0.0..=1.0).contains(&point[axis]) {
+                return Err(unresolved_pick());
+            }
+            low[axis] = low[axis].min(point[axis]);
+            high[axis] = high[axis].max(point[axis]);
+        }
+    }
+    let summary = json!({"pick":n,"kind":"view_ink","drawing":drawing,
+        "view":frame["kind"],"hint_only":true});
+    let mut detail = summary.clone();
+    let percent = |xy: &[f64; 2]| xy.map(|v| (v * 100.).round() as u8);
+    detail["space"] = json!("screen % from top left, x right y down");
+    match (drawing, points.as_slice()) {
+        ("arrow", [tail, tip]) => {
+            detail["from"] = json!(percent(tail));
+            detail["to"] = json!(percent(tip));
+        }
+        ("text", [point]) => detail["at"] = json!(percent(point)),
+        ("brush" | "lasso", [_, _, ..]) => detail["box"] = json!([percent(&low), percent(&high)]),
+        _ => return Err(unresolved_pick()),
+    }
+    match frame["kind"].as_str() {
+        Some("model")
+            if frame["glb_sha256"].is_string()
+                && frame["glb_sha256"] == manifest["artifacts"]["model.glb"]["sha256"] =>
+        {
+            // Camera is in glTF world axes. Only return the viewing direction
+            // in CAD axes, matching modelData.worldToCad, without the camera pose.
+            let [x, y, z] = xyz(&frame["pose"]["position"])?;
+            let [a, b, c] = xyz(&frame["pose"]["target"])?;
+            let dir = [a - x, z - c, b - y];
+            let norm = dir[0].hypot(dir[1]).hypot(dir[2]);
+            if norm > 0. && norm.is_finite() {
+                detail["view_direction_xyz"] = json!(dir.map(|v| v / norm));
+            }
+        }
+        Some("section") => {
+            check_cut(frame, &source["section"], index)?;
+            let right = xyz(&frame["plane"]["horizontal_axis"])?;
+            let sign = if frame["view"]["flipped"] == true {
+                -1.
+            } else {
+                1.
+            };
+            detail["screen_right_xyz"] = json!(right.map(|v| v * sign));
+            detail["screen_up_xyz"] = json!(xyz(&frame["plane"]["vertical_axis"])?);
+        }
+        _ => return Err(unresolved_pick()),
+    }
+    Ok(Pick {
+        reference: None,
+        part: None,
+        summary,
+        detail,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::Picks;
@@ -182,5 +344,38 @@ mod tests {
         assert_eq!(picks.target(Some(2)).unwrap().unwrap().part_id, "right");
         tags[0]["source"]["ring"]["edge_references"][1]["part_id"] = json!("right");
         assert!(resolve(&tags).is_err());
+    }
+    #[test]
+    fn section_endpoint_and_ink_cannot_choose_an_assembly_part() {
+        let identity = json!({"preview_id":"cad"});
+        let plane = json!({"units":"mm","origin":[0,0,1],"normal":[0,0,1]});
+        let section = json!({"schema":"cad-plane-section/v1","identity":identity,
+            "section_id":"cut","revision":2,"plane":plane,"brep":{"sha256":"a".repeat(64)},
+            "edges":[{"brep_edge_ordinal":1,"closed":false,"geometry_type":"LINE",
+                "start_mm":[1,0,1],"end_mm":[4,0,1],"length_mm":3}]});
+        let mut marks = json!([{"preview_id":"api","source":{"kind":"section_contour",
+            "endpoint":"end","edge_ordinal":1,"section_id":"cut","revision":2,
+            "brep_sha256":"a".repeat(64),"plane":plane,"section":section}},
+            {"preview_id":"api","source":{"kind":"view_ink","drawing":"text",
+              "text":"private","points":[[0.2,0.3]],"frame":{"kind":"model",
+              "glb_sha256":"b".repeat(64),"pose":{"position":[1,1,1],"target":[0,0,0]}}}}]);
+        let resolve = |items: &serde_json::Value| {
+            Picks::from_geometry(
+                "api",
+                &json!({"identity":identity}),
+                &json!({"artifacts":{"model.glb":{"sha256":"b".repeat(64)}}}),
+                items.as_array().unwrap().iter(),
+                vec!["left".into(), "right".into()],
+            )
+        };
+        let picks = resolve(&marks).unwrap();
+        assert_eq!(
+            picks.get(1).unwrap().detail["point_mm"],
+            json!([4., 0., 1.])
+        );
+        assert!(!picks.get(2).unwrap().detail.to_string().contains("private"));
+        assert!(picks.owners.is_empty() && picks.target(None).is_err());
+        marks[0]["source"]["brep_sha256"] = json!("c".repeat(64));
+        assert!(resolve(&marks).is_err());
     }
 }
