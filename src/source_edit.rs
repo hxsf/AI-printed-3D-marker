@@ -1,4 +1,5 @@
 //! Bounded source mutations shared by the trusted Agent and the API.
+mod observation;
 mod picks;
 
 use crate::{
@@ -616,6 +617,7 @@ pub(crate) struct Picks {
     pub items: Vec<Pick>,
     pub owners: Vec<String>,
     parts: Vec<String>,
+    inventory: observation::Inventory,
 }
 
 impl Picks {
@@ -696,6 +698,7 @@ impl Picks {
         Ok(Self {
             items,
             owners,
+            inventory: observation::Inventory::new(index, manifest, &parts),
             parts,
         })
     }

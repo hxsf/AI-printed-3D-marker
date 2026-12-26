@@ -28,6 +28,8 @@ pub(super) enum Request {
     // Permit each outbound call against the still-live settings and revision.
     Permit,
     Comment(String),
+    InspectModel,
+    InspectPart(usize),
     Inspect(usize),
     Read {
         path: String,
@@ -117,6 +119,26 @@ impl Host<'_> {
                     return record(
                         json!({"input_revision":rev,"stage":"model_comment","message":text}),
                     );
+                }
+                Request::InspectModel | Request::InspectPart(_) => {
+                    let archived = project()?;
+                    let (receipt, message) = if let Request::InspectPart(number) = &req {
+                        (
+                            archived
+                                .picks
+                                .inspect_part(archived.revision, *number)
+                                .ok_or(INVALID)?,
+                            format!("已读取修订 {} 的工件 {number} 几何", archived.revision),
+                        )
+                    } else {
+                        (
+                            archived.picks.inspect_model(archived.revision),
+                            format!("已读取修订 {} 的整体尺寸和工件清单", archived.revision),
+                        )
+                    };
+                    record(json!({"input_revision":rev,"stage":"source_tool",
+                        "tool":receipt["tool"],"message":message}))?;
+                    return Ok(receipt);
                 }
                 Request::Inspect(pick) => {
                     let item = project()?.picks.get(*pick).ok_or(INVALID)?;

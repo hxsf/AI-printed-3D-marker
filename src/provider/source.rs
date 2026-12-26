@@ -379,6 +379,12 @@ struct Inspect<T = usize> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct InspectPart {
+    part: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct EditPatch {
     changes: Vec<Replacement>,
     target_pick: Option<usize>,
@@ -701,6 +707,29 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                 if gaps.len() > MAX_CALLS {
                     gaps.remove(0);
                 }
+            }
+            Wire::Call { tool, arguments } if tool == "inspect_model" && remaining > 0 => {
+                if serde_json::from_str::<Value>(&arguments).ok() != Some(json!({})) {
+                    input["error"] = json!({"tool":tool,"ok":false,"code":"invalid_arguments",
+                        "retry":"The revision is bound. Use {}."});
+                    continue;
+                }
+                worker.publish("running", "", Some(&tool))?;
+                input["model"] = worker.call(Request::InspectModel).await?;
+            }
+            Wire::Call { tool, arguments }
+                if tool == "inspect_part" && remaining > 0 && input["model"].is_object() =>
+            {
+                let Some(InspectPart { part }) = serde_json::from_str::<InspectPart>(&arguments)
+                    .ok()
+                    .filter(|arg| (1..=picks.part_names().len()).contains(&arg.part))
+                else {
+                    input["error"] = json!({"tool":tool,"ok":false,"code":"unknown_part",
+                        "retry":"Use a part number from model.parts, not a pick number."});
+                    continue;
+                };
+                worker.publish("running", "", Some(&tool))?;
+                input["parts"][part.to_string()] = worker.call(Request::InspectPart(part)).await?;
             }
             Wire::Call { tool, arguments } if tool == "inspect_pick" && !picks.items.is_empty() => {
                 let Ok(Inspect { pick }) = serde_json::from_str::<Inspect>(&arguments) else {
