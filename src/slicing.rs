@@ -36,6 +36,26 @@ pub(crate) struct Plate {
     center_mm: [f64; 2],
     #[serde(default)]
     orientation: Orientation,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "part_field"
+    )]
+    part_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "part_field"
+    )]
+    part_stl_sha256: Option<String>,
+}
+
+// Omission explicitly selects the entire frozen model. Null cannot silently
+// turn a failed part lookup into a whole-model request.
+fn part_field<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -234,6 +254,7 @@ fn verified_receipt(conn: &Connection, job: &SliceJob) -> Result<(Receipt, Strin
     if receipt.schema_version != 1 || &receipt.job != job {
         return Err(slice_mismatch());
     }
+    parts::verify_archive(conn, &receipt)?;
     Ok((receipt, expected))
 }
 
@@ -761,6 +782,10 @@ pub(crate) fn feedback_plate(
         presets["source_sha256"] = Value::Null;
     }
     let mut selected = json!({"plate":plate_number,"center_mm":planned.center_mm,"orientation":planned.orientation});
+    if let Some(part) = &planned.part_id {
+        selected["part_id"] = json!(part);
+        selected["part_stl_sha256"] = json!(planned.part_stl_sha256);
+    }
     for (key, length) in [
         ("bbox_mm", 4),
         ("observed_bbox_mm", 4),
@@ -882,14 +907,15 @@ impl Store {
         plan: SlicePlan,
         submission_id: Option<&str>,
         presets: &SlicePresets,
-    ) -> Result<SliceJob> {
+    ) -> Result<(SliceJob, Option<parts::PartMeshes>)> {
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let job = SliceJob {
+        let mut job = SliceJob {
             slice_id: Uuid::new_v4().to_string(),
             approval: approval(&tx, approval_id)?,
             plan,
         };
+        let meshes = parts::PartMeshes::freeze(&tx, &mut job)?;
         tx.execute(
             "INSERT INTO slice_jobs(id,approval_id,plan) VALUES (?1,?2,?3)",
             params![job.slice_id, approval_id, serde_json::to_string(&job.plan)?],
@@ -901,7 +927,7 @@ impl Store {
             )?;
         }
         tx.commit()?;
-        Ok(job)
+        Ok((job, meshes))
     }
 
     pub(crate) fn get_slice(&self, id: &str) -> Result<Value> {
@@ -1073,6 +1099,7 @@ impl Slicer {
             plates: input.plates,
             enable_support: input.enable_support,
         };
+        plan.validate_selection()?;
         let id = input.submission_id;
         let presets = input.presets;
         let mut admission = None;
@@ -1091,7 +1118,10 @@ impl Slicer {
                 prior = lookup().await?;
             }
             if let Some((job, saved)) = prior {
-                if job.approval.id != approval_id || job.plan != plan || saved != presets {
+                if job.approval.id != approval_id
+                    || !job.plan.matches_submission(&plan)
+                    || saved != presets
+                {
                     return Err(Error::new(
                         409,
                         "slice_submission_conflict",
@@ -1155,11 +1185,11 @@ impl Slicer {
         // detached task, including when the client hangs up during POST.
         tokio::task::spawn_blocking(move || {
             let _admission = admission;
-            let job = store.create_slice(&approval_id, plan, id.as_deref(), &presets)?;
+            let (job, meshes) = store.create_slice(&approval_id, plan, id.as_deref(), &presets)?;
             let accepted = job.accepted(id.as_deref(), &presets);
             let expected = id.map(|_| presets);
             tokio::task::spawn_blocking(move || {
-                slicer.execute_job(&store, job, permit, lane, expected)
+                slicer.execute_job(&store, job, permit, lane, expected, meshes)
             });
             Ok(accepted)
         })
@@ -1174,9 +1204,10 @@ impl Slicer {
         _permit: OwnedSemaphorePermit,
         lane: Option<UnixStream>,
         presets: Option<SlicePresets>,
+        meshes: Option<parts::PartMeshes>,
     ) {
         let mut files = BTreeMap::new();
-        let outcome = self.capture(store, &job, &mut files, lane, presets);
+        let outcome = self.capture(store, &job, &mut files, lane, presets, meshes.as_ref());
         let ready = outcome.is_ok();
         if let Err(error) = outcome {
             eprintln!("Slice {} failed: {error}", job.slice_id);
@@ -1197,6 +1228,7 @@ impl Slicer {
         files: &mut BTreeMap<String, Vec<u8>>,
         lane: Option<UnixStream>,
         presets: Option<SlicePresets>,
+        meshes: Option<&parts::PartMeshes>,
     ) -> std::result::Result<(), Box<dyn std::error::Error>> {
         let root = match &self.runtime {
             Runtime::Local(..) => store.root(),
@@ -1221,6 +1253,14 @@ impl Slicer {
         let frozen_job = serde_json::to_vec(job)?;
         fs::write(dir.0.join("job.json"), &frozen_job)?;
         fs::write(dir.0.join("model.stl"), &stl)?;
+        let selected = meshes
+            .map(|m| m.inputs(&job.plan))
+            .transpose()
+            .map_err(|e| e.message)?
+            .unwrap_or_default();
+        for (name, data) in &selected {
+            fs::write(dir.0.join(name), data)?;
+        }
         let log_path = dir.0.join(LOG);
         let success = match (&self.runtime, lane) {
             (Runtime::Worker(_), Some(mut socket)) => {
@@ -1247,6 +1287,11 @@ impl Slicer {
         files.insert(LOG.to_owned(), read_file(&log_path)?);
         if !success {
             return Err("Local Bambu Studio adapter failed; see archived slice.log".into());
+        }
+        for (name, data) in &selected {
+            if read_file(&dir.0.join(name))? != *data {
+                return Err("Part STL changed during slicing".into());
+            }
         }
         for (name, expected) in [("job.json", frozen_job), ("model.stl", stl)] {
             if read_file(&dir.0.join(name))? != expected {
@@ -1293,6 +1338,11 @@ impl Slicer {
             }
         }
         let observations = serde_json::from_slice(&read_file(&dir.0.join("observations.json"))?)?;
+        parts::verify_plates(job, &observations, meshes, |name| {
+            serde_json::from_slice(files.get(name).ok_or_else(slice_mismatch)?)
+                .map_err(|_| slice_mismatch())
+        })
+        .map_err(|e| e.message)?;
         let receipt = Receipt {
             schema_version: 1,
             job: job.clone(),
@@ -1386,10 +1436,14 @@ mod feedback_tests {
                 Plate {
                     center_mm: [100.0, 110.0],
                     orientation: Orientation::Upright,
+                    part_id: None,
+                    part_stl_sha256: None,
                 },
                 Plate {
                     center_mm: [104.0, 130.0],
                     orientation: Orientation::FlippedX,
+                    part_id: None,
+                    part_stl_sha256: None,
                 },
             ],
             enable_support: true,

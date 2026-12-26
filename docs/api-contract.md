@@ -576,6 +576,8 @@ Web 先按会话读取未就绪任务，再读取原 `ready` 目录，按切片 
 }
 ```
 
+多件版本可在每盘增加 `part_id`，如 `[{"center_mm":[100,110],"part_id":"Body"},{"center_mm":[104,130],"part_id":"Cover"}]`。名称必须来自本次审批的 `print-parts`。所有盘均省略即整模，每盘一件时每盘都要选，可重复同件。不得传 null、其他版独有工件或由客户端填写 `part_stl_sha256`。API 从不可变归档提取毫米网格，原子保存每盘 `part_id` 与 `part_stl_sha256`。两者均出现在 `job.plan.plates`、`plate_N-input.json` 的 `placement` 及 `slicer_observations.plates`。换工件与换摆放一样须用新提交号。整模沿用既有回执字段。
+
 每次明确发起切片生成一个新的 `submission_id`（小写带连字符的 UUID）。若 202 丢失，用原审批 ID 和原请求重发。API 在该数据目录的全部切片提交中按 UUID 查找，命中后核对原审批、预设、支撑、盘数、盘序、坐标及朝向。省略 `orientation` 等同于 `upright`，省略 `presets` 等同于上面的固定组合。换审批或更改这些值返回 `409 slice_submission_conflict`。首次提交不支持的预设、非法 UUID（包括显式 null）或未知字段返回 `422 bad_input`。兼容旧客户端省略 `submission_id`，每次受理仍创建新作业，回执只有 `job` 和 `state`，无法按请求去重。
 
 回执的 `running` 表示受理时状态。按原 `job.slice_id` 读取 `GET /v1/slices/{id}` 获取当前状态及最终归档。即使作业已完成、失败或重启后标为中断，重放也不再预约 Worker。首次未获预约的 `503` 不写回执，可用原 UUID 重试。Web 用同源标签页的 `sessionStorage` 暂存未核对的提交编号，刷新后需要用户选回原版和原配置再点击提交。换标签页、关闭标签页或清除存储后不保证恢复该编号。工作台不自动重发、确认或入队。

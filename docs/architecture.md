@@ -318,7 +318,10 @@ flowchart LR
 
 ```mermaid
 flowchart LR
+    Parts["同版 manifest、几何索引、STL"] -->|逐面提取 · 校验每件摘要| Form
     Form["切片表单"] -->|"按原版、计划、预设保留本标签请求编号"| Submit["审批后提交"]
+    Submit -->|"分件计划 · 存工件 ID 和 STL 摘要"| Freeze["按盘号传入各件的独立 STL"]
+    Freeze -->|按工件核对输入、导出几何与逐盘凭证| List
     Submit -->|"已核对的 202"| Received["记住该作业并清除对应待收回执"]
     Submit -->|"回执未知，保留编号"| List["按会话读取任务与已就绪归档"]
     Received --> List

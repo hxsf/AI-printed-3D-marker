@@ -544,7 +544,10 @@ capture 可引用明确 `ready` slice job 的盘号，经批准关联验证其 p
 ```mermaid
 flowchart LR
     Preview["冻结的 bound CAD 预览"] -->|打开准备切片或明确选版| Target["工作台固定目标 UUID 与 manifest"]
-    Target -->|当前编辑区同版 GLB 与画布就绪| Submit["用户点击审批"]
+    Target -->|多件 · 本版清单核验| Modes{"明确选择整模或分件"}
+    Modes -->|整模或每盘均选一件 · 同版画布就绪| Submit
+    Modes -->|来源失效或选件不完整| Target
+    Target -->|单件 · 当前编辑区同版 GLB 与画布就绪| Submit["用户点击审批"]
     Target -->|缺档、切走、加载中或失败| Blocked["禁止提交"]
     Blocked -->|恢复原版或显式重选后重新核对| Target
     Submit -->|"API 核对所选 UUID 和 manifest 摘要"| Approved["不可变模型审批"]
@@ -554,7 +557,7 @@ flowchart LR
     Request -->|"未收到有效回执"| Unknown["原标签保留提交 UUID，GET 复核任务"]
     Unknown -->|"用户明确按原配置重试"| Request
     Request -->|"同 UUID 换审批或配置"| Conflict["409，保留原作业"]
-    Request -->|"新请求获准执行，原子写入"| Running["切片作业 running"]
+    Request -->|"新请求获准执行 · 同事务绑定各盘工件与摘要"| Running["切片作业 running"]
     Running -->|"同次 CLI 输出核对模型摆放、首层足迹及盘绑定后原子归档"| Ready["作业 ready · 凭证与资产"]
     Running -->|"执行或归档失败、服务重启发现中断"| Failed["作业 failed · 可读诊断"]
     Ready -->|"核对凭证、3MF、各盘 G-code 及归档字节"| Confirmed["不可变切片确认"]
