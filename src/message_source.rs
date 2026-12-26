@@ -236,9 +236,9 @@ pub(crate) fn bind_answer(
     };
     if pending_clarification(&prior) != Some(ClarificationNeed::SourceQuestion)
         || prior["session_id"] != sid
-        || current["current_attempt_id"] != question
+        || (current["current_attempt_id"] != question
+            && current["recoverable_question_id"] != question)
         || current["input_revision"] != context.expected_input_revision
-        || prior["input_revision"] != context.expected_input_revision
         || built.unwrap_or(&prior["base_preview_id"]).as_str() != context.base_preview_id.as_deref()
         || context.correction_of.is_some()
     {
@@ -377,7 +377,18 @@ pub(crate) fn accept(
         outcome["context_sources"] = sources;
     }
     selection.bind_turn(conn, id, record, context, &mut outcome)?;
-    conn.execute("DELETE FROM model_questions WHERE session_id=?1", [sid])?;
+    if let Some(question) = &context.clarification_of {
+        // The original selection and receipts stay on the ask. A new
+        // submission replaces any failed claim and requires fresh consent
+        // if it, too, fails. A replay never gets this far.
+        conn.execute(
+            "INSERT OR REPLACE INTO model_question_claims(question_id,answer_id,head_preview_id)
+                SELECT ?1,?2,current_preview_id FROM sessions WHERE id=?3",
+            params![question, id, sid],
+        )?;
+    } else {
+        conn.execute("DELETE FROM model_questions WHERE session_id=?1", [sid])?;
+    }
     save_dispatch(conn, record, context, &outcome, Some(id))
 }
 
@@ -566,7 +577,7 @@ fn initial_message(
     }
     if let Some(id) = &context.clarification_of {
         let prior = attempt(conn, id)?;
-        if current["current_attempt_id"] != *id
+        if (current["current_attempt_id"] != *id && current["recoverable_question_id"] != *id)
             || prior["session_id"] != sid
             || prior["goal"]
                 .as_str()

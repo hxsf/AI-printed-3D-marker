@@ -9,6 +9,7 @@ struct Step {
     marks: Value,
     generation: Option<String>,
     answer_to: Option<String>,
+    recovered_revision: Option<i64>,
     restored: bool,
     question: Option<String>,
     after_build: bool,
@@ -40,7 +41,8 @@ pub(super) fn request(
                       AND json_extract(a.checkpoint,'$.provider_tool')='ask'
                       AND json_extract(a.checkpoint,'$.message_id')=m.id
                      THEN json_extract(a.checkpoint,'$.question') END,
-                json_type(a.checkpoint,'$.after_build_preview_id') IS NOT NULL
+                json_type(a.checkpoint,'$.after_build_preview_id') IS NOT NULL,
+                json_extract(i.outcome,'$.recovered_question_revision')
            FROM attempts a JOIN conversation_source_inputs i ON i.attempt_id=a.id
            JOIN conversation_messages m ON m.id=i.message_id AND m.session_id=a.session_id
            LEFT JOIN model_turns t ON t.attempt_id=a.id
@@ -80,6 +82,7 @@ pub(super) fn request(
                         restored: r.get(5)?,
                         question: r.get(6)?,
                         after_build: r.get(7)?,
+                        recovered_revision: r.get(8)?,
                     })
                 },
             )
@@ -95,7 +98,13 @@ pub(super) fn request(
     let mut rev = revision;
     let mut in_response_to = None;
     while let Some(id) = &step.answer_to {
-        rev = rev.checked_sub(1).filter(|n| *n > 0).ok_or_else(stale)?;
+        // The immutable dispatch names the original ask across failed
+        // answers. Never copy a failed draft into the correction history.
+        rev = step
+            .recovered_revision
+            .or_else(|| rev.checked_sub(1))
+            .filter(|n| *n > 0 && *n < rev)
+            .ok_or_else(stale)?;
         let parent = accepted(id, rev)?;
         let prior = parent.marks.as_array().ok_or_else(stale)?;
         let question = parent

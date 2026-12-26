@@ -337,6 +337,15 @@ CREATE TABLE IF NOT EXISTS model_questions (
     resume TEXT NOT NULL
 );
 
+-- A submitted answer occupies the ask until it produces a result. A failed
+-- answer may be replaced only after consent for this exact session cursor.
+CREATE TABLE IF NOT EXISTS model_question_claims (
+    question_id TEXT PRIMARY KEY REFERENCES model_questions(attempt_id) ON DELETE CASCADE,
+    answer_id TEXT NOT NULL UNIQUE REFERENCES model_turns(attempt_id),
+    head_preview_id TEXT REFERENCES previews(id),
+    authorized INTEGER NOT NULL DEFAULT 0 CHECK(authorized IN (0,1))
+);
+
 -- Explicit HTTP user-operation records, bounded independently of Agent events.
 CREATE TABLE IF NOT EXISTS feedback_actions (
     sequence INTEGER PRIMARY KEY AUTOINCREMENT,

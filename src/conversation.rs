@@ -829,8 +829,14 @@ pub(crate) fn persist(
         && let Some(question) = context.clarification_of.as_deref()
     {
         // Replay above never needs a second grant. Only fresh answers can
-        // consume the active question, under this same write transaction.
-        crate::provider::Selection::bind_question(&tx, model.as_deref_mut(), &sid, question)?;
+        // claim the active question, under this same write transaction.
+        crate::provider::Selection::bind_question(
+            &tx,
+            model.as_deref_mut(),
+            &sid,
+            question,
+            context.expected_input_revision,
+        )?;
         let added = message_source::bind_answer(&tx, &sid, question, context, &mut attachments)?;
         if input.text.trim().is_empty() && added == 0 {
             return Err(Error::invalid("请补充文字或勾选新标注。"));
@@ -890,6 +896,22 @@ pub(crate) fn persist(
     }
     tx.commit()?;
     Ok((true, record))
+}
+
+#[cfg(test)]
+pub(crate) fn prepared_for_test(
+    sid: &str,
+    payload: Value,
+    attachments: Vec<Value>,
+) -> PreparedMessage {
+    let input: MessageInput = serde_json::from_value(payload).unwrap();
+    PreparedMessage {
+        sid: sid.into(),
+        digest: hash(&serde_json::to_vec(&input).unwrap()),
+        input: Arc::new(input),
+        attachments,
+        received: None,
+    }
 }
 
 #[cfg(test)]

@@ -47,17 +47,20 @@ impl Selection {
             }
             None
         } else if let Some(question) = &context.clarification_of {
-            // The live question grant is consumed after this binding. Keep
-            // only the fact of explicit reauthorization on the accepted link.
-            let (previous, restored): (Option<String>, bool) = db.query_row(
+            // A failed answer advances the session, not the original ask.
+            // A future redo follows only the accepted, explicitly restored link.
+            let (previous, restored, revision): (Option<String>, bool, i64) = db.query_row(
                 "SELECT CASE WHEN json_type(a.checkpoint,'$.after_build_preview_id') IS NULL
-                             THEN t.previous END, t.generation<>q.generation
+                             THEN t.previous END, t.generation<>q.generation, a.input_revision
                    FROM model_turns t JOIN attempts a ON a.id=t.attempt_id
                    JOIN model_questions q ON q.attempt_id=t.attempt_id
                   WHERE t.attempt_id=?1 AND q.generation=?2 AND q.session_id=?3",
                 params![question, generation, message["session_id"].as_str()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )?;
+            if revision < context.expected_input_revision {
+                outcome["recovered_question_revision"] = json!(revision);
+            }
             if restored {
                 outcome["question_reauthorized"] = json!(true);
                 None

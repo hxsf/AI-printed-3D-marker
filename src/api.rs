@@ -428,6 +428,7 @@ async fn read_attempt(State(s): State<Arc<Store>>, Path(id): Path<String>) -> Re
             .ok_or_else(Error::missing)?
             .to_owned();
         review_history::project_build_reviews(&conn, &sid, std::slice::from_mut(&mut attempt))?;
+        review_history::project_failed_answers(&conn, &sid, std::slice::from_mut(&mut attempt))?;
         Ok(Json(attempt))
     })
     .await

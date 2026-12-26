@@ -8,6 +8,7 @@
 flowchart LR
     Web["共享 Web · 各项目和会话"] --> API["共享 API · project_sessions 定位项目"]
     API --> DB["SQLite 与 Git · 会话、检查点和归档"]
+    API -->|失败补答用当前修订显式恢复| Q["SQLite · 原追问与在途回答"]
     API <-->|私有 Unix socket| M["受信 manager · 连接 rootless Docker"]
     Web -. 只读运行状态 .-> API
     API -. 仅尝试连接 · 不发送命令 .-> M

@@ -242,7 +242,7 @@ fn apply(store: &Store, provider: &Provider, action: Settings) -> Result<Json<Va
                 key,
                 version: uuid::Uuid::new_v4().to_string(),
             };
-            next.activate(&db, state.is_none())?;
+            next.activate(&db)?;
             *state = Some(next);
         }
     }

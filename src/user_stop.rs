@@ -250,6 +250,8 @@ impl Store {
         }
         fence(&tx, aid, revision, true)?;
         finish_attempt(&tx, aid, sid, "failed")?;
+        // Stopping is explicit abandonment, not a retryable model error.
+        tx.execute("DELETE FROM model_questions WHERE session_id=?1", [sid])?;
         let request = event(
             &tx,
             sid,

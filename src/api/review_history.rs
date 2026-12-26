@@ -96,6 +96,14 @@ fn history(conn: &Connection, sid: &str, page: Page) -> Result<Value> {
         )?;
         updates.clone_from(&owners);
     }
+    // Repeated failed answers can push their original ask off the page.
+    // Pin only that exact attempt without moving the pagination cursor.
+    if page.before_revision.is_none()
+        && let Some(ask) = status["recoverable_question_id"].as_str()
+    {
+        owners.insert(ask.to_owned());
+        updates.insert(ask.to_owned());
+    }
     // Keep the last good model even after many attempts without an output.
     // A clarification may also be pinned to a much older branch.
     let current = if page.before_revision.is_none() && page.after.is_none() {
@@ -191,6 +199,7 @@ fn attempts(conn: &Connection, sid: &str, ids: &str) -> Result<Vec<Value>> {
         result.push(view);
     }
     project_build_reviews(conn, sid, &mut result)?;
+    project_failed_answers(conn, sid, &mut result)?;
     Ok(result)
 }
 
@@ -231,6 +240,41 @@ pub(super) fn project_build_reviews(
             && attempt["input_revision"] == revision
         {
             attempt["build_review"] = json!(row.get::<_, String>(2)?);
+        }
+    }
+    Ok(())
+}
+
+// A build may replace its provisional goal before failing. Keep the answer
+// tied to the immutable dispatch rather than extracting text from that goal.
+pub(super) fn project_failed_answers(
+    conn: &Connection,
+    sid: &str,
+    views: &mut [Value],
+) -> Result<()> {
+    let mut failed = views
+        .iter_mut()
+        .filter(|v| v["state"] == "failed")
+        .map(|v| (v["id"].as_str().unwrap().to_owned(), v))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    if failed.is_empty() {
+        return Ok(());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT i.attempt_id,i.message_id,json_extract(i.context,'$.clarification_of')
+           FROM conversation_source_inputs i JOIN conversation_messages m ON m.id=i.message_id
+          WHERE m.session_id=?1 AND i.attempt_id IN (SELECT value FROM json_each(?2))
+            AND json_type(i.context,'$.clarification_of')='text'
+            AND json_extract(i.outcome,'$.status')='accepted'
+            AND json_extract(i.outcome,'$.attempt_id')=i.attempt_id",
+    )?;
+    let ids = serde_json::to_string(&failed.keys().collect::<Vec<_>>())?;
+    let mut rows = stmt.query(params![sid, ids])?;
+    while let Some(row) = rows.next()? {
+        if let Some(view) = failed.get_mut(&row.get::<_, String>(0)?) {
+            view["source_dialogue"] = json!({"message_id":row.get::<_, i64>(1)?,
+                "clarification_of":row.get::<_, String>(2)?});
+            view["goal"] = json!("");
         }
     }
     Ok(())

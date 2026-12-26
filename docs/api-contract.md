@@ -380,7 +380,9 @@ curl -fsS "$API/v1/attempts/$ATTEMPT/previews/$PREVIEW_B/supplements" \
 
 服务端先查幂等回执，再核对当前提问和设置代次。SQLite 每个会话只保留当前问题、原选区对应的观察、必要测量和最后源码窗口的位置。凭据只在内存，重启后先配置原服务和模型。恢复资格使用规范化 Base URL 和模型 ID 的联合摘要，不记录 Key 或 Key 摘要。
 
-`POST /v1/sessions/{id}/questions/{attempt_id}/resume` 需要工作台口令与当前设置代次请求头。发 `{"action":"status"}`，返回 `session_id`、`attempt_id` 和 `status`。同代可答为 `ready`，重启后首次保存的服务与模型匹配时为 `authorization_required`，仅用户明确操作再发 `{"action":"authorize"}` 恢复这一问。接口不发送消息、不调用模型或 CAD。清空、再次保存设置、问题被替代或目标不符为 `stale`。实际发送时再次校验原消息、版本、提交、修订与勾选顺序，未授权的续答报 `409 source_clarification_stale`。浏览器无需重发源码片段或模型历史。
+`POST /v1/sessions/{id}/questions/{attempt_id}/resume` 需要工作台口令与当前设置代次请求头。发 `{"action":"status"}`，返回 `session_id`、`attempt_id` 和 `status`。同代可答为 `ready`，重启或重新保存后服务与模型匹配时为 `authorization_required`，仅用户明确操作再发 `{"action":"authorize"}` 恢复这一问。接口不发送消息、不调用模型或 CAD。清空配置、更换服务或模型、问题被替代或目标不符为 `stale`。实际发送时再次校验原消息、版本、提交、修订与勾选顺序，未授权的续答报 `409 source_clarification_stale`。浏览器无需重发源码片段或模型历史。
+
+受理补答只占用原问题。若补答失败、没有新预览、会话仍在这次失败且当前预览未变化，`status.recoverable_question_id` 指向原问题。`source_dialogue.clarification_of` 将失败的答复记录关联至该问题。对原问题的 `status` 与 `authorize` 请求都要带 `expected_input_revision`，值取失败后的当前会话修订。重新发出时仍指定原 `clarification_of`、原目标与当前修订，使用新提交 ID。旧提交 ID 只返回原回执。成功、转为新问题、另发任务或主动停止会消费原恢复点。再次失败需重新授权。
 
 API 冻结 `managed-source-root/v1` 检查点，协调 Agent 在本次尝试目录写入源码并调用私有 `build-source`。API 对照已接受消息、会话、修订及完整源码，沿用无挂载的 CAD runner。首次预览的 `base_preview_id` 与 Git 父提交均为 null，CAD 的 `model_uid` 由会话给出。根版可继续作为已有源码编辑的明确基准。原生版本的 CAD 身份标记为 `managed-freecad-v1`，保留 `model.FCStd`。清单中的 `native` 绑定原生文件摘要、重开后导出的 BREP 摘要、结果特征和原生可编辑尺寸。归档缺项即失败。
 

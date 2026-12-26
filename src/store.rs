@@ -491,7 +491,10 @@ BEGIN SELECT RAISE(ABORT,'Parameter confirmations are immutable'); END;")?;
             let prior = attempt(tx, id)?;
             if let Some(goal) = ProjectDialogue::read(prior["goal"].as_str().unwrap()) {
                 let need = pending_clarification(&prior);
-                if need == Some(ClarificationNeed::SourceQuestion) {
+                if need == Some(ClarificationNeed::SourceQuestion)
+                    || (reply_to.is_some()
+                        && current["recoverable_question_id"].as_str() == reply_to)
+                {
                     // Managed ask is explicit. “Send separately” must start with no old context.
                     clarification_of = reply_to.map(str::to_owned);
                 } else if prior["state"] == "running" {
@@ -1187,10 +1190,14 @@ pub(crate) fn insert_session(tx: &Connection) -> Result<String> {
 }
 
 pub(crate) fn session(conn: &Connection, sid: &str) -> Result<Value> {
-    conn.query_row("SELECT s.model_uid,s.input_revision,s.current_attempt_id,s.current_preview_id,s.state,a.checkpoint FROM sessions s LEFT JOIN attempts a ON a.id=s.current_attempt_id WHERE s.id=?1", [sid], |r| {
+    let (mut session, failed) = conn.query_row("SELECT s.model_uid,s.input_revision,s.current_attempt_id,s.current_preview_id,s.state,a.checkpoint,a.state IS 'failed' FROM sessions s LEFT JOIN attempts a ON a.id=s.current_attempt_id WHERE s.id=?1", [sid], |r| {
         let checkpoint = r.get::<_,Option<String>>(5)?.map(parse).transpose()?;
-        Ok(json!({"id":sid,"model_uid":r.get::<_,String>(0)?,"input_revision":r.get::<_,i64>(1)?,"current_attempt_id":r.get::<_,Option<String>>(2)?,"current_preview_id":r.get::<_,Option<String>>(3)?,"state":r.get::<_,String>(4)?,"checkpoint":checkpoint}))
-    }).optional()?.ok_or_else(Error::missing)
+        Ok((json!({"id":sid,"model_uid":r.get::<_,String>(0)?,"input_revision":r.get::<_,i64>(1)?,"current_attempt_id":r.get::<_,Option<String>>(2)?,"current_preview_id":r.get::<_,Option<String>>(3)?,"state":r.get::<_,String>(4)?,"checkpoint":checkpoint}), r.get::<_, bool>(6)?))
+    }).optional()?.ok_or_else(Error::missing)?;
+    if failed && let Some(question) = crate::provider::questions::recoverable(conn, sid)? {
+        session["recoverable_question_id"] = json!(question);
+    }
+    Ok(session)
 }
 
 pub(crate) fn attempt(conn: &Connection, aid: &str) -> Result<Value> {
@@ -1405,6 +1412,11 @@ pub(crate) fn finish_attempt_as(
         params![state, aid],
     )?;
     conn.execute("UPDATE sessions SET state='idle' WHERE id=?1", [sid])?;
+    // A completed reply, archived result, superseding intent or new ask
+    // consumes the old claim. A new ask is saved later in this transaction.
+    if state != "failed" || crate::provider::questions::recoverable(conn, sid)?.is_none() {
+        conn.execute("DELETE FROM model_questions WHERE session_id=?1", [sid])?;
+    }
     event(
         conn,
         sid,
