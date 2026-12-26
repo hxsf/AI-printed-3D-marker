@@ -87,10 +87,10 @@ export async function downloadFile(session: string, message: number, file: FileR
   if (!validFile(file, session) || !Number.isSafeInteger(message)) throw new Error('文件回执不匹配。')
   const url = `/v1/sessions/${encodeURIComponent(session)}/messages/${message}/files/${file.file_id}`
   const bytes = await loadVerifiedBytes(url, file, AbortSignal.timeout(30000))
-  saveStep(bytes, downloadName(file))
+  saveArchiveFile(bytes, downloadName(file))
 }
 
-export function saveStep(bytes: ArrayBuffer, name: string) {
+export function saveArchiveFile(bytes: ArrayBuffer, name: string) {
   const link = document.createElement('a')
   link.href = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }))
   try {

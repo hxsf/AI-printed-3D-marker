@@ -1,6 +1,8 @@
-import { Box, ChevronDown, Layers2, Play } from 'lucide-react'
-import { useLayoutEffect, useRef, useSyncExternalStore } from 'react'
+import { Box, ChevronDown, Download, Layers2, Play } from 'lucide-react'
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Preview, SessionAttempt, SessionEvent } from './api'
+import { archiveContextAvailable, archiveContextMessage, assetUrl, loadVerifiedArtifact } from './api'
+import { saveArchiveFile } from './messageFiles'
 import type { LiveFeed } from './sessionStream'
 import { stopStatus } from './useAttemptStop'
 import { previewName } from './names'
@@ -87,6 +89,36 @@ function OperationLog({ events, density, summary, stopped }: {
   </details>
 }
 
+function StlDownload({ preview }: { preview: Preview }) {
+  const [state, setState] = useState<'ready' | 'checking' | 'error'>('ready')
+  const active = useRef<AbortController | null>(null)
+  useLayoutEffect(() => () => active.current?.abort(), [])
+  if (preview.binding_status !== 'bound' || !preview.cad_identity || !assetUrl(preview, 'model.stl')) return null
+  async function download() {
+    if (active.current) return
+    const request = new AbortController()
+    active.current = request
+    setState('checking')
+    try {
+      const bytes = await loadVerifiedArtifact(preview, 'model.stl', request.signal)
+      request.signal.throwIfAborted()
+      saveArchiveFile(bytes, `CAD-r${preview.input_revision}-${preview.id}.stl`)
+      setState('ready')
+    } catch {
+      if (!request.signal.aborted) setState('error')
+    } finally {
+      active.current = null
+    }
+  }
+  return <div className="step-download">
+    <button type="button" className="review-action" onClick={download} disabled={state === 'checking'}>
+      <Download size={14}/>{state === 'checking' ? '正在核对归档…' : `下载修订 ${preview.input_revision} 的整模 STL`}
+    </button>
+    {state === 'error' && <small role="alert" className="error-text">{archiveContextAvailable()
+      ? '无法核对该版 STL，未下载。请刷新后重试。' : archiveContextMessage}</small>}
+  </div>
+}
+
 export function PreviewCard({ preview, onOpen, active, caption = '查看预览', materials, openMaterial }: {
   preview: Preview; onOpen: () => void; active: boolean; caption?: string; materials?: PreviewMaterial[]; openMaterial?: OpenMaterialSection
 }) {
@@ -96,6 +128,7 @@ export function PreviewCard({ preview, onOpen, active, caption = '查看预览',
     <span>{previewName(preview)}<small>{caption}</small></span>
     <Play className="preview-play" size={14}/>
   </button>
+    <StlDownload key={preview.id} preview={preview}/>
     {!!materials?.length && <ul className="preview-materials" aria-label={`补充材料 · ${previewName(preview)}`} data-preview-id={preview.id}>
       {materials.map(item => <li key={item.id} data-material-kind={item.kind}>
         {item.kind === 'text' ? <p className="conversation-reply">{item.text}</p>

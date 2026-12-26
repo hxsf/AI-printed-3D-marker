@@ -328,7 +328,7 @@ export async function cadQuery<T extends { schema: string }>(
 
 export function assetUrl(preview: Preview, name: string) {
   const artifact = preview.snapshot?.artifacts.find(item => item.name === name)
-  const path = `${previewPath(preview.id)}/artifacts/${name}`
+  const path = name === 'model.stl' ? `${previewPath(preview.id)}/model.stl` : `${previewPath(preview.id)}/artifacts/${name}`
   return artifact?.download_url === path ? path : undefined
 }
 

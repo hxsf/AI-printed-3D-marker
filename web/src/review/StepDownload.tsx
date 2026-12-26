@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Download } from 'lucide-react'
 import { archivedAttempt, archiveContextAvailable, archiveContextMessage, assetUrl, loadVerifiedArtifact, sameIdentity } from './api'
 import type { Preview, SessionReview } from './api'
-import { saveStep } from './messageFiles'
+import { saveArchiveFile } from './messageFiles'
 
 // A finished Worker archive is distinct from an uploaded STEP attachment
 // or a frozen import. Never derive a file from the active tab or from the
@@ -70,7 +70,7 @@ export function StepDownload({ session, preview, managedParent, messageId }: {
       }
       const model = await loadVerifiedArtifact(preview, 'model.step', signal)
       signal.throwIfAborted()
-      saveStep(model, `CAD-r${preview.input_revision}-${preview.id}.step`)
+      saveArchiveFile(model, `CAD-r${preview.input_revision}-${preview.id}.step`)
       setState('saved')
     } catch {
       if (!controller.signal.aborted) setState('error')
