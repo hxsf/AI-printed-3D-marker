@@ -665,6 +665,38 @@ fn validate_index(
     Ok(entries)
 }
 
+/// Reuse the exact triangle bytes shown in review. The archived index is
+/// already a partition by CAD face, even if faces of different parts interleave.
+pub(crate) fn print_meshes(
+    index: &Value,
+    identity: &Value,
+    stl: &[u8],
+) -> Result<BTreeMap<String, Vec<u8>>> {
+    let root = string(&identity["part_id"], "root part")?;
+    let names = indexed_parts(index, root)?;
+    let entries = validate_index(index, identity, stl, &names)?;
+    let mut meshes = BTreeMap::new();
+    if names.len() == 1 {
+        return Ok(meshes);
+    }
+
+    let mut cursor = 84;
+    for face in entries.iter().filter(|entry| entry.kind == "face") {
+        let part = string(&face.reference["part_id"], "face owner")?;
+        let end = cursor + 50 * face.count; // validate_index checked length and exact partition
+        meshes
+            .entry(part.to_owned())
+            .or_insert_with(|| stl[..84].to_vec())
+            .extend_from_slice(&stl[cursor..end]);
+        cursor = end;
+    }
+    for mesh in meshes.values_mut() {
+        let count = ((mesh.len() - 84) / 50) as u32;
+        mesh[80..84].copy_from_slice(&count.to_le_bytes());
+    }
+    Ok(meshes)
+}
+
 fn read_u32(bytes: &[u8], offset: usize) -> Result<usize> {
     let end = offset
         .checked_add(4)

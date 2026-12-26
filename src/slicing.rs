@@ -16,6 +16,8 @@ use std::{
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
+mod parts;
+
 const MAX_FILE: u64 = 24 * 1024 * 1024;
 const MAX_ARCHIVE: u64 = 64 * 1024 * 1024;
 const LOG: &str = "slice.log";

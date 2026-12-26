@@ -541,6 +541,7 @@ API 只为已确认 Agent 启动、已关闭私有 socket、实际执行与停�
 
 | 方法和路径 | 请求与结果 |
 | --- | --- |
+| `GET /v1/previews/{id}/print-parts` | 核对该预览的清单、毫米单位、几何索引和二进制 STL。返回 `preview_id`、`manifest_sha256`、`model_stl_sha256`、`units:"mm"`、`parts:[{part_id,part_stl_sha256,triangle_count}]`。每件按索引中的面顺序拼接原三角记录，只重写三角数。单件返回空列表。查询不会审批、重建或切片。 |
 | `POST /v1/previews/{id}/approve` | 传 `{"manifest_sha256":"<已查看的快照摘要>"}`，返回 `200` 和 `id`、`preview_id`、`manifest_sha256`、`model_stl_sha256`。重复同一审批返回原记录。未绑定的旧数据或摘要不符返回 `409 preview_mismatch`。 |
 | `POST /v1/model-approvals/{id}/slices` | 审批 ID 必须已存在。传下列提交 UUID、预设、摆放及支撑配置。首次受理与同一请求重放都返回 `202` 和原受理回执，含 `submission_id`、`presets`、`job: {slice_id, approval, plan}`、`state: "running"`。其他新作业占用切片槽时返回 `503 slice_busy`。 |
 | `GET /v1/sessions/{sid}/slices?limit=100&after=<UUID>` | 只读该会话的 `ready` 切片目录，返回 `{"items":[{"slice_id":"…","preview_id":"…","session_id":"…"}],"next_after":"…"}`。`after` 可省略；无下一页时 `next_after` 为 null。通过审批关联到同会话预览，不返回其他会话、日志或刀路。 |

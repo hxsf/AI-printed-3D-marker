@@ -218,6 +218,10 @@ fn router_with_worker(
         .merge(crate::projects::routes())
         .merge(crate::message_files::routes())
         .merge(feedback_routes())
+        .route(
+            "/v1/previews/{id}/print-parts",
+            get(print_parts).layer(middleware::from_fn(no_store)),
+        )
         .route("/v1/previews/{id}/approve", post(approve_model))
         .route("/v1/model-approvals/{id}/slices", post(start_slice))
         .route(
@@ -1014,6 +1018,13 @@ async fn list_events(
 #[serde(deny_unknown_fields)]
 struct ApproveModel {
     manifest_sha256: String,
+}
+
+async fn print_parts(
+    State(store): State<Arc<Store>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    Ok(Json(run(store, move |s| s.print_parts(&id)).await?))
 }
 
 async fn approve_model(
