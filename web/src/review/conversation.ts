@@ -115,6 +115,7 @@ export interface SourceAsk {
   resume?: ReturnType<typeof useQuestionResume>
   binding?: {
     base: Preview | null; original: Message; picks: Attachment[]; context: SourceContext; question: string
+    failedAnswer?: Message
     decision: NonNullable<Pending['sourceAnswer']>['decision']
   }
 }
@@ -130,11 +131,15 @@ function resolveSourceAsk(session: SessionReview | undefined, messages: Message[
   if (!id) return
   const unresolved = { id }
   const attempt = session.attempts[id]
-  if (!ready || session.status.id !== session.id || !attempt || attempt.session_id !== session.id ||
+  const revision = session.status.input_revision
+  const recovering = id === session.status.recoverable_question_id
+  if (!ready || id !== current || session.status.id !== session.id || session.status.state !== 'idle' ||
+      !attempt || attempt.id !== id || attempt.session_id !== session.id ||
       attempt.source_dialogue?.clarification?.need !== 'source_question' || attempt.state !== 'awaiting_input')
     return unresolved
-  if (!retry && (id !== current || attempt.input_revision !== session.status.input_revision ||
-      messages.some(m => m.source_context?.clarification_of === id && m.source_dispatch?.status === 'accepted')))
+  if ((recovering ? attempt.input_revision >= revision : attempt.input_revision !== revision) ||
+      messages.some(m => m.source_context?.clarification_of === id && m.source_dispatch?.status === 'accepted' &&
+        (!recovering || m.source_context.expected_input_revision >= revision)))
     return unresolved
   const original = messages.find(m => m.id === attempt.source_dialogue?.message_id)
   const dispatch = original?.source_dispatch
@@ -173,12 +178,32 @@ function resolveSourceAsk(session: SessionReview | undefined, messages: Message[
   const commit = base?.source_commit_id ?? null
   if (retry && (retry.sessionId !== session.id || retry.decision !== dispatch.decision ||
       frozen?.base_preview_id !== target || frozen.source_commit_id !== commit ||
-      frozen.expected_input_revision !== attempt.input_revision || frozen.clarification_of !== id || frozen.correction_of))
+      frozen.expected_input_revision !== revision || frozen.clarification_of !== id || frozen.correction_of))
     return unresolved
   const picks = after === undefined ? original.attachments : []
-  return { id, binding: { base, original, picks, question: attempt.source_dialogue.clarification.message, decision: dispatch.decision, context: {
+  // Recover the original question only when the API links it to this failed
+  // answer. An older failed answer or a missing POST receipt cannot reopen it.
+  let failedAnswer: Message | undefined
+  if (recovering) {
+    const failedId = session.status.current_attempt_id
+    const failed = failedId && session.attempts[failedId]
+    if (!failed || failed.id !== failedId || failed.session_id !== session.id || failed.state !== 'failed' ||
+        failed.input_revision !== revision || failed.base_preview_id !== target ||
+        failed.source_dialogue?.clarification_of !== id) return unresolved
+    failedAnswer = messages.find(m => m.id === failed.source_dialogue?.message_id)
+    const answer = failedAnswer?.source_context
+    const accepted = failedAnswer?.source_dispatch
+    if (!failedAnswer || failedAnswer.session_id !== session.id ||
+        answer?.clarification_of !== id || answer.expected_input_revision + 1 !== revision ||
+        answer.base_preview_id !== target || answer.source_commit_id !== commit || answer.correction_of ||
+        accepted?.status !== 'accepted' || accepted.attempt_id !== failedId || accepted.decision !== dispatch.decision ||
+        accepted.base_preview_id !== target || accepted.source_commit_id !== commit ||
+        (base ? !savedPicksMatch(base, failedAnswer.attachments) : failedAnswer.attachments.length > 0) ||
+        picks.some((item, i) => item.id !== failedAnswer?.attachments[i]?.id)) return unresolved
+  }
+  return { id, binding: { base, original, picks, failedAnswer, question: attempt.source_dialogue.clarification.message, decision: dispatch.decision, context: {
     base_preview_id: target, source_commit_id: commit,
-    expected_input_revision: attempt.input_revision, clarification_of: id,
+    expected_input_revision: revision, clarification_of: id,
   } } }
 }
 
@@ -393,7 +418,7 @@ export function useConversation(session?: SessionReview, projectId?: string) {
   const local = useRef(new Map<string, { id: string; file: File; started?: boolean }>())
   const current = session?.status.current_attempt_id ? session.attempts[session.status.current_attempt_id] : undefined
   const asking = current?.state === 'awaiting_input' && current.source_dialogue?.clarification?.need === 'source_question'
-    ? current.id : undefined
+    ? current.id : session?.status.recoverable_question_id
   // A tool turn accepted in another tab advances the input revision even
   // when it never asks a question. Only advance from a complete server page,
   // never from a local POST receipt that may skip another sender's message.
@@ -431,7 +456,8 @@ export function useConversation(session?: SessionReview, projectId?: string) {
     message.session_id === sessionId && message.submission_id === draft.pending?.payload.submission_id)
   const sourceAsk = knownAnswer ? undefined : resolveSourceAsk(session, messages, draft, !!history.data && !history.error, asking)
   const resumable = sourceAsk?.binding && sourceAsk.id === asking && session?.projectId === projectId
-  const resume = useQuestionResume(sessionId, resumable ? asking : undefined)
+  const resume = useQuestionResume(sessionId, resumable ? asking : undefined,
+    sourceAsk?.binding?.failedAnswer ? session?.status.input_revision : undefined)
   if (sourceAsk && resumable) sourceAsk.resume = resume
   const selection = sessionId ? local.current.get(sessionId) : undefined
   const file = selection && selection.id === draft.file?.id ? selection.file : undefined

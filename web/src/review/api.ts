@@ -101,6 +101,7 @@ export interface SessionAttempt {
   input_revision: number
   goal: string
   state: 'running' | 'superseded' | 'completed' | 'failed' | 'awaiting_input'
+  build_review?: 'draft' | 'incomplete' | 'reply'
   archived_worker_build?: boolean
   acceptance_event?: SessionEvent
   submission_id?: string
@@ -125,6 +126,7 @@ export interface SessionState {
   input_revision: number
   current_attempt_id: string | null
   current_preview_id: string | null
+  recoverable_question_id?: string
   state: 'idle' | 'running'
 }
 
@@ -266,7 +268,9 @@ async function loadSession(source: SessionSource, signal: AbortSignal, previous:
         status.input_revision === current.status.input_revision && status.state === current.status.state &&
         status.current_attempt_id === current.status.current_attempt_id &&
         status.current_preview_id === current.status.current_preview_id &&
+        status.recoverable_question_id === current.status.recoverable_question_id &&
         page.attempts.every(a => current!.attempts[a.id]?.state === a.state &&
+          current!.attempts[a.id]?.build_review === a.build_review &&
           current!.attempts[a.id]?.archived_worker_build === a.archived_worker_build)) return current
 
     const prior = current

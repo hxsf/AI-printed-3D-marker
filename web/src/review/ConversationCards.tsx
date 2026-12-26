@@ -1,7 +1,7 @@
 import { Box, ChevronDown, Download, Layers2, Play } from 'lucide-react'
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
-import type { Preview, SessionAttempt, SessionEvent } from './api'
-import { archiveContextAvailable, archiveContextMessage, assetUrl, loadVerifiedArtifact } from './api'
+import type { Preview, SessionAttempt, SessionEvent, SessionReview } from './api'
+import { archivedAttempt, archiveContextAvailable, archiveContextMessage, assetUrl, loadVerifiedArtifact } from './api'
 import { saveArchiveFile } from './messageFiles'
 import type { LiveFeed } from './sessionStream'
 import { stopStatus } from './useAttemptStop'
@@ -119,15 +119,24 @@ function StlDownload({ preview }: { preview: Preview }) {
   </div>
 }
 
-export function PreviewCard({ preview, onOpen, active, caption = '查看预览', materials, openMaterial }: {
-  preview: Preview; onOpen: () => void; active: boolean; caption?: string; materials?: PreviewMaterial[]; openMaterial?: OpenMaterialSection
+export function PreviewCard({ session, messageId, preview, onOpen, active, caption, materials, openMaterial }: {
+  session?: SessionReview; messageId?: number; preview: Preview; onOpen: () => void; active: boolean; caption?: string; materials?: PreviewMaterial[]; openMaterial?: OpenMaterialSection
 }) {
-  return <><button type="button" className="preview-card" data-current={active || undefined}
-    aria-label={`打开预览 ${previewName(preview)}`} onClick={onOpen}>
-    <span className="preview-symbol"><Box size={21} strokeWidth={1.55}/></span>
-    <span>{previewName(preview)}<small>{caption}</small></span>
-    <Play className="preview-play" size={14}/>
-  </button>
+  const review = session && preview.binding_status === 'bound' && preview.snapshot && preview.cad_identity
+    ? archivedAttempt(session, preview, messageId ?? session.attempts[preview.attempt_id]?.source_dialogue?.message_id)?.build_review
+    : undefined
+  const notice = review === 'draft' ? '已保留上一次有效草稿，后续修改未完成。'
+    : review === 'incomplete' ? '已构建，模型复核中断。' : undefined
+  return <>
+    {notice && <small className="compose-status" role="status" data-build-review={review}>
+      修订 {preview.input_revision} · {notice}
+    </small>}
+    <button type="button" className="preview-card" data-current={active || undefined}
+      aria-label={`打开预览 ${previewName(preview)}`} onClick={onOpen}>
+      <span className="preview-symbol"><Box size={21} strokeWidth={1.55}/></span>
+      <span>{previewName(preview)}<small>{caption ?? (review === 'draft' ? '查看已保留的草稿' : '查看预览')}</small></span>
+      <Play className="preview-play" size={14}/>
+    </button>
     <StlDownload key={preview.id} preview={preview}/>
     {!!materials?.length && <ul className="preview-materials" aria-label={`补充材料 · ${previewName(preview)}`} data-preview-id={preview.id}>
       {materials.map(item => <li key={item.id} data-material-kind={item.kind}>

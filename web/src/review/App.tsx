@@ -903,10 +903,11 @@ export function App() {
     const view = views[id]
     if (view) {
       const owner = sessions.find(session => session.id === view.preview.session_id)
-      const previous = owner?.attempts[owner.status.current_attempt_id ?? '']
+      const previous = owner?.attempts[owner.status.recoverable_question_id ?? owner.status.current_attempt_id ?? '']
       const restored = !Object.hasOwn(sourceTargets.current, view.preview.session_id) &&
         previous?.state === 'awaiting_input' && previous.source_dialogue?.message_id &&
-        previous.source_dialogue.clarification && previous.base_preview_id === view.preview.id
+        previous.source_dialogue.clarification &&
+        (previous.source_dialogue.clarification.after_build_preview_id ?? previous.base_preview_id) === view.preview.id
       if (restored || sourceTargets.current[view.preview.session_id] === id) {
         sourceTargets.current[view.preview.session_id] = null
       }

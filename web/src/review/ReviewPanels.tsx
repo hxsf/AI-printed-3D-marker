@@ -290,6 +290,10 @@ export function Conversation({
   const [hint, setHint] = useState<{ session?: string; text: string }>()
   const checked = draft.attachments.filter(item => item.checked)
   const binding = sourceAsk?.binding
+  const failedAnswer = binding?.failedAnswer
+  const pendingAnswer = draft.pending?.sourceAnswer && !status?.sending
+  const answerInHistory = pendingAnswer && messages.some(message =>
+    message.session_id === session?.id && message.submission_id === draft.pending?.payload.submission_id)
   const parent = binding?.base
   const afterBuild = parent && parent.attempt_id === sourceAsk?.id
   const added = binding && !draft.pending ? addedPicks(binding, checked) : []
@@ -376,6 +380,19 @@ export function Conversation({
     composer.current?.focus({ preventScroll: true })
   }
 
+  function recallAnswer() {
+    if (!binding || !sourceAsk || !failedAnswer || !resume?.ready() || !onOriginal || blocked) return
+    // The question owns its original numbered picks. Only reload the answer's
+    // additions, and never replace a new text draft or checked selection.
+    const version = crypto.randomUUID()
+    const extra = recallPicks(failedAnswer.attachments.slice(binding.picks.length), version)
+    const ids = new Set(extra.map(item => draftAttachment(item).id))
+    changeDraft(value => value.message || value.file || value.pending || value.attachments.some(a => a.checked)
+      ? value : { ...value, message: failedAnswer.text, textVersion: version, replyingTo: sourceAsk.id,
+        attachments: [...extra, ...value.attachments.filter(a => !ids.has(draftAttachment(a).id))] })
+    composer.current?.focus({ preventScroll: true })
+  }
+
   useEffect(() => { followNew.current = true }, [session?.id])
   useEffect(() => {
     if (followNew.current && newest && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
@@ -434,12 +451,12 @@ export function Conversation({
             <SessionRun events={events} density={density}/>
             {events.map(event => {
               const preview = event.kind === 'preview' && previews.find(preview => preview.id === event.preview_id)
-              return preview && <PreviewCard key={preview.id} preview={preview}
+              return preview && <PreviewCard key={preview.id} session={session} preview={preview}
                 active={preview.id === previewId} onOpen={() => open(preview)}
                 materials={materials.get(preview.id)} openMaterial={openMaterial}/>
             })}
             {previews.filter(preview => !events.some(event => event.kind === 'preview' && event.preview_id === preview.id))
-              .map(preview => <PreviewCard key={preview.id} preview={preview}
+              .map(preview => <PreviewCard key={preview.id} session={session} preview={preview}
                 active={preview.id === previewId} onOpen={() => open(preview)}
                 materials={materials.get(preview.id)} openMaterial={openMaterial}/>)}
           </article>
@@ -475,7 +492,7 @@ export function Conversation({
           </small>}
           <SessionRun events={sourceEvents} density={density}/>
           {message === liveMessage && progress}
-          {sourcePreviews.map(preview => <PreviewCard key={preview.id} preview={preview}
+          {sourcePreviews.map(preview => <PreviewCard key={preview.id} session={session} messageId={message.id} preview={preview}
             caption={nativeSource(preview) && activeProvider() ? `打开修订 ${preview.input_revision} 并选为修改起点` : undefined}
             active={preview.id === previewId} onOpen={() => open(preview)}
             materials={materials.get(preview.id)} openMaterial={openMaterial}/>)}
@@ -510,7 +527,7 @@ export function Conversation({
         </article>})}
         {!liveMessage && progress}
         {otherCandidates?.map(preview => <article className="turn" key={preview.id}>
-          <PreviewCard preview={preview} active={preview.id === previewId} onOpen={() => open(preview)}
+          <PreviewCard session={session} preview={preview} active={preview.id === previewId} onOpen={() => open(preview)}
             materials={materials.get(preview.id)} openMaterial={openMaterial}/>
         </article>)}
         {sliceControls}
@@ -588,7 +605,7 @@ export function Conversation({
           disabled={!session || !!copy || !!correction || !!sourceAsk}
           onClick={() => picker.current?.click()}>
           <Paperclip size={17}/></IconButton>
-        <IconButton type="submit" label={draft.pending && !status?.sending ? '重试上次发送' : '发送消息'}
+        <IconButton type="submit" label={answerInHistory ? '核对上次发送' : draft.pending && !status?.sending ? '重试上次发送' : '发送消息'}
           disabled={!session || waiting || status?.sending || !canSend(draft, fileError)}>
           <Send size={18}/></IconButton>
       </form>
@@ -620,6 +637,8 @@ export function Conversation({
       </small>}
       {sourceAsk && <small className="compose-status" role="status">
         {binding ? <>
+          {failedAnswer && !draft.pending && <>上次补答已受理，但执行失败。
+            <button type="button" onClick={() => jump(failedAnswer)}>查看上次补答</button></>}
           {parent ? '补答修订 ' + parent.input_revision : '补答新建模型'}
           {' · '}{binding.question}
           <button type="button" onClick={() => jump(binding.original)}>查看原消息</button>
@@ -640,11 +659,17 @@ export function Conversation({
               {resume.state === 'authorization_required' && <> · 已核对模型地址和模型 ID。恢复后可沿用原请求与工具结果，不会自动发送。
                 <button type="button" disabled={!onOriginal || status?.sending} onClick={resume.authorize}>恢复这条追问</button></>}
               {resume.state === 'authorizing' && ' · 正在恢复追问…'}
+              {failedAnswer && !draft.pending && onOriginal && resume.state === 'ready' && <>
+                原追问已恢复。可直接改答，点击发送才会重新请求模型。
+                {!draft.message && !checked.length && !draft.file &&
+                  <button type="button" disabled={blocked} onClick={recallAnswer}>取回上次补答到草稿</button>}
+              </>}
               {onOriginal && (checked.length > 0 || draft.file?.checked) && answerError}
             </>)}
         </> : <>尚未核对原追问或版本已变化，已保留草稿。<button type="button" onClick={retryHistory}>刷新历史</button></>}
         {replyLocked && ' 请先在「模型设置」中解锁原配置。'}
-        {draft.pending && !status?.sending && ' 上次补答尚未核实。另发新要求将放弃重试原提交。'}
+        {pendingAnswer && <> 上次补答回执尚未核实。另发新要求不会取消已受理的任务。
+          <button type="button" onClick={() => { retryHistory(); refreshProject() }}>查询补答回执</button></>}
         <button type="button" disabled={status?.sending} onClick={() => {
           changeDraft(value => ({ ...value, replyingTo: undefined, separateRequest: true, pending: undefined }))
           composer.current?.focus({ preventScroll: true })
@@ -687,7 +712,12 @@ export function Conversation({
       {status?.error && <small className="compose-status error-text" role="alert">
         {draft.pending ? '上次发送尚未核实。' : '发送失败。'}{status.error}
       </small>}
-      {draft.pending && !status?.sending && <small className="compose-status">可重试上次提交，之后的编辑仍保留在草稿。</small>}
+      {draft.pending && !status?.sending && <small className="compose-status">
+        {answerInHistory ? <>已找到同编号的补答，核对时不会重新发送。
+          <button type="button" disabled={waiting} onClick={() => void send()}>核对补答回执</button></>
+          : pendingAnswer ? '重试只提交原编号和原内容，新编辑仍保留在草稿。'
+            : '可重试上次提交，之后的编辑仍保留在草稿。'}
+      </small>}
     </div>
   </div>
 }
@@ -700,7 +730,7 @@ export function History({ sessions, current, open, materials, openMaterial }: {
     {sessions.flatMap(session => [...session.previews].reverse().map(preview => {
       const base = baseFor(preview, session.previews)
       return <div className="history-item" key={preview.id}>
-        <PreviewCard preview={preview} active={current === preview.id} onOpen={() => open(preview)}
+        <PreviewCard session={session} preview={preview} active={current === preview.id} onOpen={() => open(preview)}
           materials={materials.get(preview.id)} openMaterial={openMaterial}/>
         <StepDownload session={session} preview={preview}/>
         <details>
