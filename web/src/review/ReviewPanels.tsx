@@ -92,6 +92,11 @@ function messageCaption(message: Message) {
 }
 
 type OpenDiff = (preview: Preview, pinnedBase?: Preview) => void
+function canTarget(preview: Preview) {
+  return preview.binding_status === 'bound' &&
+    (Boolean(preview.source_commit_id) || preview.cad_identity?.version === 'fcstd-frozen-v1')
+}
+
 function nativeSource(preview: Preview) {
   return preview.binding_status === 'bound' && preview.cad_identity?.version === 'managed-freecad-v1' &&
     preview.source_commit_id && assetUrl(preview, 'source/model.py') && assetUrl(preview, 'model.FCStd')
@@ -244,7 +249,7 @@ function ArchiveFiles({ preview }: { preview: Preview }) {
 
 export function Conversation({
   theme, modelLive,
-  sourceAsk, waitingForTarget,
+  sourceAsk, waitingForTarget, canChooseViewed,
   session, sessions, switchSession, previewId, density, open, reveal, draft, changeDraft, file, fileError, selectFile, messages, send, status, historyError, retryHistory, namePreview, openDiff, refreshProject, readError, sliceControls, materials, openMaterial, sourceContext,
 }: {
   theme: string
@@ -258,6 +263,7 @@ export function Conversation({
   status?: { sending?: boolean; error?: string }
   sourceAsk?: SourceAsk
   waitingForTarget?: boolean
+  canChooseViewed?: boolean
   modelLive: LiveFeed
   sourceContext: () => SourceContext | undefined
   historyError?: string; retryHistory: () => void
@@ -287,9 +293,17 @@ export function Conversation({
   const replyLocked = sourceAsk && !ordinary
   const resume = sourceAsk?.resume
   const answerError = binding && answerProblem(binding, draft)
-  const waiting = waitingForTarget || sourceAsk && (!onOriginal || replyLocked || resume?.state !== 'ready' || Boolean(answerError))
   const editContext = !draft.pending && !status?.sending && !historyError && !readError && !draft.file?.checked &&
     ordinary && sourceContext()
+  // Viewing an old mark or comparison cannot silently redirect an edit. A
+  // restored tab is also only a view until the user explicitly selects it.
+  const viewed = session?.previews.find(p => p.id === previewId)
+  const target = editContext && session?.previews.find(p => p.id === editContext.base_preview_id)
+  const chooseTarget = ordinary && !session?.readOnlyStep && !sourceAsk && !draft.correction &&
+    !draft.pending && !draft.file?.checked && !status?.sending && !waitingForTarget &&
+    session?.previews.some(canTarget) && (!target || target.id !== viewed?.id)
+  const waiting = waitingForTarget || chooseTarget ||
+    sourceAsk && (!onOriginal || replyLocked || resume?.state !== 'ready' || Boolean(answerError))
   const nativeBase = editContext && session?.previews.find(p => p.id === editContext.base_preview_id &&
     p.source_commit_id === editContext.source_commit_id && p.session_id === session.id && nativeSource(p))
   const importedBase = ordinary && editContext && editContext.source_commit_id === null &&
@@ -344,6 +358,13 @@ export function Conversation({
     setHint(undefined)
     target.focus({ preventScroll: true })
     scroll.current.scrollTop += target.getBoundingClientRect().top - scroll.current.getBoundingClientRect().top - 8
+  }
+
+  function insertText(text: string) {
+    const textVersion = crypto.randomUUID()
+    changeDraft(value => ({ ...value, message: value.message ? value.message + '\n' + text : text,
+      textVersion, replyingTo: value.pending ? value.replyingTo : sourceAsk?.id }))
+    composer.current?.focus({ preventScroll: true })
   }
 
   useEffect(() => {
@@ -423,6 +444,8 @@ export function Conversation({
           const corrected = message.source_context?.correction_of && session?.previews.find(p =>
             p.id === message.source_context?.correction_of && p.base_preview_id === message.source_context.base_preview_id)
           const sourceAttempt = acceptedId ? session?.attempts[acceptedId] : undefined
+          const savedOnly = dispatch ? dispatch.status !== 'accepted'
+            : !sourceIds.size && !session?.beforeRevision && !readError && !historyError
           return <article className="turn sent-message" key={message.id} id={anchorId(message.id)} tabIndex={-1}
             aria-label="已发送消息">
           {message.text.trim() && <div className="conversation-user">{message.text}</div>}
@@ -433,6 +456,11 @@ export function Conversation({
             {message.attachments.map((item, i) => <AttachmentChip key={item.id} number={i + 1} item={item} reveal={reveal} origin={namePreview(item.preview_id)}/>)}
           </div>}
           {message.files?.map(item => <SentFile key={item.version} message={message} file={item}/>)}
+          {savedOnly && <small className="compose-status">
+            仅保存，未发送给模型。{dispatch?.status === 'disabled' && '请核对模型设置。'}
+            {message.text.trim() && !copy && <button type="button" disabled={Boolean(status?.sending || draft.pending)}
+              onClick={() => insertText(message.text)}>取回原文到草稿</button>}
+          </small>}
           <SessionRun events={sourceEvents} density={density}/>
           {message === liveMessage && progress}
           {sourcePreviews.map(preview => <PreviewCard key={preview.id} preview={preview}
@@ -517,7 +545,7 @@ export function Conversation({
         </>}
       </small>}
       {/* Keep the textarea's native undo history and the file picker scoped to this session. */}
-      <form key={session?.id} className="compose" onSubmit={event => { event.preventDefault(); void send() }}>
+      <form key={session?.id} className="compose" onSubmit={event => { event.preventDefault(); if (!waiting) void send() }}>
         {draft.file && <div className="attachment-chip compose-file">
           <input type="checkbox" checked={draft.file.checked} aria-label={`附带文件 ${fileName}`}
             disabled={!file} onChange={event => selectFile(file, event.target.checked)}/>
@@ -569,6 +597,14 @@ export function Conversation({
           </>}
       </small>}
       {waitingForTarget && <small className="compose-status" role="status">正在恢复所选版本，草稿已保留。</small>}
+      {chooseTarget && <small className="compose-status" role="status">
+        {viewed ? '正在查看修订 ' + viewed.input_revision : '未打开建模视图'}
+        {target ? ' · 修改目标为修订 ' + target.input_revision : ' · 尚未选择修改目标'}。请确认后再发送。
+        {canChooseViewed && viewed && canTarget(viewed) && <button type="button"
+          onClick={() => open(viewed)}>使用当前修订 {viewed.input_revision}</button>}
+        {target ? <button type="button" onClick={() => open(target)}>返回目标修订 {target.input_revision}</button>
+          : (!canChooseViewed || !viewed || !canTarget(viewed)) && '请从对话或版本历史中打开目标模型。'}
+      </small>}
       {sourceAsk && <small className="compose-status" role="status">
         {binding ? <>
           {parent ? '补答修订 ' + parent.input_revision : '补答新建模型'}
@@ -604,7 +640,7 @@ export function Conversation({
         已退出补答，不沿用原追问和标注。
         <button type="button" onClick={() => changeDraft(value => ({ ...value, separateRequest: undefined }))}>恢复补答</button>
       </small>}
-      {importedBase && <small className="compose-status" data-box-base={importedBase.id}>
+      {!chooseTarget && importedBase && <small className="compose-status" data-box-base={importedBase.id}>
         FreeCAD 修订 {importedBase.input_revision} · {!sourceAsk && refs?.length
           ? refs.map((item, i) => (i + 1) + ' · ' + pickName(item, multipart)).join('，') + ' · ' : null}
         {!refs ? '请只勾选本版的有效标注'
@@ -622,7 +658,7 @@ export function Conversation({
           correction: undefined, attachments: value.attachments.filter(mark => mark.version !== correction.restored)
         }))}>取消纠偏</button>}
       </small>}
-      {!sourceAsk && nativeBase && (!correction || nativeBase.id === correction.parent) && <small className="compose-status" data-native-base={nativeBase.id}>
+      {!chooseTarget && !sourceAsk && nativeBase && (!correction || nativeBase.id === correction.parent) && <small className="compose-status" data-native-base={nativeBase.id}>
         FreeCAD 修订 {nativeBase.input_revision} · {!refs
           ? '请重新勾选本版的有效标注'
           : !refs.length

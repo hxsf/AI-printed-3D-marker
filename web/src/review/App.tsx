@@ -682,11 +682,12 @@ export function App() {
   }
 
   function focus(id: string, selectTarget = false) {
+    const changedTarget = session && sourceTargets.current[session.id] !== id
     if (selectTarget) evidenceViews.current.delete(id)
     if (!evidenceViews.current.has(id)) selectSourceTarget(views[id])
     revealRequest.current += 1
     setMessage('')
-    setEditors(layout => layout.focused === id ? layout : ({
+    setEditors(layout => layout.focused === id && !changedTarget ? layout : ({
       ...layout, focused: id, tree: activateTab(layout.tree, id),
     }))
   }
@@ -1386,7 +1387,7 @@ export function App() {
         file={conversation.file} fileError={conversation.problem} selectFile={conversation.selectFile}
         draft={conversation.draft} messages={conversation.messages} status={conversation.status}
         sourceAsk={conversation.sourceAsk} modelLive={data.modelLive}
-        send={sendMessage} waitingForTarget={waitingForTarget}
+        send={sendMessage} waitingForTarget={waitingForTarget} canChooseViewed={!active?.draftId || !!resolvedSourceTarget(active)}
         namePreview={id => nameArchivedPreview(id) ?? (session?.beforeRevision ? '正在加载原预览' : '原预览不可用')}
         historyError={conversation.historyError} retryHistory={conversation.retryHistory}
         changeDraft={update => { if (session) updateDraft(session.id, update) }}

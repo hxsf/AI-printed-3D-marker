@@ -15,7 +15,7 @@ const eventLabels: Record<string, string> = {
 }
 
 function isReply(event: SessionEvent) {
-  return event.payload.stage === 'model_comment' ||
+  return event.payload.stage === 'model_comment' || event.payload.stage === 'model_reply' ||
     (event.kind === 'progress' && !event.payload.stage && Boolean(event.payload.message))
 }
 
@@ -25,6 +25,7 @@ export function AgentReplies({ events }: { events: SessionEvent[] }) {
 }
 
 const toolLabels = new Map([
+  ['inspect_model', '查看模型'], ['inspect_part', '查看零件'],
   ['ask', '补充提问'], ['read_source', '读取源码'], ['inspect_pick', '查看选区几何'],
   ['measure_gap', '测量最短距离'], ['check_interference', '检查干涉'], ['create_and_build', '创建并构建模型'],
   ['patch_and_build', '修改源码并构建'], ['set_box_dimension', '调整长方体尺寸'],
