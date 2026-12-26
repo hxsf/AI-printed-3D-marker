@@ -588,6 +588,22 @@ impl Job {
                     path.into_os_string(),
                 ]);
             }
+            MeasureGap { references } => {
+                for reference in references {
+                    let resolved = store.resolve_reference(&preview_id, reference.clone())?;
+                    native_references.push(resolved["cad_reference"].clone());
+                }
+                if native_references[0] == native_references[1] {
+                    return Err(Error::reference("Select two different CAD faces or edges"));
+                }
+                let path = scratch.path().join("references.json");
+                fs::write(&path, serde_json::to_vec(&native_references)?)?;
+                args.extend([
+                    "measure-gap".into(),
+                    "--references".into(),
+                    path.into_os_string(),
+                ]);
+            }
             PartInterference { parts } => {
                 if archive.identity["version"] != crate::source_project::NATIVE_VERSION
                     || parts[0] == parts[1]
@@ -745,6 +761,23 @@ impl Job {
                                     .is_some_and(|mm| mm >= 0.0)
                         })
                     || !result["distance_mm"].as_f64().is_some_and(|mm| mm >= 0.0)
+                {
+                    return Err(worker_error());
+                }
+            }
+            CadReviewInput::MeasureGap { .. } => {
+                let [a, b]: [[f64; 3]; 2] = serde_json::from_value(result["points_mm"].clone())
+                    .map_err(|_| worker_error())?;
+                let span = (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2]);
+                if result["schema"] != "cad-element-gap/v1"
+                    || result["identity"] != self.identity
+                    || result["references"].as_array() != Some(&self.native_references)
+                    || result["units"] != "mm"
+                    || status != "measured"
+                    || !result["distance_mm"].as_f64().is_some_and(|mm| {
+                        // OCCT may return any witness pair within its confusion tolerance.
+                        mm.is_finite() && mm >= 0.0 && (span - mm).abs() <= 1e-7 + mm * 1e-12
+                    })
                 {
                     return Err(worker_error());
                 }

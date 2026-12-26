@@ -10,7 +10,7 @@ from OCP.Standard import Standard_Failure
 from .direction import PickUnresolved, pick_direction
 from .comparison import comparison_section
 from .loops import edge_loops
-from .measurement import interference, measure_circle, measure_distance
+from .measurement import interference, measure_circle, measure_distance, measure_gap
 from .section import section
 
 
@@ -59,6 +59,10 @@ def main(argv=None):
     distance.add_argument("--snapshot", type=Path, required=True)
     distance.add_argument("--points", type=Path, required=True, help="Two versioned CAD picks as JSON")
 
+    gap = subcommands.add_parser("measure-gap", help="Shortest distance between trimmed CAD faces or edges")
+    gap.add_argument("--snapshot", type=Path, required=True)
+    gap.add_argument("--references", type=Path, required=True, help="Two versioned CAD references as JSON")
+
     pair = subcommands.add_parser("interference", help="Common volume of two named solids")
     pair.add_argument("--snapshot", type=Path, required=True)
     pair.add_argument("--left", required=True)
@@ -88,6 +92,8 @@ def main(argv=None):
             result = interference(args.snapshot, args.left, args.right)
         elif args.command == "measure-distance":
             result = measure_distance(args.snapshot, json.loads(args.points.read_text()))
+        elif args.command == "measure-gap":
+            result = measure_gap(args.snapshot, json.loads(args.references.read_text()))
         else:
             result = measure_circle(args.snapshot, read_reference(args.edge))
     except (ValueError, OSError, KeyError, IndexError, RuntimeError, Standard_Failure) as error:

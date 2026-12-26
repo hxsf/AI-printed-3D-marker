@@ -6,7 +6,7 @@ import cadquery as cq
 from OCP.BRep import BRep_Tool
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Common
 from OCP.BRepAdaptor import BRepAdaptor_Curve
-from OCP.BRepExtrema import BRepExtrema_IsInFace
+from OCP.BRepExtrema import BRepExtrema_DistShapeShape, BRepExtrema_IsInFace
 from OCP.GeomAbs import GeomAbs_Circle
 from OCP.Precision import Precision
 
@@ -57,6 +57,35 @@ def measure_distance(snapshot, points):
     }
 
 
+def measure_gap(snapshot, references):
+    """One closest pair on the trimmed elements, in reference order. Zero does not imply overlap."""
+    if (not isinstance(references, list) or len(references) != 2
+            or not all(isinstance(ref, dict) for ref in references) or references[0] == references[1]):
+        raise ValueError("Select two different CAD faces or edges")
+    manifest, index, shape = load_snapshot(snapshot)
+    if index["units"] != "mm":
+        raise ValueError("Expected a millimetre snapshot")
+    identity = manifest["identity"]
+    left, right = (lookup_element(ref, identity, index, shape) for ref in references)
+    closest = BRepExtrema_DistShapeShape(left.wrapped, right.wrapped)
+    if not closest.IsDone() or closest.NbSolution() < 1:
+        raise ValueError("No closest pair on the selected CAD elements")
+    distance = closest.Value()
+    points = [cq.Vector(closest.PointOnShape1(1)).toTuple(), cq.Vector(closest.PointOnShape2(1)).toTuple()]
+    if (not math.isfinite(distance) or distance < 0
+            or not math.isclose(math.dist(*points), distance, abs_tol=Precision.Confusion_s(), rel_tol=1e-12)):
+        raise ValueError("Invalid CAD distance or closest pair")
+    return {
+        "schema": "cad-element-gap/v1",
+        "status": "measured",
+        "units": "mm",
+        "identity": identity,
+        "references": references,
+        "distance_mm": distance,
+        "points_mm": points,
+    }
+
+
 def measure_circle(snapshot, reference):
     if reference.get("kind") != "edge":
         raise ValueError("Circle measurements require a CAD edge")
@@ -86,8 +115,6 @@ def measure_circle(snapshot, reference):
 
 
 def interference(directory, left, right):
-    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
-
     manifest, index, shape = load_snapshot(directory)
     names = [part["tip"] for part in manifest["native"]["parts"]]
     if names != index["parts"] or left == right or index["units"] != "mm":

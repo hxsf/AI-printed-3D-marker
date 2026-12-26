@@ -423,6 +423,9 @@ pub enum CadReviewInput {
     MeasureDistance {
         points: [MeasurementPick; 2],
     },
+    MeasureGap {
+        references: [GeometryReference; 2],
+    },
     // Only the managed planner may supply the two archived part IDs.
     #[serde(skip)]
     PartInterference {
