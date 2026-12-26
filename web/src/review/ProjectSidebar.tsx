@@ -3,6 +3,7 @@ import type { FormEvent } from 'react'
 import { ChevronDown, ChevronRight, FileText, Folder, FolderOpen, Plus, X } from 'lucide-react'
 import { IconButton, ResizeHandle } from '../workbench/controls'
 import { usePreference } from '../workbench/preferences'
+import { managedFilesEnabled } from './providerAccess'
 import { errorMessage, RequestError } from './api'
 import type { Preview } from './api'
 import { previewName } from './names'
@@ -107,7 +108,11 @@ function CreateDialog({ parent, selected, previews, dismiss, created }: {
   const [error, setError] = useState('')
   const receipt = useRef<{ key: string; id: string }>(undefined)
   const busy = useRef(false)
-  const choices = selected && !parent ? previews.flatMap(preview => {
+  const sameProject = parent && parent.project_id === selected?.project?.project_id && parent.start.kind === 'blank'
+  const choices = selected && (!parent || sameProject) ? previews.flatMap(preview => {
+    if (parent && (preview.cad_identity?.version !== 'managed-freecad-v1' ||
+        !preview.snapshot?.artifacts.some(a => a.name === 'model.FCStd') ||
+        !preview.snapshot.artifacts.some(a => a.name === 'source/model.py'))) return []
     const binding = freezePreview(preview, selected)
     return binding ? [{ binding, label: previewName(preview) }] : []
   }).reverse() : []
@@ -123,6 +128,7 @@ function CreateDialog({ parent, selected, previews, dismiss, created }: {
   async function submit(event: FormEvent) {
     event.preventDefault()
     if (busy.current) return
+    if (start && !archive) return setError('原选择已不可用，请重新选择会话起点。')
     if ([name, first].some(value => new TextEncoder().encode(value.trim()).length > 128)) {
       setError('名称过长，请缩短到 128 字节以内。')
       return
@@ -159,19 +165,24 @@ function CreateDialog({ parent, selected, previews, dismiss, created }: {
           <input autoComplete="off" value={first} placeholder="会话 1" disabled={pending}
             onChange={event => setFirst(event.target.value)}/>
         </label>
-        {choices.length > 0 && <label>项目起点
+      </>}
+      {choices.length > 0 && <>
+        <label>{parent ? '会话起点' : '项目起点'}
           <select value={start} onChange={event => setStart(event.target.value)} disabled={pending}>
-            <option value="">空白项目</option>
-            <optgroup label={`当前会话 · ${selected!.member.name}`}>
+            <option value="">{parent ? '空白会话' : '空白项目'}</option>
+            <optgroup disabled={Boolean(parent && !managedFilesEnabled())} label={`当前会话 · ${selected!.member.name}`}>
               {choices.map(({ label, binding }) => <option key={binding.preview_id} value={binding.preview_id}>
                 {label} · {binding.preview_id.slice(0, 8)}
               </option>)}
             </optgroup>
           </select>
-        </label>}
-        <small>{archive ? `只读引用选定版本 · 源提交 ${archive.source_commit_id.slice(0, 10)}。不会修改原项目。`
-          : choices.length ? '新建空白项目后，从对话开始。' : '从空白开始。若要引用已有版本，请先打开有归档的会话。'}</small>
+        </label>
+        {parent && <small>{!managedFilesEnabled() ? '解锁模型设置后，可选本项目的 FreeCAD 源码版本。'
+          : archive ? '固定源提交 ' + archive.source_commit_id.slice(0, 10) + '。进入新会话后再确认构建，不带入聊天、标注或审批。'
+          : '可从当前会话的受管 FreeCAD 版本建立独立副本。'}</small>}
       </>}
+      {!parent && <small>{archive ? `只读引用选定版本 · 源提交 ${archive.source_commit_id.slice(0, 10)}。不会修改原项目。`
+          : choices.length ? '新建空白项目后，从对话开始。' : '从空白开始。若要引用已有版本，请先打开有归档的会话。'}</small>}
       {error && <p role="alert" className="error-text">{error}</p>}
       <footer><button type="button" onClick={dismiss} disabled={pending}>取消</button>
         <button type="submit" disabled={pending}>{pending ? '正在创建…' : parent ? '创建会话' : '创建项目'}</button></footer>

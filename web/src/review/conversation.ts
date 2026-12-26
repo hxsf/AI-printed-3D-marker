@@ -392,7 +392,9 @@ export function useConversation(session?: SessionReview, projectId?: string) {
   }
 
   async function send(sourceContext?: SourceContext, fileAction?: Submission['file_action']) {
-    if (!sessionId || inFlight.current.has(sessionId) || !canSend(draft, problem)) return
+    const copy = fileAction === 'build_freecad' && !draft.file && session?.status.input_revision === 0
+      ? session.sourceCopy : undefined
+    if (!sessionId || inFlight.current.has(sessionId) || (!copy && !canSend(draft, problem))) return
     const id = sessionId
     function stop(error: string) {
       setActivity(previous => ({ ...previous, [id]: { error } }))
@@ -443,14 +445,16 @@ export function useConversation(session?: SessionReview, projectId?: string) {
     }
     if (fileAction) {
       const fcstd = fileAction === 'import_fcstd'
-      if (draft.pending || !draft.file?.checked || !(fcstd ? fcstdFile(file) : freecadFile(file)) || !session ||
+      if (draft.pending || (!copy && (!draft.file?.checked || !(fcstd ? fcstdFile(file) : freecadFile(file)))) || !session ||
           session.id !== id || session.readOnlyStep || session.status.state !== 'idle' || session.status.input_revision !== 0 ||
           session.previews.length || payload.attachments.length || payload.text.trim() ||
           sourceContext?.base_preview_id || sourceContext?.source_commit_id || sourceContext?.clarification_of) {
         return stop(fcstd ? '请在空白会话单独选择 FCStd，再点只读导入。' : '请在空白会话单独选择 model.py，再点构建。')
       }
       payload.file_action = fileAction
-      payload.text = fcstd ? '导入 FreeCAD 只读基线' : '从 model.py 构建 FreeCAD 首版'
+      delete pending.providerVersion
+      if (copy) payload.files = [copy.file]
+      payload.text = copy ? '从源码版本 ' + copy.binding.source_commit_id.slice(0, 10) + ' 构建独立 FreeCAD 首版' : fcstd ? '导入 FreeCAD 只读基线' : '从 model.py 构建 FreeCAD 首版'
       payload.source_context = { base_preview_id: null, source_commit_id: null, expected_input_revision: 0 }
     }
     const fileAccess = managedFileToken()
@@ -459,7 +463,7 @@ export function useConversation(session?: SessionReview, projectId?: string) {
     }
     // Bind checked geometry to the visible archive. Its quantity or part
     // name never selects a tool. The server validates native field access.
-    if (!draft.pending && grant && !session?.readOnlyStep && !draft.file?.checked) {
+    if (!draft.pending && !fileAction && grant && !session?.readOnlyStep && !draft.file?.checked) {
       const base = session?.previews.find(p => p.id === sourceContext?.base_preview_id)
       const imported = base?.cad_identity?.version === 'fcstd-frozen-v1' && !base.source_commit_id
       const tagged = payload.attachments.some(item => item.source.kind === 'annotation')
@@ -550,6 +554,9 @@ export function useConversation(session?: SessionReview, projectId?: string) {
           ['provider_off', 'provider_locked', 'provider_changed'].includes(error.code)) {
         revokeProvider(grant)
         detail = '原模型设置已锁定或变化。请重新解锁并核对原追问，草稿已保留。'
+      } else if (session?.sourceCopy && payload.files?.[0]?.file_id === session.sourceCopy.file.file_id &&
+          error instanceof RequestError && ['invalid_reference', 'archive_unavailable'].includes(error.code)) {
+        detail = '无法核对原版源码。请回到来源会话选择可用版本。'
       } else if (payload.files && error instanceof RequestError && error.code === 'invalid_reference') {
         detail = '附件已失效或引用不匹配，请核对标注并重新选择文件。'
       } else {

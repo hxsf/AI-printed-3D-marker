@@ -178,6 +178,9 @@ function ManagedSourceArchive({ session, message, preview, openDiff, correct }: 
   })
   return <>
     <div className="conversation-reply" data-source-preview={preview.id}>
+      {session.sourceCopy && message.files?.[0]?.file_id === session.sourceCopy.file.file_id && <>
+        独立副本 · 来源修订 {session.sourceCopy.binding.preview_id.slice(0, 8)} · 提交 {session.sourceCopy.binding.source_commit_id.slice(0, 10)}<br/>
+      </>}
       {edit?.model_intent && <>模型意图 · {edit.model_intent}<br/></>}
       {editable && parent && <>系统确认 · 修订 {parent.input_revision} → {preview.input_revision}
         {edit?.target_part && <> · {edit.target_part}</>}{edit?.target_pick && <> · 标注 {edit.target_pick}</>}<br/></>}
@@ -238,6 +241,7 @@ export function Conversation({
   const frozenFile = draft.file?.checked && fcstdFile(file)
   const sourceFile = draft.file?.checked && freecadFile(file)
   const emptyTarget = !session?.readOnlyStep && session?.status.state === 'idle' && session.status.input_revision === 0 && !session.previews.length
+  const copy = emptyTarget ? session?.sourceCopy : undefined
   const fileName = file?.name ?? '附件'
   const [jumped, setJumped] = useState<{ session?: string; id: number }>()
   const [hint, setHint] = useState<{ session?: string; text: string }>()
@@ -471,6 +475,14 @@ export function Conversation({
           }}/>
         })}
       </div>}
+      {copy && <small className="compose-status">
+        来源修订 {copy.binding.preview_id.slice(0, 8)} · 源提交 {copy.binding.source_commit_id.slice(0, 10)}。
+        {!managedFiles ? '请在模型设置解锁工作台。' : !draft.pending && <>
+          <button type="button" className="review-action" disabled={Boolean(status?.sending || historyError || readError)}
+            onClick={() => void send('build_freecad')}>构建独立首版</button>
+          在隔离环境执行该版 model.py，原会话不变。
+        </>}
+      </small>}
       {/* Keep the textarea's native undo history and the file picker scoped to this session. */}
       <form key={session?.id} className="compose" onSubmit={event => { event.preventDefault(); void send() }}>
         {draft.file && <div className="attachment-chip compose-file">
@@ -479,8 +491,8 @@ export function Conversation({
           <span title={fileName}>{fileName}</span>
           <IconButton type="button" label={`移除文件 ${fileName}`} onClick={() => selectFile()}><X size={13}/></IconButton>
         </div>}
-        <textarea ref={composer} rows={2} value={draft.message} aria-label="对话草稿" disabled={!session}
-          placeholder={sourceAsk ? parent
+        <textarea ref={composer} rows={2} value={draft.message} aria-label="对话草稿" disabled={!session || !!copy}
+          placeholder={copy ? '构建独立首版后，继续对话修改…' : sourceAsk ? parent
             ? '直接补答或勾选新标注，原标注会保留…' : '直接回答上方追问…'
             : correction ? '补充哪里需要改，可以重新勾选标注…' : session?.readOnlyStep
             ? 'STEP 只读会话，发送仅保存消息与标注…' : !ordinary
@@ -499,7 +511,7 @@ export function Conversation({
             if (picked) selectFile(picked)
           }}/>
         <IconButton type="button" label="添加文件"
-          disabled={!session || !!correction || !!sourceAsk}
+          disabled={!session || !!copy || !!correction || !!sourceAsk}
           onClick={() => picker.current?.click()}>
           <Paperclip size={17}/></IconButton>
         <IconButton type="submit" label={draft.pending && !status?.sending ? '重试上次发送' : '发送消息'}

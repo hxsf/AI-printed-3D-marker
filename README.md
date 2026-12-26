@@ -39,6 +39,10 @@ docker compose exec -T api cat /run/marker-auth/access
 
 发送后，消息下方标明本轮选入的来源。约定只是给模型的默认信息。用户当前明确要求优先，关键尺寸仍要核对实际几何。[设置、停用和清空](deploy/provider.md#建模约定与偏好)
 
+### 在新会话试另一种做法
+
+先解锁「模型设置」，打开有受管 FreeCAD 源码的会话。点同一项目名旁的「＋」，在「会话起点」选定修订。创建后点「构建独立首版」，就可以在新会话继续改。原会话的版本、对话、标注和审批保持原样。仅支持含单文件 `model.py` 的受管原生版本。[来源和权限](docs/project-sessions.md#以本项目选定的源码版本新建会话)
+
 ### 直接在宿主机启动
 
 Debian 13 x86_64 可使用 [Actions 受管建模安装包](docs/single-host-deployment.md#下载-actions-安装包)。从对应提交生成的运行记录下载，解压后执行 `bash managed`，无需自己编译或构建镜像。

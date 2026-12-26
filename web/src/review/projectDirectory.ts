@@ -1,3 +1,5 @@
+import { managedFileToken } from './providerAccess'
+import { validFile } from './messageFiles'
 import { useCallback, useEffect, useState } from 'react'
 import { errorMessage, json, previewSourcePath, RequestError } from './api'
 import type { Preview, SessionSource } from './api'
@@ -22,6 +24,7 @@ export interface Member {
   name: string
   last_active_at: string | null
   origin?: { kind: string }
+  source_copy?: SessionSource['sourceCopy']
   step_import?: { read_only: boolean }
 }
 export interface Selection {
@@ -83,7 +86,11 @@ async function memberOf(project: Project, sid: string, signal?: AbortSignal) {
 
 function selection(member: Member, project?: Project): Selection {
   if (project?.project_id !== member.project_id) throw new Error('会话归属不符')
-  return { project, member, source: { id: member.session_id, name: member.name,
+  const copy = member.source_copy
+  if (copy && (!project || copy.binding.source_project_id !== project.project_id ||
+      copy.binding.source_session_id === member.session_id || copy.file.media_type !== 'text/x-python' ||
+      !validFile(copy.file, member.session_id))) throw new Error('无法核对新会话的源码起点')
+  return { project, member, source: { id: member.session_id, name: member.name, sourceCopy: copy,
     projectId: project?.project_id, readOnlyStep: member.origin?.kind === 'frozen_step' || member.step_import?.read_only === true } }
 }
 
@@ -195,8 +202,15 @@ export async function createEntry(submission_id: string, name: string, parent?: 
   archive?: FrozenStart, sessionName?: string) {
   const body = { submission_id, name: name.trim() || undefined }
   if (parent) {
-    const member = await json<Member>(membersPath(parent.project_id), undefined, body)
-    if (member.project_id !== parent.project_id || !member.session_id) throw new Error('新会话回执与项目不符')
+    const token = managedFileToken()
+    if (archive && (!token || archive.source_project_id !== parent.project_id)) throw new Error('请先解锁工作台并选择本项目内的源码版本')
+    const member = await json<Member>(membersPath(parent.project_id), undefined, { ...body, source_start: archive },
+      archive && token ? { 'x-workbench-access': token } : undefined)
+    const saved = member.source_copy?.binding
+    if (member.project_id !== parent.project_id || !member.session_id || Boolean(archive) !== Boolean(saved) ||
+        (archive && (saved?.source_session_id !== archive.source_session_id ||
+          saved.preview_id !== archive.preview_id || saved.source_commit_id !== archive.source_commit_id ||
+          saved.manifest_sha256 !== archive.manifest_sha256))) throw new Error('新会话回执与项目或选定的版本不符')
     return { member, project: parent }
   }
   const project = await json<Project>(projects, undefined, {
