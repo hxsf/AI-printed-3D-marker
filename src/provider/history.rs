@@ -25,18 +25,43 @@ impl Selection {
         id: &str,
         message: &Value,
         context: &SourceContext,
+        outcome: &mut Value,
     ) -> Result<()> {
         let generation = self.generation();
-        let previous: Option<String> = if context.correction_of.is_some() {
+        let previous: Option<String> = if let Some(candidate) = &context.correction_of {
+            // An explicit redo already permits the selected edit. Never add
+            // older dialogue to it across an unrelated configuration change.
+            let can_recall: bool = db.query_row(
+                "SELECT json_extract(i.context,'$.clarification_of') IS NULL OR t.generation IS ?2
+                   FROM previews p JOIN conversation_source_inputs i ON i.attempt_id=p.attempt_id
+                   LEFT JOIN model_turns t ON t.attempt_id=p.attempt_id WHERE p.id=?1",
+                params![candidate, generation],
+                |r| r.get(0),
+            )?;
+            if !can_recall {
+                return Err(Error::new(
+                    409,
+                    "source_correction_stale",
+                    "模型设置已更改，无法引用原追问。请在原版重新说明完整要求。",
+                ));
+            }
             None
         } else if let Some(question) = &context.clarification_of {
-            // Explicit answers continue the question, including its original
-            // adjacent-turn reference. They never start a new history search.
-            db.query_row(
-                "SELECT previous FROM model_turns WHERE attempt_id=?1",
-                [question],
-                |r| r.get(0),
-            )?
+            // The live question grant is consumed after this binding. Keep
+            // only the fact of explicit reauthorization on the accepted link.
+            let (previous, restored): (Option<String>, bool) = db.query_row(
+                "SELECT t.previous, t.generation<>q.generation FROM model_turns t
+                   JOIN model_questions q ON q.attempt_id=t.attempt_id
+                  WHERE t.attempt_id=?1 AND q.generation=?2 AND q.session_id=?3",
+                params![question, generation, message["session_id"].as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if restored {
+                outcome["question_reauthorized"] = json!(true);
+                None
+            } else {
+                previous
+            }
         } else {
             db.query_row(
                 "SELECT t.attempt_id

@@ -133,6 +133,8 @@ impl Project {
     }
 }
 
+mod original;
+
 // One explicit sibling redo. Bind the reference candidate back to the exact
 // accepted edit, never a user's most recent message or the latest preview.
 pub(crate) fn correction(
@@ -149,13 +151,11 @@ pub(crate) fn correction(
             "请从原修改消息重新选择要纠正的版本。",
         )
     };
-    let (text, tags, revision, event, prior, result, identity): (String, Value, i64, Value, Value, Value, Value) = db.query_row(
-        "SELECT m.text,m.attachments,c.input_revision,e.payload,p.parameters,c.parameters,b.cad_identity
+    let (attempt, revision, event, prior, result, identity): (String, i64, Value, Value, Value, Value) = db.query_row(
+        "SELECT a.id,c.input_revision,e.payload,p.parameters,c.parameters,b.cad_identity
          FROM previews c
          JOIN previews p ON p.id=c.base_preview_id AND p.session_id=c.session_id
          JOIN attempts a ON a.id=c.attempt_id AND a.session_id=c.session_id
-         JOIN conversation_source_inputs i ON i.attempt_id=a.id
-         JOIN conversation_messages m ON m.id=i.message_id AND m.session_id=c.session_id
          JOIN preview_source_commits g ON g.preview_id=p.id
          JOIN preview_source_commits child ON child.preview_id=c.id
          JOIN preview_snapshots s ON s.preview_id=c.id
@@ -163,17 +163,13 @@ pub(crate) fn correction(
          JOIN events e ON e.attempt_id=a.id AND e.preview_id=c.id AND e.kind='preview'
          WHERE c.id=?1 AND c.session_id=?2 AND p.id=?3 AND g.commit_id=?4
             AND a.state='completed' AND a.base_preview_id=p.id AND a.input_revision=c.input_revision
-            AND json_extract(s.cad_identity,'$.version')=?5 AND json_extract(b.cad_identity,'$.version')=?5
-            AND json_extract(i.outcome,'$.decision')='provider_source'
-            AND json_extract(i.outcome,'$.attempt_id')=a.id
-            AND json_extract(i.context,'$.expected_input_revision')+1=c.input_revision
-            AND json_extract(i.context,'$.source_commit_id')=g.commit_id
-            AND json_extract(i.context,'$.base_preview_id')=p.id",
+            AND e.session_id=c.session_id
+            AND json_extract(s.cad_identity,'$.version')=?5 AND json_extract(b.cad_identity,'$.version')=?5",
         params![candidate,sid,base,commit,NATIVE_VERSION],
-        |r| Ok((r.get(0)?,store::parse(r.get(1)?)?,r.get(2)?,store::parse(r.get(3)?)?,
-            store::parse(r.get(4)?)?,store::parse(r.get(5)?)?,store::parse(r.get(6)?)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, store::parse(r.get(2)?)?,store::parse(r.get(3)?)?,
+            store::parse(r.get(4)?)?,store::parse(r.get(5)?)?)),
     ).optional()?.ok_or_else(stale)?;
-    let mut previous = json!({"candidate_revision":revision,"request":text});
+    let (mut previous, tags) = original::request(db, sid, &attempt, base, commit, revision)?;
     let edit = &event["source_edit"];
     if edit["base_preview_id"] == base {
         for key in [
@@ -190,7 +186,6 @@ pub(crate) fn correction(
     }
     // Resolve previous picks against the parent only. These summaries cannot
     // grant edit rights or become current inspect_pick numbers.
-    let tags = tags.as_array().ok_or_else(stale)?;
     if !tags.is_empty() {
         let (_, index, manifest) =
             crate::source_edit::verified_geometry(db, base, &identity).map_err(|_| stale())?;
