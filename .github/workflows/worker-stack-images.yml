@@ -53,8 +53,10 @@ jobs:
           version: v29.10.2
           rootless: true
           set-host: true
-          # Use the same single-platform config IDs before and after docker save/load.
-          daemon-config: '{"features":{"containerd-snapshotter":false}}'
+          # The hosted runner cannot open systemd user scopes without interactive
+          # auth. Use Docker's non-systemd rootless mode on this CI daemon only.
+          # Keep the classic image store so save/load preserves config IDs.
+          daemon-config: '{"features":{"containerd-snapshotter":false},"exec-opts":["native.cgroupdriver=cgroupfs"]}'
       - name: Build both targets from the same commit
         shell: bash
         run: |
@@ -209,7 +211,7 @@ jobs:
           version: v29.10.2
           rootless: true
           set-host: true
-          daemon-config: '{"features":{"containerd-snapshotter":false}}'
+          daemon-config: '{"features":{"containerd-snapshotter":false},"exec-opts":["native.cgroupdriver=cgroupfs"]}'
           github-token: ''
       - uses: actions/download-artifact@v4
         with:
