@@ -45,6 +45,9 @@ pub(super) fn open(
         return Err(RESTART);
     }
     input["text"] = json!(text);
+    if let Some(defaults) = &selected.defaults {
+        input["design_defaults"] = defaults.clone();
+    }
     if let Some(previous) = context["clarification_of"].as_str() {
         let state = selected.config.lock().unwrap();
         let config = state

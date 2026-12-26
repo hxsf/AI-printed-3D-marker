@@ -107,13 +107,19 @@ pub fn router_with_services(
     // per-attempt Agent socket never receives a provider or its credentials.
     if supervisor.is_some() && std::env::var_os("MARKER_PROVIDER_ACCESS_FILE").is_some() {
         let provider = crate::provider::Provider::new();
-        return router_with_worker(store, cad, supervisor, slicer)
+        return router_with_worker(store.clone(), cad, supervisor, slicer)
             .merge(
                 Router::new()
                     .route(
                         "/v1/provider",
                         post(crate::provider::settings).layer(DefaultBodyLimit::max(8192)),
                     )
+                    .route(
+                        "/v1/projects/{pid}/model-context",
+                        post(crate::provider::model_context::handle)
+                            .layer(DefaultBodyLimit::max(8192)),
+                    )
+                    .with_state(store)
                     .layer(middleware::from_fn(no_store)),
             )
             .layer(Extension(provider));

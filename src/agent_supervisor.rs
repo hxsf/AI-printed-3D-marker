@@ -1309,7 +1309,7 @@ impl AgentSupervisor {
     pub(crate) async fn accept_message(
         self: Arc<Self>,
         input: crate::conversation::PreparedMessage,
-        model: Option<crate::provider::Selection>,
+        mut model: Option<crate::provider::Selection>,
     ) -> Result<(bool, Value)> {
         let mut sessions = self.sessions.lock().await;
         let stopped = *self.shutdown.borrow();
@@ -1320,7 +1320,7 @@ impl AgentSupervisor {
                     .get(&input.sid)
                     .is_some_and(|slot| slot.blocked || slot.stopping),
         };
-        let result = crate::conversation::persist(&self.store, input, admission, model.is_some())?;
+        let result = crate::conversation::persist(&self.store, input, admission, model.as_mut())?;
         let dispatch = &result.1["source_dispatch"];
         if result.0
             && matches!(

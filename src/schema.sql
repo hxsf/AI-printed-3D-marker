@@ -217,6 +217,18 @@ CREATE TABLE IF NOT EXISTS project_sessions (
     UNIQUE(project_id,session_id)
 );
 CREATE INDEX IF NOT EXISTS project_session_order ON project_sessions(project_id,sequence);
+
+-- Single-owner settings. No context rows are created for new or existing projects.
+CREATE TABLE IF NOT EXISTS project_model_context (
+    project_id TEXT PRIMARY KEY NOT NULL REFERENCES projects(project_id),
+    note TEXT NOT NULL CHECK (length(note) <= 600),
+    use_preferences INTEGER NOT NULL CHECK (use_preferences IN (0,1))
+);
+CREATE TABLE IF NOT EXISTS modeling_preferences (
+    id INTEGER PRIMARY KEY CHECK (id=1),
+    preferences TEXT NOT NULL CHECK (length(preferences) BETWEEN 1 AND 300)
+);
+
 CREATE TRIGGER IF NOT EXISTS immutable_project_update BEFORE UPDATE ON projects
 BEGIN SELECT RAISE(ABORT,'Project origins are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS immutable_project_delete BEFORE DELETE ON projects

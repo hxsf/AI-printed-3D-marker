@@ -202,73 +202,55 @@ pub(crate) fn accept(
     record: &Value,
     context: &SourceContext,
     admission: crate::conversation::MessageAdmission,
+    selection: &mut crate::provider::Selection,
 ) -> Result<()> {
+    let marked = record["attachments"] != json!([]);
     let has_input = record["text"]
         .as_str()
         .is_some_and(|s| !s.trim().is_empty())
-        || (context.clarification_of.is_some() && record["attachments"] != json!([]));
-    if let Some(base) = context.base_preview_id.as_deref()
-        && context.source_commit_id.is_none()
-        && record["attachments"] != json!([])
-        && has_input
-    {
-        if admission.blocked || admission.busy {
-            return Err(Error::new(409, "agent_busy", "请等待当前任务结束。"));
-        }
-        crate::fcstd::Target::read(conn, sid, base, &record["attachments"])?;
-        let accepted = store.start_attempt_in(
-            conn,
-            sid,
-            StartAttempt {
-                expected_input_revision: context.expected_input_revision,
-                base_preview_id: Some(base.into()),
-                goal: crate::fcstd::GOAL.into(),
-            },
-            true,
-        )?;
-        let id = accepted["id"].as_str().ok_or_else(Error::missing)?;
-        return save_dispatch(
-            conn,
-            record,
-            context,
-            &json!({
-                "status":"accepted","attempt_id":id,"decision":"fcstd_parameter",
-                "base_preview_id":base,"source_commit_id":null
-            }),
-            Some(id),
-        );
-    }
-    if context.base_preview_id.is_some() != context.source_commit_id.is_some()
-        || (record["attachments"] != json!([]) && context.base_preview_id.is_none())
-        || !has_input
+        || (context.clarification_of.is_some() && marked);
+    let base = context.base_preview_id.as_deref();
+    let imported = base.is_some() && context.source_commit_id.is_none() && marked;
+    if !has_input
+        || (marked && base.is_none())
+        || (!imported && base.is_some() != context.source_commit_id.is_some())
     {
         return save_dispatch(conn, record, context, &json!({"status":"no_action"}), None);
     }
     if admission.blocked || admission.busy {
         return Err(Error::new(409, "agent_busy", "请等待当前任务结束。"));
     }
-    let accepted = if context.base_preview_id.is_none() {
-        // Reuse the empty-session, project origin, revision and question fences.
+    let accepted = if let Some(base) = base {
+        let input = if imported {
+            crate::fcstd::Target::read(conn, sid, base, &record["attachments"])?;
+            StartAttempt {
+                expected_input_revision: context.expected_input_revision,
+                base_preview_id: Some(base.into()),
+                goal: crate::fcstd::GOAL.into(),
+            }
+        } else {
+            goal(conn, sid, record, context)?
+        };
+        store.start_attempt_in(conn, sid, input, true)?
+    } else {
         // Losing focus on an existing part must never start a new root.
         let Some(accepted) = initial_message(store, conn, sid, record, context)? else {
             return save_dispatch(conn, record, context, &json!({"status":"no_action"}), None);
         };
         accepted
-    } else {
-        let input = goal(conn, sid, record, context)?;
-        store.start_attempt_in(conn, sid, input, true)?
     };
     let id = accepted["id"].as_str().ok_or_else(Error::missing)?;
-    save_dispatch(
-        conn,
-        record,
-        context,
-        &json!({
-            "status":"accepted","attempt_id":id,"decision":"provider_source",
-            "base_preview_id":accepted["base_preview_id"],"source_commit_id":context.source_commit_id
-        }),
-        Some(id),
-    )
+    let mut outcome = json!({
+        "status":"accepted","attempt_id":id,
+        "decision":if imported { "fcstd_parameter" } else { "provider_source" },
+        "base_preview_id":accepted["base_preview_id"],"source_commit_id":context.source_commit_id
+    });
+    // Record which sources were selected, never private settings text. A
+    // replay shows this receipt even if the owner has since cleared them.
+    if let Some(sources) = selection.bind_defaults(conn, sid)? {
+        outcome["context_sources"] = sources;
+    }
+    save_dispatch(conn, record, context, &outcome, Some(id))
 }
 
 pub(crate) fn save_dispatch(

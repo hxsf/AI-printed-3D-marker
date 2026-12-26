@@ -325,6 +325,22 @@ curl -fsS "$API/v1/attempts/$ATTEMPT/previews/$PREVIEW_B/supplements" \
 
 笔迹是画面坐标上的审查记录。回放用捕获宽高比同时缩放原模型或精确剖面及笔迹。模型和剖面身份由冻结资产绑定。
 
+### 项目约定和通用偏好
+
+受管入口提供 `POST /v1/projects/{pid}/model-context`。解锁后带上单个 `X-Workbench-Access`，不带 `X-Provider-Version`。读取和保存均不需要模型 Key，也不会触发模型请求。响应为 `Cache-Control: no-store`。
+
+| 请求字段 | 行为 |
+| --- | --- |
+| `action: "read"` | 读取本项目约定、工作台通用偏好以及本项目是否启用它。 |
+| `action: "save_project", revision, project_note, use_preferences` | 只更新本项目。约定最多 600 个 Unicode 字符，空串清除。通用偏好为空时不能启用。 |
+| `action: "save_preferences", revision, preferences` | 只更新工作台通用偏好，最多 300 个 Unicode 字符。清空时撤销所有项目的引用，之后重新保存也不会自动启用。 |
+
+三种操作返回同一结构 `{project_id, revision, project_note, use_preferences, preferences}`。`revision` 绑定项目及两部分设置内容，写入需带回读取值。冲突返回 409 `model_context_changed`，须重新读取。访问口令不符返回 403，未知项目返回 404，非法输入返回 422。项目目录、普通消息和未解锁接口不返回设置正文。
+
+接受一条新的模型请求时，API 根据会话的真实成员关系在同一事务中读取有效默认值。模型输入按需附带 `design_defaults.project_note` 和 `design_defaults.preferences`，两者都空时整个字段省略。每次补答按新消息受理时的设置取值，仍受原追问的会话、版本、选区和模型代次约束。直接文件构建、只读 STEP、未启用模型的发送和未归属会话不携带默认值。
+
+消息回执可包含 `source_dispatch.context_sources: {project_note: boolean, preferences: boolean}`，只说明本轮选入了哪些来源，不代表模型已执行或接受其中的要求。重试返回原回执。修改或清空设置不撤回已发送的内容，不重写历史消息或已归档资产。
+
 ### 普通消息的源码执行上下文
 
 本机受管服务解锁后返回 `managed_source:true`。保存模型设置须显式授权 `share_source:true`。对话建模请求带 `X-Workbench-Access` 和 `X-Provider-Version`。对已有源码，发送选定预览返回的完整提交 ID。仅查看历史、刷新或打开切片复核不会自动选择目标。

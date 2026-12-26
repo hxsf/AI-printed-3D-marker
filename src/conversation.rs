@@ -777,7 +777,7 @@ pub(crate) async fn send(
         supervisor.accept_message(prepared, selected).await
     } else {
         run(store, move |store| {
-            persist(store, prepared, MessageAdmission::default(), false)
+            persist(store, prepared, MessageAdmission::default(), None)
         })
         .await
     }
@@ -801,8 +801,9 @@ pub(crate) fn persist(
     store: &Store,
     prepared: PreparedMessage,
     admission: MessageAdmission,
-    online: bool,
+    model: Option<&mut crate::provider::Selection>,
 ) -> Result<(bool, Value)> {
+    let online = model.is_some();
     let PreparedMessage {
         sid,
         input,
@@ -873,8 +874,8 @@ pub(crate) fn persist(
             )?;
         }
     } else if let Some(context) = &input.source_context {
-        if online {
-            message_source::accept(store, &tx, &sid, &record, context, admission)?;
+        if let Some(selection) = model {
+            message_source::accept(store, &tx, &sid, &record, context, admission, selection)?;
         } else {
             message_source::save_dispatch(
                 &tx,

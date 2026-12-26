@@ -15,6 +15,7 @@ use std::{
 };
 use tokio::io::AsyncWriteExt;
 pub(crate) mod live;
+pub(crate) mod model_context;
 pub(crate) mod source;
 
 #[derive(Clone)]
@@ -36,6 +37,7 @@ struct Config {
 #[derive(Clone)]
 pub(crate) struct Selection {
     version: String,
+    defaults: Option<Value>,
     config: Arc<Mutex<Option<Config>>>,
 }
 
@@ -126,6 +128,7 @@ impl Provider {
             })?;
         Ok(Some(Selection {
             version: current.version.clone(),
+            defaults: None,
             config: self.config.clone(),
         }))
     }
