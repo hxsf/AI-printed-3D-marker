@@ -905,12 +905,15 @@ pub(crate) async fn plan(
         }
         other => {
             let (status, message) = match other {
-                Ok(Outcome::Reply(text)) => ("completed", format!("模型回复（未建模） · {text}")),
+                Ok(Outcome::Reply(text)) => (
+                    "completed",
+                    format!("{}{text}", super::history::REPLY_PREFIX),
+                ),
                 Err(reason) if root => ("failed", format!("未新建模型。{reason}")),
                 Err(reason) => ("failed", format!("未修改所选版本。{reason}")),
                 _ => return Err(Error::missing()),
             };
-            store::event(
+            let event = store::event(
                 &tx,
                 sid,
                 id,
@@ -918,6 +921,12 @@ pub(crate) async fn plan(
                 "progress",
                 json!({"input_revision":rev,"stage":"model_reply","message":message}),
             )?;
+            if status == "completed" {
+                tx.execute(
+                    "UPDATE model_turns SET reply_event_id=?1 WHERE attempt_id=?2",
+                    params![event["id"].as_i64().ok_or_else(Error::missing)?, id],
+                )?;
+            }
             store::finish_attempt(&tx, id, sid, status)?;
             None
         }

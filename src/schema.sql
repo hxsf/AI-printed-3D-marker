@@ -318,6 +318,14 @@ BEGIN SELECT RAISE(ABORT,'Message source outcomes are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS immutable_conversation_source_delete BEFORE DELETE ON conversation_source_inputs
 BEGIN SELECT RAISE(ABORT,'Message source outcomes are immutable'); END;
 
+-- Host-only references. A provider generation is random and contains no configuration.
+CREATE TABLE IF NOT EXISTS model_turns (
+    attempt_id TEXT PRIMARY KEY REFERENCES attempts(id),
+    generation TEXT NOT NULL,
+    previous TEXT REFERENCES model_turns(attempt_id),
+    reply_event_id INTEGER UNIQUE REFERENCES events(id)
+);
+
 -- Explicit HTTP user-operation records, bounded independently of Agent events.
 CREATE TABLE IF NOT EXISTS feedback_actions (
     sequence INTEGER PRIMARY KEY AUTOINCREMENT,

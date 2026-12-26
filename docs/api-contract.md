@@ -361,6 +361,8 @@ curl -fsS "$API/v1/attempts/$ATTEMPT/previews/$PREVIEW_B/supplements" \
 
 **受管对话的补答**　`ask` 不构建。尝试查询返回 `state=awaiting_input` 与 `source_dialogue.{message_id,clarification}`，其中 `clarification` 含 `need=source_question` 和模型的原问句 `message`。下一条 `messages` 使用新 `submission_id`，沿用原来的 `base_preview_id` 与 `source_commit_id`（空白新建均为 null），`source_context.clarification_of` 填提问尝试 ID，`expected_input_revision` 填该次输入修订。不同时提交 `correction_of`。勾选的同版新标注追加到原顺序末尾。仅文字补答可传空 `attachments`，由宿主沿用原标注。另发新要求省略 `clarification_of`。
 
+普通消息在受理事务中绑定同会话紧邻的上一轮。仅限同一模型设置代次且选版一致时的最终回复，或用户本次明确选定的上一轮建模结果。`previous_turn` 按需包含上一轮输入修订、来源版本、用户文字和回复或结果修订，文字各限 2048 个 UTF-8 字节，截断时给出 `truncated`。不传旧附件、源码、流式草稿、失败记录，不为纠偏另找版本。补答保留原问题绑定的引用，其他历史不自动搜索。
+
 服务端先查幂等回执，再核对当前提问和设置代次。每个会话仅保留当前问题，配置内存至多保存 64 个待回答会话。累计问答按紧凑 JSON 限 8192 字节。换配置、服务重启或问题失效时停止恢复，`source_clarification_stale` 提示另发完整要求。浏览器无需重发源码片段或模型历史。
 
 API 冻结 `managed-source-root/v1` 检查点，协调 Agent 在本次尝试目录写入源码并调用私有 `build-source`。API 对照已接受消息、会话、修订及完整源码，沿用无挂载的 CAD runner。首次预览的 `base_preview_id` 与 Git 父提交均为 null，CAD 的 `model_uid` 由会话给出。根版可继续作为已有源码编辑的明确基准。原生版本的 CAD 身份标记为 `managed-freecad-v1`，保留 `model.FCStd`。清单中的 `native` 绑定原生文件摘要、重开后导出的 BREP 摘要、结果特征和原生可编辑尺寸。归档缺项即失败。

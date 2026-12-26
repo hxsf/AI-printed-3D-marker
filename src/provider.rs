@@ -14,6 +14,7 @@ use std::{
     time::Duration,
 };
 use tokio::io::AsyncWriteExt;
+mod history;
 pub(crate) mod live;
 pub(crate) mod model_context;
 pub(crate) mod source;

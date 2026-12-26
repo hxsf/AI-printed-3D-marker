@@ -45,6 +45,11 @@ pub(super) fn open(
         return Err(RESTART);
     }
     input["text"] = json!(text);
+    let db = store.connection().map_err(|_| RESTART)?;
+    if let Some(turn) = selected.previous_turn(&db, id).map_err(|_| RESTART)? {
+        input["previous_turn"] = turn;
+    }
+    drop(db);
     if let Some(defaults) = &selected.defaults {
         input["design_defaults"] = defaults.clone();
     }

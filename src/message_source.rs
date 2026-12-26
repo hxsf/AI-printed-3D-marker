@@ -264,6 +264,7 @@ pub(crate) fn accept(
     if let Some(sources) = selection.bind_defaults(conn, sid)? {
         outcome["context_sources"] = sources;
     }
+    selection.bind_turn(conn, id, record, context)?;
     save_dispatch(conn, record, context, &outcome, Some(id))
 }
 

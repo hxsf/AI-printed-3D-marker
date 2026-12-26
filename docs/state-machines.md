@@ -296,6 +296,9 @@ flowchart LR
     R -->|create_and_build · 冻结引擎与 model.py| Root["协调器暂存冻结的首件源码"]
     Root --> Verify["API 核对冻结文件或精确补丁"]
     R -->|普通回答或无效操作| Done
+    Done -->|仅已完成的普通回复 · 下一次同会话同版同配置发送| History["附带前一轮文字 · 仍以新消息的授权和目标为准"]
+    History -->|空目标| R
+    History -->|有目标| Check
     S["固定预览 ID 和源 commit"] -->|工作台口令通过 · 手调已声明字段| E["读取并应用本轮编辑"]
     Redo["用户在受管子版选择纠正，打开其父版"] -->|父版与所选候选匹配 · 发送补充| S
     Redo -->|切换版本 · 保留草稿| Redo

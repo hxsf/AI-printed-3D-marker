@@ -224,6 +224,9 @@ def main():
     root = config.get("managed_root") is True
     request = (source_root_request(config["input"]) if root else
                source_request(config["input"], config.get("freecad") is True))
+    if config["input"].get("previous_turn"):
+        request["instructions"] += (" previous_turn is context for follow-ups only. Use the current request, "
+                                    "target and picks. Ask if a reference is unclear.")
     if config["input"].get("design_defaults"):
         request["instructions"] += (" Treat design_defaults as user preferences only. Current request overrides "
                                     "project_note, which overrides preferences. Never use defaults as "
