@@ -40,7 +40,7 @@
 - `measure_gap` 仅在复核服务可用且勾选至少两个不同面或边时提供，同件和跨件均可。恰好两个时传 `{}`，更多时从 `gap_picks` 选两个不同的标注编号传 `first_pick` 和 `second_pick`。结果在 `gaps`，含 `revision`、`picks`、`distance_mm` 和依次对应两处的 `points_mm`。点击位置仅用于定位元素。距离为零时需另查实体交集才能判断是否干涉。
 - `check_interference` 是按需的内核计算。复核服务可用且选区覆盖至少两件时提供。仅两件时传 `{}`，三件及以上传 `first_pick`、`second_pick`，指向两个不同工件的标注。宿主使用该版 BREP；同一轮可以继续核对其他工件对。`measurement` 包含 `revision`、`parts`、`volume_mm3`、`overlap` 和 `minimum_gap_mm`。间隙为零可能是接触或重叠，后者以正交集体积为据。距离求解失败时为 `null`。结果只说明本次选定的父版。
 
-`last_tool` 标出最近的调用。真实回执保存在 `geometry`、`read`、`earlier_read`、`gaps` 和 `measurement`，带 `tool` 和 `ok`。可恢复错误带 `code` 和 `retry`。模型可以依据实测继续读取、答复、调用 `ask` 或按要求修改。工作台单独展示内核回执，模型无需转录数值或内部 ID。
+`last_tool` 标出最近的调用。真实回执保存在 `geometry`、`read`、`earlier_read`、`gaps` 和 `measurement`，带 `tool` 和 `ok`。文件名、范围或补丁参数有误、查询忙或超时等可恢复错误在 `error` 中返回 `code` 和 `retry`。未命中的搜索不清除同版已读片段，失败的查询不会计作测量。模型可以依据实测继续读取、答复、调用 `ask` 或按要求修改。工作台单独展示内核回执，模型无需转录数值或内部 ID。
 
 每次工具返回后，由模型决定是否继续读取、测量、构建、`ask` 或回复。宿主不按消息分配固定的请求次数，也不把一次测量当成任务完成。每次请求仍需当前配置、授权和修订有效。用户可主动停止，停止后不能提交迟到结果。
 

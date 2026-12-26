@@ -160,7 +160,7 @@ pub(super) fn pause(arguments: &str, input: &Value) -> Plan<Outcome> {
     Ok(Outcome::Ask(question, resume))
 }
 
-pub(super) fn forget_reads(input: &mut Value) {
+fn forget_reads(input: &mut Value) {
     if let Some(map) = input.as_object_mut() {
         map.remove("read");
         map.remove("earlier_read");

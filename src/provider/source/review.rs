@@ -88,10 +88,13 @@ impl Candidate {
         if parts[0] == parts[1] || !parts.iter().all(|p| project.picks.part_names().contains(p)) {
             return Err(INVALID);
         }
-        let checked = cad
+        let checked = match cad
             .candidate_interference(store.clone(), self.snapshot.clone(), parts.clone(), scope)
             .await
-            .map_err(|_| "草稿实体测量失败")?;
+        {
+            Ok(checked) => checked,
+            Err(error) => return super::measurement::unavailable("check_interference", error),
+        };
         if checked["cad_identity"] != project.identity {
             return Err(RESTART);
         }

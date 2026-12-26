@@ -37,6 +37,24 @@ pub(super) fn pair(eligible: &[usize], arguments: &str) -> Option<[usize; 2]> {
     (a != b && eligible.contains(&a) && eligible.contains(&b)).then_some([a, b])
 }
 
+// Recoverable tool failures are never measurement evidence. Never expose
+// raw worker errors, job paths, or an unverified geometry response.
+pub(super) fn unavailable(
+    tool: &str,
+    error: store::Error,
+) -> std::result::Result<Value, &'static str> {
+    let retry = match error.code {
+        "cad_busy" | "cad_timeout" => {
+            "No measurement. Retry later, use another tool, or explain the limitation."
+        }
+        "cad_query_too_large" | "cad_query_failed" => {
+            "No verified measurement. Use another tool or explain the limitation."
+        }
+        _ => return Err(RESTART),
+    };
+    Ok(json!({"tool":tool,"ok":false,"code":error.code,"retry":retry}))
+}
+
 pub(super) async fn gap(
     store: &Arc<Store>,
     row: &Value,
@@ -53,7 +71,7 @@ pub(super) async fn gap(
         left.reference.clone().ok_or(RESTART)?,
         right.reference.clone().ok_or(RESTART)?,
     ];
-    let checked = cad
+    let checked = match cad
         .model_query(
             store.clone(),
             base.to_owned(),
@@ -61,7 +79,10 @@ pub(super) async fn gap(
             scope,
         )
         .await
-        .map_err(|_| "未能测量这两个面或边的最短距离，请检查标注是否属于同一版。")?;
+    {
+        Ok(checked) => checked,
+        Err(error) => return unavailable("measure_gap", error),
+    };
     if checked["cad_identity"] != project.identity || checked["preview_id"] != base {
         return Err(RESTART);
     }
@@ -115,7 +136,7 @@ pub(super) async fn interference(
     scope: Option<&crate::project_runtime::Scope>,
 ) -> std::result::Result<Value, &'static str> {
     let base = row["base_preview_id"].as_str().ok_or(RESTART)?;
-    let checked = cad
+    let checked = match cad
         .model_query(
             store.clone(),
             base.to_owned(),
@@ -125,7 +146,10 @@ pub(super) async fn interference(
             scope,
         )
         .await
-        .map_err(|_| "未能计算同版实体交集，请重新选择两件后重试。")?;
+    {
+        Ok(checked) => checked,
+        Err(error) => return unavailable("check_interference", error),
+    };
     if checked["cad_identity"] != project.identity || checked["preview_id"] != base {
         return Err(RESTART);
     }

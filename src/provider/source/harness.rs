@@ -210,6 +210,9 @@ impl Host<'_> {
             }
             _ => Err(INVALID),
         }?;
+        if receipt["ok"] == false {
+            return Ok(receipt);
+        }
         let mut recent = self.measurements.lock().unwrap();
         if recent.len() == RECENT_MEASUREMENTS {
             recent.remove(0);

@@ -117,10 +117,10 @@ flowchart LR
     Read -->|按需读选区、源码或修正补丁| Read
     Read -->|模型选择两个勾选的面或边| Gap["复用 CAD 复核进程 · 求最近点对"]
     Gap -->|回传原版标注编号、最近点与距离| Read
-    Gap -->|计算失败| End
+    Gap -->|查询不可用 · 返回工具错误| Read
     Read -->|两件可查且模型请求干涉检查| Common["CAD 复核进程 · 归档 BREP 求交与最小间隙"]
     Common -->|保存原版实测回执| Read
-    Common -->|计算失败| End
+    Common -->|查询不可用 · 返回工具错误| Read
     Read -->|同一底稿上各处唯一且不重叠 · 冻结整组和工件| G
     Read -->|ask| Wait["SQLite · 待答问题、已核实回执和窗口位置"]
     Wait -->|同版补答 · 重启后先重授权| A

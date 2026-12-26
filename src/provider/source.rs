@@ -678,6 +678,11 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                     continue;
                 }
                 worker.publish("running", "", Some(&tool))?;
+                let receipt = worker.call(Request::Interference(parts)).await?;
+                if receipt["ok"] == false {
+                    input["error"] = receipt;
+                    continue;
+                }
                 if (if reviewing {
                     picks.part_names().len()
                 } else {
@@ -700,7 +705,7 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                         history.remove(0);
                     }
                 }
-                input["measurement"] = worker.call(Request::Interference(parts)).await?;
+                input["measurement"] = receipt;
             }
             Wire::Call { tool, arguments }
                 if tool == "measure_gap" && input.get("gap_picks").is_some() =>
@@ -725,6 +730,10 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                 }
                 worker.publish("running", "", Some(&tool))?;
                 let receipt = worker.call(Request::Gap(pair)).await?;
+                if receipt["ok"] == false {
+                    input["error"] = receipt;
+                    continue;
+                }
                 if elements.len() == 2 {
                     input.as_object_mut().unwrap().remove("gap_picks");
                 }
@@ -788,18 +797,23 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                 ));
             }
             Wire::Call { tool, arguments } if tool == "read_source" && !files.is_empty() => {
-                let Read {
+                let Ok(Read {
                     path,
                     first_line,
                     last_line,
                     find,
-                } = serde_json::from_str(&arguments).map_err(|_| INVALID)?;
-                let path = match path {
-                    Some(name) => name,
-                    None if files.len() == 1 => "model.py".into(),
-                    None => return Err(INVALID),
+                }) = serde_json::from_str::<Read>(&arguments)
+                else {
+                    input["error"] = json!({"tool":tool,"ok":false,"code":"invalid_arguments",
+                        "retry":"Use integer first_line and last_line, and only fields in the tool definition."});
+                    continue;
                 };
-                let file = files.get(&path).ok_or(INVALID)?;
+                let path = path.or_else(|| (files.len() == 1).then(|| "model.py".into()));
+                let Some((path, file)) = path.and_then(|path| files.get_key_value(&path)) else {
+                    input["error"] = json!({"tool":tool,"ok":false,"code":"unknown_file",
+                        "retry":"Read a path from files. Omit path if there is just one file."});
+                    continue;
+                };
                 worker.publish("running", "", Some(&tool))?;
                 let window = if freecad && path == "model.py" {
                     native_window(file, first_line, last_line, &find)
@@ -811,8 +825,8 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                     Err(INVALID)
                 };
                 let Ok(Some((first_line, end, lines))) = window else {
-                    // Never authorize a patch against a window preceding a failed read.
-                    dialogue::forget_reads(&mut input);
+                    // A miss supplies no new bytes. Previously verified windows
+                    // remain valid on this exact draft until it changes.
                     input["error"] = if window.is_err() {
                         json!({"tool":tool,"ok":false,"code":"invalid_range","retry":"Use a shorter range of 1–64 lines or a shorter search."})
                     } else {
@@ -827,14 +841,19 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                         last_line: end,
                     })
                     .await?;
-                dialogue::remember_read(project, &mut input, &path, first_line, end, &lines);
+                dialogue::remember_read(project, &mut input, path, first_line, end, &lines);
             }
             Wire::Call { tool, arguments } if tool == "patch_and_build" => {
-                let EditPatch {
+                let Ok(EditPatch {
                     changes,
                     target_pick,
                     intent,
-                } = serde_json::from_str(&arguments).map_err(|_| INVALID)?;
+                }) = serde_json::from_str::<EditPatch>(&arguments)
+                else {
+                    input["error"] = json!({"tool":tool,"ok":false,"code":"invalid_arguments",
+                        "retry":"Use the listed fields and a changes array of exact before and after strings."});
+                    continue;
+                };
                 // A draft has no live parent picks. Its authorized scope stays
                 // on the server, including the exact target of a part edit.
                 if (reviewing && target_pick.is_some())
