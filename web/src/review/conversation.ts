@@ -394,6 +394,7 @@ export function useConversation(session?: SessionReview, projectId?: string) {
       setActivity(previous => ({ ...previous, [id]: { error } }))
       return undefined
     }
+    if (session?.projectId !== projectId) return stop('会话归属已变化。请重新打开项目，草稿已保留。')
     const submission = draft.pending?.payload.submission_id
     let known = submission ? messages.find(message =>
       message.session_id === id && message.submission_id === submission) : undefined
@@ -439,7 +440,7 @@ export function useConversation(session?: SessionReview, projectId?: string) {
     if (fileAction) {
       const fcstd = fileAction === 'import_fcstd'
       if (draft.pending || !draft.file?.checked || !(fcstd ? fcstdFile(file) : freecadFile(file)) || !session ||
-          session.id !== id || session.status.state !== 'idle' || session.status.input_revision !== 0 ||
+          session.id !== id || session.readOnlyStep || session.status.state !== 'idle' || session.status.input_revision !== 0 ||
           session.previews.length || payload.attachments.length || payload.text.trim() ||
           sourceContext?.base_preview_id || sourceContext?.source_commit_id || sourceContext?.clarification_of) {
         return stop(fcstd ? '请在空白会话单独选择 FCStd，再点只读导入。' : '请在空白会话单独选择 model.py，再点构建。')
@@ -454,7 +455,7 @@ export function useConversation(session?: SessionReview, projectId?: string) {
     }
     // Bind checked geometry to the visible archive. Its quantity or part
     // name never selects a tool. The server validates native field access.
-    if (!draft.pending && grant && !draft.file?.checked) {
+    if (!draft.pending && grant && !session?.readOnlyStep && !draft.file?.checked) {
       const base = session?.previews.find(p => p.id === sourceContext?.base_preview_id)
       const imported = base?.cad_identity?.version === 'fcstd-frozen-v1' && !base.source_commit_id
       const tagged = payload.attachments.some(item => item.source.kind === 'annotation')

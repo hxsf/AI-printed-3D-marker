@@ -347,6 +347,8 @@ export function App() {
     ? { sessionId: session.id, projectId: session.projectId } : undefined
   const origin = selectedSession?.project?.start
   const conversation = useConversation(session, selectedSession?.project?.project_id)
+  const visibleChat = useRef(session?.id)
+  useLayoutEffect(() => { visibleChat.current = session?.id }, [session?.id])
   const frozen = origin?.kind === 'archive' && session && !session.previews.length ? origin : undefined
   const frozenId = frozen && session ? 'archive-start-' + session.id : undefined
   const archive = useResource(frozenId, signal => readFrozen(frozen!, signal))
@@ -625,7 +627,7 @@ export function App() {
   }
 
   function messageSourceContext(): SourceContext | undefined {
-    if (!session || !activeProvider()) return undefined
+    if (!session || session.readOnlyStep || !activeProvider()) return undefined
     const reply = conversation.sourceAsk?.binding
     const previous = reply?.context
     const explicit = Object.hasOwn(sourceTargets.current, session.id)
@@ -665,8 +667,11 @@ export function App() {
 
   async function sendMessage(fileAction?: FileAction) {
     const receipt = await conversation.send(messageSourceContext(), fileAction)
-    if (receipt) directory.changed()
-    if (receipt?.source_dispatch?.status === 'accepted') data.retry()
+    // useConversation records the receipt on its original draft. Refresh only the chat still on screen.
+    if (receipt && receipt.session_id === visibleChat.current) {
+      directory.changed()
+      if (receipt.source_dispatch?.status === 'accepted') data.retry()
+    }
     return receipt
   }
 

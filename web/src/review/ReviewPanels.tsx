@@ -237,7 +237,7 @@ export function Conversation({
   const managedFiles = useSyncExternalStore(subscribeAccess, managedFilesEnabled)
   const frozenFile = draft.file?.checked && fcstdFile(file)
   const sourceFile = draft.file?.checked && freecadFile(file)
-  const emptyTarget = session?.status.state === 'idle' && session.status.input_revision === 0 && !session.previews.length
+  const emptyTarget = !session?.readOnlyStep && session?.status.state === 'idle' && session.status.input_revision === 0 && !session.previews.length
   const fileName = file?.name ?? '附件'
   const [jumped, setJumped] = useState<{ session?: string; id: number }>()
   const [hint, setHint] = useState<{ session?: string; text: string }>()
@@ -479,7 +479,8 @@ export function Conversation({
         <textarea ref={composer} rows={2} value={draft.message} aria-label="对话草稿" disabled={!session}
           placeholder={sourceAsk ? parent
             ? '直接补答或勾选新标注，原标注会保留…' : '直接回答上方追问…'
-            : correction ? '补充哪里需要改，可以重新勾选标注…' : !ordinary
+            : correction ? '补充哪里需要改，可以重新勾选标注…' : session?.readOnlyStep
+            ? 'STEP 只读会话，发送仅保存消息与标注…' : !ordinary
             ? '普通发送仅保存消息。对话建模需在受管工作台配置模型…' : '描述想建模或修改的内容…'}
           onChange={event => {
             const message = event.target.value
@@ -502,6 +503,8 @@ export function Conversation({
           disabled={!session || waiting || status?.sending || !canSend(draft, fileError)}>
           <Send size={18}/></IconButton>
       </form>
+      {draft.file?.checked && file && !frozenFile && !sourceFile && !fileError && !draft.pending &&
+        <small className="compose-status">STEP 随消息保存为附件，不自动导入或发送给模型。</small>}
       {(frozenFile || sourceFile) && !draft.pending && !fileError && <small className="compose-status">
         {!managedFiles ? '请在模型设置解锁受管工作台，无需模型 Key。' :
           !emptyTarget ? '要导入或构建首版，请新建空白会话。' : <>

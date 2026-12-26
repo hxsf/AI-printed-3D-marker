@@ -40,7 +40,7 @@ export function ProviderSettings() {
         if (response.status === 404 || response.status === 405) {
           revokeProvider(grant)
           setToken('')
-          setError('当前服务不支持对话建模。普通发送仅保存消息，仍可导入 STEP 和切片。')
+          setError('当前服务未启用受管模型。普通发送仅保存消息和附件。')
         } else if (response.status === 403) {
           revokeProvider(grant)
           setToken('')
@@ -95,7 +95,7 @@ export function ProviderSettings() {
       if (access.current) access.current.value = ''
     }}>
       <strong>模型设置 · Responses</strong>
-      <p>普通 Compose 支持 STEP 导入和切片。受管工作台解锁后还可导入 FCStd 或构建 FreeCAD model.py。要在对话中建模，请配置支持 Responses 工具调用的模型。刷新后需重新解锁。</p>
+      <p>模型配置由工作台共享。解锁后可在空白会话导入 FCStd 或构建 FreeCAD model.py。对话建模需配置支持 Responses 工具调用的模型。刷新后需重新解锁。STEP 导入和切片由服务端单独启用。</p>
       <p>发送时会分享文字、修订号、源码文件名和勾选标注的零件名、几何编号及位置。模型可按需读取源码片段、特征尺寸、选区几何和测量结果。补答或纠偏会附带原请求和相关工具结果。相机和标注备注留在本机。每条消息可能多次调用模型并计费，修改另存子版。</p>
       {token ? <>
         <label>API Base URL<input value={base} onChange={e => {

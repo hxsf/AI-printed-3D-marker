@@ -21,6 +21,8 @@ export interface Member {
   project_id?: string
   name: string
   last_active_at: string | null
+  origin?: { kind: string }
+  step_import?: { read_only: boolean }
 }
 export interface Selection {
   project?: Project
@@ -82,7 +84,7 @@ async function memberOf(project: Project, sid: string, signal?: AbortSignal) {
 function selection(member: Member, project?: Project): Selection {
   if (project?.project_id !== member.project_id) throw new Error('会话归属不符')
   return { project, member, source: { id: member.session_id, name: member.name,
-    projectId: project?.project_id } }
+    projectId: project?.project_id, readOnlyStep: member.origin?.kind === 'frozen_step' || member.step_import?.read_only === true } }
 }
 
 function remembered(): { project?: string; session?: string } {

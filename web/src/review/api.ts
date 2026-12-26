@@ -78,7 +78,7 @@ export interface Annotation {
   text: string
 }
 
-export interface SessionSource { id: string; name: string; projectId?: string }
+export interface SessionSource { id: string; name: string; projectId?: string; readOnlyStep?: boolean }
 export interface SessionEvent {
   id: number
   session_id: string
@@ -210,6 +210,7 @@ async function loadSession(source: SessionSource, signal: AbortSignal, previous?
         previous?.previews.find(saved => saved.id === preview.id) ?? preview))
       : Promise.resolve(previous.previews),
   ])
+  if (status.id !== source.id) throw new Error('会话状态与当前会话不符')
   if (previous && !updates.length &&
       status.input_revision === previous.status.input_revision && status.state === previous.status.state &&
       status.current_attempt_id === previous.status.current_attempt_id &&
@@ -227,7 +228,10 @@ async function loadSession(source: SessionSource, signal: AbortSignal, previous?
     Object.entries(attempts).some(([id, attempt]) => attempt.session_id !== source.id || attempt.id !== id)) {
     throw new Error('读取到不匹配的会话或执行记录，已停止打开')
   }
-  return { ...source, status, previews, attempts, events: [...previous?.events ?? [], ...updates] }
+  // The project directory covers queued imports, while archive-only links have no directory metadata.
+  const readOnlyStep = source.readOnlyStep || previews.some(p => p.input_revision === 1 &&
+    !p.source_commit_id && p.cad_identity?.version === 'step-frozen-v1')
+  return { ...source, readOnlyStep, status, previews, attempts, events: [...previous?.events ?? [], ...updates] }
 }
 
 function previewPath(id: string) {
