@@ -11,9 +11,13 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
 pub(crate) const MAX_SOURCE_BYTES: usize = 512 * 1024;
+pub const MAX_REPLACEMENTS: usize = 4;
 pub const COMMAND: &str = "edit_cad_source";
 pub const WORKFLOW: &str = "cad-source-edit/v1";
 
@@ -41,6 +45,13 @@ pub enum SourceObservation {
     },
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Replacement {
+    pub before: String,
+    pub after: String,
+}
+
 #[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SourceEdit {
@@ -53,39 +64,126 @@ pub enum SourceEdit {
         before: String,
         after: String,
     },
+    ReplaceMany {
+        path: String,
+        changes: Vec<Replacement>,
+    },
+}
+
+struct Located<'a> {
+    index: usize,
+    original: Range<usize>,
+    after: &'a str,
 }
 
 impl SourceEdit {
     pub fn path(&self) -> &str {
         match self {
-            Self::Create { path, .. } | Self::Replace { path, .. } => path,
+            Self::Create { path, .. }
+            | Self::Replace { path, .. }
+            | Self::ReplaceMany { path, .. } => path,
         }
+    }
+
+    fn fragments(&self) -> Result<Vec<(&str, &str)>> {
+        let parts = match self {
+            Self::Replace { before, after, .. } => vec![(before.as_str(), after.as_str())],
+            Self::ReplaceMany { changes, .. }
+                if (2..=MAX_REPLACEMENTS).contains(&changes.len()) =>
+            {
+                changes
+                    .iter()
+                    .map(|r| (r.before.as_str(), r.after.as_str()))
+                    .collect()
+            }
+            _ => {
+                return Err(Error::invalid(
+                    "Use one replacement or a group of 2–4 replacements",
+                ));
+            }
+        };
+        if parts
+            .iter()
+            .any(|(before, after)| before.is_empty() || before == after)
+        {
+            return Err(Error::invalid("Source edits must change text"));
+        }
+        Ok(parts)
+    }
+
+    // Find all fragments in the immutable parent before writing any bytes.
+    // A preceding replacement can neither supply a missing match nor hide a duplicate.
+    fn locate(&self, original: &str) -> Result<Vec<Located<'_>>> {
+        let mut edits = Vec::new();
+        for (index, (before, after)) in self.fragments()?.into_iter().enumerate() {
+            edits.push(Located {
+                index,
+                original: unique_range(original, before).ok_or_else(conflict)?,
+                after,
+            });
+        }
+        edits.sort_unstable_by_key(|e| e.original.start);
+        if edits
+            .windows(2)
+            .any(|pair| pair[0].original.end > pair[1].original.start)
+        {
+            return Err(conflict());
+        }
+        Ok(edits)
+    }
+
+    /// Byte spans in the resulting draft, in proposal order. A deletion
+    /// leaves a zero-width span and cannot authorize a repair of its neighbors.
+    pub(crate) fn replacement_ranges(&self, original: &str) -> Result<Vec<Range<usize>>> {
+        let edits = self.locate(original)?;
+        let mut ranges = vec![0..0; edits.len()];
+        let (mut consumed, mut written) = (0, 0);
+        for edit in edits {
+            let start = written + (edit.original.start - consumed);
+            written = start + edit.after.len();
+            consumed = edit.original.end;
+            ranges[edit.index] = start..written;
+        }
+        Ok(ranges)
     }
 
     pub fn apply(&self, source: Option<&str>) -> Result<String> {
         match (self, source) {
             (Self::Create { text, .. }, None) => Ok(text.clone()),
-            (Self::Replace { before, after, .. }, Some(source))
-                if unique_fragment(source, before) =>
-            {
-                Ok(source.replacen(before, after, 1))
+            (Self::Replace { .. } | Self::ReplaceMany { .. }, Some(original)) => {
+                let edits = self.locate(original)?;
+                let mut draft = String::with_capacity(original.len());
+                let mut cursor = 0;
+                for edit in edits {
+                    draft.push_str(&original[cursor..edit.original.start]);
+                    draft.push_str(edit.after);
+                    cursor = edit.original.end;
+                }
+                draft.push_str(&original[cursor..]);
+                Ok(draft)
             }
-            _ => Err(Error::new(
-                422,
-                "source_edit_conflict",
-                "Create needs a new path; replace needs one exact match",
-            )),
+            _ => Err(conflict()),
         }
     }
 }
 
+fn conflict() -> Error {
+    Error::new(
+        422,
+        "source_edit_conflict",
+        "Create needs a new path. Replacements need unique, non-overlapping matches in the original.",
+    )
+}
+
+fn unique_range(source: &str, fragment: &str) -> Option<Range<usize>> {
+    let first = fragment.chars().next()?;
+    let start = source.find(fragment)?;
+    (!source[start + first.len_utf8()..].contains(fragment))
+        .then_some(start..start + fragment.len())
+}
+
 pub(crate) fn unique_fragment(source: &str, fragment: &str) -> bool {
-    let Some(first_character) = fragment.chars().next() else {
-        return false;
-    };
-    source
-        .find(fragment)
-        .is_some_and(|start| !source[start + first_character.len_utf8()..].contains(fragment))
+    unique_range(source, fragment).is_some()
 }
 
 /// A saved message selection is reference evidence, never a replacement source base.
@@ -308,10 +406,8 @@ pub fn validate_edit(edit: &SourceEdit) -> Result<()> {
     validate_source_path(edit.path())?;
     match edit {
         SourceEdit::Create { text, .. } if !text.trim().is_empty() => Ok(()),
-        SourceEdit::Replace { before, after, .. } if !before.is_empty() && before != after => {
-            Ok(())
-        }
-        _ => Err(Error::invalid("Source edits must change text")),
+        SourceEdit::Create { .. } => Err(Error::invalid("Source edits must change text")),
+        _ => edit.fragments().map(|_| ()),
     }
 }
 
@@ -856,6 +952,7 @@ impl Store {
         }
         let goal = SourceGoal::read(row["goal"].as_str().unwrap())
             .ok_or_else(|| Error::invalid("Source build requires a source edit attempt"))?;
+        goal.validate()?;
         let base = row["base_preview_id"].as_str().ok_or_else(Error::missing)?;
         let (commit, tree) = verified_tree(self.root(), &conn, base)?
             .ok_or_else(|| Error::invalid("Missing frozen source base"))?;
@@ -952,6 +1049,41 @@ mod tests {
         goal.message = None;
         goal.edits.clear();
         assert!(goal.validate().is_err());
+    }
+
+    #[test]
+    fn atomic_replacements_use_one_original_and_report_draft_bytes_in_request_order() {
+        use super::{Replacement, SourceEdit};
+        let group = |pairs: &[(&str, &str)]| SourceEdit::ReplaceMany {
+            path: "model.py".into(),
+            changes: pairs
+                .iter()
+                .map(|&(before, after)| Replacement {
+                    before: before.into(),
+                    after: after.into(),
+                })
+                .collect(),
+        };
+        let source = "甲=1;乙=2;丙=3";
+        let edit = group(&[("丙=3", "C"), ("甲", "甲板"), ("乙=2;", "")]);
+        assert_eq!(edit.apply(Some(source)).unwrap(), "甲板=1;C");
+        assert_eq!(
+            edit.replacement_ranges(source).unwrap(),
+            [9..10, 0..6, 9..9]
+        );
+        let reversed = group(&[("乙=2;", ""), ("甲", "甲板"), ("丙=3", "C")]);
+        assert_eq!(reversed.apply(Some(source)).unwrap(), "甲板=1;C");
+        assert!(
+            group(&[("甲=1", "x"), ("1;乙", "y")])
+                .apply(Some(source))
+                .is_err()
+        );
+        assert!(
+            group(&[("甲", "新增"), ("新增", "x")])
+                .apply(Some(source))
+                .is_err()
+        );
+        assert!(group(&[("甲", "x")]).apply(Some(source)).is_err());
     }
 
     #[test]

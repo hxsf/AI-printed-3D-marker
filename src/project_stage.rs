@@ -74,18 +74,25 @@ fn prepare(
         let mut operations = Vec::new();
         for edit in goal.edits {
             let name = edit.path().to_owned();
-            let original = tree.files.remove(&format!("source/{name}"));
+            let original = tree
+                .files
+                .remove(&format!("source/{name}"))
+                .map(|bytes| {
+                    if bytes.len() > MAX_SOURCE_BYTES {
+                        return Err(Error::invalid("Source file exceeds stage budget"));
+                    }
+                    String::from_utf8(bytes).map_err(|_| Error::invalid("Invalid source encoding"))
+                })
+                .transpose()?;
             let operation = match (edit, original) {
                 (SourceEdit::Create { text, .. }, None) => Operation::Create { text },
-                (SourceEdit::Replace { before, after, .. }, Some(bytes))
-                    if bytes.len() <= MAX_SOURCE_BYTES =>
-                {
-                    Operation::Replace {
-                        original: String::from_utf8(bytes)
-                            .map_err(|_| Error::invalid("Invalid source encoding"))?,
-                        before,
-                        after,
-                    }
+                (SourceEdit::Replace { before, after, .. }, Some(original)) => Operation::Replace {
+                    original,
+                    before,
+                    after,
+                },
+                (SourceEdit::ReplaceMany { changes, .. }, Some(original)) => {
+                    Operation::ReplaceMany { original, changes }
                 }
                 _ => {
                     return Err(Error::invalid(

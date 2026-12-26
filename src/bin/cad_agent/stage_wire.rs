@@ -2,7 +2,7 @@
 //! travel over project stdio. Both coordinators use the same progress receipts.
 use super::marker::{
     operation_trace::{StageClock, ToolName, ToolStatus},
-    source_edit::SourceObservation,
+    source_edit::{Replacement, SourceObservation},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -20,6 +20,10 @@ pub(super) enum Operation {
         original: String,
         before: String,
         after: String,
+    },
+    ReplaceMany {
+        original: String,
+        changes: Vec<Replacement>,
     },
 }
 

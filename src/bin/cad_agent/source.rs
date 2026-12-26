@@ -103,6 +103,9 @@ pub(super) fn serve_stage() -> Result<()> {
                 },
                 Some(original),
             ),
+            wire::Operation::ReplaceMany { original, changes } => {
+                (SourceEdit::ReplaceMany { path, changes }, Some(original))
+            }
         };
         files.push(stage_edit(scratch.path(), &edit, original.as_deref())?);
     }
