@@ -277,6 +277,7 @@ export function Conversation({
   openDiff: OpenDiff; refreshProject: () => void; readError?: string; sliceControls?: ReactNode
 }) {
   const scroll = useRef<HTMLDivElement>(null)
+  const followNew = useRef(true)
   const composer = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
   const managedFiles = useSyncExternalStore(subscribeAccess, managedFilesEnabled)
@@ -375,8 +376,9 @@ export function Conversation({
     composer.current?.focus({ preventScroll: true })
   }
 
+  useEffect(() => { followNew.current = true }, [session?.id])
   useEffect(() => {
-    if (newest && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
+    if (followNew.current && newest && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
   }, [newest, session?.id])
   const attempts = Object.values(session?.attempts ?? {})
   // Historical jobs can have a plain message receipt. Use the API's
@@ -418,7 +420,9 @@ export function Conversation({
       </select>
     </label>}
     <div className="conversation-flow">
-      <div className="conversation-scroll" ref={scroll}>
+      <div className="conversation-scroll" ref={scroll} onScroll={({ currentTarget: list }) => {
+        followNew.current = list.scrollHeight - list.scrollTop - list.clientHeight < 48
+      }}>
         {session?.beforeRevision && <small role="status">正在加载更早的修订…</small>}
         {!session?.beforeRevision && !running && !turns.length && !messages.length && !otherCandidates?.length && !historyError && <div className="panel-empty">暂无对话记录</div>}
         {turns.map(attempt => {

@@ -360,9 +360,9 @@ function checkedReceipt(receipt: Message, sessionId: string, pending: Pending) {
 
 const messagesPath = (sessionId: string) => `/v1/sessions/${encodeURIComponent(sessionId)}/messages`
 
-async function readHistory(sessionId: string, signal: AbortSignal) {
-  const records: Message[] = []
-  let after = 0
+async function readHistory(sessionId: string, signal: AbortSignal, previous: Message[] = []) {
+  const records = previous.slice()
+  let after = records.at(-1)?.id ?? 0
   while (true) {
     const batch = await json<Message[]>(`${messagesPath(sessionId)}?after=${after}`, signal)
     if (!Array.isArray(batch) || batch.some((item, index) => {
@@ -394,7 +394,17 @@ export function useConversation(session?: SessionReview, projectId?: string) {
   const current = session?.status.current_attempt_id ? session.attempts[session.status.current_attempt_id] : undefined
   const asking = current?.state === 'awaiting_input' && current.source_dialogue?.clarification?.need === 'source_question'
     ? current.id : undefined
-  const history = useResource(sessionId, signal => readHistory(sessionId!, signal), asking)
+  // A tool turn accepted in another tab advances the input revision even
+  // when it never asks a question. Only advance from a complete server page,
+  // never from a local POST receipt that may skip another sender's message.
+  const cursor = useRef<{ id: string; rows: Message[] }>(undefined)
+  const history = useResource(sessionId, async signal => {
+    const id = sessionId!
+    const rows = await readHistory(id, signal, cursor.current?.id === id ? cursor.current.rows : [])
+    signal.throwIfAborted()
+    cursor.current = { id, rows }
+    return rows
+  }, `${session?.status.input_revision}:${asking ?? ''}`)
   // After leaving this session, only a fresh history read can attest a
   // question. An earlier POST must not mask a stale or missing message.
   useEffect(() => () => {
