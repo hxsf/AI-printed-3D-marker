@@ -231,6 +231,7 @@ impl DraftError {
             cad: None,
             candidate: None,
             work: &work,
+            measurements: Default::default(),
             permits: Default::default(),
         };
         let Outcome::Repair(arguments) = host.execute(scope).await.map_err(|_| invalid())? else {

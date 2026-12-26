@@ -16,7 +16,7 @@ use crate::{
 use rusqlite::{TransactionBehavior, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex, atomic::Ordering};
+use std::sync::{Arc, atomic::Ordering};
 
 pub(crate) struct ReviewGrant {
     selected: Selection,
@@ -47,7 +47,6 @@ pub(crate) struct Completion {
 pub(super) struct Candidate {
     snapshot: Arc<ValidatedSnapshot>,
     round: usize,
-    measurements: Mutex<Vec<Value>>,
 }
 
 // Part numbers are local to this draft's validated inventory. They confer
@@ -116,7 +115,6 @@ impl Candidate {
             "message":format!("草稿 {} · {message}",self.round)}),
         )
         .map_err(|_| RESTART)?;
-        self.measurements.lock().unwrap().push(receipt.clone());
         Ok(receipt)
     }
 }
@@ -129,6 +127,7 @@ impl ReviewGrant {
         selected: Selection,
         binding: Question,
         input: &Value,
+        mut measurements: Vec<Value>,
         remaining: usize,
     ) -> Self {
         let mut context = json!({});
@@ -147,6 +146,20 @@ impl ReviewGrant {
             context["parent"] = json!({"revision":revision});
             if let Some(picks) = input.get("picks") {
                 context["parent"]["picks"] = picks.clone();
+            }
+            // A clarification may have restored previous observations. They
+            // remain evidence about the parent, never about the new solid.
+            let mut facts: Vec<_> = ["gaps", "earlier_measurements"]
+                .iter()
+                .filter_map(|key| input[*key].as_array())
+                .flatten()
+                .cloned()
+                .collect();
+            facts.extend(input.get("measurement").cloned());
+            facts.append(&mut measurements);
+            if !facts.is_empty() {
+                context["parent"]["measurements"] =
+                    json!(&facts[facts.len().saturating_sub(super::MAX_CALLS)..]);
             }
         }
         Self {
@@ -266,6 +279,9 @@ impl ReviewGrant {
             input["can_measure"] = json!(true);
         }
         input["model"] = picks.inspect_model(rev);
+        if !document && self.context.get("parent").is_none() && picks.multipart() {
+            input["model"]["edit_scope"] = json!("refine this unarchived first design");
+        }
         let work = Work {
             task: Task::Review {
                 remaining: self.remaining,
@@ -283,7 +299,6 @@ impl ReviewGrant {
         let candidate = Candidate {
             snapshot,
             round: self.round,
-            measurements: Default::default(),
         };
         let live = Turn::begin(store, id, rev)?;
         let host = Host {
@@ -294,12 +309,13 @@ impl ReviewGrant {
             candidate: Some(&candidate),
             live: &live,
             work: &work,
+            measurements: Default::default(),
             permits: Default::default(),
         };
         let result = host.execute(scope).await;
         let used = host.permits.load(Ordering::Relaxed);
         self.remaining = self.remaining.saturating_sub(used);
-        let measurements = candidate.measurements.into_inner().unwrap();
+        let measurements = host.measurements.into_inner().unwrap();
         match (subject, result) {
             (
                 Subject::Source(job),
@@ -500,6 +516,18 @@ impl ReviewGrant {
                 map.remove("redo");
                 map.remove("geometry");
                 map.remove("gaps");
+                // Only the final draft becomes the archived answer target.
+                if let Some(receipt) = map.get_mut("measurement").and_then(Value::as_object_mut) {
+                    receipt.remove("draft");
+                }
+                if let Some(receipts) = map
+                    .get_mut("earlier_measurements")
+                    .and_then(Value::as_array_mut)
+                {
+                    for receipt in receipts.iter_mut().filter_map(Value::as_object_mut) {
+                        receipt.remove("draft");
+                    }
+                }
                 map.insert("pick_count".into(), json!(0));
                 let checkpoint = json!({"schema":crate::contract::CLARIFICATION_SCHEMA, "question":question,
                     "message_id":self.binding.message_id,"provider_tool":"ask","after_build_preview_id":pid,

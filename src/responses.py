@@ -146,7 +146,7 @@ def source_request(data, freecad):
     if any(p["kind"] == "section_contour" for p in picks):
         entry += "Section curves belong to a cut, not the original edges. "
     if "built" in data:
-        entry += ("The build succeeded. model and tools refer to this draft only. Parent picks are historical. "
+        entry += ("The build succeeded. model and tools refer to this draft only. parent and previous_draft are historical. "
                   "Check actual results. Refine within the allowed scope if needed, ask to pause on this version, "
                   "or reply to finish. Only the last valid draft is published. ")
         if data["built"].get("from_parent", {}).get("target_part"):

@@ -46,7 +46,7 @@
 
 ### 构建回执和继续决策
 
-对话发起的 `create_and_build` 或 `patch_and_build` 先返回经执行器核验的 `built` 和 `model`。其中 `draft` 只在本条消息内计数，`from_parent` 是相对于发送时父版的实际变化。源码、测量及零件编号均绑定到当前草稿。旧版标注只作历史参考，不能沿用为新面的引用。
+对话发起的 `create_and_build` 或 `patch_and_build` 先返回经执行器核验的 `built` 和 `model`。其中 `draft` 只在本条消息内计数，`from_parent` 是相对于发送时父版的实际变化。源码、测量及零件编号均绑定到当前草稿。旧版标注只作历史参考，不能沿用为新面的引用。先测量再构建时，`parent.measurements` 只列父版实测，`previous_draft.measurements` 只列上一稿实测。两者都带有范围标记，模型需要当前稿数据时应重新测量。
 
 有预算时模型可读取草稿局部源码后继续精确替换、查单件、直接回复，或调 `ask`。草稿有两个工件时 `check_interference({})` 直接测量，更多时用 `first_part` 和 `second_part` 选本次 `model.parts` 编号。草稿测量单独标明次数，上一稿的结果不能证明当前稿已达标。
 

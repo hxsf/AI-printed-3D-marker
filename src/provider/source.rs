@@ -601,6 +601,11 @@ fn prepare(
         input["can_measure"] = json!(true);
     }
     let turn = dialogue::open(store, row, selected, &mut input)?;
+    // A question can have been asked on a transient first draft. Once saved,
+    // the inventory describes an archived model with its normal edit scope.
+    if input.get("model").is_some() {
+        input["model"] = picks.inspect_model(project.revision);
+    }
     let elements = measurement::eligible_elements(picks);
     if can_query && elements.len() >= 2 && !(elements.len() == 2 && input["gaps"].is_array()) {
         input["gap_picks"] = json!(elements);
@@ -928,6 +933,7 @@ pub(crate) async fn plan(
                 cad: cad.as_deref(),
                 candidate: None,
                 work: &work,
+                measurements: Default::default(),
                 permits: Default::default(),
             };
             let result = host.execute(scope).await;
@@ -940,6 +946,7 @@ pub(crate) async fn plan(
                     selected.clone(),
                     question.clone(),
                     &work.input,
+                    host.measurements.into_inner().unwrap(),
                     MAX_CALLS.saturating_sub(used),
                 ));
             }

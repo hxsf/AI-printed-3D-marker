@@ -60,6 +60,8 @@ pub(super) struct Host<'a> {
     pub cad: Option<&'a CadWorker>,
     pub work: &'a Work,
     pub candidate: Option<&'a super::review::Candidate>,
+    // Keep the exact receipts returned by this host, not model paraphrases.
+    pub measurements: std::sync::Mutex<Vec<Value>>,
     // Count permits at the API for both local and project planning.
     pub permits: AtomicUsize,
 }
@@ -185,10 +187,10 @@ impl Host<'_> {
                 _ => {}
             }
         }
-        // Exact queries use only the parent and references frozen by the API.
+        // Exact queries are scoped to the frozen parent or to this draft.
         let cad = self.cad.ok_or(RESTART)?;
         let project = project()?;
-        match req {
+        let receipt = match req {
             Request::Gap(pair)
                 if pair[0] != pair[1]
                     && pair
@@ -210,7 +212,9 @@ impl Host<'_> {
                 measurement::interference(self.store, self.row, project, cad, parts, scope).await
             }
             _ => Err(INVALID),
-        }
+        }?;
+        self.measurements.lock().unwrap().push(receipt.clone());
+        Ok(receipt)
     }
 
     pub(super) async fn execute(

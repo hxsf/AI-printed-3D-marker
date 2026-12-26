@@ -415,7 +415,13 @@ pub(crate) fn pause_for_answer(
             SELECT 1 FROM previews p JOIN preview_source_commits c ON c.preview_id=p.id
             WHERE p.id=json_extract(?1,'$.after_build_preview_id') AND p.attempt_id=?2
             AND p.session_id=?4 AND p.input_revision=?5)))",
-        params![checkpoint.to_string(), id, crate::source_project::MANAGED_ROOT, sid, revision],
+        params![
+            checkpoint.to_string(),
+            id,
+            crate::source_project::MANAGED_ROOT,
+            sid,
+            revision
+        ],
     )? != 1
     {
         return Err(Error::new(
