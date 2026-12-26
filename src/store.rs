@@ -724,20 +724,16 @@ BEGIN SELECT RAISE(ABORT,'Parameter confirmations are immutable'); END;")?;
         Ok(result)
     }
 
-    fn archive_validated(
+    // The model can observe a draft only after the same geometry, parent and
+    // selection checks as a public preview. The final write repeats the fence.
+    pub(crate) fn check_snapshot(
         &self,
         tx: &Connection,
         aid: &str,
         revision: i64,
-        complete: bool,
         source_build: bool,
         snapshot: &crate::snapshot::ValidatedSnapshot,
-    ) -> Result<Value> {
-        let model = snapshot
-            .artifacts
-            .iter()
-            .find(|a| a.name == "model.stl")
-            .ok_or_else(|| Error::internal("Validated snapshot omitted STL"))?;
+    ) -> Result<(Value, Option<Value>)> {
         let manifest = snapshot
             .artifacts
             .iter()
@@ -814,6 +810,30 @@ BEGIN SELECT RAISE(ABORT,'Parameter confirmations are immutable'); END;")?;
         if source_build && snapshot.identity["version"] == native {
             crate::source_project::verify_native(snapshot, part.as_ref())?;
         }
+        Ok((a, source_edit))
+    }
+
+    pub(crate) fn archive_validated(
+        &self,
+        tx: &Connection,
+        aid: &str,
+        revision: i64,
+        complete: bool,
+        source_build: bool,
+        snapshot: &crate::snapshot::ValidatedSnapshot,
+    ) -> Result<Value> {
+        let model = snapshot
+            .artifacts
+            .iter()
+            .find(|a| a.name == "model.stl")
+            .ok_or_else(|| Error::internal("Validated snapshot omitted STL"))?;
+        let manifest = snapshot
+            .artifacts
+            .iter()
+            .find(|a| a.name == "manifest.json")
+            .ok_or_else(|| Error::internal("Validated snapshot omitted manifest"))?;
+        let (a, source_edit) = self.check_snapshot(tx, aid, revision, source_build, snapshot)?;
+        let sid = a["session_id"].as_str().ok_or_else(Error::missing)?;
         let pid = id();
         tx.execute("INSERT INTO previews(id,session_id,attempt_id,input_revision,base_preview_id,source_python,parameters,geometry_refs,stl,sha256) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
             params![pid,sid,aid,revision,a["base_preview_id"].as_str(),snapshot.source_python,snapshot.parameters.to_string(),serde_json::to_string(&snapshot.geometry_refs)?,model.bytes,model.sha256])?;
