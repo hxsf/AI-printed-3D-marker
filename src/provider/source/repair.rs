@@ -88,7 +88,7 @@ impl DraftError {
                 },
             )?;
             serde_json::to_vec(&json!({"base":c.base,"key":c.key,"model":c.model,
-                "managed_source":true,"freecad":true,"can_read":false,
+                "managed_source":true,"freecad":true,
                 "input":{"build_error":self,"read":{"path":ENTRYPOINT,"first_line":self.line,"lines":line}}}))?
         };
         let live = Turn::begin(store, id, rev)?;

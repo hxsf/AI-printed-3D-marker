@@ -151,7 +151,7 @@ def source_root_request(data):
         input=json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")))
 
 
-def source_request(data, can_read, freecad):
+def source_request(data, freecad):
     if "selected_box" in data:
         mm = dict(type="number", minimum=0.1, maximum=1000)
         return dict(
@@ -169,7 +169,9 @@ def source_request(data, can_read, freecad):
     tools = []
     picks = data.get("picks", [])
     ordinal = dict(type="integer", minimum=1, maximum=len(picks))
-    if can_read:
+    # Only expose observations when a later model turn can consume them.
+    # The draft repair turn has no access to the project.
+    if data.get("files") and data["calls_after_this"] > 0:
         line = dict(type="integer", minimum=1)
         fields = dict(first_line=line, last_line=line)
         if len(data["files"]) > 1:
@@ -336,7 +338,7 @@ def main():
     if root:
         request = source_root_request(config["input"])
     elif source:
-        request = source_request(config["input"], config["can_read"], config.get("freecad") is True)
+        request = source_request(config["input"], config.get("freecad") is True)
     elif initial or pocket:
         request = (initial_request if initial else pocket_edit)(config["input"])
     else:

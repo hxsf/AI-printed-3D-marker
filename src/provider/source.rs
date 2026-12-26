@@ -25,7 +25,6 @@ pub(crate) use repair::{DraftError, repair_failed};
 const INVALID: &str = "模型没有给出可核对的源码操作";
 const UNSUPPORTED: &str = "请打开有可读 model.py 和已归档几何的受管源码版本";
 const CONFLICT: &str = "没有在刚读取的源码里找到唯一匹配的片段，请重新说明修改";
-const MAX_READS: usize = 3;
 const MAX_CALLS: usize = 5;
 const EXHAUSTED: &str = "本轮工具请求已用完。未生成新版本，请缩小选区或补充目标后继续。";
 
@@ -406,7 +405,7 @@ async fn propose_root(
 ) -> std::result::Result<Outcome, &'static str> {
     let mut input = json!({});
     let turn = dialogue::open(store, row, selected, &mut input)?;
-    match request(store, row, selected, live, &input, false, false).await? {
+    match request(store, row, selected, live, &input, false).await? {
         Wire::Call { tool, arguments } if tool == "create_and_build" => {
             let Create { engine, model_py } =
                 serde_json::from_str(&arguments).map_err(|_| INVALID)?;
@@ -432,7 +431,6 @@ async fn request(
     live: &Turn,
     input: &Value,
     freecad: bool,
-    can_read: bool,
 ) -> std::result::Result<Wire, &'static str> {
     let id = row["id"].as_str().ok_or(RESTART)?;
     let rev = row["input_revision"].as_i64().ok_or(RESTART)?;
@@ -446,7 +444,7 @@ async fn request(
             .ok_or(RESTART)?;
         serde_json::to_vec(&json!({"base":c.base,"key":c.key,"model":c.model,
                 "managed_root":row["base_preview_id"].is_null(), "managed_source":true,
-                "freecad":freecad,"can_read":can_read,"input":input}))
+                "freecad":freecad,"input":input}))
         .map_err(|_| INVALID)?
     };
     let output = transport(payload, (live, selected))
@@ -490,7 +488,7 @@ async fn propose_box(
         "part":target.part,"mm":target.params["boxes"][&target.part]
     }});
     let turn = dialogue::open(store, row, selected, &mut input)?;
-    match request(store, row, selected, live, &input, true, false).await? {
+    match request(store, row, selected, live, &input, true).await? {
         Wire::Call { tool, arguments } if tool == "ask" => {
             dialogue::pause(&arguments, turn, &input)
         }
@@ -555,23 +553,11 @@ async fn propose(
     goal.message = None;
     // Restore the previous read only from the same verified source tree.
     let mut observed = dialogue::restore_read(&project, &mut input)?;
-    let mut retry = false;
-    let mut reads = 0;
     let id = row["id"].as_str().ok_or(RESTART)?;
     let rev = row["input_revision"].as_i64().ok_or(RESTART)?;
     for remaining in (0..MAX_CALLS).rev() {
         input["calls_after_this"] = json!(remaining);
-        input["reads_left"] = json!(MAX_READS - reads);
-        let wire = request(
-            store,
-            row,
-            selected,
-            live,
-            &input,
-            freecad,
-            reads < MAX_READS,
-        )
-        .await?;
+        let wire = request(store, row, selected, live, &input, freecad).await?;
         input.as_object_mut().unwrap().remove("error");
         if let Wire::Call { tool, .. } = &wire {
             input["last_tool"] = json!(tool);
@@ -653,10 +639,7 @@ async fn propose(
                     gaps.remove(0);
                 }
             }
-            Wire::Call { tool, arguments }
-                if tool == "inspect_pick" && reads < MAX_READS && !picks.items.is_empty() =>
-            {
-                reads += 1;
+            Wire::Call { tool, arguments } if tool == "inspect_pick" && !picks.items.is_empty() => {
                 let Inspect { pick } = serde_json::from_str(&arguments).map_err(|_| INVALID)?;
                 let Some(item) = picks.get(pick) else {
                     input["error"] = json!({"tool":tool,"ok":false,"code":"unknown_pick","retry":"Use a number in picks."});
@@ -679,7 +662,7 @@ async fn propose(
                 input["geometry"][pick.to_string()] =
                     json!({"tool":tool,"ok":true,"data":item.detail});
             }
-            Wire::Call { tool, arguments } if tool == "read_source" && reads < MAX_READS => {
+            Wire::Call { tool, arguments } if tool == "read_source" => {
                 let Read {
                     path,
                     first_line,
@@ -693,7 +676,6 @@ async fn propose(
                 };
                 let file = files.get(&path).ok_or(INVALID)?;
                 live.running(&tool);
-                reads += 1;
                 let window = if freecad && path == "model.py" {
                     native_window(file, first_line, last_line, &find)
                 } else if find.is_empty() {
@@ -707,9 +689,7 @@ async fn propose(
                     // Never authorize a patch against a window preceding a failed read.
                     observed = None;
                     input.as_object_mut().unwrap().remove("read");
-                    input["error"] = if reads == MAX_READS {
-                        json!({"tool":tool,"ok":false,"code":"read_limit","retry":"No source window left. The user can clarify the feature or location."})
-                    } else if window.is_err() {
+                    input["error"] = if window.is_err() {
                         json!({"tool":tool,"ok":false,"code":"invalid_range","retry":"Use a shorter range of 1–64 lines or a shorter search."})
                     } else {
                         json!({"tool":tool,"ok":false,"code":"not_found","retry":"Change the literal or line range."})
@@ -764,10 +744,9 @@ async fn propose(
                     || crate::source_edit::validate_edit(&edit).is_err()
                     || edit.apply(Some(&files[path])).is_err()
                 {
-                    if retry {
+                    if remaining == 0 {
                         return Err(CONFLICT);
                     }
-                    retry = true;
                     input["error"] = json!({"tool":tool,"ok":false,"code":"patch_conflict","retry":"Quote a unique exact fragment from read.lines."});
                     continue;
                 }
