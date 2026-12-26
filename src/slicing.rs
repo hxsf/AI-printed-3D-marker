@@ -6,12 +6,14 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    os::unix::fs::DirBuilderExt,
+    io::{Read, Write},
+    os::unix::{fs::DirBuilderExt, net::UnixStream},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::Arc,
+    time::Duration,
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
 const MAX_FILE: u64 = 24 * 1024 * 1024;
@@ -49,6 +51,63 @@ pub(crate) struct SlicePlan {
     enable_support: bool,
 }
 
+// The Worker supports one recipe. These are assertions about that recipe,
+// never filenames or settings to forward to the slicer.
+#[derive(Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SlicePresets {
+    machine: String,
+    filament: String,
+    process: String,
+    bed: String,
+}
+
+impl Default for SlicePresets {
+    fn default() -> Self {
+        Self {
+            machine: "Bambu Lab H2C 0.4 nozzle".into(),
+            filament: "Bambu PETG Basic @BBL H2C 0.4 nozzle".into(),
+            process: "0.20mm Standard @BBL H2C".into(),
+            bed: "Textured PEI Plate".into(),
+        }
+    }
+}
+
+impl SlicePresets {
+    fn matches(&self, config: &Value, support: bool) -> bool {
+        config["printer_settings_id"] == self.machine
+            && config["filament_settings_id"] == json!([self.filament])
+            && config["print_settings_id"] == self.process
+            && config["curr_bed_type"] == self.bed
+            && config["enable_support"] == if support { "1" } else { "0" }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SliceRequest {
+    // Only omission opts into the legacy unkeyed contract. In particular a
+    // malformed or null key must never silently allocate another job.
+    #[serde(default, deserialize_with = "submission_id")]
+    submission_id: Option<String>,
+    #[serde(default)]
+    presets: SlicePresets,
+    plates: Vec<Plate>,
+    enable_support: bool,
+}
+
+fn submission_id<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    let id = String::deserialize(input)?;
+    if !Uuid::parse_str(&id).is_ok_and(|uuid| uuid.to_string() == id) {
+        return Err(serde::de::Error::custom(
+            "submission_id must be a canonical UUID",
+        ));
+    }
+    Ok(Some(id))
+}
+
 impl SlicePlan {
     fn validate(&self) -> Result<()> {
         if !(1..=2).contains(&self.plates.len())
@@ -72,6 +131,18 @@ struct SliceJob {
     slice_id: String,
     approval: Approval,
     plan: SlicePlan,
+}
+
+impl SliceJob {
+    // This is the original admission receipt. GET /slices/{id} owns live state.
+    fn accepted(&self, id: Option<&str>, presets: &SlicePresets) -> Value {
+        let mut result = json!({"job":self,"state":"running"});
+        if let Some(id) = id {
+            result["submission_id"] = json!(id);
+            result["presets"] = json!(presets);
+        }
+        result
+    }
 }
 
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
@@ -787,17 +858,47 @@ impl Store {
         Ok(serde_json::to_value(approval(&conn, &id)?)?)
     }
 
-    fn create_slice(&self, approval_id: &str, plan: SlicePlan) -> Result<SliceJob> {
+    fn slice_submission(&self, id: &str) -> Result<Option<(SliceJob, SlicePresets)>> {
         let conn = self.connection()?;
+        let saved = conn
+            .query_row(
+                "SELECT slice_id,presets FROM slice_submissions WHERE submission_id=?1",
+                [id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        let Some((slice_id, presets)) = saved else {
+            return Ok(None);
+        };
+        let (job, _, _) = slice_job(&conn, &slice_id)?;
+        Ok(Some((job, serde_json::from_str(&presets)?)))
+    }
+
+    fn create_slice(
+        &self,
+        approval_id: &str,
+        plan: SlicePlan,
+        submission_id: Option<&str>,
+        presets: &SlicePresets,
+    ) -> Result<SliceJob> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let job = SliceJob {
             slice_id: Uuid::new_v4().to_string(),
-            approval: approval(&conn, approval_id)?,
+            approval: approval(&tx, approval_id)?,
             plan,
         };
-        conn.execute(
+        tx.execute(
             "INSERT INTO slice_jobs(id,approval_id,plan) VALUES (?1,?2,?3)",
             params![job.slice_id, approval_id, serde_json::to_string(&job.plan)?],
         )?;
+        if let Some(id) = submission_id {
+            tx.execute(
+                "INSERT INTO slice_submissions(submission_id,slice_id,presets) VALUES (?1,?2,?3)",
+                params![id, job.slice_id, serde_json::to_string(presets)?],
+            )?;
+        }
+        tx.commit()?;
         Ok(job)
     }
 
@@ -887,10 +988,15 @@ impl Store {
     }
 }
 
+enum Runtime {
+    Local(PathBuf, PathBuf),
+    Worker(PathBuf),
+}
+
 pub struct Slicer {
-    studio: PathBuf,
-    profiles: PathBuf,
+    runtime: Runtime,
     _writer_lock: File,
+    admission: Arc<Mutex<()>>,
     slot: Arc<Semaphore>,
 }
 
@@ -915,6 +1021,14 @@ impl Slicer {
                 "Configure a Bambu Studio executable and BBL profiles directory",
             ));
         }
+        Self::with_runtime(store, Runtime::Local(studio, profiles))
+    }
+
+    pub fn worker(store: &Store, scratch: PathBuf) -> Result<Self> {
+        Self::with_runtime(store, Runtime::Worker(scratch.canonicalize()?))
+    }
+
+    fn with_runtime(store: &Store, runtime: Runtime) -> Result<Self> {
         let lock = File::options()
             .create(true)
             .truncate(false)
@@ -932,40 +1046,127 @@ impl Slicer {
             [],
         )?;
         Ok(Self {
-            studio,
-            profiles,
+            runtime,
             _writer_lock: lock,
+            admission: Arc::new(Mutex::new(())),
             slot: Arc::new(Semaphore::new(1)),
         })
     }
 
     pub(crate) async fn start(
-        self: Arc<Self>,
+        slicer: Option<Arc<Self>>,
         store: Arc<Store>,
         approval_id: String,
-        plan: SlicePlan,
+        input: SliceRequest,
     ) -> Result<Value> {
+        let plan = SlicePlan {
+            plates: input.plates,
+            enable_support: input.enable_support,
+        };
+        let id = input.submission_id;
+        let presets = input.presets;
+        let mut admission = None;
+        if let Some(key) = &id {
+            // Existing receipts need neither the Worker nor the admission lock.
+            // A concurrent first submit may commit while we wait for that lock.
+            let lookup = || {
+                let key = key.clone();
+                crate::api::run(store.clone(), move |s| s.slice_submission(&key))
+            };
+            let mut prior = lookup().await?;
+            if prior.is_none()
+                && let Some(slicer) = &slicer
+            {
+                admission = Some(slicer.admission.clone().lock_owned().await);
+                prior = lookup().await?;
+            }
+            if let Some((job, saved)) = prior {
+                if job.approval.id != approval_id || job.plan != plan || saved != presets {
+                    return Err(Error::new(
+                        409,
+                        "slice_submission_conflict",
+                        "This submission_id already belongs to a different slice request",
+                    ));
+                }
+                return Ok(job.accepted(Some(key), &saved));
+            }
+        }
+        if presets != SlicePresets::default() {
+            return Err(Error::invalid(
+                "Only the fixed H2C slice presets are supported",
+            ));
+        }
+        let slicer = slicer.ok_or_else(|| {
+            Error::new(
+                503,
+                "slicer_disabled",
+                "Bambu Studio slicing is not configured",
+            )
+        })?;
         plan.validate()?;
-        let permit = self
+        let permit = slicer
             .slot
             .clone()
             .try_acquire_owned()
             .map_err(|_| Error::new(503, "slice_busy", "The local slice worker is busy"))?;
+        // No running row until the Worker has accepted a reservation. Never retry a lost dispatch.
+        let lane = if let Runtime::Worker(root) = &slicer.runtime {
+            let reserve = async {
+                use tokio::io::AsyncReadExt;
+                let mut socket = tokio::net::UnixStream::connect(root.join("bambu.sock")).await?;
+                let mut ready = [0; 4];
+                socket.read_exact(&mut ready).await?;
+                if &ready != b"H2C1" {
+                    return Err(std::io::Error::other("Worker not ready"));
+                }
+                let socket = socket.into_std()?;
+                socket.set_nonblocking(false)?;
+                socket.set_write_timeout(Some(Duration::from_secs(4)))?;
+                socket.set_read_timeout(Some(Duration::from_secs(190)))?;
+                Ok(socket)
+            };
+            let unavailable = || {
+                Error::new(
+                    503,
+                    "slicer_unavailable",
+                    "切片 Worker 忙或未就绪，请检查 Worker 日志、Bambu 02.09.02.62 只读挂载和 H2C 预设后重试",
+                )
+            };
+            Some(
+                tokio::time::timeout(Duration::from_secs(4), reserve)
+                    .await
+                    .map_err(|_| unavailable())?
+                    .map_err(|_| unavailable())?,
+            )
+        } else {
+            None
+        };
         // Creating the running row and spawning its worker share the same
         // detached task, including when the client hangs up during POST.
         tokio::task::spawn_blocking(move || {
-            let job = store.create_slice(&approval_id, plan)?;
-            let accepted = json!({"job":job,"state":"running"});
-            tokio::task::spawn_blocking(move || self.execute_job(&store, job, permit));
+            let _admission = admission;
+            let job = store.create_slice(&approval_id, plan, id.as_deref(), &presets)?;
+            let accepted = job.accepted(id.as_deref(), &presets);
+            let expected = id.map(|_| presets);
+            tokio::task::spawn_blocking(move || {
+                slicer.execute_job(&store, job, permit, lane, expected)
+            });
             Ok(accepted)
         })
         .await
         .map_err(|error| Error::internal(error.to_string()))?
     }
 
-    fn execute_job(&self, store: &Store, job: SliceJob, _permit: OwnedSemaphorePermit) {
+    fn execute_job(
+        &self,
+        store: &Store,
+        job: SliceJob,
+        _permit: OwnedSemaphorePermit,
+        lane: Option<UnixStream>,
+        presets: Option<SlicePresets>,
+    ) {
         let mut files = BTreeMap::new();
-        let outcome = self.capture(store, &job, &mut files);
+        let outcome = self.capture(store, &job, &mut files, lane, presets);
         let ready = outcome.is_ok();
         if let Err(error) = outcome {
             eprintln!("Slice {} failed: {error}", job.slice_id);
@@ -984,8 +1185,14 @@ impl Slicer {
         store: &Store,
         job: &SliceJob,
         files: &mut BTreeMap<String, Vec<u8>>,
+        lane: Option<UnixStream>,
+        presets: Option<SlicePresets>,
     ) -> std::result::Result<(), Box<dyn std::error::Error>> {
-        let path = store.root().join(format!("slice-work-{}", job.slice_id));
+        let root = match &self.runtime {
+            Runtime::Local(..) => store.root(),
+            Runtime::Worker(path) => path.as_path(),
+        };
+        let path = root.join(format!("slice-work-{}", job.slice_id));
         fs::DirBuilder::new().mode(0o700).create(&path)?;
         let dir = WorkDir(path);
         let (stl, digest) = store
@@ -1005,18 +1212,30 @@ impl Slicer {
         fs::write(dir.0.join("job.json"), &frozen_job)?;
         fs::write(dir.0.join("model.stl"), &stl)?;
         let log_path = dir.0.join(LOG);
-        let log = File::create_new(&log_path)?;
-        let status = Command::new("python3")
-            .args(["-I", "-c", include_str!("../slicer/bambu_job.py")])
-            .arg(&self.studio)
-            .arg(&self.profiles)
-            .current_dir(&dir.0)
-            .stdin(Stdio::null())
-            .stdout(log.try_clone()?)
-            .stderr(log)
-            .status();
+        let success = match (&self.runtime, lane) {
+            (Runtime::Worker(_), Some(mut socket)) => {
+                socket.write_all(job.slice_id.as_bytes())?;
+                let mut status = [0];
+                socket.read_exact(&mut status)?;
+                status == [1]
+            }
+            (Runtime::Local(studio, profiles), None) => {
+                let log = File::create_new(&log_path)?;
+                let status = Command::new("python3")
+                    .args(["-I", "-c", include_str!("../slicer/bambu_job.py")])
+                    .arg(studio)
+                    .arg(profiles)
+                    .current_dir(&dir.0)
+                    .stdin(Stdio::null())
+                    .stdout(log.try_clone()?)
+                    .stderr(log)
+                    .status();
+                status?.success()
+            }
+            _ => return Err("Missing slice reservation".into()),
+        };
         files.insert(LOG.to_owned(), read_file(&log_path)?);
-        if !status?.success() {
+        if !success {
             return Err("Local Bambu Studio adapter failed; see archived slice.log".into());
         }
         for (name, expected) in [("job.json", frozen_job), ("model.stl", stl)] {
@@ -1055,6 +1274,14 @@ impl Slicer {
             }
             files.insert(name, content);
         }
+        // Fail closed if the Worker's installed recipe and the original
+        // submission ever disagree, even if the adapter reports success.
+        if let Some(presets) = presets {
+            let config = serde_json::from_slice(&files["effective-config.json"])?;
+            if !presets.matches(&config, job.plan.enable_support) {
+                return Err("Effective configuration differs from the slice submission".into());
+            }
+        }
         let observations = serde_json::from_slice(&read_file(&dir.0.join("observations.json"))?)?;
         let receipt = Receipt {
             schema_version: 1,
@@ -1084,6 +1311,25 @@ fn read_file(path: &Path) -> std::io::Result<Vec<u8>> {
         return Err(std::io::Error::other("Invalid slice artifact type or size"));
     }
     fs::read(path)
+}
+
+#[test]
+fn submitted_presets_must_match_the_effective_config() {
+    let presets = SlicePresets::default();
+    let config = json!({
+        "printer_settings_id": presets.machine,
+        "filament_settings_id": [presets.filament],
+        "print_settings_id": presets.process,
+        "curr_bed_type": presets.bed,
+        "enable_support": "0",
+    });
+    assert!(presets.matches(&config, false));
+    assert!(!presets.matches(&config, true));
+    for field in config.as_object().unwrap().keys() {
+        let mut other = config.clone();
+        other[field] = json!("different");
+        assert!(!presets.matches(&other, false));
+    }
 }
 
 #[cfg(test)]

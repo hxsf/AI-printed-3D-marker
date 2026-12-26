@@ -14,8 +14,10 @@ import selectors
 import sqlite3
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -711,6 +713,98 @@ class HttpContract(unittest.TestCase):
         receipt = self.request("POST", path, request_for(arrow), expected=201)
         self.assertIsNone(receipt["attachments"][0]["source"]["anchors"][1])
         self.assertEqual(self.request("GET", path), [accepted, receipt])
+
+    def test_slice_submission_is_atomic_concurrent_and_survives_failure_and_restart(self):
+        session = self.session()
+        a = self.fake(self.start(session, 0))
+        b = self.fake(self.start(session, 1, a["id"]), "v2")
+
+        def approve(preview):
+            approval = self.request("POST", f"/v1/previews/{preview['id']}/approve",
+                                    {"manifest_sha256": preview["snapshot"]["manifest_sha256"]})
+            return f"/v1/model-approvals/{approval['id']}/slices"
+
+        path, other = approve(a), approve(b)
+        first = {"center_mm": [100, 110]}
+        second = {"center_mm": [104, 130], "orientation": "flipped_x"}
+        plan = {"plates": [first, second], "enable_support": False}
+        keyed = dict(plan, submission_id=str(uuid4()))
+        self.reject("POST", path, keyed, "slicer_disabled", 503)
+        self.stop(self.api)
+        # Missing presets deterministically fail the real local adapter before
+        # it invokes a CLI. No Bambu installation is needed for this contract.
+        self.api_args = ("--bambu-studio", sys.executable, "--bambu-profiles", self.temp.name)
+        db = sqlite3.connect(self.data_dir / "state.sqlite3")
+        self.addCleanup(db.close)
+        with db:
+            db.execute("DROP TABLE slice_submissions")  # Previous v22 database.
+        self.start_api()
+        for invalid in (None, "", "oops", 17, uuid4().hex):
+            self.reject("POST", path, dict(plan, submission_id=invalid), "bad_input", 422)
+        self.reject("POST", path, dict(keyed, unknown=True), "bad_input", 422)
+        self.reject("POST", path, dict(keyed, plates=[]), "bad_input", 422)
+        with db:
+            db.execute("""CREATE TRIGGER reject_receipt BEFORE INSERT ON slice_submissions
+                          BEGIN SELECT RAISE(ABORT,'fixture'); END""")
+        self.reject("POST", path, keyed, "internal_error", 500)
+        with db:
+            self.assertEqual(db.execute("SELECT * FROM slice_jobs").fetchall(), [])
+            db.execute("DROP TRIGGER reject_receipt")
+
+        barrier = threading.Barrier(8)
+
+        def concurrent(_):
+            barrier.wait(timeout=10)
+            return self.request("POST", path, keyed, expected=202, raw=True)
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            responses = list(pool.map(concurrent, range(8)))
+        self.assertEqual(len(set(responses)), 1)
+        accepted = json.loads(responses[0])
+        self.assertEqual(accepted["submission_id"], keyed["submission_id"])
+        self.assertEqual(accepted["job"]["approval"]["preview_id"], a["id"])
+        self.assertEqual(accepted["state"], "running")
+        presets = accepted["presets"]
+        normalized = dict(keyed, presets=presets, plates=[dict(first, orientation="upright"), second])
+        self.assertEqual(self.request("POST", path, normalized, expected=202), accepted)
+        self.reject("POST", other, keyed, "slice_submission_conflict")
+        for change in (dict(enable_support=True), dict(plates=[first]), dict(plates=[second, first]),
+                       dict(plates=[dict(first, center_mm=[101, 110]), second]),
+                       dict(plates=[dict(first, orientation="flipped_x"), second])):
+            self.reject("POST", path, {**keyed, **change}, "slice_submission_conflict")
+        for field in ("machine", "filament", "process", "bed"):
+            mismatch = dict(keyed, presets={**presets, field: "unsupported"})
+            self.reject("POST", path, mismatch, "slice_submission_conflict")
+            self.reject("POST", path, dict(mismatch, submission_id=str(uuid4())), "bad_input", 422)
+
+        def failed(receipt):
+            job_path = "/v1/slices/" + receipt["job"]["slice_id"]
+            deadline = time.monotonic() + 10
+            while (job := self.request("GET", job_path))["state"] == "running":
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.02)
+            self.assertEqual(job["failure"]["code"], "slice_worker_failed")
+            self.assertEqual(job["job"], receipt["job"])
+
+        failed(accepted)
+        legacy = self.request("POST", path, plan, expected=202)
+        self.assertEqual(set(legacy), {"job", "state"})
+        self.assertNotEqual(legacy["job"]["slice_id"], accepted["job"]["slice_id"])
+        failed(legacy)
+        self.stop(self.api)
+        self.api_args = ()
+        self.start_api()
+        self.assertEqual(self.request("POST", path, keyed, expected=202, raw=True), responses[0])
+        self.reject("POST", other, keyed, "slice_submission_conflict")
+        self.reject("POST", path, dict(plan, submission_id=str(uuid4())), "slicer_disabled", 503)
+        failed(accepted)
+        self.assertEqual(db.execute("SELECT count(*) FROM slice_jobs").fetchone(), (2,))
+        self.assertEqual(db.execute("SELECT submission_id,slice_id FROM slice_submissions").fetchall(),
+                         [(keyed["submission_id"], accepted["job"]["slice_id"])])
+        for sql in ("UPDATE slice_submissions SET presets='{}'", "DELETE FROM slice_submissions"):
+            with self.assertRaises(sqlite3.IntegrityError), db:
+                db.execute(sql)
+        self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
     def test_preview_supplement_retries_and_replay_after_restart(self):
         session = self.session()

@@ -1,4 +1,4 @@
-//! Binding checks for single-part parameter-edit differences from the trusted CAD runner.
+//! Binding checks for one affected part from the trusted CAD runner.
 //! The snapshot validator establishes file integrity; this does not prove CAD geometry.
 use crate::snapshot::{Artifact, ValidatedSnapshot};
 use crate::store::{Error, Result};
@@ -10,14 +10,24 @@ fn mismatch(message: impl Into<String>) -> Error {
 }
 
 pub(crate) fn validate_result(snapshot: &ValidatedSnapshot, before: &Value) -> Result<()> {
+    validate_target(snapshot, before, None).map(drop)
+}
+
+// For managed multipart edits the authorised part is resolved by the API,
+// independently of what the runner put in its report and region assets.
+pub(crate) fn validate_target(
+    snapshot: &ValidatedSnapshot,
+    before: &Value,
+    part: Option<&str>,
+) -> Result<Value> {
     validate_diff(
         &snapshot.manifest,
         &snapshot.identity,
         &snapshot.artifacts,
         before,
+        part,
         false,
     )
-    .map(|_| ())
 }
 
 // Read-only compatibility for bound single-root archives. The caller revalidates
@@ -28,7 +38,7 @@ pub(crate) fn validate_legacy_archive(
     artifacts: &[Artifact],
     before: &Value,
 ) -> Result<Value> {
-    validate_diff(manifest, after, artifacts, before, true)
+    validate_diff(manifest, after, artifacts, before, None, true)
 }
 
 fn validate_diff(
@@ -36,6 +46,7 @@ fn validate_diff(
     after: &Value,
     artifacts: &[Artifact],
     before: &Value,
+    part: Option<&str>,
     allow_legacy_missing_part: bool,
 ) -> Result<Value> {
     for field in ["preview_id", "model_uid", "part_id"] {
@@ -85,6 +96,10 @@ fn validate_diff(
         .as_array()
         .filter(|changes| changes.len() <= 1)
         .ok_or_else(|| mismatch("Parameter differences require at most one changed part"))?;
+    if part.is_some() && changes.len() != 1 {
+        return Err(mismatch("The selected part must have a geometric change"));
+    }
+    let part_id = part.unwrap_or_else(|| before["part_id"].as_str().unwrap());
     let inventory = report["artifacts"]
         .as_object()
         .ok_or_else(|| mismatch("Missing parameter difference artifact inventory"))?;
@@ -93,7 +108,7 @@ fn validate_diff(
     if let Some(change) = changes.first() {
         if change["change_id"] != "solid-difference-1"
             || change["type"] != "modified"
-            || change["part_id"] != before["part_id"]
+            || change["part_id"] != part_id
             || change["location_status"] != "confirmed-by-kernel"
         {
             return Err(mismatch("Parameter difference change binding mismatch"));
@@ -152,6 +167,7 @@ fn validate_diff(
                         side,
                         before,
                         after,
+                        part_id,
                         allow_legacy_missing_part,
                     )?;
                 }
@@ -207,6 +223,7 @@ fn validate_region_glb(
     side: &str,
     before: &Value,
     after: &Value,
+    part_id: &str,
     allow_legacy_missing_part: bool,
 ) -> Result<()> {
     if bytes.get(..4) != Some(b"glTF")
@@ -247,7 +264,7 @@ fn validate_region_glb(
     let identity = &extras["identity"];
     if identity["kind"] != "difference-region"
         || identity["region_id"] != side
-        || !(identity["part_id"] == before["part_id"]
+        || !(identity["part_id"] == part_id
             || (allow_legacy_missing_part
                 && identity.get("part_id").is_none()
                 && before["part_id"]

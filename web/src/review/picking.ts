@@ -9,7 +9,7 @@ export type ModelTool =
   | { mode: 'pick' | 'mark'; kind: PickKind }
   | { mode: 'ink'; drawing: InkTool }
   | { mode: 'loop'; kind: 'edge' }
-  | { mode: 'measure'; method: 'auto' | 'distance' | 'diameter' }
+  | { mode: 'measure'; method: 'auto' | 'distance' | 'diameter' | 'gap' }
 
 export const modelDefault: ModelTool = { mode: 'pick', kind: 'face' }
 export const sectionDefault: ModelTool = { mode: 'move', motion: 'auto' }

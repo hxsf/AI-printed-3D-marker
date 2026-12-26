@@ -289,6 +289,8 @@ mod tests {
             edits: vec![],
             text: Some(text.into()),
             message: None,
+            target_pick: None,
+            model_intent: None,
             parameter: None,
         }
     }

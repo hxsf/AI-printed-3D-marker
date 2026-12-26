@@ -28,7 +28,7 @@ export function createModelPicker(data: ModelData, camera: OrthographicCamera) {
     }))
   })
 
-  function pick(ndc: Vector2, width: number, height: number, kind?: PickKind, referenceOnly = false) {
+  function pick(ndc: Vector2, width: number, height: number, kind?: PickKind | 'element', referenceOnly = false) {
     camera.updateMatrixWorld()
     ray.setFromCamera(ndc, camera)
     const faces = data.faces.filter(face => face.visible)
@@ -48,7 +48,8 @@ export function createModelPicker(data: ModelData, camera: OrthographicCamera) {
       point: worldToCad(point), snap,
     })
 
-    if (kind === 'auto' || kind === 'point' || kind === 'edge') {
+    const wholeEdge = kind === 'edge' || kind === 'element'
+    if (kind === 'auto' || kind === 'point' || wholeEdge) {
       ray.params.Line.threshold = (camera.top - camera.bottom) / (camera.zoom * height) * edgeTolerance
       function candidate(object: LineSegments, point: Vector3, snap: Candidate['snap']): Candidate {
         const screen = point.clone().project(camera)
@@ -68,7 +69,7 @@ export function createModelPicker(data: ModelData, camera: OrthographicCamera) {
         .filter(hit => hasVisibleLength(hit.object as LineSegments))
         .map(hit => candidate(hit.object as LineSegments, hit.point, 'edge'))
         .filter(hit => hit.offset <= edgeTolerance)
-      const points = kind === 'edge' ? [] : vertices
+      const points = wholeEdge ? [] : vertices
         .filter(vertex => vertex.object.visible)
         .map(hit => candidate(hit.object, hit.point, 'vertex')).filter(hit => hit.offset <= pointTolerance)
       const visible = (hit: Candidate) => {
@@ -96,7 +97,7 @@ export function createModelPicker(data: ModelData, camera: OrthographicCamera) {
       if (edge) {
         // Equal projected and depth hits at a junction identify a point by location. For an
         // explicit edge pick at a genuinely ambiguous junction, require moving along the curve.
-        if (kind === 'edge' && edges.some(other => other.object !== edge.object &&
+        if (wholeEdge && edges.some(other => other.object !== edge.object &&
             Math.abs(other.offset - edge.offset) < 0.15 && Math.abs(other.depth - edge.depth) < depthTie &&
             visible(other))) return { face, selection: null }
         return { face, selection: makeSelection(edge.object.userData.cad_reference, edge.point, edge.snap) }

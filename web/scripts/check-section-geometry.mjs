@@ -1,7 +1,7 @@
 // Run with Node 24 after installing web dependencies. Exercise the production math.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createCut, normalThroughLine, planeBasis } from '../src/review/cutPlanes.ts'
+import { adjustCut, createCut, cutRotation, normalThroughLine, planeBasis } from '../src/review/cutPlanes.ts'
 
 function verify(p, v, q) {
   const n = normalThroughLine(p, v, q)
@@ -21,6 +21,27 @@ test('a line normal to XY and another point on XY define a vertical section', ()
 
 test('non-unit oblique line, with q off the picked tangent plane', () => {
   verify([-1, 10, 6], [3, -2, 4], [2, 10, 1])
+})
+
+test('cut rotation offers only axes that turn the plane and keeps its default through a drag', () => {
+  for (const [normal, angles, expected] of [
+    [[0, -1, 0], [0, 0, 0], 0],
+    [[0, 0, 1], [0, 0, 0], 1],
+    [[1, 0, 0], [0, 0, 0], 1],
+    [[1, 0, 0], [15, 30, 90], 0],
+    [[0, 0, 1], [30, 90, 15], 1],
+    [[0.04, -1, 0], [0, 0, 0], 0],
+  ]) {
+    const cut = adjustCut(createCut('sample', 0, [14, 10, 6], normal), { angles })
+    const { axis, enabled } = cutRotation(cut)
+    assert.equal(axis, expected)
+    for (let i = 0; i < 3; i++) {
+      const next = adjustCut(cut, { angles: angles.with(i, angles[i] + 0.01) })
+      assert.equal(enabled[i], next.revision > cut.revision)
+      assert.equal(cutRotation(cut, i).axis, enabled[i] ? i : axis)
+      if (i === axis) assert.equal(cutRotation(next).axis, axis)
+    }
+  }
 })
 
 test('reject coincident, collinear, within-tolerance or invalid picks', () => {

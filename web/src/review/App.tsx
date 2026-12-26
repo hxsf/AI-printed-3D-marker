@@ -1,3 +1,6 @@
+import type { FileAction } from './messageFiles'
+import { ProviderSettings } from './ProviderSettings'
+import { activeProvider } from './providerAccess'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   Box, Boxes, ChevronDown, GitCompare, History as HistoryIcon, Layers2, LayoutTemplate, ListOrdered, LockKeyhole, Maximize2, MessageSquare,
@@ -46,14 +49,14 @@ import type { InkCapture, InkInput, InkSource, ShowInk } from './ReviewInk'
 import { inkLabel, useConversation } from './conversation'
 import type { Attachment, AttachmentSource, ModelAttachmentView, SectionCapture, SourceContext } from './conversation'
 import { comparisonCut, diffFocus, diffSideName } from './geometricDiff'
-import type { DiffHighlight } from './geometricDiff'
+import type { DiffHighlight, DiffPair } from './geometricDiff'
 import { DiffPanel } from './DiffPanel'
 import { PairedSections } from './PairedSections'
 import { materialTabId, previewMaterials } from './previewMaterials'
 import type { SectionMaterial } from './previewMaterials'
-import { useSliceWorkspace } from '../slice/useSliceWorkspace'
+import { useQueuePage, useSliceWorkspace } from '../slice/useSliceWorkspace'
 import { SliceViewer } from '../slice/SliceViewer'
-import { PrintQueue, SliceConversation, SliceResult } from '../slice/SlicePanels'
+import { PrintQueue, SliceConversation, SliceResult, useSlicePreparation } from '../slice/SlicePanels'
 import { ReleaseHistory } from '../releases/ReleasePanels'
 import { canSlice } from '../slice/api'
 import type { QueueItem, SliceReference } from '../slice/api'
@@ -101,7 +104,7 @@ interface CutOperation {
   kind?: 'face' | 'edge'
 }
 interface SectionFrame { previewId: string; points: Point[] | null; revision?: number }
-interface SourceTarget { base_preview_id: string; source_commit_id: string }
+interface SourceTarget { base_preview_id: string; source_commit_id: string | null }
 interface LoopChoice { view: View; candidates: EdgeLoop[]; hovered?: EdgeLoop }
 interface ExplosionView { binding: string; reason: string | null; amount: number; tool?: ModelTool }
 
@@ -118,6 +121,15 @@ const explosionNotice = '复位后可测量、剖切和标注'
 
 const defaultTool = (kind?: ViewKind) => kind === 'section' ? sectionDefault : modelDefault
 const viewId = (previewId: string, kind: ViewKind) => `${kind}-${previewId}`
+function canMeasureGap(view?: View) {
+  if (!plainModel(view) || view.draftId || view.id !== viewId(view.preview.id, 'model')) return false
+  const { preview } = view
+  // The API UUID and the producer's CAD preview ID are different namespaces.
+  // cadQuery checks both identities and the returned native references.
+  return preview.binding_status === 'bound' && !!preview.cad_identity &&
+    !!assetUrl(preview, 'model.glb') && !!assetUrl(preview, 'geometry-index.json') &&
+    !!preview.snapshot?.artifacts.some(item => item.name === 'model.brep' && item.sha256 === preview.cad_identity?.geometry_sha256)
+}
 const canInk = (view?: View) => Boolean(view && view.preview.binding_status === 'bound' &&
   !view.inkReplay && !view.replay && !view.comparison &&
   (view.kind === 'section' || view.preview.snapshot?.artifacts.some(item => item.name === 'model.glb')))
@@ -306,6 +318,7 @@ export function App() {
   const cadRequests = useRef(new Map<string, AbortController>())
   const [sessionId, setSessionId] = usePreference<string | null>('session', null)
   const [diffViews, setDiffViews] = useState<Record<string, View>>({})
+  const [pinnedDiff, setPinnedDiff] = useState<DiffPair>()
   const [replays, setReplays] = useState<Record<string, { previewId: string; source: ContourSource }>>({})
   const [inkReplays, setInkReplays] = useState<Record<string, { previewId: string; source: InkSource }>>({})
   const [annotationViews, setAnnotationViews] = usePreference<Record<string, ModelAttachmentView>>('annotation-views', {})
@@ -327,8 +340,14 @@ export function App() {
   const session = sessions.find(session => session.id === sessionId) ?? sessions[0]
   const available = sessions.flatMap(session => session.previews)
   const materials = previewMaterials(sessions.flatMap(session => session.events))
-  const conversation = useConversation(session?.id, selectedSession?.project?.project_id)
+  const memberScope = session && session.status.id === session.id && session.projectId &&
+    selectedSession?.project?.project_id === session.projectId && selectedSession.source.id === session.id &&
+    selectedSession.source.projectId === session.projectId && selectedSession.member.session_id === session.id &&
+    selectedSession.member.project_id === session.projectId
+    ? { sessionId: session.id, projectId: session.projectId } : undefined
   const origin = selectedSession?.project?.start
+  const blankProject = Boolean(memberScope && origin?.kind === 'blank' && !directory.error && !data.error)
+  const conversation = useConversation(session, selectedSession?.project?.project_id, blankProject)
   const frozen = origin?.kind === 'archive' && session && !session.previews.length ? origin : undefined
   const frozenId = frozen && session ? 'archive-start-' + session.id : undefined
   const archive = useResource(frozenId, signal => readFrozen(frozen!, signal))
@@ -348,13 +367,24 @@ export function App() {
     setMessage('')
   }, [selectedSession?.source.id])
   const { updateDraft } = conversation
-  const slice = useSliceWorkspace(available, groups(editors.tree).flatMap(pane => pane.active ? [pane.active] : []))
-  const sliceTabs = Object.fromEntries(Object.entries(slice.tabs).filter(([, tab]) =>
-    sessions.some(item => item.id === tab.sessionId)))
-  const [releaseRevision, setReleaseRevision] = useState(0)
-  const [sliceHandoff, setSliceHandoff] = useState<{ sessionId: string; previewId: string }>()
-  const parameters = useParameterWorkspace(sessions, data.retry)
   const panes = groups(editors.tree)
+  const slice = useSliceWorkspace(available, panes.flatMap(pane => pane.active ? [pane.active] : []))
+  // The queue is global. Read-only reviews belong to the workspace where
+  // they were opened, independent of the model's source session.
+  const queuePrefix = `queue-${directory.legacy ? 'catalog' : selectedSession?.source.id}-`
+  const sliceTabs = Object.fromEntries(Object.entries(slice.tabs).filter(([id, tab]) =>
+    id.startsWith('queue-') ? tab?.queue?.id && typeof tab.sliceId === 'string' && tab.sliceId &&
+      id.replace(/-compare$/, '') === queuePrefix + tab.queue.id
+      : tab?.sliceId && id.replace(/-compare$/, '') === `slice-${tab.sliceId}` &&
+        available.some(item => item.session_id === tab.sessionId && item.id === tab.previewId)))
+  // The saved layout and the frozen references are separate preferences.
+  // If only the layout survived, never replace an open review with the latest model.
+  const missingReviews = new Set(panes.flatMap(pane => pane.tabs)
+    .filter(id => id.startsWith(queuePrefix) && !sliceTabs[id]))
+  const [releaseRevision, setReleaseRevision] = useState(0)
+  const slicePreparation = useSlicePreparation(session?.id)
+  const parameterOwner = editors.focused && (cuts[editors.focused]?.previewId ?? editors.focused)
+  const parameters = useParameterWorkspace(sessions, data.retry, parameterOwner)
   function availableViews(previews: Preview[]): [string, View][] {
     const archived = previews.flatMap(preview => {
       const model = viewId(preview.id, 'model')
@@ -402,11 +432,18 @@ export function App() {
       if (prior.draftId && prior.preview.id !== views[id]?.preview.id) measurements.clear(measurementKey(prior))
     }
   })
-  const hasView = (id: string | null) => Boolean(id && (views[id] || sliceTabs[id]))
+  const hasView = (id: string | null) => Boolean(id && (views[id] || sliceTabs[id] || missingReviews.has(id)))
   const first = panes.find(pane => hasView(pane.active))?.active
   const focusedId = hasView(editors.focused) ? editors.focused! : first ?? ''
   const active = views[focusedId]
   const activeSlice = sliceTabs[focusedId]
+  const queueReady = Boolean(session || data.error || directory.error || (directory.directory && !selectedSession))
+  const queuePage = useQueuePage(dock.open.includes('print-queue') && queueReady, slice.queue.revision,
+    `${queuePrefix}/${dock.open.includes('slice-result') && activeSlice ? focusedId : ''}`)
+  const selectedQueueId = activeSlice?.queue?.id ?? queuePage.data?.items.find(item =>
+    item.id === slice.queue.selected && item.binding.selection.slice_id === activeSlice?.sliceId &&
+    item.binding.session_id === activeSlice.sessionId && item.binding.approval?.preview_id === activeSlice.previewId)?.id
+  const reviewing = focusedId.startsWith(queuePrefix)
   // A model can remain mounted in another pane or rebind to a new draft snapshot.
   // Invalidate its pick before a late CAD response can commit to that model.
   useLayoutEffect(() => {
@@ -433,6 +470,10 @@ export function App() {
   const activeState = stateFor(active)
   const activeExplosion = explosionFor(active)
   const activeTool = viewTool(active, activeState)
+  const gapKey = active && activeTool.mode === 'measure' && activeTool.method === 'gap' ? measurementKey(active) : undefined
+  useLayoutEffect(() => {
+    if (gapKey) return () => measurements.clear(gapKey)
+  }, [gapKey])
   const annotations = useResource(active?.preview.id, signal => readAnnotations(active.preview.id, signal), annotationRevision)
   const toolbarDocked = Object.values(dock.slots).some(list => list.includes('toolbar'))
 
@@ -442,15 +483,15 @@ export function App() {
     setEditors(layout => {
       const validIds = new Set(availableViews(project.sessions.flatMap(session => session.previews)).map(([id]) => id))
       const open = groups(layout.tree).flatMap(pane => pane.tabs)
-      const invalid = open.filter(id => !validIds.has(id) && !sliceTabs[id])
+      const invalid = open.filter(id => !validIds.has(id) && !sliceTabs[id] && !missingReviews.has(id))
       if (layout.initialized && open.length !== invalid.length) {
         if (!invalid.length) return layout
         const tree = invalid.reduce(closeTab, layout.tree)
         return { ...layout, tree, focused: groups(tree)[0].active }
       }
       if (layout.initialized && !open.length) return layout
-      const preview = project.sessions[0]?.previews.find(preview => preview.binding_status === 'bound') ??
-        project.sessions[0]?.previews[0]
+      const first = project.sessions[0]
+      const preview = first?.previews.find(preview => preview.binding_status === 'bound') ?? first?.previews[0]
       if (!preview) return { ...emptyLayout, initialized: true }
       const model = viewId(preview.id, 'model')
       const left = group('primary', [model])
@@ -514,6 +555,7 @@ export function App() {
 
   function viewTool(view: View | undefined, state: ViewState): ModelTool {
     const current = state.tool ?? defaultTool(view?.kind)
+    if (current.mode === 'measure' && current.method === 'gap' && !canMeasureGap(view)) return defaultTool(view?.kind)
     const exploded = explosionFor(view)
     if (!exploded?.amount) return current
     return exploded.tool ?? (inspectionTool(current) ? current : { mode: 'move', motion: 'auto' })
@@ -566,7 +608,12 @@ export function App() {
   function resolvedSourceTarget(view?: View): SourceTarget | null {
     if (!view || view.comparison || view.replay || view.inkReplay || view.supplement) return null
     const preview = view.preview
-    if (preview.binding_status !== 'bound' || !preview.source_commit_id) return null
+    if (preview.binding_status !== 'bound') return null
+    if (view.kind === 'model' && !view.draftId && preview.cad_identity?.version === 'fcstd-frozen-v1' &&
+        !preview.source_commit_id && preview.parameters?.boxes) {
+      return { base_preview_id: preview.id, source_commit_id: null }
+    }
+    if (!preview.source_commit_id) return null
     if (view.draftId) {
       const draft = parameters.drafts[view.draftId]
       const input = parameters.inputs[view.draftId]
@@ -579,13 +626,15 @@ export function App() {
   }
 
   function messageSourceContext(): SourceContext | undefined {
-    if (!session?.status.scripted_replay) return undefined
+    if (!session) return undefined
     const latest = session.status.current_attempt_id ? session.attempts[session.status.current_attempt_id] : undefined
     const question = latest?.state === 'awaiting_input' && latest.input_revision === session.status.input_revision &&
       latest.source_dialogue?.clarification ? latest : undefined
     const original = question && conversation.messages.find(message => message.id === question.source_dialogue?.message_id)
-    const previous = original?.source_dispatch?.status === 'accepted' && original.source_context &&
-      original.source_context.base_preview_id === question?.base_preview_id ? original.source_context : undefined
+    const reply = conversation.sourceAsk?.binding
+    const previous = reply?.context ?? (question?.source_dialogue?.clarification?.need !== 'source_question' &&
+      original?.source_dispatch?.status === 'accepted' && original.source_context &&
+      original.source_context.base_preview_id === question?.base_preview_id ? original.source_context : undefined)
     const explicit = Object.hasOwn(sourceTargets.current, session.id)
     const selected = sourceTargets.current[session.id]
     const focused = editors.focused
@@ -601,21 +650,39 @@ export function App() {
       const restored = resolvedSourceTarget(current)
       if (restored?.base_preview_id === previous.base_preview_id && restored.source_commit_id === previous.source_commit_id) target = restored
     }
+    if (conversation.sourceAsk) {
+      if (!reply || data.error || directory.error ||
+          (!directory.legacy && (session.projectId ? !memberScope : selectedSession?.source.id !== session.id))) return
+      if (!reply.base) return !current || current.preview.session_id === session.id ? reply.context : undefined
+      if (current?.preview.id !== reply.base.id || target?.base_preview_id !== reply.base.id ||
+          target.source_commit_id !== reply.context.source_commit_id) return
+      return reply.context
+    }
+    // A comparison/section is only evidence. Redo must start on the visible original model.
+    if (conversation.draft.correction && (current?.id !== selected || current?.kind !== 'model' ||
+        current.preview.id !== conversation.draft.correction.parent)) return undefined
+    if (target?.source_commit_id === null &&
+        (!activeProvider()?.managed || current?.preview.id !== target.base_preview_id)) return undefined
+    // A deliberately opened washer can use the local diameter shortcut even
+    // without an unlocked model. Initialization and fallback focus never opt in.
+    if (!session.status.scripted_replay && !activeProvider() &&
+        (!target || current?.preview.cad_identity?.part_id !== 'square-washer')) return undefined
     const context: SourceContext = {
       base_preview_id: target?.base_preview_id ?? null,
       source_commit_id: target?.source_commit_id ?? null,
       expected_input_revision: session.status.input_revision,
     }
-    if (question && target && previous?.base_preview_id === target.base_preview_id && previous.source_commit_id === target.source_commit_id) {
+    if (!conversation.draft.correction && question && target && previous?.base_preview_id === target.base_preview_id && previous.source_commit_id === target.source_commit_id) {
       context.clarification_of = question.id
     }
     return context
   }
 
-  async function sendMessage() {
-    const receipt = await conversation.send(messageSourceContext())
+  async function sendMessage(fileAction?: FileAction) {
+    const receipt = await conversation.send(messageSourceContext(), fileAction)
     if (receipt) directory.changed()
     if (receipt?.source_dispatch?.status === 'accepted') data.retry()
+    return receipt
   }
 
   function focus(id: string, selectTarget = false) {
@@ -661,8 +728,7 @@ export function App() {
     void recordViewerAction(available, preview, { kind: 'preview_opened', preview_id: preview.id })
   }
 
-  async function openParameterDraft(preview: Preview, declaration: Declaration) {
-    const id = draftId(preview.id)
+  async function openParameterDraft(preview: Preview, declaration: Declaration, revealPanel = false, id = draftId(preview.id)) {
     const sourceModel = viewId(preview.id, 'model')
     const originalState = viewState[sourceModel] ?? {}
     const originalSections = Object.values(cuts).filter(cut => cut.previewId === preview.id)
@@ -686,7 +752,7 @@ export function App() {
         return
       }
     }
-    parameters.open(preview, declaration.parameters)
+    if (!parameters.open(id, preview, declaration.parameters)) return
     sourceTargets.current[preview.session_id] = id
     evidenceViews.current.delete(id)
     if (initial) {
@@ -698,18 +764,27 @@ export function App() {
         ...Object.fromEntries(copies.map(({ cut, from }) => [cut.id, { sectionView: states[from]?.sectionView, previewId: preview.id }])),
       }))
     }
+    const selected = cuts[viewState[id]?.cutId ?? '']
     const sections = initial ? copies.map(({ cut, from, visible }) => ({ id: cut.id, from, visible }))
-      : Object.values(cuts).filter(cut => cut.previewId === id).slice(0, 1).map(cut => ({ id: cut.id, from: '', visible: true }))
+      : selected?.previewId === id ? [{ id: selected.id, from: '', visible: visibleTabs.has(selected.id) }] : []
     setMessage('')
     setEditors(layout => ({
       ...layout, focused: id,
       tree: placeDraftViews(layout.tree, id, sourceModel, layout.focused, sections,
         tab => views[tab]?.kind === 'section' || sections.some(section => section.id === tab)),
     }))
+    if (revealPanel) setDock(layout => ({
+      ...layout,
+      slots: Object.values(layout.slots).some(tools => tools.includes('parameters')) ? layout.slots
+        : { ...layout.slots, right: [...layout.slots.right, 'parameters'] },
+      open: [...new Set([...layout.open, 'parameters'])],
+    }))
   }
 
   function prepareSlice(preview: Preview) {
-    if (canSlice(preview)) setSliceHandoff({ sessionId: preview.session_id, previewId: preview.id })
+    if (!canSlice(preview) || preview.session_id !== session?.id) return
+    if (!plainModel(active) || active.preview !== preview) openView(preview, 'model')
+    slicePreparation.prepare(preview)
   }
 
   function openSliceDock(tool: 'slice-result' | 'print-queue') {
@@ -721,13 +796,14 @@ export function App() {
     }))
   }
 
-  function openSlice(reference: SliceReference, compare = false) {
-    const id = `slice-${reference.sliceId}${compare ? '-compare' : ''}`
+  function openSlice(reference: SliceReference, compare = false, plate?: number) {
+    const prefix = reference.queue ? queuePrefix + reference.queue.id : `slice-${reference.sliceId}`
+    const id = prefix + (compare ? '-compare' : '')
     const info = slice.infos[focusedId]?.archive
     const otherPlate = compare && info?.state === 'ready'
       ? info.receipt.slicer_observations.plates.find(plate => plate.plate !== (slice.states[focusedId]?.plate ?? 1))?.plate
       : undefined
-    slice.registerTab(id, reference, otherPlate)
+    slice.registerTab(id, reference, plate ?? otherPlate)
     revealRequest.current += 1
     setMessage('')
     setEditors(layout => {
@@ -748,13 +824,37 @@ export function App() {
     openSliceDock('print-queue')
   }
 
-  function openDiff(preview: Preview) {
-    openView(preview, 'model')
+  // A chat comparison belongs to the open dock, not to the editor selection.
+  useLayoutEffect(() => {
+    if (!dock.open.includes('diff') || pinnedDiff?.candidate.session_id !== session?.id) setPinnedDiff(undefined)
+  }, [dock.open, pinnedDiff, session?.id])
+
+  function openDiff(preview: Preview, pinnedBase?: Preview) {
+    setPinnedDiff(pinnedBase ? { base: pinnedBase, candidate: preview } : undefined)
+    if (!pinnedBase) openView(preview, 'model')
     setDock(layout => {
       const slots = Object.values(layout.slots).some(tools => tools.includes('diff')) ? layout.slots
         : { ...layout.slots, right: [...layout.slots.right, 'diff'] }
       return { ...layout, slots, open: [...new Set([...layout.open, 'diff'])] }
     })
+  }
+
+  function renderDiff() {
+    const highlight = active?.comparison?.highlight
+    if (!pinnedDiff) return <DiffPanel candidate={highlight?.pair.candidate ?? active?.preview} previews={available}
+      selected={highlight} openRegion={openDiffRegion} openSections={openPairedSections}/>
+    const { base, candidate } = pinnedDiff
+    const present = (p: Preview) => session?.id === p.session_id && session.previews.some(current =>
+      current.id === p.id && current.session_id === p.session_id && current.binding_status === 'bound' &&
+      current.base_preview_id === p.base_preview_id && current.source_commit_id === p.source_commit_id &&
+      current.snapshot?.manifest_sha256 === p.snapshot?.manifest_sha256 &&
+      current.cad_identity && p.cad_identity && sameIdentity(current.cad_identity, p.cad_identity))
+    if (data.error || directory.error || !present(base) || !present(candidate)) {
+      return <div className="panel-empty">无法核对这两个修订，请从原消息重新打开。</div>
+    }
+    return <DiffPanel candidate={candidate} previews={[base, candidate]}
+      selected={highlight?.pair.candidate.id === candidate.id ? highlight : undefined}
+      openRegion={openDiffRegion} openSections={openPairedSections}/>
   }
 
   function openDiffRegion(highlight: DiffHighlight) {
@@ -765,7 +865,7 @@ export function App() {
       ...views, [id]: { id, preview, kind: 'model', comparison: { kind: 'region', highlight } },
     }))
     updateView(id, { pose: diffFocus(highlight) })
-    openView(preview, 'model', undefined, id)
+    openView(preview, 'model', undefined, id, Boolean(pinnedDiff))
   }
 
   function openPairedSections(highlight: DiffHighlight) {
@@ -775,7 +875,7 @@ export function App() {
     setDiffViews(views => ({
       ...views, [id]: { id, preview, kind: 'section', cut, comparison: { kind: 'sections', highlight } },
     }))
-    openView(preview, 'section', cut)
+    openView(preview, 'section', cut, undefined, Boolean(pinnedDiff))
   }
 
   function editAnnotation(view: View, selection: Selection | null | undefined) {
@@ -826,7 +926,7 @@ export function App() {
   }
 
   function closeView(id: string) {
-    if (sliceTabs[id]) slice.forget(id)
+    if (sliceTabs[id] || missingReviews.has(id)) slice.forget(id)
     const view = views[id]
     if (view) {
       const owner = sessions.find(session => session.id === view.preview.session_id)
@@ -1021,7 +1121,7 @@ export function App() {
       }
       return
     }
-    const tool = stateFor(view).tool ?? defaultTool(view.kind)
+    const tool = viewTool(view, stateFor(view))
     if (tool.mode === 'ink') return
     const operation = operations[view.id]?.previewId === view.preview.id ? operations[view.id] : undefined
     setMessage('')
@@ -1158,6 +1258,7 @@ export function App() {
     const cut = !exploded && active ? selectedCut(active) : undefined
     return <ReviewToolbar active={active ? { kind: active.kind, tool: activeTool,
       cad: !exploded && active.preview.binding_status === 'bound', writable: !active.replay, ink: !exploded && canInk(active), exploded,
+      gap: !exploded && canMeasureGap(active),
       sectionMark: active.kind === 'section' && !active.replay && !active.supplement && active.preview.binding_status === 'bound',
     } : activeSlice ? { kind: 'slice', tool: { mode: 'move', motion: slice.states[focusedId]?.motion ?? 'auto' },
       cad: false, writable: false, sectionMark: false, ink: false,
@@ -1174,8 +1275,7 @@ export function App() {
           return
         }
         chooseOperation(id)
-        if (tool.mode === 'measure' && (tool.method === 'diameter') !==
-            (activeTool.mode === 'measure' && activeTool.method === 'diameter')) {
+        if (tool.mode === 'measure' && (activeTool.mode !== 'measure' || activeTool.method !== tool.method)) {
           measurements.clear(measurementKey(active))
           setSectionInteractions(current => current[id] ? {
             ...current, [id]: { ...current[id]!, measurement: undefined, measurementPick: undefined },
@@ -1212,7 +1312,8 @@ export function App() {
   }
 
   function renderView(id: string) {
-    if (sliceTabs[id]) return <SliceViewer key={id} id={id} reference={sliceTabs[id]} state={slice.states[id]}
+    if (missingReviews.has(id)) return <ViewportMessage title="无法恢复队列复核" detail="冻结记录缺失或不一致，请从本机待打印队列重新选盘。"/>
+    if (sliceTabs[id]) return <SliceViewer key={slice.viewerKey(id)} id={id} reference={sliceTabs[id]} state={slice.states[id]}
       theme={theme} cancelToken={cancelTokens[id]}
       change={(plate, patch) => slice.changePlate(id, plate, patch)} report={slice.report}
       openIntent={slice.openIntents[id]} viewed={slice.viewed}
@@ -1304,30 +1405,42 @@ export function App() {
   const parameterBuildEvents = parameterDraft?.build
     ? sessions.find(item => item.id === parameterDraft.sessionId)?.events.filter(event => event.attempt_id === parameterDraft.build?.id) ?? []
     : []
+  function draftForMessage(preview: Preview) {
+    if (data.error || frozen || session?.id !== preview.session_id || session.status.state !== 'idle') return
+    const id = draftId(preview.id)
+    const draft = parameters.drafts[id]
+    // A draft tab can now show a different archive from the one in its ID.
+    if (draft && (draft.id !== id || draft.sessionId !== session.id || draft.sourcePreviewId !== preview.id ||
+        resolvedSourceTarget(views[id])?.base_preview_id !== preview.id)) return
+    return (declaration: Declaration) => {
+      if (declaration.preview_id === preview.id) void openParameterDraft(preview, declaration, true)
+    }
+  }
   const windows: ToolWindow[] = [
     { id: 'chat', railLabel: '对话', title: '对话', icon: MessageSquare, initialSide: 'left', framed: true,
       headerActions: <ConversationDensity density={density} setDensity={setDensity}/>, render: () =>
       <Conversation session={session} sessions={sessions} materials={materials} openMaterial={openMaterial} switchSession={setSessionId} previewId={active?.preview.id}
-        density={density} open={openUserPreview} reveal={revealAttachment}
+        density={density} open={openUserPreview} reveal={revealAttachment} proposalContext={messageSourceContext}
         openSection={openSampleSection} openDiff={openDiff}
         prepareSlice={prepareSlice} refreshProject={data.retry} readError={data.error}
         file={conversation.file} fileError={conversation.problem} selectFile={conversation.selectFile}
         draft={conversation.draft} messages={conversation.messages} status={conversation.status}
-        send={sendMessage} namePreview={id => nameArchivedPreview(id) ?? '原预览不可用'}
+        localInitial={conversation.localInitial} sourceAsk={conversation.sourceAsk} modelLive={data.modelLive}
+        send={sendMessage} draftFor={draftForMessage} namePreview={id => nameArchivedPreview(id) ?? '原预览不可用'}
         historyError={conversation.historyError} retryHistory={conversation.retryHistory}
         changeDraft={update => { if (session) updateDraft(session.id, update) }}
         sliceControls={session && <SliceConversation key={session.id} session={session} created={slice.remember}
-          handoff={sliceHandoff?.sessionId === session.id ? sliceHandoff : undefined}
-          preferredPreviewId={active?.draftId && active.preview.session_id === session.id ? active.preview.id : undefined}
+          preparation={slicePreparation} select={prepareSlice}
+          model={plainModel(active) && active.preview.session_id === session.id ? active : undefined}
           open={openSlice} jobs={slice.jobs.filter(job => job.sessionId === session.id)}/>}/> },
     { id: 'history', railLabel: '版本', title: '项目版本历史', icon: HistoryIcon, initialSide: 'left', framed: true, render: () =>
       <>{frozen && <div className="panel-empty">只读起点 · 源提交 {frozen.source_commit_id.slice(0, 10)}</div>}
         <ReleaseHistory revision={releaseRevision} namePreview={nameArchivedPreview}/>
         <History sessions={sessions} materials={materials} openMaterial={openMaterial}
           current={active?.preview.id} open={openUserPreview}/></> },
-    { id: 'diff', railLabel: '变更', title: '变更审查', icon: GitCompare, initialSide: 'right', render: () =>
-      <DiffPanel candidate={active?.comparison?.highlight.pair.candidate ?? active?.preview} previews={available}
-        selected={active?.comparison?.highlight} openRegion={openDiffRegion} openSections={openPairedSections}/> },
+    { id: 'diff', railLabel: '变更', title: pinnedDiff
+      ? `变更审查 · 锁定修订 ${pinnedDiff.base.input_revision} → ${pinnedDiff.candidate.input_revision}`
+      : '变更审查', icon: GitCompare, initialSide: 'right', render: renderDiff },
     { id: 'navigator', railLabel: '导航', title: '导航器', icon: Box, initialSide: 'right', collapsible: true, render: () =>
       <Navigator active={overview ?? active} state={overview ? stateFor(overview) : activeState} theme={theme}
         aspect={aspects[overview?.id ?? active?.id] ?? 1} exploded={Boolean(activeExplosion?.amount)}
@@ -1374,20 +1487,28 @@ export function App() {
     { id: 'parameters', railLabel: '参数', title: '参数', icon: SlidersHorizontal, initialSide: 'right', render: () =>
       frozen ? <div className="panel-empty">归档起点只读。编辑参数请切回来源会话。</div> :
       <ParameterPanel preview={active?.preview} draft={parameterDraft} buildEvents={parameterBuildEvents}
-        input={active?.draftId ? parameters.inputs[active.draftId] : undefined} open={openParameterDraft}
+        input={active?.draftId ? parameters.inputs[active.draftId] : undefined}
+        origin={parameterDraft && available.find(item => item.id === parameterDraft.sourcePreviewId &&
+          item.session_id === parameterDraft.sessionId)}
+        draftNumber={parameterDraft && parameters.numbers[parameterDraft.id]}
+        choices={parameterDraft ? [] : parameters.choices(active?.preview)}
+        open={(preview, declaration, id) => openParameterDraft(preview, declaration, false, id ?? parameters.newId(preview))}
         prepareSlice={active?.draftId && canSlice(active.preview) ? () => prepareSlice(active.preview) : undefined}
         change={(parameter, text, immediate) => {
           if (active?.draftId) parameters.change(active.draftId, parameter, text, immediate)
         }}/> },
     { id: 'slice-result', railLabel: '切片', title: '切片结果', icon: Layers2, initialSide: 'right', render: () =>
       <SliceResult reference={activeSlice} info={slice.infos[focusedId]} state={slice.states[focusedId]}
+        queue={queuePage} refresh={() => slice.queueChanged()}
         select={plate => slice.selectPlate(focusedId, plate)}
         compare={() => { if (activeSlice) openSlice(activeSlice, true) }} queued={showPrintQueue}
         openSource={sliceSource ? () => openView(sliceSource, 'model') : undefined}
         sourceCommitId={sliceSource?.source_commit_id}
         published={() => setReleaseRevision(value => value + 1)}/> },
     { id: 'print-queue', railLabel: '待打印', title: '本机待打印队列', icon: ListOrdered, initialSide: 'right', render: () =>
-      <PrintQueue {...slice.queue} namePreview={nameArchivedPreview}/> },
+      <PrintQueue queue={queuePage} selected={selectedQueueId}
+        namePreview={nameArchivedPreview} refresh={() => slice.queueChanged()}
+        open={session ? (reference, plate) => openSlice(reference, false, plate) : undefined}/> },
     { id: 'toolbar', railLabel: '工具栏', title: '公共工具栏', icon: Wrench, initialSide: 'bottom', render: () => toolbar() },
   ]
 
@@ -1404,7 +1525,8 @@ export function App() {
     if (view.inkReplay) {
       tabs[view.id].name = `${inkLabel(view.inkReplay.drawing)} · 回放`
     } else if (view.draftId) {
-      tabs[view.id].name = view.kind === 'model' ? '参数草稿' : `草稿 · ${view.cut?.name ?? '剖面'}`
+      const name = `草稿 ${parameters.numbers[view.draftId]}`
+      tabs[view.id].name = view.kind === 'model' ? `参数${name}` : `${name} · ${view.cut?.name ?? '剖面'}`
     } else if (view.comparison?.kind === 'region') {
       tabs[view.id].name = `变更 · ${diffSideName[view.comparison.highlight.side]}`
       tabs[view.id].icon = GitCompare
@@ -1416,8 +1538,12 @@ export function App() {
     }
   }
 
+  for (const id of missingReviews) {
+    tabs[id] = { id, name: '队列复核', typeName: '切片', source: '冻结记录缺失', icon: Layers2 }
+  }
   for (const [id, reference] of Object.entries(sliceTabs)) {
-    tabs[id] = { id, name: `切片 ${reference.sliceId.slice(0, 8)}${id.endsWith('-compare') ? ' · 对照' : ''}`,
+    const name = reference.queue ? `队列 #${reference.queue.sequence} · 复核` : `切片 ${reference.sliceId.slice(0, 8)}`
+    tabs[id] = { id, name: name + (id.endsWith('-compare') ? ' · 对照' : ''),
       typeName: '切片', source: reference.label, icon: Layers2 }
   }
 
@@ -1436,6 +1562,7 @@ export function App() {
         <h1><Box size={27} strokeWidth={1.45}/><span title={projectName}>{projectName}</span></h1>
       </div>
       <div className="top-actions">
+        <ProviderSettings/>
         <ThemeSwitch value={theme} change={setTheme}/>
         <div className="header-divider"/>
         <Menu label="布局" align="end" trigger={<><LayoutTemplate size={17}/>布局<ChevronDown size={14}/></>}>
@@ -1490,7 +1617,7 @@ export function App() {
             detail="从左上角展开项目与会话，选择已有会话或新建项目。"/></div>
           : data.error && !data.data ? <div className="workspace-error"><ViewportMessage title="无法打开工作台" detail={data.error} action={data.retry}/></div>
           : !data.data ? <div className="workspace-error"><ViewportMessage title="正在读取评审会话…"/></div>
-          : frozen ? <section className="frozen-start" aria-label="只读归档起点">
+          : frozen && !reviewing ? <section className="frozen-start" aria-label="只读归档起点">
             <header><LockKeyhole size={14}/>只读起点 · {overview && previewName(overview.preview)}
               <small title={frozen.source_commit_id}>源提交 {frozen.source_commit_id.slice(0, 10)}</small></header>
             <div>{overview ? <ModelViewport key={overview.id} preview={overview.preview} theme={theme}
@@ -1500,7 +1627,7 @@ export function App() {
               : <ViewportMessage title={archive.error ? '无法打开冻结版本' : '正在核对归档…'} detail={archive.error}
                   action={archive.error ? archive.retry : undefined}/>}</div>
           </section>
-          : !available.length && !session?.events.length ? <div className="workspace-error"><ViewportMessage
+          : !available.length && !session?.events.length && !reviewing ? <div className="workspace-error"><ViewportMessage
             title="此会话暂无模型" detail="可以在对话中记录想法。要查看已有模型，请在左上角切回对应会话。"/></div>
           : <Editors tree={editors.tree} tabs={tabs} focused={focusedId || null} labels={labels} versionMarks={versionMarks}
             activate={focus}

@@ -88,6 +88,17 @@ CREATE TABLE IF NOT EXISTS slice_jobs (
        OR (state='ready' AND failure IS NULL AND receipt_sha256 IS NOT NULL)
        OR (state='failed' AND failure IS NOT NULL AND receipt_sha256 IS NULL))
 );
+-- The job already freezes the approved preview and ordered plan. Keep the
+-- request UUID and fixed preset selection separate from legacy job archives.
+CREATE TABLE IF NOT EXISTS slice_submissions (
+    submission_id TEXT PRIMARY KEY NOT NULL,
+    slice_id TEXT NOT NULL UNIQUE REFERENCES slice_jobs(id),
+    presets TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS immutable_slice_submission_update BEFORE UPDATE ON slice_submissions
+BEGIN SELECT RAISE(ABORT,'Slice submissions are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_slice_submission_delete BEFORE DELETE ON slice_submissions
+BEGIN SELECT RAISE(ABORT,'Slice submissions are immutable'); END;
 CREATE TABLE IF NOT EXISTS slice_artifacts (
     slice_id TEXT NOT NULL REFERENCES slice_jobs(id),
     name TEXT NOT NULL,
@@ -465,14 +476,14 @@ CREATE TRIGGER IF NOT EXISTS immutable_remote_worker_owner_delete BEFORE DELETE 
 BEGIN SELECT RAISE(ABORT,'Worker ownership is immutable'); END;
 CREATE TABLE IF NOT EXISTS remote_worker_jobs (
     attempt_id TEXT PRIMARY KEY REFERENCES attempts(id),
-    kind TEXT NOT NULL CHECK(kind IN ('manual_recess','frozen_step')),
+    kind TEXT NOT NULL CHECK(kind IN ('manual_recess','frozen_step','initial_square_washer','initial_rect_pocket','washer_hole')),
     state TEXT NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','claimed','settled')),
     worker_id TEXT,
     step_sha256 TEXT,
     step_size INTEGER,
     step_bytes BLOB,
     cancelled INTEGER NOT NULL DEFAULT 0 CHECK(cancelled IN (0,1)),
-    CHECK((kind='manual_recess' AND step_sha256 IS NULL AND step_size IS NULL
+    CHECK((kind IN ('manual_recess','initial_square_washer','initial_rect_pocket','washer_hole') AND step_sha256 IS NULL AND step_size IS NULL
            AND step_bytes IS NULL AND cancelled=0)
        OR (kind='frozen_step' AND step_sha256 IS NOT NULL AND length(step_sha256)=64
            AND step_size IS NOT NULL AND step_size BETWEEN 1 AND 524288
@@ -484,3 +495,31 @@ CREATE TABLE IF NOT EXISTS remote_worker_jobs (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS one_claimed_remote_worker_job
     ON remote_worker_jobs(state) WHERE state='claimed';
+
+-- Reserve the existing single slot and insert this row in the same transaction.
+-- NULL means no permission to start. A pre-protocol claim has no row at all
+-- and must be treated as potentially executing, never as a fresh reservation.
+CREATE TABLE IF NOT EXISTS remote_worker_reservations (
+    attempt_id TEXT NOT NULL PRIMARY KEY REFERENCES remote_worker_jobs(attempt_id),
+    journal_id TEXT UNIQUE
+);
+
+-- The question stays completed. A click starts a distinct, single-use build.
+CREATE TABLE IF NOT EXISTS parameter_proposals (
+    question_id TEXT NOT NULL PRIMARY KEY REFERENCES attempts(id),
+    proposal_id TEXT NOT NULL UNIQUE,
+    plan TEXT NOT NULL CHECK(json_valid(plan))
+);
+CREATE TRIGGER IF NOT EXISTS immutable_parameter_proposal_update BEFORE UPDATE ON parameter_proposals
+BEGIN SELECT RAISE(ABORT,'Parameter proposals are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_parameter_proposal_delete BEFORE DELETE ON parameter_proposals
+BEGIN SELECT RAISE(ABORT,'Parameter proposals are immutable'); END;
+CREATE TABLE IF NOT EXISTS parameter_confirmations (
+    proposal_id TEXT NOT NULL PRIMARY KEY REFERENCES parameter_proposals(proposal_id),
+    submission_id TEXT NOT NULL UNIQUE,
+    attempt_id TEXT NOT NULL UNIQUE REFERENCES remote_worker_jobs(attempt_id)
+);
+CREATE TRIGGER IF NOT EXISTS immutable_parameter_confirmation_update BEFORE UPDATE ON parameter_confirmations
+BEGIN SELECT RAISE(ABORT,'Parameter confirmations are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_parameter_confirmation_delete BEFORE DELETE ON parameter_confirmations
+BEGIN SELECT RAISE(ABORT,'Parameter confirmations are immutable'); END;

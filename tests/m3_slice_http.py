@@ -7,9 +7,12 @@ import io
 import json
 from pathlib import Path
 import sqlite3
+import struct
 import subprocess
 import time
 import unittest
+from uuid import uuid4
+import xml.etree.ElementTree as ET
 import zipfile
 
 import http_contract
@@ -74,6 +77,26 @@ class SlicingHTTP(http_contract.HttpContract):
 
     def raw_artifact(self, path, name):
         return self.request("GET", f"{path}/artifacts/{name}", raw=True)
+
+    def exact_input_mesh(self, stl, prepared, *, plates=2):
+        """Compare every ordered triangle of each prepared plate to the frozen STL."""
+        count, = struct.unpack_from("<I", stl, 80)
+        self.assertGreater(count, 0)
+        self.assertEqual(len(stl), 84 + 50 * count)
+        triangles = [row[3:12] for row in struct.iter_unpack("<12fH", stl[84:])]
+        with zipfile.ZipFile(io.BytesIO(prepared)) as project:
+            model = ET.fromstring(project.read("3D/3dmodel.model"))
+        ns = {"c": "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"}
+        meshes = model.findall("./c:resources/c:object/c:mesh", ns)
+        self.assertEqual(model.attrib["unit"], "millimeter")
+        self.assertEqual(len(meshes), plates)
+        for mesh in meshes:
+            vertices = [tuple(float(node.attrib[key]) for key in "xyz")
+                        for node in mesh.findall("./c:vertices/c:vertex", ns)]
+            imported = [tuple(value for key in ("v1", "v2", "v3") for value in vertices[int(node.attrib[key])])
+                        for node in mesh.findall("./c:triangles/c:triangle", ns)]
+            self.assertEqual(imported, triangles)
+        return count
 
     def check_archive(self, path, job, preview, approval, enable_support=False):
         result = job["result"]
@@ -187,7 +210,7 @@ Path({str(wrapper.with_suffix(".replayed"))!r}).write_bytes(archive.read_bytes()
         self.assertNotEqual(ap[0]["total_filament_g"]["value"], bp[0]["total_filament_g"]["value"])
         self.reject("POST", path_b + "/confirm", a["confirm_with"], "slice_mismatch")
 
-        support_path = self.submit(approval_b, {**PLAN, "enable_support": True})
+        support_path = self.submit(approval_b, dict(PLAN, enable_support=True, submission_id=str(uuid4())))
         support = self.settle(support_path)
         self.check_archive(support_path, support, preview_b, approval_b, enable_support=True)
         self.assertTrue(all(plate["support_used"] is True
@@ -261,12 +284,17 @@ for _ in range(300):
         hold.chmod(0o700)
         self.api_args = ("--bambu-studio", str(hold), *initial_args[2:])
         self.start_api()
-        interrupted = self.submit(approval_b, {**PLAN, "plates": PLAN["plates"][:1]})
+        endpoint = f"/v1/model-approvals/{approval_b['id']}/slices"
+        pending = dict(PLAN, plates=PLAN["plates"][:1], submission_id=str(uuid4()))
+        accepted = self.request("POST", endpoint, pending, expected=202)
+        interrupted = self.slice_url(accepted)
         deadline = time.monotonic() + 20
         while not reached.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
         self.assertTrue(reached.exists(), "single plate CLI did not produce its output")
         self.assertEqual(self.request("GET", interrupted)["state"], "running")
+        self.assertEqual(self.request("POST", endpoint, pending, expected=202), accepted)
+        self.reject("POST", endpoint, dict(pending, submission_id=str(uuid4())), "slice_busy", 503)
         self.reject("POST", interrupted + "/confirm", b["confirm_with"], "slice_not_ready")
         self.reject("POST", f"/v1/model-approvals/{approval_b['id']}/slices", PLAN, "slice_busy", 503)
         self.api.kill()
@@ -275,6 +303,8 @@ for _ in range(300):
         self.api_args = initial_args
         self.start_api()
         self.assertEqual(self.settle(interrupted, "failed")["failure"]["code"], "slice_interrupted")
+        self.assertEqual(self.request("POST", endpoint, pending, expected=202), accepted)
+        self.assertEqual(self.request("GET", interrupted)["failure"]["code"], "slice_interrupted")
         self.reject("POST", interrupted + "/confirm", b["confirm_with"], "slice_not_ready")
         self.request("GET", interrupted + "/artifacts/sliced.3mf", expected=404)
         release.touch()

@@ -3,13 +3,11 @@
 import argparse
 from contextlib import closing
 from importlib import import_module
-import io
 import json
 import os
 from pathlib import Path
 import socket
 import sqlite3
-import struct
 import subprocess
 import sys
 import tempfile
@@ -17,8 +15,6 @@ import time
 import unittest
 import urllib.request
 from uuid import uuid4
-import xml.etree.ElementTree as ET
-import zipfile
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -163,24 +159,6 @@ class MVP(QueueHTTP):
         self.assertEqual(winner["base_preview_id"], base)
         self.assertEqual(winner["cad_identity"]["geometry_sha256"], report["winning_model_brep_sha256"])
         return winner, old, new, annotation, resolved
-
-    def exact_input_mesh(self, stl, prepared):
-        """Compare every ordered triangle of both real slicer inputs to the frozen STL."""
-        count, = struct.unpack_from("<I", stl, 80)
-        self.assertEqual(len(stl), 84 + 50 * count)
-        triangles = [row[3:12] for row in struct.iter_unpack("<12fH", stl[84:])]
-        with zipfile.ZipFile(io.BytesIO(prepared)) as project:
-            model = ET.fromstring(project.read("3D/3dmodel.model"))
-        ns = {"c": "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"}
-        meshes = model.findall("./c:resources/c:object/c:mesh", ns)
-        self.assertEqual(len(meshes), 2)
-        for mesh in meshes:
-            vertices = [tuple(float(node.attrib[key]) for key in "xyz")
-                        for node in mesh.findall("./c:vertices/c:vertex", ns)]
-            imported = [tuple(value for key in ("v1", "v2", "v3") for value in vertices[int(node.attrib[key])])
-                        for node in mesh.findall("./c:triangles/c:triangle", ns)]
-            self.assertEqual(imported, triangles)
-        return count
 
     def build_queue_item(self, winner):
         approval = self.approve(winner)

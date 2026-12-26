@@ -100,31 +100,19 @@ pub(super) fn run(
                 first_line,
                 last_line,
             } => {
-                if first_line == 0 || last_line < first_line || last_line - first_line >= 64 {
-                    return Err("ReadSource needs an inclusive range of at most 64 lines".into());
-                }
                 let source = workspace.as_ref().ok_or("ListSource must run first")?;
                 let clock = StageClock::start();
                 let file = source.read(&path)?;
-                let selected = file
-                    .lines()
-                    .skip(first_line - 1)
-                    .take(last_line - first_line + 1)
-                    .collect::<Vec<_>>();
-                if selected.is_empty() {
-                    return Err("ReadSource range starts beyond the file".into());
-                }
-                let lines = selected.join("\n");
-                if lines.len() > 12 * 1024 {
-                    return Err("Source tool result exceeds the line excerpt limit".into());
-                }
+                let (lines, end) =
+                    marker_m1::source_edit::read_excerpt(&file, first_line, last_line)
+                        .map_err(|error| error.message)?;
                 progress(
                     ctx,
                     &format!("已读取 {path} 的指定行。"),
                     SourceObservation::ReadSource {
                         path: path.clone(),
                         first_line,
-                        last_line: first_line - 1 + selected.len(),
+                        last_line: end,
                         sha256: format!("{:x}", Sha256::digest(file.as_bytes())),
                     },
                     clock.tool(ToolName::ReadSource, ToolStatus::Completed),

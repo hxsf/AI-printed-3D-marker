@@ -1,5 +1,6 @@
 import { json } from '../review/api'
 import type { SessionAttempt, SessionState } from '../review/api'
+import type { FrozenStart } from '../review/projectDirectory'
 
 export interface Parameter {
   id: string
@@ -35,13 +36,23 @@ const attemptPath = (id: string) => `/v1/attempts/${encodeURIComponent(id)}`
 export const readParameterSession = (id: string) => json<SessionState>(sessionPath(id))
 export const readParameterAttempt = (id: string) => json<SessionAttempt>(attemptPath(id))
 
-export function submitParameter(sessionId: string, state: SessionState, base: string,
-  parameter: { parameter_id: string; value: number }) {
-  return state.state === 'running' && state.current_attempt_id
-    ? json<SessionAttempt>(`${attemptPath(state.current_attempt_id)}/correct-parameters`, undefined,
-      { input_revision: state.input_revision, parameter })
+export interface ParameterRequest {
+  // Browser evidence only. The HTTP body still contains just the typed edit.
+  source?: FrozenStart & { draftId: string; origin: string }
+  submissionId: string
+  expectedRevision: number
+  previous?: string
+  base: string
+  parameter: { parameter_id: string; value: number }
+}
+
+export function submitParameter(sessionId: string, request: ParameterRequest) {
+  const { submissionId: submission_id, expectedRevision, previous, base, parameter } = request
+  return previous
+    ? json<SessionAttempt>(`${attemptPath(previous)}/correct-parameters`, undefined,
+      { submission_id, input_revision: expectedRevision, parameter })
     : json<SessionAttempt>(`${sessionPath(sessionId)}/parameter-edits`, undefined,
-      { expected_input_revision: state.input_revision, base_preview_id: base, parameter })
+      { submission_id, expected_input_revision: expectedRevision, base_preview_id: base, parameter })
 }
 
 export function parseParameter(text: string, parameter: Parameter) {

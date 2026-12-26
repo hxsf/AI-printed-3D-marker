@@ -48,6 +48,24 @@ export function cutNormal(cut: CutPlane): Point {
   return vector(cut.baseNormal).applyEuler(new Euler(x * radians, y * radians, z * radians)).normalize().toArray()
 }
 
+export function cutRotation(cut: CutPlane, requested?: number) {
+  // XYZ Euler angles act on the normal in Z, Y, X order. Check each axis
+  // against its input vector, not just the final (already rotated) normal.
+  const [, y, z] = cut.angles
+  const beforeZ = vector(cut.baseNormal)
+  const beforeY = beforeZ.clone().applyEuler(new Euler(0, 0, z * radians))
+  const beforeX = beforeY.clone().applyEuler(new Euler(0, y * radians, 0))
+  const enabled = [
+    Math.hypot(beforeX.y, beforeX.z),
+    Math.hypot(beforeY.x, beforeY.z),
+    Math.hypot(beforeZ.x, beforeZ.y),
+  ].map(length => length > 1e-6)
+  // Either default tilts by at least 1/√2 of the input angle locally.
+  // Neither X nor Y changes the choice partway through a drag.
+  const fallback = Math.abs(beforeY.y) > Math.SQRT1_2 ? 0 : 1
+  return { axis: requested !== undefined && enabled[requested] ? requested : fallback, enabled, requested }
+}
+
 export function planeBasis(cut: CutPlane): PlaneBasis {
   const normal = vector(cutNormal(cut))
   return {

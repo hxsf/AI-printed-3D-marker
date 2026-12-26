@@ -48,7 +48,7 @@ class FakeAPI:
     def current(self):
         if self.completed and self.completed.exists():
             self.attempt_state = "completed"
-        return {**self.job, "state": "settled" if self.settled else "claimed",
+        return {**self.job, "state": "settled" if self.settled else self.job["state"],
                 "attempt_state": self.attempt_state}
 
     def request(self, method, path, body=None):
@@ -58,8 +58,14 @@ class FakeAPI:
                 raise worker.APIError(409, "worker_owner_mismatch")
             if self.settled:
                 return {"job": None, "resumed": False}
+            if not self.claimed:
+                self.job["state"] = "reserved"
             resumed, self.claimed = self.claimed, True
             return {"job": self.current(), "resumed": resumed}
+        if path == f"/v1/worker/jobs/{self.job['id']}/confirm":
+            assert body["worker_id"] == self.owner and body["input_revision"] == 3
+            self.job["state"] = "claimed"
+            return {"job": self.current(), "journal_id": body["journal_id"]}
         if path.startswith(f"/v1/worker/jobs/{self.job['id']}?"):
             assert self.owner in path
             return {"job": self.current()}
@@ -122,6 +128,7 @@ if mode=='wait':
 
     def active(self, instance, phase="running", exited=False, child=None):
         self.api.claimed = True
+        self.api.job["state"] = "claimed"
         value = {"schema": worker.JOURNAL_SCHEMA, "worker_id": instance.worker_id,
                  "job": self.api.current(), "phase": phase, "child_group_exited": exited}
         if child:
@@ -217,6 +224,41 @@ if mode=='wait':
             instance.step()
         self.assertFalse(self.api.settled)
         self.assert_no_spawn()
+
+    def test_directory_sync_failure_cannot_send_confirmation_even_on_restart(self):
+        instance = self.new_worker()
+        for _ in range(2):
+            with patch.object(worker, "sync_directory", side_effect=OSError("sync failed")):
+                with self.assertRaises(OSError):
+                    instance.step()
+            self.assertEqual(worker.read_json(instance.active)["phase"], "reserved")
+            self.assertFalse(any(path.endswith("/confirm") for _, path, _ in self.api.calls))
+            self.assert_no_spawn()
+            instance.close()
+            instance = self.new_worker()
+        instance.step()
+        self.assertTrue(self.api.settled)
+
+    def test_confirmation_for_another_journal_cannot_start_cad(self):
+        instance = self.new_worker()
+        request = self.api.request
+
+        def mismatched(method, path, body=None):
+            reply = request(method, path, body)
+            if path.endswith("/confirm"):
+                reply["journal_id"] = str(uuid4())
+            return reply
+
+        with patch.object(self.api, "request", side_effect=mismatched):
+            with self.assertRaisesRegex(worker.Blocked, "invalid_confirmation_receipt"):
+                instance.step()
+        self.assert_no_spawn()
+        saved = worker.read_json(instance.active)
+        self.assertEqual(saved["phase"], "reserved")
+        instance.step()
+        ids = [body["journal_id"] for _, path, body in self.api.calls if path.endswith("/confirm")]
+        self.assertEqual(ids, [saved["journal_id"]] * 2)
+        self.assertTrue(self.api.settled)
 
     def test_same_directory_lock_and_identity_missing_fail_closed(self):
         instance = self.new_worker()

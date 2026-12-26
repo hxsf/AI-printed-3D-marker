@@ -1,0 +1,75 @@
+"""Offline checks for the one-shot transport embedded by src/provider.rs."""
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+import json
+from pathlib import Path
+import runpy
+import unittest
+from unittest.mock import patch
+
+
+TRANSPORT = Path(__file__).resolve().parents[1] / "src" / "responses.py"
+PRIVATE = "synthetic vendor diagnostic"
+DECISION = '{"decision":{"create":{"dimensions":{"side_mm":47.500,"thickness_mm":3.400,"hole_diameter_mm":6.200}}}}'
+
+
+def message(**part):
+    return dict(type="message", role="assistant", status="completed", content=[part])
+
+
+class Responses(unittest.TestCase):
+    def check_transport(self, code, *, reply=None, status=200, failure=None, text=""):
+        config = dict(base="https://offline.invalid/v1", key="synthetic-key", model="offline",
+                      input=dict(text="private request", clarification=None))
+        out, err = StringIO(), StringIO()
+        with (patch("http.client.HTTPSConnection") as connect,
+              patch("sys.stdin", StringIO(json.dumps(config))),
+              redirect_stdout(out), redirect_stderr(err), self.assertRaises(SystemExit) as exit_status):
+            conn = connect.return_value
+            conn.getresponse.side_effect = failure
+            response = conn.getresponse.return_value
+            response.status = status
+            response.read.return_value = json.dumps(reply).encode()
+            runpy.run_path(str(TRANSPORT))
+        self.assertEqual(exit_status.exception.code, code)
+        if text:
+            frame = json.loads(out.getvalue())
+            self.assertEqual(frame["type"], "result")
+            self.assertEqual(json.loads(frame["data"]), {"reply": text})
+        else:
+            self.assertEqual(out.getvalue(), "")
+        self.assertFalse(err.getvalue(), "transport wrote diagnostics")
+        self.assertEqual(connect.call_count, 1)
+        self.assertEqual(conn.request.call_count, 1)
+        if status != 200:
+            response.read.assert_not_called()
+
+    def test_incomplete_never_consumes_a_partial_decision(self):
+        output = [message(type="output_text", text=DECISION)]
+        for reason, code in [("max_output_tokens", 6), (PRIVATE, 7)]:
+            self.check_transport(code, reply=dict(status="incomplete", output=output,
+                                                  incomplete_details=dict(reason=reason)))
+        self.check_transport(4, reply=dict(status="completed", output=output,
+                                           incomplete_details=dict(reason="max_output_tokens")))
+        self.check_transport(6, reply=dict(status="incomplete",
+                                           incomplete_details=dict(reason="max_output_tokens")))
+
+    def test_refusal_and_malformed_response_are_private(self):
+        refusal = message(type="refusal", refusal=PRIVATE)
+        self.check_transport(8, reply=dict(status="completed", output=[refusal]))
+        self.check_transport(4, reply=dict(status="completed", error=dict(message=PRIVATE)))
+        self.check_transport(4, reply=dict(status="completed", output=[refusal, refusal]))
+
+    def test_http_errors_are_not_read_or_retried(self):
+        for status, code in [(401, 5), (403, 5), (302, 3), (503, 3)]:
+            self.check_transport(code, status=status, reply=dict(error=dict(message=PRIVATE)))
+        self.check_transport(1, failure=ConnectionError(PRIVATE))
+        self.check_transport(2, failure=TimeoutError(PRIVATE))
+
+    def test_completed_text_preserves_original_number_tokens_for_rust(self):
+        output = [dict(type="reasoning", summary=[PRIVATE]), message(type="output_text", text=DECISION)]
+        self.check_transport(0, reply=dict(status="completed", output=output), text=DECISION)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

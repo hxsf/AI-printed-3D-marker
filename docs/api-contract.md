@@ -175,7 +175,7 @@ API 从 manifest 派生参数，从已校验的 `source/model.py` 派生 `source
 | `GET /v1/attempts/{id}` | 执行输入、状态与检查点。 |
 | `POST /v1/attempts/{id}/checkpoint` | `input_revision`、`checkpoint`；返回更新后的执行。 |
 | `POST /v1/attempts/{id}/replace-agent` | `input_revision`。为当前受管 Agent 创建接替尝试并终止旧容器，返回新尝试。 |
-| `POST /v1/sessions/{sid}/attempts/{aid}/stop` | `{input_revision}`。精确停止当前受管尝试；首次 `202` 返回持久回执，同一请求重试读回原尝试的清理状态。见[用户主动停止](#用户主动停止当前受管尝试)。 |
+| `POST /v1/sessions/{sid}/attempts/{aid}/stop` | `{input_revision}`。[受管停止](#用户主动停止当前受管尝试)首次返回 `202`，重试读回清理状态。[单 Worker 撤回](#单-worker-建模状态与撤回)仅限尚未领取的普通建模，返回 `200` 和持久回执。 |
 | `POST /v1/attempts/{id}/resume` | `input_revision`。返回 `201` 和复制了检查点的新执行。 |
 | `POST /v1/attempts/{id}/previews` | `input_revision`、完整 `snapshot`、可选 `complete`（默认 false）。返回 `201` 和冻结的预览。 |
 | `GET /v1/sessions/{id}/previews` | 按创建顺序返回历史预览数组。 |
@@ -203,7 +203,31 @@ API 从 manifest 派生参数，从已校验的 `source/model.py` 派生 `source
 
 文字进度可在预览前发送，补充说明可在预览后绑定该执行的某份预览。事件类型为 `progress`、`supplement`，以及 API 产生的 `attempt_started`、`attempt_resumed`、`attempt_corrected`、`checkpoint`、`preview`、`attempt_finished`、`attempt_stop_requested`、`attempt_stop_recovery_ready`、`attempt_stop_cleanup`。保存最后收到的 ID 后，以 `after` 继续读取直至空数组。同一会话的事件 ID 不保证连续。随完整快照导入的剖面可以下载，实时 CAD 查询直接返回辅助结果。
 
-客户端读取恢复复用上述 GET，不增加事件协议。项目读取失败后继续原轮询：已有 running 会话时约 500 ms，否则约 1800 ms；成功读到空会话清单仍不安排轮询。已有页面沿各会话上次成功事件游标续接，reload 则重新加载 API 记录。消息历史仅在读取错误时约 1800 ms 重试 GET，成功即停止错误重试；切会话或卸载取消旧历史请求与定时器。它不自动重发消息或其他 POST，也不改变未确认发送回执的处理。[对应 API 契约](api-contract.md)
+### 会话事件流
+
+三个只读入口沿用上述事件对象、会话访问控制和非负 `after` 游标。订阅先回放再等待新事件，空闲约 15 秒发一次心跳。
+
+| GET 路径 | 传输 |
+| --- | --- |
+| `/v1/sessions/{id}/events/stream?after=N` | `application/x-ndjson`，每行一个 UTF-8 JSON，空行表示就绪或心跳。 |
+| `/v1/sessions/{id}/events/ws?after=N` | WebSocket 升级，每条文本帧一个事件。校验浏览器 Origin 和公开 Host，心跳为 Ping/Pong，不接受业务写入。 |
+| `/v1/sessions/{id}/events/sse?after=N` | `text/event-stream`，事件 ID 写入 `id`，对象写入 `data`。恢复取 `after` 和 `Last-Event-ID` 的较大值，心跳为注释。 |
+
+序列化事件超过 32 KiB 时下发 `{"type":"refresh","session_id":"…","id":123}`，客户端从最后成功合入的游标 GET 补取，不能直接将通知 ID 当作已读。重连、切换传输只恢复读取。写入、停止和审批继续用现有 HTTP 接口，未确认的写回执沿用原处理方式。[订阅状态](state-machines.md#会话事件订阅)
+
+#### 生成中的回复和工具
+
+除已归档事件外，三种订阅可收到 `type: "model_live"`。这是一条可覆盖的快照，包含 `session_id`、`attempt_id`、`input_revision`、`phase`，以及可选 `text`（累计可见正文）和 `tool`（工具名）。它没有持久事件 ID，不推进 `after`，也不重置 SSE 的 Last-Event-ID。新订阅者可直接取得尚在生成的最新快照。普通 GET 历史不包含草稿。
+
+| phase | 含义 |
+| --- | --- |
+| `thinking` | 正在请求本轮模型。 |
+| `text` | 替换显示当前回复前缀。 |
+| `preparing` | 模型正在准备工具调用，参数尚未获准执行。 |
+| `running` | 宿主开始处理通过相应检查的工具请求。构建进度仍以执行器原有事件为准。 |
+| `clear` | 清除这一尝试的临时内容。最终文字和工具回执从持久事件读取。 |
+
+普通模型对话向已配置的 HTTPS Responses 端点请求 `stream: true`。仅处理与助手消息对应的可见文本增量和本轮声明的工具名。推理内容、函数参数增量、内部错误体不转发。只有 `response.completed` 中完整有效的结果能进入原决策链，截断或失败不提交半个调用。受管模型随单个工具调用给出的已完成说明以 `progress` 的 `stage: "model_comment"` 保存，不能充当内核测量。若上游直接返回完整 JSON，仍在同一次请求中解析，无自动重发。整个上游 SSE 最多 1 MiB，单事件或非流式响应最多 256 KiB，可见正文上限 4096 个字符。
 
 ### 原事件内的操作阶段观察
 
@@ -382,6 +406,7 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 | `pick_direction` | `reference` 为该 API 预览的 `{preview_id,kind,entity_id}`，`kind` 取 `face` 或 `edge`。`point_mm` 有三个数，`max_distance_mm` 为正数。 | `cad-pick-direction/v1`。`resolved` 返回原生引用、输入和投影点、距离、单位 `direction` 与 `direction_kind`（`face_normal` 或 `edge_tangent`）。 |
 | `edge_loops` | `edge` 和 `face` 都使用 API 引用，分别要求 `kind` 为 `edge` 或 `face`，至少提供一个。 | `cad-edge-loops/v1`。候选保留 `loop_id`、按环顺序的原生 CAD 边引用和相关面。只给面返回 `listed` 或 `not_found`。给出边后返回 `resolved`、`ambiguous` 或 `not_found`。按面限定可缩小共享边的候选。 |
 | `measure_distance` | `points` 固定两个。每个点提交一个同版面或边 `reference`、CAD 坐标 `point_mm` 和正的 `max_distance_mm`。 | `cad-distance-measurement/v1`，`status:"measured"`。返回按请求顺序的两个原生引用、输入点、吸附点及每次吸附的 `snap_distance_mm`，以及吸附点之间的 `distance_mm`。 |
+| `measure_gap` | `references` 为同一归档版本上两个不同的面或边，可跨工件。每项为 `{preview_id,kind,entity_id}`。 | `cad-element-gap/v1` 返回 `status:"measured"`、`units:"mm"`、按原顺序的原生 `references`、裁剪几何最短距离 `distance_mm` 与一对最近点 `points_mm`。不使用点击点或无限延伸的曲面。 |
 | `measure_circle` | `edge` 是同版 CAD 边的 API 引用。 | `cad-circle-measurement/v1`。圆或圆弧返回 `measured`、`geometry_type:"CIRCLE"`、`closed`、`centre_mm`、`radius_mm`、`diameter_mm`。其他边返回 `unsupported` 和实际几何类型。 |
 
 这些操作共用成功响应 `{preview_id,cad_identity,result}`。`preview_id` 是 API UUID，`cad_identity.preview_id` 是 producer 身份，`cad_identity.geometry_sha256` 是该预览完整模型的 BREP 摘要；区域剖面的实际输入另由 `result.comparison.region_sha256` 绑定。结果中的原生引用可用 `part_id/element_id` 生成 API `entity_id`，配上响应外层的 `preview_id`；差异区域不生成原模型面引用。
@@ -430,14 +455,22 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 
 ## 对话文件回执
 
-本地 Web 候选从对话框选取文件，点击发送才上传。客户端在选择时固定当前会话 `sid` 和新的规范 UUID `fid`。切换会话后，迟到的结果只属于原草稿。替换选择要另取 UUID。服务端沿用可信单人边界，按路径会话及不可变项目成员关系隔离引用，不存在全局当前会话。
+在对话框选取文件，点击发送或显式构建才上传。客户端在选择时固定当前会话 `sid` 和新的规范 UUID `fid`。切换会话后，迟到的结果只属于原草稿。替换选择要另取 UUID。服务端沿用可信单人边界，按路径会话及不可变项目成员关系隔离引用，不存在全局当前会话。
 
-1. `PUT /v1/sessions/{sid}/message-files/{fid}` 发送原始字节，带 `Content-Type: model/step` 及 `X-Content-SHA256` 小写十六进制摘要。仅核对传输、非空、长度和摘要，不解析内容或保证可转换。不接收文件路径、URL 或脚本指令。上限 1 MiB（1,048,576 字节），接收前检查声明长度，分块或无长度时也限制实际读取，15 秒超时，不接受内容编码。超时、超限、类型错误和摘要错误依次返回 408、413、415、422。
+1. STEP 附件使用 `PUT /v1/sessions/{sid}/message-files/{fid}` 发送原始字节，带 `Content-Type: model/step` 及 `X-Content-SHA256` 小写十六进制摘要。仅核对传输、非空、长度和摘要，不解析内容或保证可转换。不接收文件路径、URL 或脚本指令。上限 1 MiB（1,048,576 字节），接收前检查声明长度，分块或无长度时也限制实际读取，15 秒超时，不接受内容编码。超时、超限、类型错误和摘要错误依次返回 408、413、415、422。
    可选 `X-File-Name-Base64` 为单个文件名的 UTF-8 字节经标准 Base64 编码。原名最多 255 字节，须有非空主名及 .step 或 .stp 后缀，大小写不限。路径、控制字符、双向文本控制符、非法编码或超长等不适用的名称按缺省处理。仅作显示和建议下载名，文件摘要只覆盖正文。
 2. 首次 201 返回 `{session_id,file_id,version,sha256,byte_length,media_type}` 和可选 `display_name`，版本由 API 分配。同会话同 ID 同字节重放 200，保持首次回执的名称或缺省状态，不重写字节或延长有效期。换字节 409。每会话最多 16 份待发文件，合计最多 8 MiB。新增会超额则返回 409 `draft_files_full`，不挤掉已有草稿。满额时仍可重读原回执。取消、到期或绑定消息均释放暂存额度。已发送的历史文件不计入该额度。24 小时内可发送，超时不可绑定，下一次同会话成功上传时清除过期正文。
 3. 未勾选就省略 `files`。移除时调用同路径 DELETE，重复取消仍为 204。取消先到也会保留 ID，使迟到或重放的 PUT 返回 410。已发文件不能取消，返回 409。取消清除逻辑正文，不承诺从 WAL 或备份物理擦除。
 4. 向原会话 `POST /v1/sessions/{sid}/messages` 时将所选回执原样放入 `files: [receipt]`，普通标注照常放在 `attachments`，不传 `source_context`。可只发文件。当前每条限一份，连同几何附件共最多 16 项。版本、会话、摘要、长度、类型、显示名不匹配或回执失效均整条拒绝。每个文件只绑定一条消息。结果不明时用原消息 UUID 和完整载荷重试，勿改用新 UUID。
 5. 原消息回执和分页历史含相同 `files`，无文件时省略，旧消息摘要不变。读取原字节使用上表中会话、消息 ID 和文件 ID 三者绑定的 GET，错误归属或未发返回 404。API 复核长度与摘要，按 `application/octet-stream` 附件下载，禁用嗅探及缓存。接收方再按回执校验。没有按文件 ID 单独列举、执行或导入的接口。
+
+**只读导入 FCStd**。本机受管模式沿用附件 PUT、文件摘要、工作台口令及 UTF-8 文件名头。媒体类型为 `application/x-extension-fcstd`，后缀为 `.FCStd`，最多 1 MiB。空白会话按下方相同的空目标与单回执提交 `file_action: "import_fcstd"`，返回 `source_dispatch.decision: "fcstd_import"`。导入不需要配置模型，普通发送只保存附件。成功后，修订 1 的 `cad_identity.version` 为 `fcstd-frozen-v1`，`parameters.part_labels` 以工件 ID 对应显示名。`origin.FCStd` 与消息附件逐字节一致，源码提交为空。失败时保留原附件。
+
+受管导入件仅在归档的 `parameters.boxes` 含所有工件时支持尺寸副本。每件提供 `Length`、`Width`、`Height`、`xyz_mm`，单位均为毫米。普通消息需绑定明确的 `base_preview_id`、空的 `source_commit_id`、当前 `expected_input_revision` 和仅一条同版标注。受理回执为 `fcstd_parameter`。模型可直接答复，或提交单项数值变更。成功子版使用 `model.FCStd`，清单 `box_edit` 记录 CAD 父版、父档摘要、工件、字段和前后值。没有源码提交或补丁执行权限。
+
+**明确从文件构建首版**。仅本机受管模式可在同一 PUT 上传 `text/x-python`，必须提供单个 `X-File-Name-Base64` 表示精确名称 `model.py`、正文摘要以及 `X-Workbench-Access`。最多 64 KiB（65,536 字节），不接受内容编码。不同类型不可复用同一文件 ID。暂存和普通消息不会执行附件。
+
+构建时在消息 POST 仅用工作台口令授权，不传模型版本。提交 `file_action: "build_freecad"`、单个完整文件回执、`attachments: []` 和 `source_context: {"base_preview_id":null,"source_commit_id":null,"expected_input_revision":0}`。会话须无模型、无归档起点且没有进行中的任务。文本只用于展示。事务内核对回执和原始字节并冻结 UTF-8 源码。新消息返回 201，`source_dispatch.decision` 为 `freecad_file`，后续按 `attempt_id` 查看构建结果。同提交同载荷重试返回 200，不再次启动构建。
 
 复验需要已构建的 `web/dist`、可导入 CadQuery 的 Python 和 `cargo build --locked --bin marker-api`。执行 `python3 tests/message_files_http.py --bin-dir target/debug`。追加 `--previous-bin-dir` 指向 v17 或 v18 的 marker-api 所在目录，可验证旧库升级。v18 路径在停机副本验证回执、归档、升级失败回滚、旧程序拒开新库及原备份可读。可再用 `--public-slide` 指向 FreeCAD/FreeCAD-library 提交 `abe9eaf5243196137c68b25dda740b30dae6a423` 的 `LinearSlide-MGN7-12x-Block.step`（524445 字节，测试固定 SHA-256），省略时使用合成字节。测试使用本机临时目录和回环端口，不启动 Worker。
 
@@ -464,7 +497,7 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 
 ### 普通消息的源码执行上下文
 
-既有 `--scripted-replay` 是管理员显式启用的本地离线决策开关，仍要求 loopback、受管 Agent 镜像及 CAD Python。未启用时默认保存行为不变。Web 只在会话返回 `scripted_replay: true` 时附加以下上下文，不新增对话入口或执行按钮：
+既有 `--scripted-replay` 是管理员显式启用的本地离线决策开关，仍要求 loopback、受管 Agent 镜像及 CAD Python。Web 在会话返回 `scripted_replay: true` 或当前标签已解锁模型设置时附加以下上下文。逐尝试 Docker 的离线回放沿用本节的标注要求。未启用回放且设置了 `MARKER_PROVIDER_ACCESS_FILE` 的本机受管服务在解锁后返回 `managed_source:true`。保存设置须显式发送 `share_source:true`。普通无附件消息沿用访问口令及配置版本请求头，支持空白会话新建或对选定源码按需读取、修改并隔离构建。在单 Worker 模式下，用户明确打开内置方垫片的可编辑归档后，未解锁的标签也会附加上下文，供[本地改径](#单-worker-的方垫片改径)使用。仅打开队列复核、自动聚焦或刷新不构成新选择。
 
 ```json
 {
@@ -476,19 +509,37 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 }
 ```
 
+受管模型模式下，两项均为 null 的纯文字仅在无归档起点、无预览的空白会话中进入首件规划。API 校验 `expected_input_revision`，复用 `POST /v1/sessions/{id}/messages` 的 `provider_source` 回执。模型只收到本次文字和同一配置、连续修订上已绑定的追问上下文。普通回答不构建，`ask({question})` 进入待补答，`create_and_build({engine, model_py})` 提交一份不超过 4096 UTF-8 字节的 `model.py`。`freecad` 优先，`make_model(doc)` 返回关联原生可编辑尺寸的 Part 文档对象。`cadquery` 沿用返回单实体 `cq.Shape` 的 `make_model(variant)`。工具没有路径、基准、运行程序或归档参数。
+
+**受管对话的补答**　`ask` 不构建。尝试查询返回 `state=awaiting_input` 与 `source_dialogue.{message_id,clarification}`，其中 `clarification` 含 `need=source_question` 和模型的原问句 `message`。下一条 `messages` 使用新 `submission_id`，沿用原来的 `base_preview_id` 与 `source_commit_id`（空白新建均为 null），`source_context.clarification_of` 填提问尝试 ID，`expected_input_revision` 填该次输入修订。不同时提交 `correction_of`。勾选的同版新标注追加到原顺序末尾。仅文字补答可传空 `attachments`，由宿主沿用原标注。另发新要求省略 `clarification_of`。
+
+服务端先查幂等回执，再核对当前提问和设置代次。每个会话仅保留当前问题，配置内存至多保存 64 个待回答会话。累计问答按紧凑 JSON 限 8192 字节。换配置、服务重启或问题失效时停止恢复，`source_clarification_stale` 提示另发完整要求。浏览器无需重发源码片段或模型历史。
+
+API 冻结 `managed-source-root/v1` 检查点，协调 Agent 在本次尝试目录写入源码并调用私有 `build-source`。API 对照已接受消息、会话、修订及完整源码，沿用无挂载的 CAD runner。首次预览的 `base_preview_id` 与 Git 父提交均为 null，CAD 的 `model_uid` 由会话给出。根版可继续作为已有源码编辑的明确基准。原生版本的 CAD 身份标记为 `managed-freecad-v1`，保留 `model.FCStd`。清单中的 `native` 绑定原生文件摘要、重开后导出的 BREP 摘要、结果特征和一个可编辑尺寸。归档缺项即失败。
+
+受管原生续改复用 `annotation` 与 `source_context`，可勾选本版多个面、边或零件。API 核对消息、提交与几何索引。模型按冻结顺序看到从 1 开始的 `picks`，通过 `inspect_pick` 查询局部几何。只有跨工件修改才需在模型补丁中传 `target_pick`，由服务端校验并冻结，客户端不能直接写入。目标唯一时宿主自动绑定。选区跨版或无法解析时不请求模型、不发补丁。涉及至少两件时可按需指定一对计算交集和最小间隙。`measurement.volume_mm3` 为实体交集体积，`minimum_gap_mm` 为非负距离，未求出距离时为 null。API 的 `progress` 事件保留 `measured_preview_id` 和 `measurement`。后续模型请求只接收后者，模型可继续读取、追问或提交修改。见[工具契约](agent-tools.md#受管对话的工具粒度)。
+
+受管对话可按需对同版两个不同面或边调用 `measure_gap`。宿主把标注编号还原为已核验的原生引用，调用与浏览器相同的 `cad-review`。每次实测写入 `progress` 事件的 `payload.measured_preview_id` 和 `payload.measurement`，后者含 `tool`、`ok`、`revision`、`picks`、`distance_mm`、`points_mm`。模型通过 `gaps` 读取最近五条实测回执，补答沿用原编号。重复请求同一对时复用已知值，不再计算。单独测量不产生子版。
+
+受管 FreeCAD 续改可在 `source_context.correction_of` 指定同会话已完成修改的预览 ID。`base_preview_id` 和 `source_commit_id` 必须指向该候选的原父版，`expected_input_revision` 仍按发送时的会话填写。API 从已接受记录读取原请求和引用，当前消息只写用户补充。新结果是同父的独立子版。`preview` 事件的 `payload.source_edit` 分列模型自述 `model_intent`、核定的父版与目标工件、几何差异的增减体积（mm³）。缺项不推断。
+
+原生续改沿用所选提交的引擎。模型按需读取的窗口可附 `read.lengths_mm`，键为 `对象名.属性名`，值来自该次 Git 提交内的 `parameters.json`。此映射仅供理解原件，不能直接写入。子版须通过同一原生归档校验，几何差异绑定该次选定的父版。
+
 `base_preview_id` 和 `source_commit_id` 可为 null，表示没有可信活动源码目标；API 不从选中附件或 `current_preview_id` 猜测。Web 按会话记住用户明确选择的 Viewer，发送时才解析其当前冻结预览和源码 commit。常规模型、归档剖面及已成功归档的参数 Viewer 均可指向自己的版本；同一参数标签从 B 完成到 C 后，发送必须解析 C，而非标签名中的 B。构建中、等待发送、输入无效或失败的参数草稿仍显示上次成功图形，但不能以该图形或旧目标执行；数值未变且没有待执行构建的输入仍属于当前归档。差异、历史笔迹/截线回放、补充材料不成为编辑目标。
 
 查看旧附件只显示原引用，保留独立选择且仍打开的编辑 Viewer；用户明确点击历史版本或其普通标签则选择该版。关闭目标会明确清除选择，初始化、刷新或关闭后的自动焦点不会静默选择另一个旧标签。没有显式选择时，待答消息只能从当前可编辑 Viewer 恢复与原冻结预览/commit 完全相同的追问目标；未完成草稿不能触发此回退。整个上下文进入提交摘要与重试快照，切版不会改写已发载荷。可选 `clarification_of` 为当前待答的消息源码尝试 ID，未提供时省略。
 
-启用后的首版接收范围是原离线源码策略的明确尺寸命令，以“开口半径改为”或“通孔半径改为”开头；“请修改标注的模型”“请调整标注处”“请把孔改一下”只进入有界追问。当前追问的裸毫米值可进入补答判断；通孔回合还接受范围答复以便明确追问，但只有本轮完整确认四孔范围和半径（如「四个都改，通孔半径改为 1.9 mm」）才可授权共享通孔参数修改。普通聊天或只有附件仍不触发执行。首条建模要求至少包含一个本轮已勾选的模型标注。API 核对目标同会话、归档 commit、输入修订；源码文字限 2 KiB，序列化目标沿用尝试的 32 KiB 上限。
+逐尝试 Docker 的离线源码策略接收明确尺寸命令，以“开口半径改为”或“通孔半径改为”开头；“请修改标注的模型”“请调整标注处”“请把孔改一下”只进入有界追问。当前追问的裸毫米值可进入补答判断；通孔回合还接受范围答复以便明确追问，但只有本轮完整确认四孔范围和半径（如「四个都改，通孔半径改为 1.9 mm」）才可授权共享通孔参数修改。普通聊天或只有附件仍不触发执行。首条建模要求至少包含一个本轮已勾选的模型标注。API 核对目标同会话、归档 commit、输入修订；源码文字限 2 KiB，序列化目标沿用尝试的 32 KiB 上限。
 
 有上下文的成功消息回执及历史记录额外返回原 `source_context` 和不可变 `source_dispatch`：
 
 | `source_dispatch` | 含义 |
 | --- | --- |
-| `{status:"disabled"}` | 未启用受管本地回放，只保存。 |
-| `{status:"no_action"}` | 不属于上述建模或补答文字，只保存。 |
-| `{status:"accepted",attempt_id,base_preview_id,source_commit_id}` | 消息、冻结附件、一个源码尝试及关联在同一 SQLite 写事务接受，输入修订加一；随后由既有监督器执行。 |
+| `{status:"disabled"}` | 当前执行路径不可用，仅保存消息。例如未解锁时发送选定方垫片的自由文本厚度要求。 |
+| `{status:"no_action"}` | 此次没有受理建模尝试，例如基准不属于受支持的固定方垫片。 |
+| `{status:"accepted",attempt_id,base_preview_id,source_commit_id}` | 消息、冻结附件、尝试及关联在同一 SQLite 写事务接受，输入修订加一。受管模式随后由监督器执行。 |
+| 上述 `accepted` 另含 `decision:"provider_source"` | 受管源码决策已受理。按消息对应尝试查询结果。模型回复、读取和冲突本身不产生预览。空白新建可从该尝试的根预览取源码与 STEP。已有源码修改成功后可从对应子预览读取差异与源码。 |
+| 上述 `accepted` 另含 `decision:"provider_parameter"` | [在线改参](#单-worker-的方垫片单参数编辑)或[追加通孔](#选定方垫片追加通孔)的受理标记。是否进入建模队列须查询 `worker_job`。 |
 
 首发返回 `201`，相同 UUID 与相同内容重发返回 `200` 及原消息、原结果；不会按新的配置、焦点或当前修订重新分类，不新建尝试。原结果若指向尚未由监督器接管的 running 尝试，启用的监督器可跟随该同一尝试；完成或正在受管的尝试不重复启动。这一行为不代表任意 API 中断后的完整恢复保证。未传上下文的请求保持旧回执形状。
 
@@ -548,34 +599,39 @@ Compare 当前只读取候选已归档差异，不触发两版计算；缺报告
 }
 ```
 
-声明绑定冻结的预览版本。内置 profile 注册仓库中 B 版的确切 manifest SHA-256。通过此 profile 手调成功并归档的候选继承声明，值读取该快照的参数记录。旧 STL、A 样件和未注册的历史 CAD 快照返回 `profile: null` 和空参数数组。受管 Agent 未配置时仍可读取已注册声明；普通模式的 `manual_rebuild_available` 为 false，显式单 Worker 模式下公开 B profile 的例外见下文。未知预览返回 404。
+声明绑定冻结的预览版本。内置 profile 注册仓库中 B 版的确切 manifest SHA-256。通过此 profile 手调成功并归档的候选继承声明，值读取该快照的参数记录。旧 STL、A 样件和未注册的历史 CAD 快照返回 `profile: null` 和空参数数组。受管 Agent 未配置时仍可读取已注册声明；普通模式的 `manual_rebuild_available` 为 false，显式单 Worker 模式下公开 B 和内置方垫片的例外见下文。未知预览返回 404。
 
 | 请求 | 请求体 |
 | --- | --- |
-| `POST /v1/sessions/{id}/parameter-edits` | `{expected_input_revision,base_preview_id,parameter:{parameter_id,value}}`。基准必须属于空闲的目标会话且已声明该参数。 |
-| `POST /v1/attempts/{id}/correct-parameters` | `{input_revision,parameter:{parameter_id,value}}`。路径引用当前运行的手调尝试，继续使用它的原基准。 |
+| `POST /v1/sessions/{id}/parameter-edits` | `{submission_id?,expected_input_revision,base_preview_id,parameter:{parameter_id,value}}`。基准必须属于空闲的目标会话且已声明该参数。 |
+| `POST /v1/attempts/{id}/correct-parameters` | `{submission_id?,input_revision,parameter:{parameter_id,value}}`。路径引用当前运行的手调尝试，继续使用它的原基准。 |
 
-两条写入口都返回 `201` 和新尝试，使用与[样件孔深命令](#工作台样件孔深命令)相同的 `acceptance_event`、纠偏回执和失败语义。只接受有限数值，区间 **0.10–5.90 mm** 含端点，步进 **0.01 mm**。无效 ID、范围或步进为 `422 invalid_parameter`，表达式、额外字段或非数字为 `422 bad_input`。等于基准值或正在构建的值返回 `422 parameter_unchanged`，保留已接收的尝试。其他错误包括 `422 parameters_unsupported`、`422 invalid_reference`、`409 revision_conflict`、`409 stale_attempt`、`409 agent_busy` 与 `503 agents_disabled`。
+工作台为每次手调或纠偏生成独立的 `submission_id`（小写、带连字符的非零 UUID，格式非法返回 `422 bad_input`）。首次受理返回 `201` 和新尝试。尝试和 `acceptance_event.payload` 都回显该 ID。相同 ID、入口、路径目标和参数请求重放返回 `200` 与首次受理时的完整回执，即使任务已撤回、完成或已有后继。改动任一绑定字段返回 `409 submission_conflict`。省略 ID 的旧请求仍走原修订校验。查询当前状态用 `GET /v1/attempts/{id}`，自动恢复的尝试继承原提交 ID。
+
+两条写入口沿用[样件孔深命令](#工作台样件孔深命令)的纠偏和失败语义。只接受有限数值，区间 **0.10–5.90 mm** 含端点，步进 **0.01 mm**。无效 ID、范围或步进为 `422 invalid_parameter`，表达式、额外字段或非数字为 `422 bad_input`。等于基准值或正在构建的值返回 `422 parameter_unchanged`，保留已接收的尝试。其他错误包括 `422 parameters_unsupported`、`422 invalid_reference`、`409 revision_conflict`、`409 stale_attempt`、`409 agent_busy` 与 `503 agents_disabled`。
 
 手调尝试的响应及查询包含 `parameter_edit: {parameter_id,value,result_preview_id}`。运行、失败和被接替时结果 ID 为空。成功时结果和同一 `input_revision` 的 GLB/BREP 在一个事务归档。校验候选的生成参数与当前目标，拒绝不匹配结果或缺少候选的完成请求，返回 `422 parameter_snapshot_mismatch`。纠偏使用已有 `attempt_corrected` 事件、写入围栏和旧容器清理流程。Agent 的构建进度仍是会话运行事件，手调流程无须创建对话消息或标注。
 
-工作台用按预览读取的声明显示范围和步进。用户在参数草稿输入后停顿，或按 Enter 提交。客户端按尝试 ID、输入修订、基准和目标值核对回执，只采用仍属于当前输入的完成尝试。一次成功切换后，草稿模型、精确剖面和导航器均用该 `result_preview_id`。历史视图仍读取各自原有的预览 ID。查阅同一快照的 CAD 响应仍须核对查询自身的切面 ID 和修订。请求超时或 CAS 冲突时读取会话和尝试状态，避免用旧修订重提。构建失败时保留上次成功结果。模型审批、切片确认和队列仍按原快照 ID 查阅，新候选需单独审批、切片与确认。 [手调结果与测量串联验收](parameter-measurement-integration.md) · [UE-07 浏览器验收](parameter-workbench-validation.md)
+工作台用按预览读取的声明显示范围和步进。用户在参数草稿输入后停顿，或按 Enter 提交。客户端按提交 ID、接收事件、尝试 ID、输入修订、基准和目标值核对回执，只采用仍属于当前输入的完成尝试。一次成功切换后，草稿模型、精确剖面和导航器均用该 `result_preview_id`。历史视图仍读取各自原有的预览 ID。查阅同一快照的 CAD 响应仍须核对查询自身的切面 ID 和修订。响应不确定时先查询会话和尝试，保留原请求供显式重试。构建失败时保留上次成功结果。模型审批、切片确认和队列仍按原快照 ID 查阅，新候选需单独审批、切片与确认。 [手调结果与测量串联验收](parameter-measurement-integration.md) · [UE-07 浏览器验收](parameter-workbench-validation.md)
 
 ## 显式单 Worker 领取契约
 
-`marker-api --single-worker` 显式开启此模式，须同时提供生产 Web 和 CAD Python，不能与 review-only、受管 Docker/replay/首件决策或 Bambu 配置混用。未启用时原完整 `AgentSupervisor` 保持原行为。这里支持受限的只读 STEP 导入和已有公开 B 声明的 `recess_depth_mm` 类型化 `POST /v1/sessions/{sid}/parameter-edits`；普通消息只保存，源码、首件、通用停止、替换及运行中参数纠偏未接入。它是可信 localhost 单人 HTTP，没有 Worker 凭据认证或多用户权限隔离。
+`marker-api --single-worker` 显式开启此模式，须同时提供生产 Web 和 CAD Python，不能与 `--review-only`、受管 Docker、`--scripted-replay` 或 `--initial-project-decision` 混用。未启用时原完整 `AgentSupervisor` 保持原行为。这里支持受限的只读 STEP 导入。`POST /v1/sessions/{sid}/parameter-edits` 支持公开 B 声明的 `recess_depth_mm` 和核验通过的内置方垫片单个声明参数。普通消息支持[可选首件](#单-worker-的可选首件)、[本地改径](#单-worker-的方垫片改径)和[在线单参数编辑](#单-worker-的方垫片单参数编辑)。它是可信 localhost 单人 HTTP，没有 Worker 凭据认证或多用户权限隔离。
 
-自 schema 14 起保存全 Store 的不可变 owner 和任务领取状态，不新增租约、凭据或自动接替记录。参数接收继续返回 `201` 和冻结 attempt，同时在同一事务保存 `queued` job。会话已有 queued/claimed 返回 `409 worker_job_pending`；不支持的生产路径返回 `422 remote_worker_unsupported`，原参数值、预览归属和修订校验继续适用。B 的 `manual_rebuild_available` 在此模式为 true，不表示源码参数或其他 CAD producer 也可执行。
+自 schema 14 起保存全 Store 的不可变 owner 和任务领取状态，不新增租约、凭据或自动接替记录。参数接收继续返回 `201` 和冻结 attempt，同时在同一事务保存 `queued` job。会话已有 queued/reserved/claimed 返回 `409 worker_job_pending`；不支持的生产路径返回 `422 remote_worker_unsupported`，原参数值、预览归属和修订校验继续适用。`manual_rebuild_available` 在此模式仅对公开 B 的孔深声明和通过 `washer_base` 核验的源码参数声明为 true。
 
 | 请求 | 输入与响应 |
 | --- | --- |
-| `POST /v1/worker/jobs/claim` | `{worker_id}`，须为规范 UUID。首次调用固定整个 Store 的 owner；返回 `{job, resumed}`。无任务为 `{job:null,resumed:false}`；已有 claimed 返回同一 job 与 `resumed:true`，即使 attempt 已终态也不会自动转交下一项。 |
-| `GET /v1/worker/jobs/{id}?worker_id=<UUID>` | 返回 `{job: ...}` 包装，不是裸 job；只能读取原 owner 已领取的任务。 |
-| `POST /v1/worker/jobs/{id}/complete` | `{worker_id,input_revision}`；原 owner、原 revision 且 attempt 为 `completed`、`failed` 或 `superseded` 才可结算。返回 `{job: ...,released:true}`，重复结算保持原结果。它本身不发布候选或将 running 强制完成。 |
+| `POST /v1/worker/jobs/claim` | `{worker_id}`。首次调用固定整个 Store 的 owner。无任务返回 `{job:null,resumed:false}`。新预约返回 `job.state="reserved"` 和 `resumed:false`。重领返回原任务和 `resumed:true`，保留当前阶段。 |
+| `POST /v1/worker/jobs/{id}/confirm` | `{worker_id,input_revision,journal_id}`。Worker 持久化预约后才能发送。API 核对 owner、原任务、当前修订和 running 状态，绑定唯一日志 UUID。成功返回 `{job,journal_id}`，其中 `job.state="claimed"`。在当前尝试仍运行时，以同一日志重试返回相同授权。 |
+| `GET /v1/worker/jobs/{id}?worker_id=<UUID>` | 返回 `{job}`，只允许原 owner 读取。查询和重领都不返回 `journal_id`。 |
+| `POST /v1/worker/jobs/{id}/complete` | `{worker_id,input_revision}`。原 owner、原 revision 且 attempt 为 `completed`、`failed` 或 `superseded` 才可结算，包括确认前已取消的预约。返回 `{job,released:true}`，重复结算保持原结果。该请求不能发布候选或结束 running 尝试。 |
 
-job 含 `id`、`attempt_id`、`session_id`、`input_revision`、`base_preview_id`、`goal`、`state`、`worker_id` 和 `attempt_state`。`id == attempt_id`，领取身份还须与冻结 revision 一同核对；不是另一种可续租 token。状态为 queued/claimed/settled，Store 级至多一个 claimed。已过期但从未派发的 queued 可被围栏跳过结算，未知 claimed 不因时间、断线或重启释放。owner 不匹配为 `409 worker_owner_mismatch`，修订不匹配为 `409 revision_conflict`，尚未终态为 `409 worker_job_running`。这三个 Worker 路由仅在显式模式注册，请求体上限 1 KiB，响应 `no-store`。
+job 含 `id`、`attempt_id`、`session_id`、`input_revision`、`base_preview_id`、`goal`、`state`、`worker_id` 和 `attempt_state`。`id == attempt_id`。Worker 和日志 ID 都须为规范 UUID。同一 Store 只有一个预约或已授权任务。重复领取的 `resumed` 只说明任务曾被领取。只有 `reserved` 证明尚未授权，允许在首次回执丢失后补建日志。已授权或旧版的 `claimed` 一律不凭重领启动 CAD。该协议没有超时接替。
 
-STEP 专用 job 增加 `step={project_id, session_id, attempt_id, sha256, byte_length}`，`base_preview_id=null`，修订固定为 1。普通参数 job 的响应不变。Worker 使用 `claim={worker_id,input_revision,step}` 原样回传绑定，两个 POST 都要求该 Worker 正在领取原任务，API 同时核对项目归属、摘要、长度、当前修订和运行状态。
+这四个路由仅在显式模式注册，请求体上限 1 KiB，响应 `no-store`。冲突返回 409。owner 不符为 `worker_owner_mismatch`，修订不符为 `revision_conflict`，旧尝试不能确认执行（`stale_attempt`），换日志或跨任务复用日志为 `worker_confirmation_mismatch`，未终态结算为 `worker_job_running`。已授权且尚未结算时，先核对原日志再报告取消。单 Worker 任务的通用进度、检查点、候选和完成写入在排队和预约期间返回 `worker_confirmation_required`，结算后返回 `stale_attempt`。STEP 沿用 `step_claim_required`。
+
+STEP 专用 job 增加 `step={project_id, session_id, attempt_id, sha256, byte_length}`，`base_preview_id=null`，修订固定为 1。Worker 使用 `claim={worker_id,input_revision,step}` 原样回传绑定。两个 POST 都要求该 Worker 已取得原任务的执行授权。仅预约时均返回 `409 step_claim_mismatch`。API 同时核对项目归属、摘要、长度、当前修订和运行状态。
 
 | 请求 | 输入与响应 |
 | --- | --- |
@@ -584,9 +640,36 @@ STEP 专用 job 增加 `step={project_id, session_id, attempt_id, sha256, byte_l
 
 专用 snapshot 使用原 `cad-sample-snapshot/v1` 校验，`source_files={}`，清单来源为 `{kind:"frozen_step",path:"origin.step",sha256,byte_length,read_only:true}`。除四项必需几何产物外只允许 `origin.step`，必须与暂存输入逐字节一致。API 在发布事务内再次检查领取和尝试资格。通用候选、检查点、进度和完成写入不能代替 STEP 结算前的结果提交。全部专用响应设为 `no-store`。Worker UUID 依旧只标识本机归属。
 
-Worker 在独立卷以 `fsync` journal 保证每次新领取只启动一次固定 CAD。恢复只对账，丢失 journal 或无法证明原 running 进程退出时阻塞；跨 namespace 的 running 也不能猜测已退出。跨 namespace 已有终态时可以结算但不再执行，只能据此确认 API 写入围栏，不能宣称资源清理已证明。进度、候选与完成/失败仍用原 HTTP 和终态围栏，旧档不改；API 与 Worker 不共享数据卷，API 不挂 Docker socket，CAD 查询仍由 API 处理。该模式不继承旧逐尝试 Docker 的故障验收结论。
+API 与 Worker 必须配对升级。Worker 在独立卷原子写入并同步 `active.json` 和父目录，收到匹配的确认后才进入执行阶段。丢失确认回执时只用原预约日志重试。日志进入 `claimed` 或更晚阶段后重启仅对账。API 已授权却缺失日志时一直阻止新启动和结算。详见[领取状态机与双项目故障验收](state-machines.md#显式单-worker-的持久领取)。
 
 通用复跑入口为 `python3 tests/compose_worker_http.py --help`：在专用空 Compose 卷运行 `--phase task --state <本机文件>`，停止 Worker、重启 API 后用同一文件运行 `--phase reopen`；脚本核对固定参数的真实结果及旧档读回，不代替其余恢复场景。
+
+### 单 Worker 建模状态与撤回
+
+在 `--single-worker` 模式，`GET /v1/sessions/{sid}` 对当前尝试、`GET /v1/attempts/{aid}` 对指定尝试返回可选的 `worker_job`，例如 `{"phase":"queued","can_stop":true}`。仅公开 B 手调、方垫片首件和方垫片单参数作业带此字段。等待在线决策或追问时没有作业。会话与尝试原有的 `state` 保持不变。读取阶段无需提供 Worker 身份，响应禁止缓存。
+
+仅会话 GET 可额外返回顶层 `"recent_worker_claim_rejection":"worker_owner_mismatch"`。API 在全局领取位置空闲、同一尝试排在队首期间，实际多次拒绝了身份不符的 `POST /v1/worker/jobs/claim`。这些拒绝至少跨 1 秒，相邻间隔和最近一次距今均小于 5 秒。原身份通过领取检查、离开队首、过期或 API 重启后不再返回。没有该字段时 Worker 状态未知。轮询间隔过长也可能没有提示。
+
+原因码同时附带 `recent_worker_claim_rejection_ttl_ms`。API 将本次拒绝记录的剩余有效期向下取整到 250 毫秒，不足 250 毫秒时两个字段都省略。浏览器从发出本次会话 GET 时开始扣减有效期。即使下一次轮询卡住，到期也恢复「Worker 状态未知」。迟到的旧响应不能重新点亮提示。
+
+该提示只说明 API 拒绝过领取请求。单机接口没有 Worker 凭据认证，无法证明请求来自哪个进程、是否丢卷或 Worker 是否存活。诊断不接受客户端自报，不回传标识、路径或日志。空队列、已有预约或执行、单次拒绝、其他入口的身份错误和等待时长都不能触发提示。`GET /health` 仍只检查 API。见[排队时检查 Worker](compose-deployment.md#排队时检查-worker)。
+
+| phase | 含义 |
+| --- | --- |
+| `queued` | 当前修订已入队，尚未领取。仅此阶段 `can_stop=true`。 |
+| `reserved` | Worker 已预约，尚未确认执行。 |
+| `authorized` | 已绑定启动日志，尚未收到 CAD 启动进展。 |
+| `running` | 已收到 `cad_build` 进展，尚无尝试终态。进展不能证明进程当前仍存活。 |
+| `settling` | 尝试已有结果，仍等待原 Worker 结算，项目继续占用。 |
+| `completed`、`failed`、`superseded` | 已结算，结果见尝试。 |
+| `cancelled` | 用户在领取前撤回，项目已释放。 |
+| `unknown` | 无法证明当前阶段，例如旧领取没有预约记录。禁止撤回。 |
+
+会话运行块的「取消排队」显式提交 `POST /v1/sessions/{sid}/attempts/{aid}/stop`，请求体只接受 `{"input_revision":N}`。成功返回 `200` 和 `{session_id,attempt_id,input_revision,status:"cancelled",event_id}`。API 同事务将作业置为 `settled`、尝试置为原有的 `failed`、会话置为 `idle`，写入带可见消息的 `progress`（`code=worker_job_cancelled`、原修订）和 `attempt_finished`（`outcome=cancelled`）。`event_id` 指向该进度事件。原消息、检查点、预览和修订均保留。原绑定在重启或新尝试开始后仍可重复 POST 读回同一回执。Web 回执丢失后只刷新 GET。
+
+关闭原提交页后，在同一浏览器、同一来源打开原会话。手调运行块的「恢复排队控制」只用 GET 核对项目成员、原归档与源码、受理事件、会话和尝试，要求同一修订仍为 `queued` 且两处 `can_stop=true`。同源独占锁可用且无人持有时，才显示「取消排队」。点击后再次核对，再按原尝试与修订提交。缺本机草稿、请求或回执不符、其他标签持锁或任务已被预约时不恢复。打开和轮询均不自动提交、纠偏或撤回。
+
+未知尝试返回 `404 not_found`，串会话返回 `422 invalid_reference`，修订不符或已失效的建模尝试返回 `409 stale_attempt`。尚无作业、非建模尝试、STEP 或已预约及执行中的建模作业返回 `409 worker_job_not_queued`。撤回与领取共用 SQLite 即时写入边界，预约先提交即禁止撤回，授权和结算仍只走原协议。详见[状态机与复验](state-machines.md#显式单-worker-的持久领取)。
 
 ## 事务、限制与错误
 
@@ -671,29 +754,40 @@ API 只为已确认 Agent 启动、已关闭私有 socket、实际执行与停�
 
 最终归档与停止竞争同一写入围栏：`complete:true` 的归档先完成，停止返回 `409 stale_attempt`，不撤销已完成版本；停止先提交，旧检查点、进展和归档被拒绝。已归档中间预览但尝试仍 running 时可以停止，该预览保持可读。
 
-停止不自动 resume，也不把保留检查点变成新的执行许可。待清理完成后，用户通过既有消息或参数入口提交新要求，重新绑定明确的已归档基准、源码 commit 与本轮附件；不继承失败尝试的追问或未归档补丁。此入口属于应用控制，不在 Agent 私有 socket 中开放。本候选没有前端停止控件，也不解析普通消息中的“停止”意图。[运行与恢复边界](architecture.md)
+停止不自动 resume，也不把保留检查点变成新的执行许可。待清理完成后，用户通过既有消息或参数入口提交新要求，重新绑定明确的已归档基准、源码 commit 与本轮附件；不继承失败尝试的追问或未归档补丁。此入口属于应用控制，不在 Agent 私有 socket 中开放。受管模式没有前端停止控件。普通消息不会解析为停止指令。[运行与恢复边界](architecture.md)
 
 ## M3 · 模型审批、切片作业与确认
 
-在可信本机运行 `marker-api --bambu-studio PATH --bambu-profiles DIR`，两项同时配置。PATH 是已安装的 Bambu Studio CLI，DIR 是同一发行版的 `resources/profiles/BBL`。Python 3 适配器由 API 启动。未配置时提交切片返回 `503 slicer_disabled`，审批、历史读取及确认仍可用。Agent 的受限 socket 无权访问这些新入口。
+在可信本机运行 `marker-api --bambu-studio PATH --bambu-profiles DIR`，两项同时配置。PATH 是已安装的 Bambu Studio CLI，DIR 是同一发行版的 `resources/profiles/BBL`。Python 3 适配器由 API 启动。未配置时新切片返回 `503 slicer_disabled`，审批、已受理请求的回执重放、历史读取及确认仍可用。Agent 的受限 socket 无权访问这些新入口。
 
 | 方法和路径 | 请求与结果 |
 | --- | --- |
 | `POST /v1/previews/{id}/approve` | 传 `{"manifest_sha256":"<已查看的快照摘要>"}`，返回 `200` 和 `id`、`preview_id`、`manifest_sha256`、`model_stl_sha256`。重复同一审批返回原记录。未绑定的旧数据或摘要不符返回 `409 preview_mismatch`。 |
-| `POST /v1/model-approvals/{id}/slices` | 传下列摆放及支撑配置。审批 ID 必须已存在。返回 `202` 和 `{"job":{"slice_id":"…","approval":{…},"plan":{…}},"state":"running"}`。每次接受创建新 ID。正处理其他切片时返回 `503 slice_busy`。 |
+| `POST /v1/model-approvals/{id}/slices` | 审批 ID 必须已存在。传下列提交 UUID、预设、摆放及支撑配置。首次受理与同一请求重放都返回 `202` 和原受理回执，含 `submission_id`、`presets`、`job: {slice_id, approval, plan}`、`state: "running"`。其他新作业占用切片槽时返回 `503 slice_busy`。 |
 | `GET /v1/sessions/{sid}/slices?limit=100&after=<UUID>` | 只读该会话的 `ready` 切片目录，返回 `{"items":[{"slice_id":"…","preview_id":"…","session_id":"…"}],"next_after":"…"}`。`after` 可省略；无下一页时 `next_after` 为 null。通过审批关联到同会话预览，不返回其他会话、日志或刀路。 |
+| `GET /v1/sessions/{sid}/slice-jobs` | 只读当前会话的切片任务，按同样的 UUID 游标分页。支持 `limit`、`after`、`project_id` 和 `include_ready`。默认返回全部状态，设 `include_ready=false` 只读运行中和失败项。返回 `items` 与 `next_after`。 |
+| `GET /v1/sessions/{sid}/slice-jobs/{slice_id}` | 读取单个任务的当前状态，可传 `project_id`。不属于该会话或指定项目时返回 404。 |
 | `GET /v1/slices/{id}` | `running` 可轮询。只有 `ready` 才返回 `receipt`、`result`、`confirm_with` 和 `confirmation`。已归档前 `confirm_with` 不出现，首次确认前 `confirmation` 为 null。失败返回 `failed` 和 `failure.code`，有诊断时附 `failure.log_url`。 |
 | `GET /v1/slices/{id}/artifacts/{name}` | 读取 API 原始归档字节和 SHA-256 ETag。成功作业的 `receipt.json` 提供文件清单。文件缺失返回 `404 not_found`，归档文件字节与摘要不符返回 `409 slice_mismatch`。 |
 | `POST /v1/slices/{id}/confirm` | 传查看该结果时保留的 `confirm_with`。成功返回 `200` 和 `id`、`slice_id`、`receipt_sha256`。相同请求可重复，返回原确认。未就绪返回 `409 slice_not_ready`，身份、排序、摘要或归档不符返回 `409 slice_mismatch`。 |
 
 切片目录 `limit` 默认 100，允许 1–1000；`after` 是排他的 slice UUID 游标，按 UUID 字符串升序分页，**不是创建或完成时间顺序**。非法范围或 UUID 为 `422 bad_input`，查询格式/未知字段为 `400 bad_input`，不存在的会话为 `404 not_found`；响应使用既有 `no-store` 边界。每次恢复或重新加载必须从第一页开始，不能把上次最后游标当作增量尾读位置：较小 UUID 的作业可能稍后才变为 ready。目录只返回身份引用，不证明完整归档或审批字节已通过核验；打开仍通过原 `readSlice`、receipt 与资产摘要校验后才显示 Canvas。没有新 schema、迁移或事件，也不返回路径、日志、刀路或凭据。
 
-Web 的 `SliceConversation` 为当前已知 session 独立加载服务器目录，仅将引用映射到该会话已知的 bound 预览，复用原切片结果卡片。相同 slice 的服务器引用优先，其余既有本机引用继续保留（包括新建、运行中或失败项）；自动目录加载不打开标签、不产生 `slice_plate_opened`。只有用户明确打开并满足原查看校验才报告动作。目录读取失败沿用原错误文本样式提示，不把错误当空历史；刷新或会话重新挂载时从头读取，不新增后台轮询。恢复范围仅限 URL 或会话清单已提供的 session，不发现全部会话；未 ready 的历史作业不由此目录恢复。此段是接线契约，不追加浏览器验收结论。
+两个 `slice-jobs` 入口均返回 `Cache-Control: no-store`。每行包含 `project_id`（未归属时为 null）、`session_id`、`preview_id`、`input_revision`、`slice_id`、`state` 和 `failure_code`。状态取 `running`、`failed` 或 `ready`，仅公开 `slice_worker_failed` 和 `slice_interrupted` 两种失败代码，其余为 null。无效游标或超出范围的页长返回 422，未知查询字段返回 400。指定项目时校验会话归属，单项查询也核对任务归属。读任务不会创建审批、重发请求或更新反馈。
+
+Web 先按会话读取未就绪任务，再读取原 `ready` 目录，按切片 ID 去重。两次扫描之间完成的同版任务以归档为准。任务必须匹配当前会话已绑定的预览。浏览器仅轮询已发现的运行项，手动刷新会重新从第一页读取。读取失败时显示错误，本地缓存仅用于触发刷新和排序。提交响应丢失时，原标签读一次任务列表并保留本次提交编号。列表不会替代受理回执，也不会主动打开刀路或记录查看动作。仅在用户明确打开并完成归档和盘的核验后记录 `slice_plate_opened`。
 
 切片请求示例。每个盘摆放一个同版已审批模型实例，包含归档中的全部工件，最多两盘，顺序即 3MF 盘号。中心坐标以各盘的局部毫米 XY 表示，默认 `upright`，也可绕 X 翻转 180°，实例最低点贴床。API 关闭切片器自动摆放和定向，逐盘比对导出 3MF 中的模型网格、变换及盘身份，单独校验实际首层足迹。实际模型或足迹越界、工件错配或刀路错盘时拒绝归档，诊断写入日志。机型、材料、层高及床板固定为 H2C 0.4 mm、Bambu PETG Basic、0.20 mm Standard 和 Textured PEI Plate。每次明确给出支撑开关。
 
 ```json
 {
+  "submission_id": "1be8b916-0b61-446c-a6c3-4c9e8c8d6839",
+  "presets": {
+    "machine": "Bambu Lab H2C 0.4 nozzle",
+    "filament": "Bambu PETG Basic @BBL H2C 0.4 nozzle",
+    "process": "0.20mm Standard @BBL H2C",
+    "bed": "Textured PEI Plate"
+  },
   "plates": [
     {"center_mm":[100,110]},
     {"center_mm":[104,130],"orientation":"flipped_x"}
@@ -701,6 +795,10 @@ Web 的 `SliceConversation` 为当前已知 session 独立加载服务器目录�
   "enable_support": false
 }
 ```
+
+每次明确发起切片生成一个新的 `submission_id`（小写带连字符的 UUID）。若 202 丢失，用原审批 ID 和原请求重发。API 在该数据目录的全部切片提交中按 UUID 查找，命中后核对原审批、预设、支撑、盘数、盘序、坐标及朝向。省略 `orientation` 等同于 `upright`，省略 `presets` 等同于上面的固定组合。换审批或更改这些值返回 `409 slice_submission_conflict`。首次提交不支持的预设、非法 UUID（包括显式 null）或未知字段返回 `422 bad_input`。兼容旧客户端省略 `submission_id`，每次受理仍创建新作业，回执只有 `job` 和 `state`，无法按请求去重。
+
+回执的 `running` 表示受理时状态。按原 `job.slice_id` 读取 `GET /v1/slices/{id}` 获取当前状态及最终归档。即使作业已完成、失败或重启后标为中断，重放也不再预约 Worker。首次未获预约的 `503` 不写回执，可用原 UUID 重试。Web 用同源标签页的 `sessionStorage` 暂存未核对的提交编号，刷新后需要用户选回原版和原配置再点击提交。换标签页、关闭标签页或清除存储后不保证恢复该编号。工作台不自动重发、确认或入队。
 
 `result` 是 API 的同次作业凭证，`receipt.sha256` 基于下载的 `receipt.json` 原字节。凭证绑定作业 ID、审批、源 STL/manifest 和摆放计划，并给出文件名到 `{sha256,byte_length}` 的映射。每盘 `observed_model_bbox_mm` 为从导出模型网格和摆放变换核对的盘内 XY 边界。`observed_bbox_mm` 保留原字段含义，记录盘回执中该对象的首层足迹。实际输出含 `sliced.3mf`、每盘独立 G-code、摆放、导出的实际配置、切片器报告、版本与日志。输入含每盘清单 `plate_N-input.json`、本次纯模型 `input.3mf`、解析继承后的三份 JSON 和预设源文件摘要。原 STL 和 manifest 通过审批的 `preview_id` 从预览资产入口下载。
 
@@ -748,6 +846,8 @@ Web 的 `SliceConversation` 为当前已知 session 独立加载服务器目录�
 `archive` 给出 `status` 和 `error`。归档一致时为 `verified` 和 null，未取消项显示 `pending`、`printable:true`。发现缺失、内容损坏或错配后，列表及单项仍返回记录，未取消项显示 `blocked`、`printable:false` 和 `archive.status:"unavailable"`。其中 `error` 含 `code:"queue_archive_unavailable"` 和原因。恢复原始归档字节并通过校验后，未取消项可重新显示 `pending`。取消状态始终为 `cancelled`、`printable:false`，仍反映归档错误。对异常归档发起下载或提交入队重试时返回 `409 queue_archive_unavailable`，HTTP 不会从其他作业补文件。一次确认最多一条队列项，取消后要再排队需新切片和新确认。
 
 其他错误包括已知切片未经明确确认（`409 queue_slice_unconfirmed`），确认 ID 或凭证摘要和指定切片不符（`409 queue_confirmation_mismatch`），未知切片、队列项或清单外文件（`404 not_found`）。无效分页范围、未知请求字段返回 `bad_input`。此处 `printable` 仅为本机待打印归档就绪状态。用真实 H2C 双盘从 HTTP 复现见 [M4 队列验收](m4-queue-validation.md)。
+
+工作台从队列复核只使用 GET。单项必须匹配已选择的队列 ID、序号及完整 `binding`。客户端按冻结的审批核对来源预览和源码版本，按原切片和确认核对回执，通过队列文件地址读取配置与指定盘 G-code。校验失败时清空刀路并允许重试原项，不切换到当前候选。详见[浏览器复验](compose-deployment.md#复用公开双盘归档)。
 
 ## 预览源码 Git 版本
 
@@ -834,3 +934,88 @@ PYTHONPATH="$PWD:$PWD/web/scripts" "$MARKER_CAD_PYTHON" \
 每次 checkpoint 接收先从冻结基准重放所有已存补丁，按当前规则复核授权、各步 SHA-256 和最终文件，再处理幂等重发或新补丁；私有 `build-source` 在启动 CAD 前执行同一复核。不符合范围或重放结果返回 `422 source_scope_mismatch`，因此修正前留下的检查点也不能绕过本轮确认。该限制属于文本源码回合，结构化 `source-edits` 仍按原显式编辑契约执行。
 
 私有 `build-source` 仍接收 `{input_revision,files}`。文本路径的文件必须匹配 API 最后一次已接受的源码快照。直接源码入口继续使用已提交的编辑。缺少决定所需信息时，API 一次性记录追问与完成事件，`GET /v1/attempts/{id}` 返回 `state: "awaiting_input"` 及 `source_dialogue.clarification: {need,message}`。会话空闲，已归档预览和历史 Git 绑定继续有效。 [工具契约](agent-tools.md)
+
+### 单 Worker 的可选首件
+
+普通单 Worker 服务在满足条件的空白项目会话上返回 `local_initial_available: true`。本地新建通过 `POST /v1/sessions/{sid}/messages` 发送纯文本，顶层的 `local_initial` 指定 `square-washer-v1` 或 `rect-pocket-create-v1`，`attachments` 为空。`source_context` 的 `base_preview_id` 与 `source_commit_id` 都是 `null`，`expected_input_revision` 为当前修订。不能混用文件、模型授权头、专用试算或管理员决策程序。
+
+接收后 `source_dispatch` 含 `status: "accepted"`、`decision: "local_initial"` 和 `attempt_id`。缺尺寸时返回 `missing` 字段名列表与 `question`，不派 CAD。用新提交 UUID、最新修订和原 `local_initial` 补答，`source_context.clarification_of` 指向该追问的尝试 ID。只缺一项时可直接回复「8毫米」。重复发送完全相同的提交会返回原回执。过期修订或错绑追问返回 409，无法识别的配方输入返回 422。
+
+`rect-pocket-create-v1` 只接收顶面居中、与板边平行的单槽。六个尺寸分别为板长、板宽、板厚、槽长、槽宽、槽深，每项带毫米或 mm。板长宽 10–200 mm，板厚 3–50 mm，槽长宽和四边余量至少 1 mm，槽深至少 0.1 mm，底厚须大于 1 mm。尺寸和居中偏距均须精确到 0.01 mm。完整请求产生 `initial_rect_pocket` 任务，`frozen_project` 持有整数尺寸和规格摘要。归档的 CAD 身份为 `local-pocket-{attempt_id}`、`Body`、`rect-pocket-v1`。通过该预览的 `snapshot.artifacts` 取得 `model.FCStd`，不产生专用试算的 `selected_root`。
+
+`--single-worker --worker-initial-project-decision EXEC` 复用普通会话消息及已有首件决策契约，默认关闭。领取结果中 `kind=initial_square_washer` 带 `model_uid` 与 `frozen_project`。Worker 通过现有预览 POST 带 `X-Marker-Worker-Id` 完成归档，须与已领取任务及冻结配方一致。身份检查沿用单人可信边界。
+
+未启用本地决策程序时可单独配置 [Responses](../deploy/provider.md)。在线首件须提供 `source_context`，其中预览和提交均为空，修订为当前值。缺少上下文时只保存消息，不创建尝试或调用模型。在线首件的尺寸参数 和在线单参数决策的 `value` 都可以带冗余小数尾零，`6.200` 与 `6.2` 生成相同尺寸。去尾零后仍超过两位小数、指数、字符串和越界尺寸均拒绝。API 不把失败详情写进消息回执，工作台从会话 `progress` 事件的 `scripted_reply` 读取固定提示。只有 `status=incomplete` 且 `incomplete_details.reason=max_output_tokens` 才提示输出达到上限。
+
+首件发送 `tool_choice:"auto"` 和 `parallel_tool_calls:false`。服务可返回一条完成的助手文本，或一个完成的 `function_call`。文本回复不创建 CAD。只允许 `create_square_washer`（边长、厚度、孔径）和 `create_pocket_plate`（板长、板宽、板厚、槽长、槽宽、槽深），全部字段必填，数值为毫米，缺项返回 `null`。API 对照本轮数值、可识别的明确标签和几何范围校验，开放用语中的尺寸含义仍需用户核对。齐全时冻结并投递原有 Worker，缺项时保存工具、已知值与待填字段，不排队。
+
+补答使用新的提交 UUID 和最新输入修订。API 绑定同会话当前追问，显式传入的 `source_context.clarification_of` 过期时返回 `409 source_clarification_stale`。过期 `x-provider-version` 返回 `409 provider_changed`。配置版本有效但追问内存绑定失效时，保留消息并提示完整重述。补答只提供该工具和待填参数，原文、其他会话、文件及执行路径不会转发。任意旧提交重放沿用原回执。
+
+方垫片首件补答可用「改成」或「改为」明确纠正原尺寸。例如先发「方垫片边长40毫米，厚4毫米」，再答「厚度改成5毫米，孔径8毫米」，本轮工具需同时返回厚度和孔径。后端核对显式纠正，旧值不匹配则拒绝。回环检查需按新函数调用契约返回结果，旧版首件的文本决策不触发 CAD。见[发送与改参](../deploy/provider.md#发送与改参)。
+
+### 单 Worker 选版加深盲槽
+
+普通消息的 `source_context` 指定同会话 `base_preview_id`、`source_commit_id` 和当前 `expected_input_revision`。已授权模型只获得一个 `edit_pocket_depth` 函数。参数 `operation` 取 `set`（目标深度）或 `add`（增加量），`value_mm` 是正数或表示追问的 `null`。纯文本回复不会排队。数值使用毫米，步进 0.01 mm，目标大于选定版槽深，且底厚大于 1 mm。补答携带 `clarification_of`，裸数值仅能回答原选版和原操作的追问。
+
+子版的 CAD 版本为 `rect-pocket-v2`，沿用根件的模型 UID。预览的 `base_preview_id` 绑定 API 父版，归档清单的同名字段绑定父版 CAD 身份。用子版预览的 `snapshot.artifacts` 获取 `model.FCStd` 和 `diff/diff.json`。
+
+### 单 Worker 的方垫片改径
+
+`POST /v1/sessions/{sid}/messages` 可用原 `source_context` 选定同会话的有源方垫片，包括历史版。基准填写该版的预览 UUID 和完整源码提交，修订填写会话最新值。普通发送「把孔径改为 8.8 mm」即可。允许 `attachments: []` 或该版唯一圆柱孔壁的一条标注。服务端只接受已核对的固定三文件配方，父 BREP 的 Base64 最多 512 KiB。不会从会话当前候选或附件推断基准，也不会调用首件 Provider。网页需明确打开要修改的归档。此本地操作无需解锁模型设置或提供模型请求头。
+
+- 「孔径改为」「孔径改成」或明确的中心通孔直径命令接受 `mm` 或「毫米」的绝对值，2 mm 至边长减 4 mm，最多两位小数。只更改 `dimensions.py` 的 `HOLE_DIAMETER_MM`。整毫米按固定配方写成整数。消息、尝试和 `washer_hole` 任务在同一事务接受，成功只新增一个以选定版为父的预览及 Git 提交。
+- 「把孔径改大一点」或缺单位、数值越界等请求只记录追问，`GET /v1/attempts/{id}` 返回 `awaiting_input` 和 `source_dialogue.clarification.need=source_washer_diameter`。原值不变时返回 `source_unchanged`。用新提交 UUID、原预览和 commit、最新修订及 `clarification_of` 指向该追问后可补答「8.8 mm」。无追问的裸数字不建模。
+- 同时要求修改厚度和孔径、给出多个孔径或补答的数值与增减方向相反时，返回 `source_washer_command`。此时仅回复「8.8 mm」仍会追问。请单独写明「孔径改为 8.8 mm」。
+- 同 UUID、同载荷重试只返回原回执。错版、错提交、过期修订、错绑追问或其他标注拒绝并回滚。未提供可信目标的消息不会发起改模。带文件消息只保存。
+
+验收用已构建的 `web/dist`、Chromium、Playwright 和项目 CAD Python。在仓库根运行 `cargo test --locked --test worker_washer_chat -- --ignored --nocapture`。测试用两份固定配方导入合成历史，打开工作台普通发送、追问并补答，核对唯一任务、旧档所有下载摘要、父提交以及新旧实体的布尔差异。只使用本机地址和临时测试配置。
+
+已解锁并启用模型时，明确选版的纯文本改径交给在线单参数决策。未启用时仍可用本地命令。只回复「8.8 mm」不能把原先的厚度追问改绑到孔径。
+
+管理员配置的离线标注决策仍限制为当前版本，且返回值必须与「只改这个孔，直径改为 8.8 mm」中明确给出的声明孔径一致。已有公开 Ø8 方垫片归档（含 manifest.json 和 source 目录）可用 `python3 tests/worker_hole_message.py target/debug web/dist /path/to/root-archive` 复验离线 Ø8.8 回放。
+
+### 单 Worker 的方垫片单参数编辑
+
+明确选定同会话内置方垫片后，用户有两种单参数入口。两者都按选定归档声明校验范围、步进和原值。新单 Worker 首件声明 `side_mm`（`max(10, hole_diameter_mm + 4)` 至 200 mm）、`hole_diameter_mm`（2 mm 至边长减 4 mm）和 `thickness_mm`（1–30 mm），步进均为 0.01 mm。旧版按原有的一项或两项声明执行。仅在尺寸记录中存在的值不会成为可写字段。发送「把边长改为 46 毫米」只修改所选提交的 `dimensions.py` 中的 `SIDE_MM`，派生一个子版并按新边长核算孔径上限。
+
+- 「打开参数草稿」沿用 `parameter-edits`，无需模型。撤回已确认时，面板保留最后成功的归档和参数值，只清除对应的已撤回的输入。真正失败的重建仍可重试。
+- 带有匹配孔壁标注的命令或未启用在线决策的改径命令走本地。默认单 Worker 未启用在线决策时，还接受「把边长改为46毫米」或 `side_mm = 46 mm` 这类单一绝对赋值。纯文本最多 2048 字节，无附件或文件，`source_context` 必须绑定同会话的显式预览、完整源码提交和修订。未指定基准时不回退到最新版。增减、建议、裸答与多参数消息均不触发本地边长编辑。归档未声明边长或已识别的目标值超出声明范围时返回 422 `invalid_parameter`，原值不变时返回 422 `parameter_unchanged`。这些错误不创建任务或孔径追问。成功时复用 `washer_hole` 作业和按提交 UUID 幂等的原回执。
+- 启用在线配置后，选定版的无附件纯文本（包括改边长的命令）可提交单参数决策。API 保存消息与带 `decision:"provider_parameter"` 的受理回执，在事务外请求模型。模型可请求追问、返回 `no_action` 或提出一项 `edit` 或 `adjust`。单参数通过校验后，API 在同一事务替换临时目标并创建 `washer_hole`。原受理回执始终不变。
+- `edit: {parameter_id,value}` 只表示所声明毫米参数的绝对目标。`adjust: {parameter_id,operation,unit,current_value,amount}` 只表示增减。`operation` 取 `increase` 或 `decrease`，`unit` 必须为 `mm`，`current_value` 必须等于所选归档的原值，`amount` 是原文中的正数。数值沿用原始十进制精度检查。API 以 0.01 mm 为单位，从冻结值加减后复核范围、步进、变化和固定配方。Worker 始终只接收一项已核实的绝对目标。
+- 自动执行要求整条消息能核对参数、操作和一个明确的毫米数，例如 `thickness_mm = 5 mm`、`thickness_mm += 1 mm`、`hole_diameter_mm -= 0.2 mm`。也接受对应的简短指令，如「把厚度改为 5 mm」「把厚度增加 1 毫米」或 `decrease hole diameter by 0.2 mm`。字段或操作相反、原值不符、单位错误等均结束尝试并说明原因。数值和计划合法但措辞无法核实时，API 冻结一条建议并转入 `source_washer_parameter` 追问。可核对后在该条消息上确认。单独回复「确认」「同意」或「5 mm」均不能接受该建议。
+- 在线追问 `source_washer_parameter` 要求说明参数和目标绝对值。仅 `source_washer_thickness` 允许直接补答「5 mm」并锁定厚度。补答必须携带原版预览、源码提交、最新修订和当前 `clarification_of`。配置或绑定失效时不会把旧原文发往新地址，厚度补答也不会退回本地改径。
+- 用 `python3 -B tests/worker_provider_parameter.py target/debug web/dist /usr/bin/chromium` 从普通发送复验误选孔径、把增量当目标、错误方向、原值或单位、确认补答、历史派生和回执重播。配置范围、输入限制和失败处理见[模型设置](../deploy/provider.md)。
+
+### 选定方垫片追加通孔
+
+普通消息使用同一 `source_context` 和 `provider_parameter` 回执。已选方垫片的源码声明为 `cad-source-parameters/v2` 且有余量、无待补参数时，模型可调用一次 `add_through_holes({holes:[{x_mm,y_mm,diameter_mm}]})`。API 读取选定归档，检查直径数值出现在本条消息、数值精度、边界和孔间距。位置由模型根据用户描述确定。完成时预览的 `parameters.through_holes_mm` 按追加顺序列出全部附加孔，`hole_diameter_mm` 仍指中心孔。以消息关联的尝试和子预览查结果，沿用父子差异和源码下载。多孔件不接受以唯一圆柱壁为前提的标注捷径。
+
+### 确认单参数建议
+
+仅单 Worker 的在线单参数决策能产生可确认建议。`GET /v1/attempts/{question_id}` 在 `awaiting_input` 上可返回 `parameter_proposal: {proposal_id, can_confirm, plan}`。普通追问和历史纯文字建议没有该字段。生成建议和结束追问在同一事务内提交，尚无任务。原消息与 `source_dispatch` 始终绑定这次提问。
+
+| `plan` 字段 | 冻结内容 |
+| --- | --- |
+| `session_id`、`question_id`、`message_id` | 会话、提问尝试和原始消息 |
+| `input_revision` | 提问尝试的输入修订，即原消息 `expected_input_revision + 1` |
+| `base_preview_id`、`base_input_revision`、`source_commit_id` | 用户选中的归档预览、该归档的修订和完整源码提交 |
+| `change` | `parameter_id`、`unit="mm"`、`operation`、`current_value`、`operand`、`target_value`。对 `set`，操作数等于目标。对 `increase` 和 `decrease`，操作数是正的增减量 |
+| `summary` | 使用以上数据生成的用户可见文字，与该建议的进展事件一致 |
+
+`proposal_id` 是计划紧凑 JSON 的 SHA-256。浏览器按响应键序对 `JSON.stringify(plan)` 的 UTF-8 字节复核摘要，并核对消息、尝试、事件、预览和选择。摘要只校验内容一致性。`can_confirm` 表示读取时该建议仍是本会话当前问题，原配置的内存绑定仍在。重存、清除设置、追问绑定被淘汰或重启 API 都使未消费建议失效。
+
+**用户点击「确认并生成候选」**时提交 `POST /v1/sessions/{sid}/attempts/{question_id}/confirm-parameter`。新确认需要已解锁原配置的 `x-workbench-access` 和 `x-provider-version`，不再请求模型。JSON 对象限 1 KiB，只接受下列五个字段。
+
+| 字段 | 取值 |
+| --- | --- |
+| `proposal_id` | 所核对建议的完整 ID |
+| `submission_id` | 为这次点击分配的 UUID，同一操作重试沿用 |
+| `expected_input_revision` | `plan.input_revision` |
+| `base_preview_id`、`source_commit_id` | `plan` 中的原始预览与源码提交 |
+
+API 在同一个即时写事务中验证未消费条件、待答状态、版本、声明、原值与操作，再经已有项目写锁和固定参数入口建立下一修订的唯一任务。首次受理返回 `201`，原封重试返回 `200` 和同一份 `{status:"accepted",session_id,question_id,proposal_id,submission_id,attempt_id,input_revision,base_preview_id,source_commit_id}`。回执的 `input_revision` 为新尝试修订。查询新尝试时，`source_dialogue` 的 `message_id`、`confirmation_of`、`proposal_id` 分别关联原消息、追问尝试和建议。任务阶段及撤回沿用[建模状态与撤回](#单-worker-建模状态与撤回)。已受理确认即使撤回或重启也只能重放回执。
+
+- 额外字段、改值、数组或不合法的 UUID 返回 `422 bad_input`。建议与来源不符返回 `422 invalid_reference`。
+- 修订错配、待答失效、已被不同提交消费、同一提交编号用于另一建议分别返回 `409 revision_conflict`、`proposal_stale`、`proposal_consumed`、`submission_conflict`。
+- 未解锁或配置变更沿用 `403 provider_locked` 或 `409 provider_changed`。项目占用和作业未结算沿用 `409 project_busy` 或 `worker_job_pending`，不会消费建议。
+- 在仓库根目录运行 `python3 -B tests/worker_parameter_proposal.py target/debug web/dist /usr/bin/chromium`，从普通发送复验历史版确认、并发和重启。测试仅使用回环 HTTPS 替身与临时合成件。

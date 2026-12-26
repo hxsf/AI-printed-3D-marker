@@ -1,4 +1,5 @@
 import type { PreviewMaterial } from './previewMaterials'
+import type { ModelJob } from './modelJob'
 
 export type Point = [number, number, number]
 export type EntityKind = 'face' | 'edge' | 'part'
@@ -41,13 +42,19 @@ export interface GeometryIndex {
 export interface Preview {
   id: string
   session_id: string
+  model_uid?: string
   attempt_id: string
   input_revision: number
   binding_status: 'bound' | 'legacy_unverified'
   cad_identity: CadIdentity | null
   base_preview_id: string | null
   source_commit_id?: string
-  parameters?: { edited_recess_depth_mm?: number }
+  parameters?: {
+    edited_recess_depth_mm?: number; side_mm?: number; thickness_mm?: number; hole_diameter_mm?: number; pocket_depth_mm?: number; units?: string
+    part_labels?: Record<string, string>
+    boxes?: Record<string, { Length: number; Width: number; Height: number; xyz_mm: number[] }>
+    through_holes_mm?: { x_mm: number; y_mm: number; diameter_mm: number }[]
+  }
   sample_recess_wall?: string
   geometry_refs: Omit<Reference, 'preview_id'>[]
   snapshot: { manifest_sha256?: string; artifacts: { name: string; download_url: string; sha256: string; byte_length: number }[] } | null
@@ -81,7 +88,10 @@ export interface SessionEvent {
   attempt_id: string
   preview_id: string | null
   kind: string
-  payload: { input_revision?: number; message?: string; outcome?: string; stage?: "cad_build" | "scripted_reply" | "scripted_tool" | "source_tool"; previous_attempt_id?: string; material?: PreviewMaterial }
+  payload: { input_revision?: number; submission_id?: string; request_sha256?: string; message_id?: number; message?: string; outcome?: string; stage?: "cad_build" | "model_comment" | "scripted_reply" | "scripted_tool" | "source_tool"; previous_attempt_id?: string; material?: PreviewMaterial
+    source_edit?: { base_preview_id: string; target_part: string; target_pick?: number | null
+      model_intent?: string | null; added_mm3?: number | null; removed_mm3?: number | null }
+  }
 }
 
 export interface SessionAttempt {
@@ -91,12 +101,14 @@ export interface SessionAttempt {
   input_revision: number
   goal: string
   state: 'running' | 'superseded' | 'completed' | 'failed' | 'awaiting_input'
+  worker_job?: ModelJob
   acceptance_event?: SessionEvent
+  submission_id?: string
   parameter_edit?: { parameter_id: string; value: number; result_preview_id: string | null }
   source_dialogue?: {
     message_id?: number
     clarification_of?: string
-    clarification?: { need: 'source_targets' | 'source_opening_value' | 'source_bore_value' | 'source_layout' | 'source_unchanged'; message: string }
+    clarification?: { need: 'source_question' | 'source_targets' | 'source_opening_value' | 'source_bore_value' | 'source_washer_diameter' | 'source_washer_command' | 'source_washer_parameter' | 'source_washer_thickness' | 'source_pocket_depth' | 'source_pocket_increment' | 'source_layout' | 'source_unchanged'; message: string }
   }
   sample_recess_edit?: {
     message_id: number; attachment_id: string; depth_mm: number | null; scripted_replay?: boolean; archived_preview_id?: string
@@ -112,15 +124,22 @@ export function matchesAcceptance(event: SessionEvent | undefined, attempt: Sess
 }
 
 export interface SessionState {
+  id: string
+  model_uid?: string
   input_revision: number
   current_attempt_id: string | null
   current_preview_id: string | null
   state: 'idle' | 'running'
+  worker_job?: ModelJob
+  recent_worker_claim_rejection?: 'worker_owner_mismatch'
+  recent_worker_claim_rejection_ttl_ms?: number
   sample_recess_edit_available?: boolean
+  local_initial_available?: boolean
   scripted_replay?: boolean
 }
 
 export interface SessionReview extends SessionSource {
+  claimRejectionUntil?: number
   previews: Preview[]
   events: SessionEvent[]
   attempts: Record<string, SessionAttempt>
@@ -135,11 +154,12 @@ export class RequestError extends Error {
   }
 }
 
-export async function request(path: string, signal?: AbortSignal, body?: unknown) {
+export async function request(path: string, signal?: AbortSignal, body?: unknown, auth?: Record<string, string>) {
   const response = await fetch(path, body === undefined ? { signal } : {
     signal,
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    redirect: auth ? 'error' : undefined,
+    headers: { ...auth, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   })
   if (!response.ok) {
@@ -150,8 +170,8 @@ export async function request(path: string, signal?: AbortSignal, body?: unknown
   return response
 }
 
-export async function json<T>(path: string, signal?: AbortSignal, body?: unknown): Promise<T> {
-  return (await request(path, signal, body)).json()
+export async function json<T>(path: string, signal?: AbortSignal, body?: unknown, auth?: Record<string, string>): Promise<T> {
+  return (await request(path, signal, body, auth)).json()
 }
 
 export async function writeError(error: unknown, projectId?: string) {
@@ -170,28 +190,37 @@ export async function writeError(error: unknown, projectId?: string) {
 }
 
 export async function loadProject(signal: AbortSignal, previous?: ReviewProject,
-  target?: { project: string; sessions: SessionSource[] }): Promise<ReviewProject> {
+  target?: { project: string; sessions: SessionSource[] }, pushed?: SessionEvent[]): Promise<ReviewProject> {
   const session = new URLSearchParams(location.search).get('session')
   const catalog = previous ?? target ?? (session
     ? { project: 'AI-printed-3D-marker', sessions: [{ id: session, name: '模型评审' }] }
     : await json<{ project: string; sessions: SessionSource[] }>('/workbench-sessions.json', signal))
   if (!Array.isArray(catalog.sessions)) throw new Error('找不到工作台会话配置')
   const sessions = await Promise.all(catalog.sessions.map(source =>
-    loadSession(source, signal, previous?.sessions.find(item => item.id === source.id))))
+    loadSession(source, signal, previous?.sessions.find(item => item.id === source.id),
+      catalog.sessions.length === 1 ? pushed : undefined)))
   return previous && sessions.every((session, i) => session === previous.sessions[i])
     ? previous : { project: catalog.project, sessions }
 }
 
-async function loadSession(source: SessionSource, signal: AbortSignal, previous?: SessionReview): Promise<SessionReview> {
+async function loadSession(source: SessionSource, signal: AbortSignal, previous?: SessionReview,
+  pushed?: SessionEvent[]): Promise<SessionReview> {
   const root = `/v1/sessions/${encodeURIComponent(source.id)}`
-  const updates: SessionEvent[] = []
+  const updates = pushed ?? []
   let cursor = previous?.events.at(-1)?.id ?? 0
-  while (true) {
+  while (!pushed) {
     const page = await json<SessionEvent[]>(`${root}/events?after=${cursor}`, signal)
     updates.push(...page)
     if (page.length < 1000) break
     cursor = page[page.length - 1].id
   }
+  if (updates.some((event, i) => event.session_id !== source.id || !Number.isSafeInteger(event.id) ||
+      event.id <= (i ? updates[i - 1].id : previous?.events.at(-1)?.id ?? 0))) {
+    throw new Error('会话事件顺序或来源不符')
+  }
+  // Charge the entire round trip to the hint's lifetime. A deferred response
+  // or a slow preview/attempt read cannot renew an old rejection.
+  const requested = performance.now()
   const [status, previews] = await Promise.all([
     json<SessionState>(root, signal),
     !previous || updates.some(event => event.kind === 'preview')
@@ -199,25 +228,40 @@ async function loadSession(source: SessionSource, signal: AbortSignal, previous?
         previous?.previews.find(saved => saved.id === preview.id) ?? preview))
       : Promise.resolve(previous.previews),
   ])
+  const ttl = status.recent_worker_claim_rejection_ttl_ms ?? 0
+  const claimRejectionUntil = status.recent_worker_claim_rejection === 'worker_owner_mismatch' &&
+    Number.isSafeInteger(ttl) && ttl > 0 && ttl <= 5000 ? requested + ttl : undefined
   if (previous && !updates.length &&
       status.input_revision === previous.status.input_revision && status.state === previous.status.state &&
+      status.current_attempt_id === previous.status.current_attempt_id &&
+      status.worker_job?.phase === previous.status.worker_job?.phase &&
       status.current_preview_id === previous.status.current_preview_id &&
       status.sample_recess_edit_available === previous.status.sample_recess_edit_available &&
+      status.local_initial_available === previous.status.local_initial_available &&
       status.scripted_replay === previous.status.scripted_replay &&
-      !Object.values(previous.attempts).some(attempt => attempt.state === 'running' && attempt.id !== status.current_attempt_id)) {
-    return previous
+      !Object.values(previous.attempts).some(attempt => needsRefresh(attempt) && attempt.id !== status.current_attempt_id)) {
+    // The live claim hint can change without an event or a job transition.
+    return claimRejectionUntil === previous.claimRejectionUntil
+      ? previous : { ...previous, status, claimRejectionUntil }
   }
   const attemptIds = new Set(updates.map(event => event.attempt_id))
   if (!previous) previews.forEach(preview => attemptIds.add(preview.attempt_id))
   for (const attempt of Object.values(previous?.attempts ?? {})) {
-    if (attempt.state === 'running') attemptIds.add(attempt.id)
+    if (needsRefresh(attempt)) attemptIds.add(attempt.id)
   }
   if (status.current_attempt_id) attemptIds.add(status.current_attempt_id)
   const attempts = { ...previous?.attempts, ...Object.fromEntries(await Promise.all([...attemptIds].map(async id =>
     [id, await json<SessionAttempt>(`/v1/attempts/${encodeURIComponent(id)}`, signal)] as const))) }
-  if (previews.some(preview => preview.session_id !== source.id) || updates.some(event => event.session_id !== source.id) ||
-    Object.values(attempts).some(attempt => attempt.session_id !== source.id)) throw new Error('读取到其他会话的历史，已停止打开')
-  return { ...source, status, previews, attempts, events: [...previous?.events ?? [], ...updates] }
+  if (previews.some(preview => preview.session_id !== source.id) ||
+    Object.entries(attempts).some(([id, attempt]) => attempt.session_id !== source.id || attempt.id !== id)) {
+    throw new Error('读取到不匹配的会话或执行记录，已停止打开')
+  }
+  return { ...source, status, claimRejectionUntil, previews, attempts, events: [...previous?.events ?? [], ...updates] }
+}
+
+// /complete can follow the final attempt event immediately before a new turn.
+function needsRefresh(attempt: SessionAttempt) {
+  return attempt.state === 'running' || attempt.worker_job?.phase === 'settling'
 }
 
 function previewPath(id: string) {

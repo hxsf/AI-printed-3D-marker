@@ -1,10 +1,49 @@
 # MVP 单机部署
 
-生产候选合并了 [#42 的单机入口](https://github.com/hxsf/AI-printed-3D-marker/commit/7c1899eb71e5457c262667ce79bac82bc0f4041a) 和 [#41 的全量前端](https://github.com/hxsf/AI-printed-3D-marker/commit/d21dba59056fcb2ded60ffabb8d4d7ec2174c839)。检出候选后，本页两条 `build`、`run` 命令包含所需的全部项目构建和启动步骤。
+面向单个使用者和一台可信 Linux 主机。Rust API 在一个端口提供生产 Web、`/health` 和 `/v1/`，使用本机 rootless Docker 启动独立的 CAD 容器。只需对话建模用 `managed`。有 Bambu Studio CLI 和配套预设、需要切片时用 `run`。两者默认使用各自的数据目录。
 
-面向一台可信 Linux 主机和单个使用者。Rust API 在一个端口提供生产 Web、`/health` 和 `/v1/`。SQLite、CAD 快照、切片确认与本机待打印队列落在同一数据目录。CAD Agent 由 API 在 rootless Docker 中按会话启动。Bambu Studio CLI 和配套预设由操作者在宿主机安装。[Issue #40](https://github.com/hxsf/AI-printed-3D-marker/issues/40)
+## 浏览器实时连接
+
+要使用 HTTP/2 多流，在现有 HTTPS 入口通过 ALPN 协商 `h2`，让 Web 和 API 保持同源。对 `/v1/sessions/*/events/*` 禁用代理缓冲与缓存，允许长响应，读取超时建议至少 60 秒。代理保留原始 Host 和端口，并为 WS 降级转发 Upgrade。浏览器到代理和代理到 API 可分别协商协议。API 本身提供明文 HTTP，浏览器直连本机明文端口一般从 WS 开始。
+
+浏览器在已协商 h2 或 h3 的入口先使用 HTTP 响应流，失败依次转 WS、SSE 和普通 GET。消息、补答与控制操作独立提交。无需额外启动流服务。[事件流接口](api-contract.md#会话事件流)
+
+## 受管建模
+
+### 下载 Actions 安装包
+
+在含此改动的仓库中，打开 [Single-worker images](https://github.com/hxsf/AI-printed-3D-marker/actions/workflows/worker-stack-images.yml)，手动运行时仅选 `managed_bundle`，保持发布和切片关闭。在成功运行的 Artifacts 下载与目标提交对应的 `marker-managed-linux-amd64-<完整提交>-<运行次数>`。只使用自己信任的运行记录，核对摘要与提交。包内文件校验用于检查下载完整性，不能证明来源。
+
+目标主机为 Debian 13 x86_64。需要 Git、系统 Python 3、Docker CLI、已启动的 [rootless Docker](https://docs.docker.com/engine/security/rootless/) 和 CAD 查询所需的系统库（包括 `libgl1 libglib2.0-0t64 libgomp1 libxrender1 libxext6`）。无需 Rust、Node、宿主 FreeCAD 或额外 pip 安装。将 ZIP 解压到当前用户可写、允许执行的新目录，在该目录运行：
+
+```sh
+bash managed
+```
+
+只校验下载文件可用 `bash managed --check`。首次启动按镜像 ID 导入随附的 Worker，核对提交和入口，从未启动的容器中取出同版宿主 API、Web、CAD 查询模块及 Python 3.12 环境。后续用相同命令启动。保留解压目录和镜像，升级另解压到新目录。数据、口令、端口和 Docker 端点沿用下方设置。该包固定程序和镜像，不使用外部程序路径覆盖。Actions 产物有保存期限，按需留存。这项构建开关不代表已有可用下载或 GHCR 发布。
+
+### 源码工作区
+
+在仓库根目录以普通用户启动。需要 Git、Python 3.12、Docker CLI、本机 [rootless Docker](https://docs.docker.com/engine/security/rootless/) 和配套的 API、生产 Web、CAD Python 环境及 Agent 镜像。已有这些产物时只需最后一条命令。从源码准备时，还需 Rust 1.96、C 编译器及 Node.js 20.19+ 或 22.12+。
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r cad_samples/requirements.txt
+./deploy/workbench build
+./deploy/workbench managed
+```
+
+启动器使用本机已有的 `marker-agent:local` 镜像。已有同版安装时，可指定 `MARKER_API_BIN`、`MARKER_WEB_DIR`、`MARKER_CAD_PYTHON` 和 `MARKER_AGENT_IMAGE`。Docker 端点可用 `MARKER_DOCKER_SOCKET=/run/user/$(id -u)/docker.sock` 指定。API 直接使用当前用户的本机 rootless 端点，拒绝普通 rootful daemon。无需给 API 容器挂载 socket。源码协调和 CAD 执行分属独立容器，都没有 Docker socket。请勿在已有单 Worker Compose 上开启任意源码执行。
+
+看到 `LISTENING` 后打开 `http://127.0.0.1:3000`。启动器仅提示如何在本机查看访问口令。默认口令文件为 `${XDG_CONFIG_HOME:-$HOME/.config}/marker/managed-access`，首次创建后复用。也可以用 `MARKER_PROVIDER_ACCESS_FILE` 指向已有私密口令文件，放在仓库、Web 和数据目录以外。该口令只解锁模型设置和发送权限，不能代替整站登录。仅使用回环地址。
+
+在「模型设置」解锁，配置支持 Responses 工具调用的 HTTPS 服务并允许发送源码片段。在空白项目中发送「做一块 72 × 32 × 6 mm 固定板，以左下角为原点，在 (18,16) 和 (54,16) 各打一个直径 8 mm 的通孔」。从完成的消息打开预览或下载可编辑 FCStd。修改时先打开目标版本。[支持范围与模型设置](../deploy/provider.md#受管项目的源码修改)
+
+按 Ctrl+C 停止。默认数据在 `${XDG_DATA_HOME:-$HOME/.local/share}/marker/managed`，下次用相同目录启动即可保留项目。模型配置只驻内存，重启后需重新设置。此模式不使用切片器，拒绝同时开启离线回放或本地首件决策程序。
 
 ## 第一次启动
+
+以下为带切片器的完整工具链。
 
 准备 Rust 1.96、C 编译器、Node.js 20.19+ 或 22.12+、Python 3.12、PATH 上的 Git CLI 和可访问的本机 rootless Docker。用普通用户在仓库根目录运行。把示例里的 Bambu 路径换成实际安装路径。验收使用 02.09.02.62 发行版及其 BBL 预设。[Docker rootless 安装说明](https://docs.docker.com/engine/security/rootless/)
 
@@ -67,20 +106,20 @@ Bambu 预检必须实际运行官方 CLI 的 `--help`，并读取同一发行版
 
 | 配置 | 默认值与用途 |
 | --- | --- |
-| `MARKER_DATA_DIR` | `./data/workbench`，SQLite、会话清单和工作目录所在位置。 |
+| `MARKER_DATA_DIR` | `run`、`seed` 和 `import` 默认用 `./data/workbench`，`managed` 默认使用上述用户数据目录。导入时明确指定相同的目录。 |
 | `MARKER_BIND` | `127.0.0.1:3000`，一个本机 HTTP 监听。 |
 | `MARKER_WEB_DIR` | `./web/dist`，已构建的 `index.html` 和 `assets/`。 |
 | `MARKER_CAD_PYTHON` | `./.venv/bin/python`，能从仓库导入 CadQuery 和 CAD 查询模块的解释器。 |
-| `MARKER_AGENT_IMAGE` | `marker-agent:local`，同一个 `build` 生成且由 `run` 使用的镜像标签。 |
-| `MARKER_SOURCE_AGENT_IMAGE` | 默认未设置，源码协调程序沿用主镜像。可选的兼容 source-agent 镜像标签或 ID，透传已有 API `--source-agent-image`；要求 `MARKER_SCRIPTED_REPLAY=1`。API 启动时在同一个 rootless Docker 中解析并固定镜像 ID，缺失会报错。此选项不替换 `MARKER_AGENT_IMAGE` 的真实 CAD runner，也不自动构建或下载镜像。 |
-| `MARKER_SCRIPTED_REPLAY` | 默认关闭；仅值为 `1` 时显式启用本机回放，API 要求 loopback 监听。已有模型的普通消息源码路径也使用此开关。 |
-| `MARKER_INITIAL_PROJECT_DECISION` | 默认未设置。可选的管理员首件决策程序路径；必须同时设置 `MARKER_SCRIPTED_REPLAY=1`。未设置或空值时不传首件决策参数，不启用空会话首件对话；已有源码消息路径仍由原配置决定。 |
+| `MARKER_AGENT_IMAGE` | `marker-agent:local`，由 `build` 生成，`run` 和 `managed` 复用。 |
+| `MARKER_SOURCE_AGENT_IMAGE` | 默认未设置，源码协调程序沿用主镜像。可选的兼容 source-agent 镜像标签或 ID，透传 API `--source-agent-image`。`managed` 可独立指定，`run` 需开启回放。API 启动时在同一个 rootless Docker 中解析并固定镜像 ID，缺失会报错。此选项不替换 `MARKER_AGENT_IMAGE` 的真实 CAD runner，也不自动构建或下载镜像。 |
+| `MARKER_SCRIPTED_REPLAY` | 默认关闭。仅 `run` 可设为 `1` 开启本机回放。 |
+| `MARKER_INITIAL_PROJECT_DECISION` | 仅供 `run` 离线回放使用的可选管理员决策程序。受管模型首件无需该程序。 |
 | `MARKER_DOCKER_SOCKET` | `$XDG_RUNTIME_DIR/docker.sock`，未设置运行时目录时检查 `/var/run/docker.sock`。必要时显式提供本机 rootless socket。 |
-| `BAMBU_STUDIO`、`BAMBU_PROFILES` | 必填。宿主机可执行 CLI 与同发行版的 `resources/profiles/BBL`。允许用本机包装脚本提供该 CLI 自带的动态库路径。 |
+| `BAMBU_STUDIO`、`BAMBU_PROFILES` | 仅 `run` 必填。宿主机可执行 CLI 与同发行版的 `resources/profiles/BBL`。允许用本机包装脚本提供该 CLI 自带的动态库路径。 |
 | `MARKER_BUILD_CA` | 可选。需要代理 CA 时，把信任链作为 BuildKit secret 提供给镜像构建。 |
 | `MARKER_URL` | 可选。公开样件导入目标，默认用监听地址构造 URL。 |
 
-相对文件路径以仓库根目录为准。切片器启动检查运行无交互的 CLI 帮助并解析 H2C 0.4 mm、PETG Basic 和 0.20 mm Standard 的预设继承。API 在就绪前检查 Web 构建、CAD Python、rootless daemon、Agent 镜像和实际挂载权限。若遇到 Unix socket 路径过长，将数据目录放在较短的路径下。若挂载检查失败，确认 API 和 rootless daemon 属于预期用户，并能访问数据目录。启动探针采用容器实际看到的 UID/GID，兼容宿主用户映射为容器 UID 0 的方式。Agent 自己没有 Docker socket，只有本次工作目录及 API 分配的受限通信 socket。[Docker UID/GID 映射](https://docs.docker.com/engine/security/rootless/uid-gid-mapping)
+相对文件路径以仓库根目录为准。仅 `run` 的切片器启动检查运行无交互的 CLI 帮助并解析 H2C 0.4 mm、PETG Basic 和 0.20 mm Standard 的预设继承。API 在就绪前检查 Web 构建、CAD Python、rootless daemon、Agent 镜像和实际挂载权限。若遇到 Unix socket 路径过长，将数据目录放在较短的路径下。若挂载检查失败，确认 API 和 rootless daemon 属于预期用户，并能访问数据目录。启动探针采用容器实际看到的 UID/GID，兼容宿主用户映射为容器 UID 0 的方式。Agent 自己没有 Docker socket，只有本次工作目录及 API 分配的受限通信 socket。[Docker UID/GID 映射](https://docs.docker.com/engine/security/rootless/uid-gid-mapping)
 
 API 面向可信单机使用，缺少内建身份验证和权限控制，请勿直接暴露到公网。工作台用 Web Crypto 核对 GLB、几何索引和切片文件的 SHA-256。本机用 loopback 的 HTTP 地址。跨设备时让可信反代在固定站点根 `/` 提供客户端信任的 HTTPS，并在反代或私人网络上限制访问。普通局域网 HTTP 会显示安全来源提示。 [Web Crypto](https://www.w3.org/TR/webcrypto/#crypto-interface) · [安全来源](https://www.w3.org/TR/secure-contexts/#is-origin-trustworthy)
 

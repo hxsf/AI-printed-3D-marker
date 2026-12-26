@@ -1,18 +1,28 @@
 import { useEffect, useRef, useState } from 'react'
 import { cadQuery, errorMessage, matchesCadReference } from './api'
-import type { CadReference, Point, Preview, Reference } from './api'
+import type { CadIdentity, CadReference, Point, Preview, Reference } from './api'
 import type { Selection } from './modelData'
 import type { ModelTool } from './picking'
 
 type Tool = Extract<ModelTool, { mode: 'measure' }>
 export type Measurement =
-  | { phase: 'first'; points: [Point] }
-  | { phase: 'pending'; points: Point[] }
+  | { phase: 'first'; points: [Point]; elements?: string[] }
+  | { phase: 'pending'; points: Point[]; elements?: string[] }
+  | { phase: 'gap'; points: [Point, Point]; elements: string[]; mm: number }
   | { phase: 'distance'; points: [Point, Point]; mm: number }
   | { phase: 'diameter'; points: [Point]; edge: string | number; mm: number; radius: number; closed: boolean }
   | { phase: 'error'; detail: string }
 
-type Anchor = Selection & { point: Point }
+type Anchor = Selection & { point: Point; method: Tool['method'] }
+type GapReply = {
+  schema: 'cad-element-gap/v1'
+  identity: CadIdentity
+  status: 'measured'
+  units: 'mm'
+  references: [CadReference, CadReference]
+  points_mm: [Point, Point]
+  distance_mm: number
+}
 type DistanceReply = {
   schema: 'cad-distance-measurement/v1'
   status: 'measured'
@@ -66,22 +76,27 @@ export function useModelMeasurements() {
 
   async function pick(id: string, preview: Preview, tool: Tool, hit: Selection | null) {
     const isDiameter = tool.method === 'diameter'
+    const gap = tool.method === 'gap'
     stop(id)
+    const previous = first.current.get(id)
+    if (previous && (previous.method !== tool.method || previous.reference.preview_id !== preview.id)) clear(id)
     if (!hit?.point || hit.reference.kind === 'part' || hit.reference.preview_id !== preview.id ||
         !preview.geometry_refs.some(ref => ref.kind === hit.reference.kind && ref.entity_id === hit.reference.entity_id)) {
       // An empty click leaves a first distance anchor available for the next valid pick.
       if (isDiameter || !first.current.has(id)) {
         setPicks(previous => ({ ...previous, [id]: undefined }))
-        show(id, { phase: 'error', detail: isDiameter ? '请选择可见 CAD 圆边' : '请选择可见 CAD 几何上的位置' })
+        show(id, { phase: 'error', detail: isDiameter ? '请选择可见 CAD 圆边'
+          : gap ? '请点选面内或边上，避开交点' : '请选择可见 CAD 几何上的位置' })
       }
       return
     }
-    const anchor: Anchor = { ...hit, point: hit.point }
+    const anchor: Anchor = { ...hit, point: hit.point, method: tool.method }
+    if (gap && first.current.has(id) && previous?.reference.kind === anchor.reference.kind &&
+        previous.reference.entity_id === anchor.reference.entity_id) return
     setPicks(previous => ({ ...previous, [id]: anchor }))
-    const previous = first.current.get(id)
-    if (!isDiameter && previous?.reference.preview_id !== preview.id) {
+    if (!isDiameter && !first.current.has(id)) {
       first.current.set(id, anchor)
-      show(id, { phase: 'first', points: [anchor.point] })
+      show(id, { phase: 'first', points: [anchor.point], elements: gap ? [anchor.reference.entity_id] : undefined })
       return
     }
     first.current.delete(id)
@@ -105,6 +120,25 @@ export function useModelMeasurements() {
           setPicks(previous => ({ ...previous, [id]: undefined }))
           show(id, { phase: 'error', detail: '该边没有可确认的圆径' })
         }
+      } else if (gap && previous) {
+        // Picks identify whole elements. Only the kernel's nearest points
+        // can define this measurement line, never the two mouse positions.
+        const references = [previous.reference, anchor.reference]
+        const elements = references.map(ref => ref.entity_id)
+        show(id, { phase: 'pending', points: [], elements })
+        const result = await cadQuery<GapReply>(preview, 'cad-element-gap/v1',
+          { operation: 'measure_gap', references }, signal)
+        if (signal.aborted) return
+        if (!result.identity || result.status !== 'measured' || result.units !== 'mm' ||
+            !Number.isFinite(result.distance_mm) || result.distance_mm < 0 ||
+            result.references?.length !== 2 || !result.references.every((ref, index) =>
+              sameReference(preview, references[index], ref)) ||
+            result.points_mm?.length !== 2 || !result.points_mm.every(point =>
+              Array.isArray(point) && point.length === 3 && point.every(Number.isFinite))) {
+          throw new Error('最短距离与所选版本或面、边不匹配')
+        }
+        setPicks(picks => ({ ...picks, [id]: { ...anchor, point: result.points_mm[1] } }))
+        show(id, { phase: 'gap', points: result.points_mm, mm: result.distance_mm, elements })
       } else if (previous) {
         const anchors = [previous, anchor]
         show(id, { phase: 'pending', points: [previous.point, anchor.point] })
@@ -130,12 +164,19 @@ export function useModelMeasurements() {
   return { results, picks, pick, clear, stop }
 }
 
+// Keep sub-hundredth clearances visible next to the conversation receipt.
+const gapMm = new Intl.NumberFormat('zh-CN', {
+  useGrouping: false, minimumFractionDigits: 2, maximumFractionDigits: 6,
+})
+
 export function MeasurementReadout({ value }: { value?: Measurement }) {
   if (!value) return null
-  const text = value.phase === 'first' ? '请选择第二点'
+  const text = value.phase === 'first' ? value.elements ? '请再选一个不同的面或边，避开交点' : '请选择第二点'
     : value.phase === 'pending' ? '正在读取精确 CAD 测量…'
     : value.phase === 'error' ? value.detail
     : value.phase === 'distance' ? `距离 ${value.mm.toFixed(2)} mm`
+    : value.phase === 'gap' ? `最短距离 ${value.mm > 0 && value.mm < 0.000001 ? value.mm.toExponential(3) : gapMm.format(value.mm)} mm` +
+      (value.mm === 0 ? ' · 未判断体积干涉' : '')
     : `${value.closed ? '圆径' : '开弧'} Ø${value.mm.toFixed(2)} mm · R${value.radius.toFixed(2)} mm`
   return <output className="measurement-readout" aria-label="测量读数" data-phase={value.phase}
     data-reference={value.phase === 'diameter' ? value.edge : undefined}>{text}</output>

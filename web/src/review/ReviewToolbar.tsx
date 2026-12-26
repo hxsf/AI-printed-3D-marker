@@ -38,7 +38,7 @@ const DiameterIcon: Icon = props => <CadIcon {...props} symbol="diameter"/>
 
 export function ReviewToolbar({ active, density, setTool, sectionReady, openSection, archiveReady, openArchive,
   cut, setCutMode, newCut, shortcutEnabled, onLift, onEnd, placement }: {
-  active?: { kind: 'model' | 'section' | 'slice'; tool: ModelTool; cad: boolean; writable: boolean; sectionMark: boolean; ink: boolean; exploded?: boolean }
+  active?: { kind: 'model' | 'section' | 'slice'; tool: ModelTool; cad: boolean; writable: boolean; sectionMark: boolean; ink: boolean; exploded?: boolean; gap?: boolean }
   density: ToolbarLayout
   setTool: (tool: ModelTool) => void
   sectionReady: boolean; openSection: () => void
@@ -72,7 +72,7 @@ export function ReviewToolbar({ active, density, setTool, sectionReady, openSect
     current: tool?.mode === mode && tool.kind === kind,
     run: () => setTool({ mode, kind }),
   })
-  const measure = (method: 'auto' | 'distance' | 'diameter', label: string, icon: Icon, key?: string): Command => ({
+  const measure = (method: Extract<ModelTool, { mode: 'measure' }>['method'], label: string, icon: Icon, key?: string): Command => ({
     id: `measure-${method}`, label, icon, key, available: cad,
     current: tool?.mode === 'measure' && tool.method === method,
     run: () => setTool({ mode: 'measure', method }),
@@ -92,7 +92,9 @@ export function ReviewToolbar({ active, density, setTool, sectionReady, openSect
       extras: [pick('pick', 'point', '点', Crosshair), pick('pick', 'edge', '边', Spline),
         pick('pick', 'face', '表面', Layers2), pick('pick', 'part', '零件', Box)] },
     { label: '测量', auto: measure('auto', '测量 Auto', DistanceIcon, 'm'),
-      extras: [measure('distance', '两点距离', DistanceIcon), measure('diameter', '孔径', DiameterIcon)] },
+      extras: [measure('distance', '两点距离', DistanceIcon),
+        ...(isModel && cad && active?.gap ? [measure('gap', '最短距离', DistanceIcon)] : []),
+        measure('diameter', '孔径', DiameterIcon)] },
     { label: '标注', auto: pick('mark', 'auto', '标注 Auto', ScanLine, 'a'), extras: [
       pick('mark', 'point', '点', Crosshair), pick('mark', 'edge', '线', Spline), pick('mark', 'face', '面', Layers2),
       { id: 'mark-loop', label: '环选', icon: CircleDashed, available: canMarkModel,

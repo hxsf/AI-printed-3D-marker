@@ -1,5 +1,18 @@
 //! Exercise the public HTTP/CLI entry points rather than the storage implementation.
 #[test]
+fn responses_transport_contract() {
+    let result = std::process::Command::new("python3")
+        .arg("-I")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/provider_responses.py"
+        ))
+        .status()
+        .expect("Responses transport checks require Python 3 (standard library only)");
+    assert!(result.success(), "Responses transport contract failed");
+}
+
+#[test]
 fn http_contract_with_separate_processes() {
     let bin = std::path::Path::new(env!("CARGO_BIN_EXE_marker-api"));
     // Both binaries must be built by Cargo, even though Python orchestrates them.

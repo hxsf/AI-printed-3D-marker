@@ -19,6 +19,14 @@ const MAX_ATTACHMENTS: usize = 16;
 const MAX_FROZEN_BYTES: usize = 1024 * 1024;
 
 #[derive(Deserialize, Serialize)]
+pub(crate) enum FileAction {
+    #[serde(rename = "build_freecad")]
+    BuildFreecad,
+    #[serde(rename = "import_fcstd")]
+    ImportFcstd,
+}
+
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct MessageInput {
     submission_id: String,
@@ -27,7 +35,26 @@ pub(crate) struct MessageInput {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     files: Vec<FileReceipt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) file_action: Option<FileAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     source_context: Option<SourceContext>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "local_recipe"
+    )]
+    pub(crate) local_initial: Option<String>,
+}
+
+// An unknown or null recipe must not downgrade to an ordinary message.
+fn local_recipe<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    let recipe = String::deserialize(d)?;
+    if !message_source::local_recipe(&recipe) {
+        return Err(serde::de::Error::custom("Unknown local initial recipe"));
+    }
+    Ok(Some(recipe))
 }
 
 #[derive(Deserialize, Serialize)]
@@ -263,7 +290,16 @@ fn message(row: &Row<'_>, sid: &str) -> rusqlite::Result<Value> {
 }
 
 fn decorate(conn: &Connection, record: Value) -> Result<Value> {
-    message_files::decorate(conn, message_source::decorate(conn, record)?)
+    let record = message_source::decorate(conn, record)?;
+    message_files::decorate(conn, record)
+}
+
+fn submission_conflict() -> Error {
+    Error::new(
+        409,
+        "submission_conflict",
+        "Submission ID already belongs to different content",
+    )
 }
 
 fn existing(conn: &Connection, sid: &str, submission: &str, digest: &str) -> Result<Option<Value>> {
@@ -276,11 +312,7 @@ fn existing(conn: &Connection, sid: &str, submission: &str, digest: &str) -> Res
         )
         .optional()?;
     match existing {
-        Some((_, stored)) if stored != digest => Err(Error::new(
-            409,
-            "submission_conflict",
-            "Submission ID already belongs to different content",
-        )),
+        Some((_, stored)) if stored != digest => Err(submission_conflict()),
         Some((record, _)) => Ok(Some(decorate(conn, record)?)),
         None => Ok(None),
     }
@@ -379,7 +411,34 @@ fn validate_input(input: &MessageInput) -> Result<()> {
             "Supply a submission UUID, up to 32 KiB of text, and up to 16 attachments including at most one file",
         ));
     }
-    if !input.files.is_empty() && input.source_context.is_some() {
+    if input.local_initial.is_some()
+        && (!input.files.is_empty()
+            || !input.attachments.is_empty()
+            || input
+                .source_context
+                .as_ref()
+                .is_none_or(|c| c.base_preview_id.is_some() || c.source_commit_id.is_some()))
+    {
+        return Err(Error::invalid(
+            "本地首件需要空白建模目标和纯文字，不能附带文件或选区。",
+        ));
+    }
+    if input.file_action.is_some() {
+        if input.files.len() != 1
+            || !input.attachments.is_empty()
+            || input.local_initial.is_some()
+            || input.source_context.as_ref().is_none_or(|c| {
+                c.base_preview_id.is_some()
+                    || c.source_commit_id.is_some()
+                    || c.clarification_of.is_some()
+                    || c.expected_input_revision != 0
+            })
+        {
+            return Err(Error::invalid(
+                "请在空白会话单独导入 FCStd 或构建 model.py，不能指定父版或选区。",
+            ));
+        }
+    } else if !input.files.is_empty() && input.source_context.is_some() {
         return Err(Error::invalid(
             "File messages cannot dispatch a source request",
         ));
@@ -685,6 +744,19 @@ pub(crate) async fn send(
     input: MessageInput,
     supervisor: Option<Arc<AgentSupervisor>>,
 ) -> Result<(bool, Value)> {
+    send_with_remote(store, cad, sid, input, supervisor, None, None).await
+}
+
+pub(crate) async fn send_with_remote(
+    store: Arc<Store>,
+    cad: Option<Arc<CadWorker>>,
+    sid: String,
+    input: MessageInput,
+    supervisor: Option<Arc<AgentSupervisor>>,
+    remote: Option<crate::remote_worker::RemoteMode>,
+    selected: Option<crate::provider::Selection>,
+) -> Result<(bool, Value)> {
+    let online = selected.is_some();
     let received = crate::operation_trace::StageClock::start();
     validate_input(&input)?;
     let digest = hash(&serde_json::to_vec(&input)?);
@@ -712,6 +784,23 @@ pub(crate) async fn send(
         return Ok((false, record));
     }
 
+    // Check only fresh replies, after replay lookup. A changed provider may
+    // never receive a saved request or a source window from another generation.
+    if supervisor.as_ref().is_some_and(|s| !s.scripted_replay())
+        && let Some(question) = input
+            .source_context
+            .as_ref()
+            .and_then(|c| c.clarification_of.as_deref())
+        && !selected
+            .as_ref()
+            .is_some_and(|p| p.can_resume(&sid, question))
+    {
+        return Err(Error::new(
+            409,
+            "source_clarification_stale",
+            "模型设置已变更或问题已失效，请另发新要求。",
+        ));
+    }
     let mut attachments = Vec::with_capacity(input.attachments.len());
     let mut bytes = 0;
     for attachment in &input.attachments {
@@ -730,10 +819,16 @@ pub(crate) async fn send(
         received: Some(received),
     };
     if let Some(supervisor) = supervisor {
-        supervisor.accept_message(prepared).await
+        supervisor.accept_message(prepared, selected).await
     } else {
         run(store, move |store| {
-            persist(store, prepared, MessageAdmission::default())
+            persist_with_remote(
+                store,
+                prepared,
+                MessageAdmission::default(),
+                online,
+                remote.as_ref(),
+            )
         })
         .await
     }
@@ -760,19 +855,76 @@ pub(crate) fn persist(
     prepared: PreparedMessage,
     admission: MessageAdmission,
 ) -> Result<(bool, Value)> {
+    persist_with_remote(store, prepared, admission, false, None)
+}
+
+pub(crate) fn persist_with_remote(
+    store: &Store,
+    prepared: PreparedMessage,
+    mut admission: MessageAdmission,
+    online: bool,
+    remote: Option<&crate::remote_worker::RemoteMode>,
+) -> Result<(bool, Value)> {
     let PreparedMessage {
         sid,
         input,
         digest,
-        attachments,
+        mut attachments,
         received,
     } = prepared;
     let submission = &input.submission_id;
-    let frozen = serde_json::to_string(&attachments)?;
     let mut conn = store.connection()?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if let Some(record) = existing(&tx, &sid, submission, &digest)? {
         return Ok((false, record));
+    }
+    if let Some(context) = &input.source_context
+        && let Some(candidate) = &context.correction_of
+    {
+        if !online
+            || remote.is_some()
+            || input.local_initial.is_some()
+            || !input.files.is_empty()
+            || context.clarification_of.is_some()
+            || input.text.trim().is_empty()
+        {
+            return Err(Error::invalid("请在受管会话中单独发送纠偏要求。"));
+        }
+        crate::provider::source::correction(
+            &tx,
+            &sid,
+            candidate,
+            context
+                .base_preview_id
+                .as_deref()
+                .ok_or_else(Error::missing)?,
+            context
+                .source_commit_id
+                .as_deref()
+                .ok_or_else(Error::missing)?,
+        )?;
+    }
+    if online
+        && remote.is_none()
+        && let Some(context) = input.source_context.as_ref()
+        && let Some(question) = context.clarification_of.as_deref()
+    {
+        let added = message_source::bind_answer(&tx, &sid, question, context, &mut attachments)?;
+        if input.text.trim().is_empty() && added == 0 {
+            return Err(Error::invalid("请补充文字或勾选新标注。"));
+        }
+    }
+    let frozen = serde_json::to_string(&attachments)?;
+    let initial_decision = remote.and_then(|mode| mode.initial_decision.as_deref());
+    if input.local_initial.is_some()
+        && (online || initial_decision.is_some() || !remote.is_some_and(|mode| mode.local_initial))
+    {
+        return Err(message_source::local_unavailable());
+    }
+    if initial_decision.is_some() || (online && remote.is_some()) {
+        admission.initial_enabled = true;
+        admission.source_enabled = online;
+        admission.blocked = crate::remote_worker::pending(&tx, &sid)?;
     }
     ensure_previews(&tx, &sid, &input)?;
     tx.execute(
@@ -782,13 +934,42 @@ pub(crate) fn persist(
     )?;
     let record = json!({"id":tx.last_insert_rowid(), "session_id":sid,
         "submission_id":submission, "role":"user", "text":input.text, "attachments":attachments});
-    if let Some(file) = input.files.first() {
-        // Data only, including on managed instances with legacy initial modelling enabled.
-        message_files::bind(&tx, &sid, submission, file)?;
+    if let Some(recipe) = input.local_initial.as_deref() {
+        let context = input.source_context.as_ref().ok_or_else(Error::missing)?;
+        message_source::accept_local(store, &tx, &sid, &record, context, recipe)?;
+    } else if let Some(file) = input.files.first() {
+        let data = message_files::bind(&tx, &sid, submission, file)?;
+        if let Some(action) = &input.file_action {
+            let context = input.source_context.as_ref().ok_or_else(Error::missing)?;
+            message_source::accept_file(
+                store,
+                &tx,
+                &sid,
+                &record,
+                context,
+                admission,
+                file.resolve(action, data)?,
+            )?;
+        }
     } else if let Some(context) = &input.source_context {
-        message_source::accept(store, &tx, &sid, &record, context, admission)?;
-    } else if admission.initial_enabled {
+        if online && remote.is_none() {
+            message_source::accept_managed(store, &tx, &sid, &record, context, admission)?;
+        } else {
+            message_source::accept(store, &tx, &sid, &record, context, admission, remote)?;
+        }
+    } else if admission.initial_enabled && !online {
+        // Only local decision paths can follow a legacy receipt. Online
+        // dispatch and recovery both require a frozen source_context.
         message_source::accept_legacy_initial(store, &tx, &sid, &record, admission.blocked)?;
+    }
+    if let Some(executable) = initial_decision {
+        crate::remote_worker::freeze_initial(
+            store,
+            &tx,
+            &sid,
+            record["id"].as_i64().unwrap(),
+            executable,
+        )?;
     }
     let record = decorate(&tx, record)?;
     if let Some(clock) = received {
@@ -857,6 +1038,127 @@ mod initial_message_tests {
     }
     fn create(revision: i64, diameter: &str) -> ProjectDecisionInput {
         serde_json::from_str(&format!(r#"{{"input_revision":{revision},"decision":{{"create":{{"dimensions":{{"side_mm":40.50,"thickness_mm":4,"hole_diameter_mm":{diameter}}}}}}}}}"#)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn local_initial_in_regular_chat_binds_the_question_and_queues_once() {
+        async fn checked(request: reqwest::RequestBuilder, status: u16) -> Value {
+            let response = request.send().await.unwrap();
+            let code = response.status().as_u16();
+            let result: Value = response.json().await.unwrap();
+            assert_eq!(code, status, "{result}");
+            result
+        }
+        let (_data, store, standalone) = setup();
+        let store = Arc::new(store);
+        let _owner = store.start_single_worker().unwrap();
+        let app = crate::api::router_with_remote_worker(store.clone(), None);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let project = || {
+            http.post(format!("{url}/projects")).json(&json!({
+                "submission_id":Uuid::new_v4().to_string(),"start":{"kind":"blank"}
+            }))
+        };
+        let first = checked(project(), 201).await;
+        let sid = first["default_session_id"].as_str().unwrap();
+        let session = format!("{url}/sessions/{sid}");
+        let send = |input: &Value| http.post(format!("{session}/messages")).json(input);
+        let mut request = body(0, "做一个方垫片，边长40毫米，厚4毫米，中心开通孔");
+        request["local_initial"] = json!("square-washer-v1");
+        assert_eq!(
+            checked(http.get(&session), 200).await["local_initial_available"],
+            true
+        );
+        checked(
+            http.post(format!("{url}/sessions/{standalone}/messages"))
+                .json(&request),
+            409,
+        )
+        .await;
+        checked(send(&request).header("x-provider-version", "conflict"), 409).await;
+        let mut wrong = request.clone();
+        wrong["local_initial"] = json!("other");
+        checked(send(&wrong), 422).await;
+        wrong["local_initial"] = Value::Null;
+        checked(send(&wrong), 422).await;
+        wrong = request.clone();
+        wrong["source_context"]["base_preview_id"] = json!("nonempty");
+        checked(send(&wrong), 422).await;
+        wrong = request.clone();
+        wrong["attachments"] = json!([{"id":"a","preview_id":"x",
+            "source":{"kind":"annotation","annotation_id":"y"}}]);
+        checked(send(&wrong), 422).await;
+        wrong = request.clone();
+        wrong["text"] = json!("做一个方垫片，边长40毫米，厚4毫米，孔径8毫米，另开槽");
+        checked(send(&wrong), 422).await;
+        let ask = checked(send(&request), 201).await;
+        let mut switched = request.clone();
+        switched.as_object_mut().unwrap().remove("local_initial");
+        checked(send(&switched), 409).await;
+        assert_eq!(ask["source_dispatch"]["decision"], "local_initial");
+        assert_eq!(
+            ask["source_dispatch"]["missing"],
+            json!(["hole_diameter_mm"])
+        );
+        let attempt = checked(http.get(format!("{url}/attempts/{}", aid(&ask))), 200).await;
+        assert_eq!(attempt["state"], "awaiting_input");
+        assert_eq!(
+            attempt["initial_project"]["clarification"]["message"],
+            "请补充中心通孔的孔径（毫米）。"
+        );
+        let worker = Uuid::new_v4().to_string();
+        let claim = || {
+            http.post(format!("{url}/worker/jobs/claim"))
+                .json(&json!({"worker_id":worker}))
+        };
+        assert!(checked(claim(), 200).await["job"].is_null());
+
+        let mut answer = body(1, "8毫米");
+        answer["local_initial"] = request["local_initial"].clone();
+        checked(send(&answer), 409).await;
+        answer["source_context"]["clarification_of"] = json!(aid(&ask));
+        let mut stale = answer.clone();
+        stale["source_context"]["expected_input_revision"] = json!(0);
+        checked(send(&stale), 409).await;
+        let other = checked(project(), 201).await;
+        let other = other["default_session_id"].as_str().unwrap();
+        let elsewhere = |input: &Value| {
+            http.post(format!("{url}/sessions/{other}/messages"))
+                .json(input)
+        };
+        checked(elsewhere(&request), 201).await;
+        checked(elsewhere(&answer), 409).await;
+
+        let receipt = checked(send(&answer), 201).await;
+        assert_eq!(receipt["source_context"], answer["source_context"]);
+        assert_eq!(receipt["source_dispatch"]["status"], "accepted");
+        let job = checked(claim(), 200).await;
+        assert_eq!(job["job"]["attempt_id"], aid(&receipt));
+        assert_eq!(job["job"]["kind"], "initial_square_washer");
+        assert_eq!(
+            job["job"]["frozen_project"],
+            json!({"command":"create_cad_source_project",
+            "parameter_schema":crate::source_project::WASHER_PROFILE,
+            "side_mm":40,"thickness_mm":4,"hole_diameter_mm":8})
+        );
+        assert_eq!(checked(send(&answer), 200).await, receipt);
+        assert_eq!(checked(send(&request), 200).await, ask);
+        answer["text"] = json!("9毫米");
+        checked(send(&answer), 409).await;
+        assert_eq!(list(&store, sid, 0).unwrap(), vec![ask, receipt]);
+        assert_eq!(
+            store
+                .connection()
+                .unwrap()
+                .query_row("SELECT count(*) FROM remote_worker_jobs", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        server.abort();
     }
 
     #[test]

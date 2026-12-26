@@ -116,7 +116,9 @@ def declaration(page, preview, diameter):
     value = api(page, f"/v1/previews/{preview['id']}/editable-parameters")
     assert value == {'preview_id': preview['id'], 'profile': PROFILE,
         'manual_rebuild_available': True, 'parameters': [{'id': PARAMETER, 'type': 'number',
-            'unit': 'mm', 'minimum': 2, 'maximum': 36, 'step': .01, 'value': diameter}]}, value
+            'unit': 'mm', 'minimum': 2, 'maximum': 36, 'step': .01, 'value': diameter},
+            {'id': 'thickness_mm', 'type': 'number', 'unit': 'mm', 'minimum': 1, 'maximum': 30,
+             'step': .01, 'value': 4}]}, value
     return value
 
 
@@ -287,7 +289,8 @@ def parameter_edit(page, deploy, sid, root, evidence):
         receipt = response.json()
         evidence.received('parameter', response.request.post_data_json, receipt)
         assert response.status == 201, receipt
-        assert report['parameter']['request'] == {'expected_input_revision': before['input_revision'],
+        assert report['parameter']['request'] == {'submission_id': receipt['submission_id'],
+            'expected_input_revision': before['input_revision'],
             'base_preview_id': root['id'], 'parameter': {'parameter_id': PARAMETER, 'value': 4.8}}
         assert receipt['parameter_edit'] == {'parameter_id': PARAMETER, 'value': 4.8,
                                              'result_preview_id': None}
@@ -357,14 +360,17 @@ def readback(page, deploy, sid, root, candidate, evidence):
     if 'repeat_parameter' not in report:
         endpoint = f'/v1/sessions/{sid}/parameter-edits'
         response = page.request.post(endpoint, data=report['parameter']['request'])
+        assert response.status == 200 and response.json() == report['parameter']['receipt']
+        legacy = {k: v for k, v in report['parameter']['request'].items() if k != 'submission_id'}
+        response = page.request.post(endpoint, data=legacy)
         assert response.status == 409, response.text()
         rejection = response.json()
         assert rejection['error']['code'] == 'revision_conflict', rejection
         assert state(page, sid) == before
-        report['repeat_parameter'] = {'status': 409, 'response': rejection,
-            'exact_original_payload': report['parameter']['request'], 'not_UUID_idempotency': True,
+        report['repeat_parameter'] = {'status': 200, 'response': report['parameter']['receipt'],
+            'exact_original_payload': report['parameter']['request'], 'legacy_rejection': rejection,
             'state_events_previews_unchanged': True}
-        evidence.save('repeat_parameter_rejected')
+        evidence.save('repeat_parameter_replayed')
     assert len(before['previews']) == 2
     verify_git(deploy, evidence)
     history = history_panel(page)

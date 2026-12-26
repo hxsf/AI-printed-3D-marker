@@ -89,6 +89,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut scripted_replay = false;
     let mut review_only = false;
     let mut single_worker = false;
+    let mut worker_initial_decision: Option<PathBuf> = None;
     let mut feedback_limit = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -129,6 +130,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--scripted-replay" => scripted_replay = true,
             "--review-only" => review_only = true,
             "--single-worker" => single_worker = true,
+            "--worker-initial-project-decision" => {
+                worker_initial_decision = Some(PathBuf::from(
+                    args.next()
+                        .ok_or("--worker-initial-project-decision requires an executable")?,
+                ))
+            }
             "--docker-socket" => {
                 docker_socket = args.next().ok_or("Missing --docker-socket value")?.into();
                 docker_socket_supplied = true;
@@ -141,7 +148,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--help" | "-h" => {
                 println!(
-                    "marker-api [--data-dir DIR] [--bind 127.0.0.1:3000] [--feedback-storage-bytes BYTES] [--web-dir DIST] [--cad-python PYTHON] [--review-only | --single-worker] [--agent-image IMAGE] [--scripted-replay [--source-agent-image IMAGE] [--initial-project-decision EXEC]] [--docker-socket PATH] [--bambu-studio PATH --bambu-profiles DIR]\nLocal, trusted-client API. Managed Agents require a prebuilt image and rootless Docker. Feedback budget defaults to 64 MiB for a new store; omission preserves the stored limit.\n--review-only requires --web-dir and --cad-python for production Web and real CAD queries; no modeling or slicing. Agent, replay, decision, Docker socket and Bambu options are prohibited. --single-worker requires production Web and CAD queries, and queues only declared fixed-template parameter edits and bounded read-only STEP origins for a separate trusted Worker. It excludes review-only, managed Docker, replay, decision and Bambu options. No automatic worker takeover. Container listeners may bind 0.0.0.0; publish the host port on loopback only."
+                    "marker-api [--data-dir DIR] [--bind 127.0.0.1:3000] [--feedback-storage-bytes BYTES] [--web-dir DIST] [--cad-python PYTHON] [--review-only | --single-worker] [--agent-image IMAGE] [--source-agent-image IMAGE] [--scripted-replay [--initial-project-decision EXEC]] [--docker-socket PATH] [--bambu-studio PATH --bambu-profiles DIR]\nLocal, trusted-client API. Managed Agents require a prebuilt image and rootless Docker. Feedback budget defaults to 64 MiB for a new store; omission preserves the stored limit.\n--review-only requires --web-dir and --cad-python for production Web and real CAD queries; no modeling or slicing. Agent, replay, decision, Docker socket and Bambu options are prohibited. --single-worker requires production Web and CAD queries, and queues fixed-template edits, bounded read-only STEP origins and optionally a frozen initial washer (--worker-initial-project-decision EXEC) for a separate trusted Worker. It excludes review-only, managed Docker, replay, and managed decision. Optional slicing requires both Bambu options. No automatic worker takeover. Container listeners may bind 0.0.0.0; publish the host port on loopback only."
                 );
                 return Ok(());
             }
@@ -179,13 +186,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 initial_project_decision.is_some(),
             ),
             ("--docker-socket", docker_socket_supplied),
-            ("--bambu-studio", bambu_studio.is_some()),
-            ("--bambu-profiles", bambu_profiles.is_some()),
         ],
     )?;
-    if source_agent_image.is_some() && !scripted_replay {
-        return Err("--source-agent-image requires --scripted-replay".into());
-    }
+    let worker_initial_decision = if let Some(path) = worker_initial_decision {
+        if !single_worker {
+            return Err("--worker-initial-project-decision requires --single-worker".into());
+        }
+        let path = path
+            .canonicalize()
+            .map_err(|_| "Worker initial decision executable is unavailable")?;
+        let metadata = path.metadata()?;
+        if !metadata.is_file()
+            || metadata.permissions().mode() & 0o111 == 0
+            || path.to_str().is_none()
+        {
+            return Err("Worker initial decision must be an executable UTF-8 file path".into());
+        }
+        Some(path)
+    } else {
+        None
+    };
     let initial_project_decision = if let Some(path) = initial_project_decision {
         if !scripted_replay {
             return Err("--initial-project-decision requires --scripted-replay".into());
@@ -220,6 +240,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .into(),
         );
     }
+    let managed_source = agent_image.is_some()
+        && !scripted_replay
+        && std::env::var_os("MARKER_PROVIDER_ACCESS_FILE").is_some();
+    if source_agent_image.is_some() && !scripted_replay && !managed_source {
+        return Err(
+            "--source-agent-image requires managed source access or --scripted-replay".into(),
+        );
+    }
+    if managed_source && !bind.ip().is_loopback() {
+        return Err("Managed source model access requires a loopback listener".into());
+    }
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .map_err(|error| format!("Cannot listen on {bind}: {error}"))?;
@@ -228,10 +259,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let python = cad_python
             .as_ref()
             .ok_or("Production workbench requires --cad-python")?;
-        let bambu_configuration = if review_only || single_worker {
+        let bambu_configuration = if review_only
+            || ((single_worker || managed_source)
+                && bambu_studio.is_none()
+                && bambu_profiles.is_none())
+        {
             None
         } else {
-            if agent_image.is_none() {
+            if !single_worker && agent_image.is_none() {
                 return Err("Production workbench requires --agent-image".into());
             }
             let (Some(studio), Some(profiles)) = (&bambu_studio, &bambu_profiles) else {
@@ -274,10 +309,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Store::open_with_feedback_budget(root.clone(), feedback_limit)
             .map_err(|e| format!("Data directory {}: {}", root.display(), e.message))?,
     );
+    // Hold the local owner lock through shutdown. A second server must not
+    // mistake an in-flight provider request for an interrupted one.
+    let _worker_owner = single_worker
+        .then(|| store.start_single_worker())
+        .transpose()
+        .map_err(|e| e.message)?;
+    let scratch = std::env::var_os("MARKER_SLICE_SCRATCH").filter(|_| single_worker);
+    if scratch.is_some() && (bambu_studio.is_some() || bambu_profiles.is_some()) {
+        return Err("Choose either Worker or local Bambu slicing".into());
+    }
     let slicer = match (bambu_studio, bambu_profiles) {
         (Some(studio), Some(profiles)) => Some(Arc::new(
             Slicer::open(&store, studio, profiles).map_err(|e| e.message)?,
         )),
+        (None, None) if scratch.is_some() => {
+            let root = scratch.unwrap();
+            if root.is_empty() {
+                return Err("Empty MARKER_SLICE_SCRATCH".into());
+            }
+            Some(Arc::new(
+                Slicer::worker(&store, root.into()).map_err(|e| e.message)?,
+            ))
+        }
         (None, None) => None,
         _ => return Err("Pass both --bambu-studio and --bambu-profiles to enable slicing".into()),
     };
@@ -301,8 +355,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => None,
     };
     let data_dir = root.canonicalize()?;
+    let stream_shutdown = store.clone();
     let api = if single_worker {
-        api::router_with_remote_worker(store, cad_python)
+        api::router_with_remote_initial(store, cad_python, worker_initial_decision, slicer)
     } else {
         api::router_with_services(store, cad_python, supervisor.clone(), slicer)
     };
@@ -312,7 +367,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     println!("LISTENING http://{}", listener.local_addr()?);
     let served = axum::serve(listener, app)
-        .with_graceful_shutdown(async {
+        .with_graceful_shutdown(async move {
             let mut terminate =
                 tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
                     .expect("install SIGTERM handler");
@@ -320,6 +375,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 _ = terminate.recv() => {},
                 _ = tokio::signal::ctrl_c() => {},
             }
+            stream_shutdown.close_event_streams();
         })
         .await;
     if let Some(supervisor) = supervisor {
@@ -346,8 +402,6 @@ mod tests {
             "--scripted-replay",
             "--initial-project-decision",
             "--docker-socket",
-            "--bambu-studio",
-            "--bambu-profiles",
         ] {
             assert_eq!(
                 check_single_worker_options(true, true, true, &[(option, true)]).unwrap_err(),

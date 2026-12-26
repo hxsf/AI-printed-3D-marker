@@ -13,7 +13,7 @@ use crate::{
     project_dialogue::ProjectDecisionInput,
     releases::{ReleasePage, ReleaseSelection},
     remote_worker::{self, CompleteInput, RemoteMode, WorkerInput},
-    slicing::{ConfirmationInput, SlicePage, SlicePlan, Slicer},
+    slicing::{ConfirmationInput, SlicePage, SliceRequest, Slicer},
     source_edit::{BuildSource, StartSourceDialogue, StartSourceEdit},
     store::{Error, Result, Store},
     supplements::{self, SupplementInput},
@@ -31,6 +31,10 @@ use axum::{
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
+
+mod event_stream;
+mod model_job;
+mod slice_tasks;
 
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
@@ -101,22 +105,63 @@ pub fn router_with_services(
         .as_ref()
         .and_then(|manager| manager.cad_worker())
         .or_else(|| python.map(CadWorker::new).map(Arc::new));
+    // Only the public, non-replay managed router owns settings. The
+    // per-attempt Agent socket never receives a provider or its credentials.
+    if supervisor.as_ref().is_some_and(|m| !m.scripted_replay())
+        && std::env::var_os("MARKER_PROVIDER_ACCESS_FILE").is_some()
+    {
+        let mut provider = crate::provider::Provider::new(true);
+        provider.managed_source = true;
+        return router_with_worker(store, cad, supervisor, slicer)
+            .merge(
+                Router::new()
+                    .route(
+                        "/v1/provider",
+                        post(crate::provider::settings).layer(DefaultBodyLimit::max(8192)),
+                    )
+                    .layer(middleware::from_fn(no_store)),
+            )
+            .layer(Extension(provider));
+    }
     router_with_worker(store, cad, supervisor, slicer)
 }
 
-/// Explicit trusted-local socketless fixture mode. No managed/source/initial Agent is enabled.
+/// A trusted local worker runs queued recipes without a managed Agent.
 pub fn router_with_remote_worker(store: Arc<Store>, python: Option<PathBuf>) -> Router {
+    router_with_remote_initial(store, python, None, None)
+}
+
+pub fn router_with_remote_initial(
+    store: Arc<Store>,
+    python: Option<PathBuf>,
+    decision: Option<PathBuf>,
+    slicer: Option<Arc<Slicer>>,
+) -> Router {
+    let provider = crate::provider::Provider::new(decision.is_none());
     let worker_routes = Router::new()
+        .route(
+            "/v1/provider",
+            post(crate::provider::settings).layer(DefaultBodyLimit::max(8192)),
+        )
+        .route(
+            "/v1/sessions/{sid}/attempts/{aid}/confirm-parameter",
+            post(crate::provider::proposal::confirm),
+        )
         .route("/v1/worker/jobs/claim", post(claim_worker_job))
         .route("/v1/worker/jobs/{id}", get(read_worker_job))
+        .route("/v1/worker/jobs/{id}/confirm", post(confirm_worker_job))
         .route("/v1/worker/jobs/{id}/complete", post(complete_worker_job))
         .layer(DefaultBodyLimit::max(1024))
         .merge(crate::step_import::routes())
         .layer(middleware::from_fn(no_store))
         .with_state(store.clone());
-    router_with_services(store, python, None, None)
+    router_with_services(store, python, None, slicer)
         .merge(worker_routes)
-        .layer(Extension(RemoteMode))
+        .layer(Extension(provider))
+        .layer(Extension(RemoteMode {
+            local_initial: decision.is_none(),
+            initial_decision: decision,
+        }))
 }
 
 async fn claim_worker_job(
@@ -141,6 +186,16 @@ async fn read_worker_job(
     ))
 }
 
+async fn confirm_worker_job(
+    State(store): State<Arc<Store>>,
+    Path(id): Path<String>,
+    Body(input): Body<remote_worker::ConfirmInput>,
+) -> Result<Json<Value>> {
+    Ok(Json(
+        run(store, move |s| remote_worker::confirm(s, &id, input)).await?,
+    ))
+}
+
 async fn complete_worker_job(
     State(store): State<Arc<Store>>,
     Path(id): Path<String>,
@@ -159,6 +214,7 @@ fn router_with_worker(
 ) -> Router {
     Router::new()
         .merge(print_queue_routes())
+        .merge(slice_tasks::routes())
         .merge(release_routes())
         .merge(crate::projects::routes())
         .merge(crate::message_files::routes())
@@ -177,7 +233,10 @@ fn router_with_worker(
         )
         .route("/health", get(|| async { Json(json!({"status":"ok"})) }))
         .route("/v1/sessions", post(create_session))
-        .route("/v1/sessions/{id}", get(read_session))
+        .route(
+            "/v1/sessions/{id}",
+            get(read_session).layer(middleware::from_fn(no_store)),
+        )
         .route("/v1/sessions/{id}/attempts", post(start_attempt))
         .route("/v1/sessions/{id}/managed-attempts", post(start_managed))
         .route("/v1/sessions/{id}/source-edits", post(start_source_edit))
@@ -207,18 +266,24 @@ fn router_with_worker(
         )
         .route("/v1/sessions/{id}/previews", get(list_previews))
         .route("/v1/sessions/{id}/events", get(list_events))
+        .route("/v1/sessions/{id}/events/stream", get(event_stream::http))
+        .route("/v1/sessions/{id}/events/ws", get(event_stream::socket))
+        .route("/v1/sessions/{id}/events/sse", get(event_stream::sse))
         .route(
             "/v1/sessions/{id}/messages",
             get(list_messages).post(send_message),
         )
-        .route("/v1/attempts/{id}", get(read_attempt))
+        .route(
+            "/v1/attempts/{id}",
+            get(read_attempt).layer(middleware::from_fn(no_store)),
+        )
         .route("/v1/attempts/{id}/checkpoint", post(checkpoint))
         .route("/v1/attempts/{id}/resume", post(resume_attempt))
         .route("/v1/attempts/{id}/replace-agent", post(replace_managed))
         .route("/v1/attempts/{id}/finish", post(finish))
         .route(
             "/v1/sessions/{sid}/attempts/{aid}/stop",
-            post(stop_managed_attempt),
+            post(stop_attempt).layer(middleware::from_fn(no_store)),
         )
         .route("/v1/attempts/{id}/previews", post(add_preview))
         .route("/v1/attempts/{id}/events", post(append_event))
@@ -372,8 +437,26 @@ async fn create_session(
 async fn read_session(
     State(s): State<Arc<Store>>,
     Extension(supervisor): Extension<Option<Arc<AgentSupervisor>>>,
+    remote: Option<Extension<RemoteMode>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>> {
+    if let Some(Extension(mode)) = remote {
+        return run(s, move |s| {
+            // Read the session and its Worker capabilities from one snapshot.
+            let mut conn = s.connection()?;
+            let tx = conn.transaction()?;
+            let mut session = model_job::read_session(s, &tx, &id)?;
+            if mode.local_initial
+                && crate::message_source::local_target(&tx, &id, &session)?.is_some()
+            {
+                session["local_initial_available"] = json!(true);
+            }
+            tx.commit()?;
+            Ok(session)
+        })
+        .await
+        .map(Json);
+    }
     let mut session = run(s, move |s| s.session(&id)).await?;
     if supervisor.is_some() {
         session["sample_recess_edit_available"] = json!(true);
@@ -386,10 +469,20 @@ async fn read_session(
     }
     Ok(Json(session))
 }
-async fn read_attempt(State(s): State<Arc<Store>>, Path(id): Path<String>) -> Result<Json<Value>> {
-    Ok(Json(with_edit_details(
-        run(s, move |s| s.attempt(&id)).await?,
-    )))
+async fn read_attempt(
+    State(s): State<Arc<Store>>,
+    provider: Option<Extension<crate::provider::Provider>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    let attempt = run(s, move |s| {
+        if let Some(Extension(provider)) = provider {
+            model_job::read_attempt(s, &id, &provider)
+        } else {
+            s.attempt(&id)
+        }
+    })
+    .await?;
+    Ok(Json(with_edit_details(attempt)))
 }
 
 fn with_edit_details(mut attempt: Value) -> Value {
@@ -437,15 +530,31 @@ fn with_edit_details(mut attempt: Value) -> Value {
     }
     if let Some(need) = pending_clarification(&attempt).filter(|need| need.is_initial_project()) {
         attempt["state"] = json!("awaiting_input");
-        attempt["initial_project"] =
-            json!({"clarification": {"need": need, "message": need.question()}});
+        let checkpoint = &attempt["checkpoint"];
+        let mut clarification = json!({"need":need, "message":need.question()});
+        if checkpoint["provider_tool"].is_string()
+            || checkpoint["local_initial"]
+                .as_str()
+                .is_some_and(crate::message_source::local_recipe)
+        {
+            clarification["message"] = checkpoint["question"].clone();
+            clarification["missing"] = checkpoint["missing"].clone();
+        }
+        attempt["initial_project"] = json!({"clarification":clarification});
     } else if let Some(need) = pending_clarification(&attempt).filter(|need| need.is_source()) {
         attempt["state"] = json!("awaiting_input");
         if attempt["source_dialogue"].is_null() {
             attempt["source_dialogue"] = json!({});
         }
-        attempt["source_dialogue"]["clarification"] =
-            json!({"need":need, "message":need.question()});
+        let question = if need == ClarificationNeed::SourceQuestion {
+            attempt["source_dialogue"]["message_id"] = attempt["checkpoint"]["message_id"].clone();
+            attempt["checkpoint"]["question"]
+                .as_str()
+                .unwrap_or(need.question())
+        } else {
+            need.question()
+        };
+        attempt["source_dialogue"]["clarification"] = json!({"need":need, "message":question});
     }
     attempt
 }
@@ -529,17 +638,22 @@ async fn read_editable_parameters(
     remote: Option<Extension<RemoteMode>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>> {
-    let mut result = run(store, move |s| s.editable_parameters(&id)).await?;
-    result["manual_rebuild_available"] = json!(if remote.is_some() {
-        result["profile"] == RECESS_PARAMETER_PROFILE
-    } else {
-        supervisor.is_some_and(|manager| {
-            !result["profile"].is_null()
-                && (result["profile"] != crate::source_parameters::PROFILE
-                    || manager.scripted_replay())
-        })
-    });
-    Ok(Json(result))
+    run(store, move |s| {
+        let mut result = s.editable_parameters(&id)?;
+        result["manual_rebuild_available"] = json!(if remote.is_some() {
+            result["profile"] == RECESS_PARAMETER_PROFILE
+                || (result["profile"] == crate::source_parameters::PROFILE
+                    && remote_worker::washer_base(s, &*s.connection()?, &id, None)?.is_some())
+        } else {
+            supervisor.is_some_and(|manager| {
+                !result["profile"].is_null()
+                    && (result["profile"] != crate::source_parameters::PROFILE
+                        || manager.scripted_replay())
+            })
+        });
+        Ok(Json(result))
+    })
+    .await
 }
 
 async fn start_parameter_edit(
@@ -547,38 +661,41 @@ async fn start_parameter_edit(
     Extension(supervisor): Extension<Option<Arc<AgentSupervisor>>>,
     remote: Option<Extension<RemoteMode>>,
     Path(id): Path<String>,
-    Body(input): Body<StartParameterEdit>,
+    Body(input): Body<ParameterSubmission<StartParameterEdit>>,
 ) -> Result<impl IntoResponse> {
-    if remote.is_some() {
-        return Ok((
-            StatusCode::CREATED,
-            Json(run(store, move |s| remote_worker::enqueue(s, &id, input)).await?),
-        ));
-    }
-    let supervisor = supervisor
-        .ok_or_else(|| Error::new(503, "agents_disabled", "Managed Agents are not configured"))?;
-    let sid = id.clone();
-    let goal = run(store, move |s| s.parameter_edit_goal(&sid, input)).await?;
-    if !supervisor.scripted_replay() && crate::source_edit::SourceGoal::read(&goal.goal).is_some() {
-        return Err(Error::new(
-            503,
-            "source_edit_disabled",
-            "Enable managed local scripted replay",
-        ));
-    }
-    Ok((StatusCode::CREATED, Json(supervisor.start(id, goal).await?)))
+    let (created, row) = if remote.is_some() {
+        run(store, move |s| remote_worker::enqueue(s, &id, input)).await?
+    } else {
+        let supervisor = supervisor.ok_or_else(|| {
+            Error::new(503, "agents_disabled", "Managed Agents are not configured")
+        })?;
+        supervisor.start_parameters(id, input).await?
+    };
+    Ok((
+        if created {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
+        Json(row),
+    ))
 }
 
 async fn correct_parameter_edit(
     Extension(supervisor): Extension<Option<Arc<AgentSupervisor>>>,
     Path(id): Path<String>,
-    Body(input): Body<CorrectParameterEdit>,
+    Body(input): Body<ParameterSubmission<CorrectParameterEdit>>,
 ) -> Result<impl IntoResponse> {
     let supervisor = supervisor
         .ok_or_else(|| Error::new(503, "agents_disabled", "Managed Agents are not configured"))?;
+    let (created, row) = supervisor.submit_parameter_correction(id, input).await?;
     Ok((
-        StatusCode::CREATED,
-        Json(supervisor.correct_parameters(id, input).await?),
+        if created {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
+        Json(row),
     ))
 }
 
@@ -641,11 +758,27 @@ async fn resume_attempt(
         Json(run(s, move |s| s.resume_attempt(&id, input)).await?),
     ))
 }
-async fn stop_managed_attempt(
+async fn stop_attempt(
+    State(store): State<Arc<Store>>,
     Extension(supervisor): Extension<Option<Arc<AgentSupervisor>>>,
+    remote: Option<Extension<RemoteMode>>,
     Path((sid, aid)): Path<(String, String)>,
-    Body(input): Body<StopAttempt>,
+    Body(raw): Body<Box<serde_json::value::RawValue>>,
 ) -> Result<impl IntoResponse> {
+    // Derived struct deserialization also accepts positional arrays. Require
+    // an explicit revision key and keep duplicate-field checking on the wire.
+    if !raw.get().trim_start().starts_with('{') {
+        return Err(Error::invalid("Stop requires an input_revision object"));
+    }
+    let input: StopAttempt =
+        serde_json::from_str(raw.get()).map_err(|err| Error::invalid(err.to_string()))?;
+    if remote.is_some() {
+        let receipt = run(store, move |s| {
+            model_job::stop(s, &sid, &aid, input.input_revision)
+        })
+        .await?;
+        return Ok((StatusCode::OK, Json(receipt)));
+    }
     let supervisor = supervisor
         .ok_or_else(|| Error::new(503, "agents_disabled", "Managed Agents are not configured"))?;
     let receipt = supervisor
@@ -669,12 +802,24 @@ async fn finish(
 async fn add_preview(
     State(s): State<Arc<Store>>,
     Path(id): Path<String>,
+    remote: Option<Extension<RemoteMode>>,
+    headers: axum::http::HeaderMap,
     Body(input): Body<PreviewInput>,
 ) -> Result<impl IntoResponse> {
-    Ok((
-        StatusCode::CREATED,
-        Json(run(s, move |s| s.add_preview(&id, input)).await?),
-    ))
+    let owner = headers
+        .get("x-marker-worker-id")
+        .map(|value| value.to_str().map(str::to_owned))
+        .transpose()
+        .map_err(|_| Error::invalid("Invalid Worker identity"))?;
+    let preview = run(s, move |s| match (remote, owner) {
+        (Some(_), Some(owner)) => s.archive_worker_initial(&id, input, &owner),
+        (_, Some(_)) => Err(Error::invalid(
+            "Worker publication requires single-worker mode",
+        )),
+        _ => s.add_preview(&id, input),
+    })
+    .await?;
+    Ok((StatusCode::CREATED, Json(preview)))
 }
 async fn read_preview(State(s): State<Arc<Store>>, Path(id): Path<String>) -> Result<Json<Value>> {
     Ok(Json(run(s, move |s| s.preview(&id)).await?))
@@ -1147,18 +1292,11 @@ async fn start_slice(
     State(store): State<Arc<Store>>,
     Extension(slicer): Extension<Option<Arc<Slicer>>>,
     Path(id): Path<String>,
-    Body(plan): Body<SlicePlan>,
+    Body(input): Body<SliceRequest>,
 ) -> Result<impl IntoResponse> {
-    let slicer = slicer.ok_or_else(|| {
-        Error::new(
-            503,
-            "slicer_disabled",
-            "Bambu Studio slicing is not configured",
-        )
-    })?;
     Ok((
         StatusCode::ACCEPTED,
-        Json(slicer.start(store, id, plan).await?),
+        Json(Slicer::start(slicer, store, id, input).await?),
     ))
 }
 
@@ -1323,20 +1461,95 @@ async fn download_queued_artifact(
     Ok(response)
 }
 
+type WorkerChat = (
+    Option<Extension<RemoteMode>>,
+    Option<Extension<crate::provider::Provider>>,
+);
+
+type ChatServices = (
+    Extension<Option<Arc<CadWorker>>>,
+    Extension<Option<Arc<AgentSupervisor>>>,
+);
+
 async fn send_message(
     State(store): State<Arc<Store>>,
-    Extension(worker): Extension<Option<Arc<CadWorker>>>,
+    (Extension(worker), Extension(supervisor)): ChatServices,
     Path(id): Path<String>,
-    Extension(supervisor): Extension<Option<Arc<AgentSupervisor>>>,
+    (remote, provider): WorkerChat,
+    headers: axum::http::HeaderMap,
     Body(input): Body<MessageInput>,
 ) -> Result<impl IntoResponse> {
-    let (created, message) = conversation::send(store, worker, id, input, supervisor).await?;
+    if input.file_action.is_some() {
+        if remote.is_some() || supervisor.as_ref().is_none_or(|s| s.scripted_replay()) {
+            return Err(Error::new(
+                403,
+                "managed_required",
+                "请使用本机受管工作台导入 FreeCAD 工程或构建源码。",
+            ));
+        }
+        crate::provider::Provider::authorize_file(provider.as_ref().map(|p| &p.0), &headers)?;
+    }
+    // Never downgrade a failed or expired provider authorization to a local recipe.
+    if input.local_initial.is_some()
+        && (headers.contains_key("x-provider-version")
+            || headers.contains_key("x-workbench-access")
+            || !remote.as_ref().is_some_and(|r| r.0.local_initial))
+    {
+        return Err(crate::message_source::local_unavailable());
+    }
+    let config = if input.local_initial.is_some() || input.file_action.is_some() {
+        None
+    } else {
+        provider
+            .map(|Extension(p)| p.selected(&headers))
+            .transpose()?
+            .flatten()
+    };
+    let (created, message) = if let Some(Extension(mode)) = remote {
+        tokio::spawn(async move {
+            let (created, record) = conversation::send_with_remote(
+                store.clone(),
+                worker,
+                id,
+                input,
+                supervisor,
+                Some(mode),
+                config.clone(),
+            )
+            .await?;
+            if created
+                && let Some(c) = config
+                && (record["source_dispatch"]["base_preview_id"].is_null()
+                    || record["source_dispatch"]["decision"] == "provider_parameter")
+                && let Some(aid) = record["source_dispatch"]["attempt_id"].as_str()
+            {
+                crate::provider::dispatch(
+                    store,
+                    aid.to_owned(),
+                    c,
+                    !record["source_dispatch"]["base_preview_id"].is_null(),
+                )
+                .await?;
+            }
+            Ok::<_, Error>((created, record))
+        })
+        .await
+        .map_err(|_| Error::internal("Provider task interrupted"))??
+    } else if config.is_some() {
+        conversation::send_with_remote(store, worker, id, input, supervisor, None, config).await?
+    } else {
+        conversation::send(store, worker, id, input, supervisor).await?
+    };
+    Ok(message_response(created, message))
+}
+
+fn message_response(created: bool, message: Value) -> (StatusCode, Json<Value>) {
     let status = if created {
         StatusCode::CREATED
     } else {
         StatusCode::OK
     };
-    Ok((status, Json(message)))
+    (status, Json(message))
 }
 
 async fn project_observation(

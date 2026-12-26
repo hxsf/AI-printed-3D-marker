@@ -44,7 +44,8 @@ const toolHelp = (tool: ModelTool) => tool.mode === 'move'
   ? { auto: '左拖平移 · 右拖旋转 · 滚轮缩放', orbit: '拖动旋转 · 滚轮缩放', pan: '拖动平移 · 滚轮缩放', zoom: '拖动或滚轮缩放' }[tool.motion]
   : tool.mode === 'ink' ? ({ lasso: '拖动圈出区域', brush: '拖动画线', text: '点选文字位置', arrow: '拖动确定箭头方向' }[tool.drawing])
   : tool.mode === 'loop' ? '点选 CAD 边以查找闭环'
-  : tool.mode === 'measure' ? (tool.method === 'diameter' ? '点选 CAD 圆边' : '依次点选两个位置')
+  : tool.mode === 'measure' ? (tool.method === 'diameter' ? '点选 CAD 圆边'
+    : tool.method === 'gap' ? '最短距离 · 依次选两个不同的面或边' : '依次点选两个位置')
   : `${tool.mode === 'mark' ? '标注' : '选择'} · ${{ auto: '点／边／面', point: '几何点', face: '表面', edge: '边', part: '零件' }[tool.kind]}`
 
 export function ModelViewport({
@@ -60,6 +61,8 @@ export function ModelViewport({
   onPick?: (selection: Selection | null) => void; onPose?: (pose: CameraPose) => void
   onViewport?: (aspect: number) => void
 }) {
+  const previewId = preview.id
+  const label = previewName(preview)
   const selection = requestedSelection?.reference.preview_id === preview.id &&
     preview.geometry_refs.some(reference => reference.kind === requestedSelection.reference.kind &&
       reference.entity_id === requestedSelection.reference.entity_id) ? requestedSelection : null
@@ -184,7 +187,7 @@ export function ModelViewport({
   const [first, second] = marks.measurement
   const glb = preview.snapshot?.artifacts.find(item => item.name === 'model.glb')
   const content = <div className={`model-stage ${mini ? 'model-mini' : ''}`} data-state={result.state}>
-    <div className="model-canvas" data-preview-id={preview.id} data-explosion={explosion} ref={mount}
+    <div className="model-canvas" data-preview-id={previewId} data-explosion={explosion} ref={mount}
       data-hover-reference={hover?.reference.entity_id} data-hover-anchor={hover?.point?.join(',')} data-hover-kind={hover?.snap}
       data-pick-reference={confirmed?.reference.entity_id} data-pick-anchor={confirmed?.point?.join(',')} data-pick-kind={confirmed?.snap}/>
     {result.state === 'loading' && <ViewportMessage title="正在加载模型…"/>}
@@ -231,10 +234,10 @@ export function ModelViewport({
       </span>}
       {result.state === 'ready' && <span className="coordinates">{readout ? readout.map((v, i) =>
         `${'XYZ'[i]} ${v.toFixed(2)}`).join('  ·  ') + ' mm' : `${explosion ? '原模型尺寸 · ' : ''}${extent?.map(v => Number(v.toFixed(2))).join(' × ')} mm`}</span>}
-      <span className="status-source" title={previewName(preview)}>{previewName(preview)}</span>
+      <span className="status-source" title={label}>{label}</span>
     </>}>
     <InkFrame input={!explosion && result.state === 'ready' && glb ? ink : undefined} replay={inkReplay} replayReady={result.state === 'ready'}
-      snap={location => scene.current?.snapAt(location)} frameKey={`${preview.id}/${JSON.stringify(pose)}/${hiddenParts?.join(',') ?? ''}`} capture={() => scene.current && glb ?
+      snap={location => scene.current?.snapAt(location)} frameKey={`${previewId}/${JSON.stringify(pose)}/${hiddenParts?.join(',') ?? ''}`} capture={() => scene.current && glb ?
         { kind: 'model', pose: scene.current.pose(), glb_sha256: glb.sha256,
             hidden_parts: hiddenParts?.length ? [...hiddenParts] : undefined } : undefined}>
       {content}

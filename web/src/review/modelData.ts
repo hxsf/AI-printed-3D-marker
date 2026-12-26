@@ -82,6 +82,11 @@ async function parseModel(preview: Preview, signal: AbortSignal) {
   const [index, bytes] = await Promise.all([loadIndex(preview, signal), loadGlb(preview, signal)])
   if (signal.aborted) throw signal.reason
   if (index.schema !== 'cad-geometry-index/v1' || !sameIdentity(identity, index.identity)) throw invalid()
+  // A single solid omits parts. An explicit list always declares an assembly.
+  const ids = index.parts
+  if (ids !== undefined && (!Array.isArray(ids) || ids.length < 2 || ids.length > 128 ||
+    new Set(ids).size !== ids.length || ids.some(id => typeof id !== 'string' || !id || id === identity.part_id))) throw invalid()
+  const partIds = ids ?? [identity.part_id]
 
   const gltf = await new GLTFLoader().parseAsync(bytes, '')
   const sceneSpecs: { name: string; nodes: number[] }[] = gltf.parser.json.scenes
@@ -94,9 +99,10 @@ async function parseModel(preview: Preview, signal: AbortSignal) {
   ]))
   const edges: LineSegments[] = []
   const lookup = new Map<string, Mesh | LineSegments>()
-  const apiRefs = new Set(preview.geometry_refs.map(ref => `${ref.kind}/${ref.entity_id}`))
-  const apiParts = new Set(preview.geometry_refs.filter(ref => ref.kind === 'part').map(ref => ref.entity_id))
-  const parts = new Set(index.parts ?? [identity.part_id])
+  const refs = preview.geometry_refs
+  const apiRefs = new Set(refs.map(ref => `${ref.kind}/${ref.entity_id}`))
+  const apiParts = new Set(refs.filter(ref => ref.kind === 'part').map(ref => ref.entity_id))
+  const parts = new Set(partIds)
   let valid = Boolean(scene && scene.children.length === sceneSpecs[sceneIndex].nodes.length &&
     apiParts.size === parts.size && [...parts].every(part => apiParts.has(part)))
   const geometries = new Set<Mesh['geometry']>()
@@ -142,7 +148,7 @@ async function parseModel(preview: Preview, signal: AbortSignal) {
   const center = bounds.getCenter(new Vector3())
   const extent = bounds.getSize(new Vector3())
   const canExplode = scene.matrixWorld.equals(new Matrix4()) &&
-    lookup.size === preview.geometry_refs.filter(ref => ref.kind === 'face' || ref.kind === 'edge').length
+    lookup.size === refs.filter(ref => ref.kind === 'face' || ref.kind === 'edge').length
   let mesh: ReturnType<typeof packSectionMesh> | undefined
   return { index, faces, edges, edgeTypes, identity, bounds, center, extent, canExplode, dispose,
     sectionMesh: () => mesh ??= packSectionMesh(faces) }

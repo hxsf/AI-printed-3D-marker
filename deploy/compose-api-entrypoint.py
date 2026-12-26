@@ -38,10 +38,14 @@ def main():
     validate_revision(os.environ.get('MARKER_IMAGE_TAG', ''))
     prepare_volume()
     READY.unlink(missing_ok=True)
-    child = subprocess.Popen([
+    command = [
         '/app/bin/marker-api', '--single-worker', '--web-dir', '/app/web/dist',
         '--cad-python', sys.executable, '--data-dir', str(DATA), '--bind', '0.0.0.0:3000',
-    ], cwd='/app')
+    ]
+    decision = os.environ.get('MARKER_WORKER_INITIAL_PROJECT_DECISION', '').strip()
+    if decision:
+        command.extend(['--worker-initial-project-decision', decision])
+    child = subprocess.Popen(command, cwd='/app')
 
     def stop(_signum=None, _frame=None):
         READY.unlink(missing_ok=True)
@@ -69,7 +73,8 @@ def main():
             '--registry', str(DATA / 'workbench-sessions.json'), '--create-project',
         ], check=True, timeout=90)
         READY.write_text('public-samples-ready\n')
-        print('Single-worker ready: public B edits and read-only STEP sessions; no LLM, source/first-project modeling or slicing.', flush=True)
+        print("Single-worker ready: public B edits, read-only STEP sessions, "
+              f"offline first project {'enabled' if decision else 'disabled'}.", flush=True)
         return child.wait()
     finally:
         stop()

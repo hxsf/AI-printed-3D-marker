@@ -9,6 +9,8 @@ mod source;
 mod source_loop;
 #[path = "cad_agent/source_policy.rs"]
 mod source_policy;
+#[path = "cad_agent/worker_initial.rs"]
+mod worker_initial;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use marker_m1::contract::{
     ManualRecessGoal, ProgressStage, RECESS_COMMAND, RecessGoal, manual_recess_value,
@@ -101,6 +103,8 @@ fn run() -> Result<bool> {
     let mut python = "python3".to_owned();
     let mut pause_after = None;
     let mut initial_project_decision = None;
+    let mut worker_initial_project = false;
+    let mut worker_id = None;
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -117,6 +121,10 @@ fn run() -> Result<bool> {
             }
             "--attempt" => attempt_id = Some(args.next().ok_or("--attempt requires an ID")?),
             "--python" => python = args.next().ok_or("--python requires an interpreter")?,
+            "--worker-initial-project" => worker_initial_project = true,
+            "--worker-id" => {
+                worker_id = Some(args.next().ok_or("--worker-id requires an ID")?);
+            }
             "--initial-project-decision" => {
                 initial_project_decision = Some(PathBuf::from(
                     args.next()
@@ -134,7 +142,7 @@ fn run() -> Result<bool> {
             }
             "--help" | "-h" => {
                 println!(
-                    "cad-agent --api URL --attempt ID [--api-socket PATH --workspace PATH] [--python PYTHON] [--initial-project-decision EXEC] [--pause-after planned|built|source-patch]"
+                    "cad-agent --api URL --attempt ID [--api-socket PATH --workspace PATH] [--python PYTHON] [--initial-project-decision EXEC] [--pause-after planned|built|source-patch]\nSingle-worker initial project: --worker-initial-project --worker-id UUID --workspace PATH (no socket, decision executable or pause)"
                 );
                 return Ok(true);
             }
@@ -142,6 +150,16 @@ fn run() -> Result<bool> {
         }
     }
 
+    if worker_initial_project {
+        if api_socket.is_some() || initial_project_decision.is_some() || pause_after.is_some() {
+            return Err("Worker initial projects cannot use managed execution options".into());
+        }
+        if worker_id.is_none() || workspace_override.is_none() {
+            return Err("Worker initial projects require --worker-id and --workspace".into());
+        }
+    } else if worker_id.is_some() {
+        return Err("--worker-id requires --worker-initial-project".into());
+    }
     let mut client = Client::builder().timeout(Duration::from_secs(30));
     if let Some(socket) = api_socket {
         client = client.unix_socket(socket);
@@ -153,10 +171,19 @@ fn run() -> Result<bool> {
             .to_owned(),
         client: client.build()?,
     };
-    let attempt_path = format!(
-        "/v1/attempts/{}",
-        attempt_id.ok_or("--attempt is required")?
-    );
+    let attempt_id = attempt_id.ok_or("--attempt is required")?;
+    if worker_initial_project {
+        return worker_initial::run(
+            &api,
+            &attempt_id,
+            worker_id.as_deref().ok_or("Missing worker ID")?,
+            workspace_override
+                .as_deref()
+                .ok_or("Missing worker workspace")?,
+            &python,
+        );
+    }
+    let attempt_path = format!("/v1/attempts/{attempt_id}");
     let attempt: Attempt = api.get(&attempt_path)?.json()?;
     if attempt.state != "running" {
         return Err("Attempt must be running".into());
@@ -166,6 +193,19 @@ fn run() -> Result<bool> {
     if ProjectDialogue::read(&attempt.goal).is_some() {
         if attempt.base_preview_id.is_some() {
             return Err("Initial project dialogue must not have a base preview".into());
+        }
+        if let Some(root) = attempt
+            .checkpoint
+            .as_ref()
+            .and_then(marker_m1::source_project::ManagedRoot::read)
+        {
+            return source::run_files(
+                &api,
+                &attempt_path,
+                attempt.input_revision,
+                &workspace,
+                root.files(),
+            );
         }
         let project = if let Some(checkpoint) = attempt.checkpoint.as_ref() {
             Some(accepted_project(checkpoint).ok_or("Invalid initial project checkpoint")?)

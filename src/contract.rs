@@ -36,10 +36,17 @@ pub enum ClarificationNeed {
     Target,
     Depth,
     ValidDepth,
+    SourceQuestion,
     SourceTargets,
     SourceOpeningValue,
     SourceBoreValue,
     SourceBoreScope,
+    SourceWasherDiameter,
+    SourceWasherCommand,
+    SourceWasherParameter,
+    SourceWasherThickness,
+    SourcePocketDepth,
+    SourcePocketIncrement,
     SourceLayout,
     SourceUnchanged,
     InitialProjectDimensions,
@@ -53,12 +60,29 @@ impl ClarificationNeed {
     pub(crate) fn is_source(self) -> bool {
         matches!(
             self,
-            Self::SourceTargets
+            Self::SourceQuestion
+                | Self::SourceTargets
                 | Self::SourceOpeningValue
                 | Self::SourceBoreValue
                 | Self::SourceBoreScope
+                | Self::SourceWasherDiameter
+                | Self::SourceWasherCommand
+                | Self::SourceWasherParameter
+                | Self::SourceWasherThickness
+                | Self::SourcePocketDepth
+                | Self::SourcePocketIncrement
                 | Self::SourceLayout
                 | Self::SourceUnchanged
+        )
+    }
+
+    pub(crate) fn is_parameter_question(self) -> bool {
+        matches!(
+            self,
+            Self::SourceWasherParameter
+                | Self::SourceWasherThickness
+                | Self::SourcePocketDepth
+                | Self::SourcePocketIncrement
         )
     }
 
@@ -71,6 +95,7 @@ impl ClarificationNeed {
             Self::ValidDepth => {
                 "目标孔深是多少？请给出大于 0 mm、小于 6 mm 且不同于原孔深 1.8 mm 的值。"
             }
+            Self::SourceQuestion => "请补充本次建模所需的信息。",
             Self::SourceTargets => {
                 "要修改开口半径、通孔半径，还是两者？请给出带 mm 的绝对值。公开 B 样件支持开口 10–15 mm、通孔 1.2–2.2 mm。"
             }
@@ -83,6 +108,20 @@ impl ClarificationNeed {
             Self::SourceBoreScope => {
                 "现有公开 B 样件的 hole_radius 会同时改变四个通孔及相连的三个锥形孔口。只勾选一个孔不代表同意改四个；当前离线流程不能可靠地只改这个孔。若确认全部修改，请在同一条消息中回复「四个都改，通孔半径改为 1.9 mm」（半径范围 1.2–2.2 mm）。"
             }
+            Self::SourceWasherDiameter => {
+                "这次只改方垫片的中心通孔。目标直径是多少？请给出 2 mm 到边长减 4 mm 之间的绝对值，最多两位小数，例如「孔径改为 8.8 mm」。"
+            }
+            Self::SourceWasherCommand => {
+                "这次只修改方垫片的中心通孔吗？请单独写明孔径和绝对值，例如「孔径改为 8.8 mm」。只回复数字无法确认修改范围。"
+            }
+            Self::SourceWasherParameter => {
+                "请从所选版本的参数面板中指定一项，写明参数名称和带 mm 的目标绝对值。"
+            }
+            Self::SourceWasherThickness => {
+                "要把所选方垫片的厚度改到多少？请给出 1–30 mm 的绝对值，最多两位小数，例如「5 mm」。"
+            }
+            Self::SourcePocketDepth => "所选盲槽要加深到多少毫米？请给出目标槽深。",
+            Self::SourcePocketIncrement => "要在所选版本上再加深多少毫米？",
             Self::SourceLayout => {
                 "选定版本没有可唯一识别的样件参数。请选带开口和通孔参数的公开 B 样件预览，或补充要修改的位置。"
             }
@@ -227,7 +266,30 @@ pub struct ParameterEdit {
     pub value: f64,
 }
 
+// Only the manual HTTP entry points accept a browser submission identity.
+// Message decisions and confirmations share the edit, never this envelope.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ParameterSubmission<T> {
+    #[serde(default, deserialize_with = "parameter_submission_id")]
+    pub submission_id: Option<String>,
+    #[serde(flatten)]
+    pub edit: T,
+}
+
+fn parameter_submission_id<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    if !uuid::Uuid::parse_str(&value).is_ok_and(|id| !id.is_nil() && id.to_string() == value) {
+        return Err(serde::de::Error::custom(
+            "Invalid parameter submission UUID",
+        ));
+    }
+    Ok(Some(value))
+}
+
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct StartParameterEdit {
     pub expected_input_revision: i64,
@@ -235,7 +297,7 @@ pub struct StartParameterEdit {
     pub parameter: ParameterEdit,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CorrectParameterEdit {
     pub input_revision: i64,
@@ -360,6 +422,14 @@ pub enum CadReviewInput {
     },
     MeasureDistance {
         points: [MeasurementPick; 2],
+    },
+    MeasureGap {
+        references: [GeometryReference; 2],
+    },
+    // Only the managed planner may supply the two archived part IDs.
+    #[serde(skip)]
+    PartInterference {
+        parts: [String; 2],
     },
     MeasureCircle {
         edge: GeometryReference,

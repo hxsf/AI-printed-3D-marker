@@ -60,7 +60,7 @@ class QueueHTTP(SlicingHTTP):
             self.assertEqual(item["binding"]["artifacts"][name],
                              {"sha256": digest, "byte_length": len(expected)})
 
-    def check_binding(self, item, preview, approval, ready, selection):
+    def check_binding(self, item, preview, approval, ready, selection, *, plates=2):
         b = item["binding"]
         self.assertEqual(b["session_id"], preview["session_id"])
         self.assertEqual(b["model_uid"], preview["model_uid"])
@@ -69,7 +69,7 @@ class QueueHTTP(SlicingHTTP):
         self.assertEqual(b["selection"], selection)
         self.assertEqual(b["effective_config_sha256"], ready["result"]["artifacts"]["effective-config.json"]["sha256"])
         self.assertEqual(b["artifacts"]["sliced.3mf"]["sha256"], ready["confirm_with"]["sliced_3mf_sha256"])
-        self.assertEqual([b["artifacts"][f"plate_{n}.gcode"]["sha256"] for n in (1, 2)],
+        self.assertEqual([b["artifacts"][f"plate_{n}.gcode"]["sha256"] for n in range(1, plates + 1)],
                          ready["confirm_with"]["plate_gcode_sha256"])
         self.assertEqual(item["state"], "pending")
         self.assertTrue(item["printable"])

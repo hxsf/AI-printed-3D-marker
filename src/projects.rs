@@ -217,21 +217,21 @@ fn project(conn: &Connection, pid: &str) -> Result<Value> {
     .ok_or_else(Error::missing)
 }
 
-// A data-only origin has an immutable STEP artifact and no program source.
+// A data-only origin has an immutable STEP or FCStd artifact and no program source.
 // Check the immutable initial preview, not a mutable current pointer.
 // Ordinary source-backed producers may also export STEP.
-fn step_origin(conn: &Connection, sid: &str) -> Result<Option<Value>> {
+fn frozen_origin(conn: &Connection, sid: &str) -> Result<Option<Value>> {
     let origin = conn
         .query_row(
-            "SELECT p.id,a.sha256,length(a.content),b.manifest_sha256
+            "SELECT p.id,a.sha256,length(a.content),b.manifest_sha256,a.name
              FROM previews p
              JOIN preview_snapshots b ON b.preview_id=p.id
-             JOIN snapshot_artifacts a ON a.preview_id=p.id AND a.name='origin.step'
+             JOIN snapshot_artifacts a ON a.preview_id=p.id AND a.name IN ('origin.step','origin.FCStd')
              WHERE p.session_id=?1 AND p.input_revision=1 AND p.source_python=''",
             [sid],
             |r| {
                 Ok(json!({
-                    "kind": "frozen_step",
+                    "kind": if r.get::<_, String>(4)? == "origin.FCStd" { "frozen_fcstd" } else { "frozen_step" },
                     "read_only": true,
                     "preview_id": r.get::<_, String>(0)?,
                     "sha256": r.get::<_, String>(1)?,
@@ -266,7 +266,7 @@ fn member(conn: &Connection, pid: &str, sid: &str) -> Result<Value> {
     if let Some(status) = crate::step_import::status(conn, sid)? {
         row["step_import"] = status;
     }
-    if let Some(origin) = step_origin(conn, sid)? {
+    if let Some(origin) = frozen_origin(conn, sid)? {
         row["origin"] = origin;
     }
     Ok(row)
@@ -406,6 +406,7 @@ impl Store {
             }
             let saved = member(&tx, project_id, &sid)?;
             if saved.get("step_import").is_some()
+                || saved["origin"]["kind"] != "frozen_step"
                 || saved["origin"]["sha256"] != snapshot.manifest["source"]["sha256"]
             {
                 return Err(conflict());
@@ -506,7 +507,26 @@ pub(crate) fn admit_writer(
     sid: &str,
     replacement: bool,
 ) -> Result<()> {
-    if step_origin(conn, sid)?.is_some() || crate::step_import::status(conn, sid)?.is_some() {
+    admit_attempt(store, conn, sid, replacement, false)
+}
+
+pub(crate) fn admit_attempt(
+    store: &Store,
+    conn: &Connection,
+    sid: &str,
+    replacement: bool,
+    box_copy: bool,
+) -> Result<()> {
+    let origin = frozen_origin(conn, sid)?;
+    let imported = origin.as_ref().is_some_and(|o| o["kind"] == "frozen_fcstd");
+    if imported != box_copy {
+        return Err(Error::new(
+            409,
+            "frozen_fcstd",
+            "导入的 FCStd 为只读基线，不支持源码修改。",
+        ));
+    }
+    if (origin.is_some() && !box_copy) || crate::step_import::status(conn, sid)?.is_some() {
         return Err(Error::new(
             409,
             "frozen_step",

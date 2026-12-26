@@ -1,11 +1,10 @@
 //! Bound recess decisions and the opt-in local initial-project decision program.
 use marker_m1::{
     contract::{ClarificationNeed, RecessDialogue},
-    project_dialogue::ProjectDecisionInput,
+    project_dialogue::{ProjectDecisionInput, decide_local},
     source_project::ProjectGoal,
 };
-use std::{path::Path, process::Stdio, time::Duration};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use std::path::Path;
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Decision {
@@ -21,39 +20,10 @@ pub(super) fn initial_project(
 ) -> super::Result<Option<ProjectGoal>> {
     let path = format!("{attempt_path}/initial-project-decision");
     let observation = api.get(&path)?.bytes()?;
-    let output = tokio::runtime::Builder::new_current_thread()
+    let decision = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
-        .block_on(async {
-            tokio::time::timeout(Duration::from_secs(15), async {
-                let mut child = tokio::process::Command::new(executable)
-                    .env_clear()
-                    .env("PATH", "/usr/local/bin:/usr/bin:/bin")
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::null())
-                    .kill_on_drop(true)
-                    .spawn()?;
-                let mut input = child.stdin.take().unwrap();
-                let mut stdout = child.stdout.take().unwrap().take(4097);
-                let mut output = Vec::new();
-                tokio::try_join!(
-                    async move {
-                        input.write_all(&observation).await?;
-                        input.shutdown().await
-                    },
-                    stdout.read_to_end(&mut output)
-                )?;
-                drop(stdout);
-                if output.len() > 4096 || !child.wait().await?.success() {
-                    return Err(std::io::Error::other("Initial project decision failed"));
-                }
-                Ok(output)
-            })
-            .await
-        })??;
-    let decision =
-        serde_json::from_slice(&output).map_err(|_| "Invalid initial project decision")?;
+        .block_on(decide_local(executable, &observation))?;
     let input = ProjectDecisionInput {
         input_revision,
         decision,

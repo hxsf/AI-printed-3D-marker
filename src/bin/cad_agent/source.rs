@@ -158,7 +158,12 @@ impl<'a> SourceWorkspace<'a> {
                 "{}{}/build-source",
                 self.api.url, self.attempt_path
             ))
-            .timeout(Duration::from_secs(150))
+            // A generated root may include a single supervised correction and rebuild.
+            .timeout(Duration::from_secs(if self.base_path.is_none() {
+                325
+            } else {
+                150
+            }))
             .json(
                 &json!({"input_revision": self.revision, "files": self.edited,
                 "tool_call_id": tool_call_id}),
@@ -176,8 +181,18 @@ pub(super) fn run_project(
     goal: ProjectGoal,
 ) -> Result<bool> {
     goal.validate().map_err(|error| error.message)?;
+    run_files(api, attempt_path, revision, workspace, goal.files())
+}
+
+pub(super) fn run_files(
+    api: &Api,
+    attempt_path: &str,
+    revision: i64,
+    workspace: &Path,
+    files: BTreeMap<String, String>,
+) -> Result<bool> {
     let mut source = SourceWorkspace::empty(api, attempt_path, revision, workspace)?;
-    for (path, text) in goal.files() {
+    for (path, text) in files {
         let create = SourceEdit::Create { path, text };
         let clock = StageClock::start();
         let bytes = source.apply(&create)?.as_bytes();

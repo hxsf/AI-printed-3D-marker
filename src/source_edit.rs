@@ -1,6 +1,6 @@
 //! Bounded source mutations shared by the trusted Agent and the API.
 use crate::{
-    contract::{ClarificationNeed, ParameterEdit, StartAttempt},
+    contract::{ClarificationNeed, GeometryReference, ParameterEdit, StartAttempt},
     snapshot::safe_name,
     source_checkpoint::{MAX_SOURCE_BYTES, SourceCheckpoint},
     source_git::{source_commit, verified_tree},
@@ -10,7 +10,7 @@ use crate::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const COMMAND: &str = "edit_cad_source";
@@ -185,6 +185,12 @@ pub struct SourceGoal {
     pub message: Option<SourceMessage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) parameter: Option<ParameterEdit>,
+    // Server-resolved ordinal into the immutable checked message, never a part ID supplied by a client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) target_pick: Option<usize>,
+    // Display only. This is not evidence of a geometric change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) model_intent: Option<String>,
 }
 
 impl SourceGoal {
@@ -200,6 +206,8 @@ impl SourceGoal {
             text: None,
             message: None,
             parameter: Some(parameter),
+            target_pick: None,
+            model_intent: None,
         }
     }
 
@@ -210,6 +218,14 @@ impl SourceGoal {
     }
 
     pub fn validate(&self) -> Result<()> {
+        if let Some(n) = self.target_pick
+            && (!(1..=16).contains(&n)
+                || self.parameter.is_some()
+                || self.text.is_some()
+                || self.edits.len() != 1)
+        {
+            return Err(unresolved_pick());
+        }
         if self.parameter.is_some()
             && (self.text.is_some() || self.message.is_some() || self.edits.len() != 1)
         {
@@ -316,6 +332,25 @@ pub fn validate_edit(edit: &SourceEdit) -> Result<()> {
     }
 }
 
+/// One inclusive window shared by the replay Agent and ordinary model calls.
+pub fn read_excerpt(file: &str, first: usize, last: usize) -> Result<(String, usize)> {
+    if first == 0 || last < first || last - first >= 64 {
+        return Err(Error::invalid("ReadSource requires 1–64 lines"));
+    }
+    let slice = file
+        .lines()
+        .skip(first - 1)
+        .take(last - first + 1)
+        .collect::<Vec<_>>();
+    let lines = slice.join("\n");
+    if slice.is_empty() || lines.len() > 12 * 1024 {
+        return Err(Error::invalid(
+            "ReadSource window is empty or exceeds 12 KiB",
+        ));
+    }
+    Ok((lines, first - 1 + slice.len()))
+}
+
 pub fn validate_source_path(path: &str) -> Result<()> {
     safe_name(path)?;
     if !path.ends_with(".py") || path.split('/').any(|part| part.starts_with('.')) {
@@ -348,70 +383,402 @@ pub(crate) enum BuildIdentity {
     Initial { root_identity: Value },
 }
 
+// Only the runner needs the ordered inventory. The model sees just the
+// checked part and its local reference, never a caller-supplied part list.
+#[derive(Serialize)]
+pub(crate) struct SelectedPart {
+    pub parts: Vec<String>,
+    pub part_id: String,
+}
+
 #[derive(Serialize)]
 pub(crate) struct ParameterDiffBase {
     pub identity: Value,
     pub brep_base64: String,
     pub brep_sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_part: Option<SelectedPart>,
 }
 
 impl ParameterDiffBase {
-    fn read(conn: &rusqlite::Connection, preview: &str, identity: &Value) -> Result<Self> {
-        let invalid = || {
-            Error::new(
-                422,
-                "parameter_diff_base",
-                "Parameter comparison requires the verified single-part base BREP",
-            )
-        };
-        let artifact =
-            |name: &str, limit: usize| -> Result<Vec<u8>> {
-                let (bytes, digest): (Vec<u8>, String) = conn.query_row(
-                "SELECT content,sha256 FROM snapshot_artifacts WHERE preview_id=?1 AND name=?2",
-                [preview, name], |row| Ok((row.get(0)?, row.get(1)?)),
-            ).optional()?.ok_or_else(invalid)?;
-                if bytes.len() > limit || crate::snapshot::hash(&bytes) != digest {
-                    return Err(invalid());
-                }
-                Ok(bytes)
-            };
-        let brep = artifact("model.brep", 4 * 1024 * 1024)?;
-        let index = artifact("geometry-index.json", 1024 * 1024)?;
-        let manifest = artifact("manifest.json", 128 * 1024)?;
-        let bound_manifest: String = conn.query_row(
-            "SELECT manifest_sha256 FROM preview_snapshots WHERE preview_id=?1",
-            [preview],
-            |row| row.get(0),
+    pub(crate) fn read(
+        conn: &rusqlite::Connection,
+        preview: &str,
+        identity: &Value,
+    ) -> Result<Self> {
+        Self::verified(conn, preview, identity, None)
+    }
+
+    // Use the server-frozen message both during planning and when the agent
+    // submits the patch. Replacing the text goal must not discard the pick.
+    pub(crate) fn managed(
+        conn: &rusqlite::Connection,
+        attempt: &str,
+        preview: &str,
+        identity: &Value,
+    ) -> Result<Self> {
+        let (tags, target): (Value, Option<usize>) = conn.query_row(
+            "SELECT m.attachments,json_extract(a.goal,'$.target_pick') FROM conversation_source_inputs i
+             JOIN conversation_messages m ON m.id=i.message_id
+             JOIN attempts a ON a.id=i.attempt_id AND a.session_id=m.session_id
+             WHERE i.attempt_id=?1 AND json_extract(i.context,'$.base_preview_id')=?2
+               AND json_extract(i.context,'$.source_commit_id')=json_extract(a.goal,'$.source_commit_id')",
+            rusqlite::params![attempt, preview],
+            |row| Ok((crate::store::parse(row.get(0)?)?,row.get(1)?)),
         )?;
-        if crate::snapshot::hash(&manifest) != bound_manifest {
-            return Err(invalid());
-        }
-        let manifest: Value = serde_json::from_slice(&manifest).map_err(|_| invalid())?;
-        let index_value: Value = serde_json::from_slice(&index).map_err(|_| invalid())?;
-        let matches_inventory = |name: &str, bytes: &[u8]| {
-            manifest["artifacts"][name]["sha256"] == crate::snapshot::hash(bytes)
-                && manifest["artifacts"][name]["bytes"].as_u64() == Some(bytes.len() as u64)
+        let tags = tags.as_array().ok_or_else(unresolved_pick)?;
+        Self::verified(conn, preview, identity, Some((tags, target)))
+    }
+
+    fn verified(
+        conn: &rusqlite::Connection,
+        preview: &str,
+        identity: &Value,
+        selection: Option<(&[Value], Option<usize>)>,
+    ) -> Result<Self> {
+        let (brep, index, manifest) = verified_geometry(conn, preview, identity)?;
+        let selected_part = if let Some((tags, target)) = selection {
+            Picks::resolve(preview, &index, &manifest, tags.iter())?.target(target)?
+        } else if index.get("parts").is_some() {
+            return Err(invalid_geometry());
+        } else {
+            None
         };
-        let digest = crate::snapshot::hash(&brep);
-        if brep.is_empty()
-            || manifest["schema"] != "cad-sample-snapshot/v1"
-            || manifest["identity"] != *identity
-            || identity["geometry_sha256"] != digest
-            || index_value["schema"] != "cad-geometry-index/v1"
-            || index_value["identity"] != *identity
-            || index_value["units"] != "mm"
-            || index_value.get("parts").is_some()
-            || !matches_inventory("model.brep", &brep)
-            || !matches_inventory("geometry-index.json", &index)
-        {
-            return Err(invalid());
-        }
         Ok(Self {
+            selected_part,
             identity: identity.clone(),
+            brep_sha256: identity["geometry_sha256"]
+                .as_str()
+                .ok_or_else(Error::missing)?
+                .to_owned(),
             brep_base64: STANDARD.encode(brep),
-            brep_sha256: digest,
         })
     }
+}
+
+fn invalid_geometry() -> Error {
+    Error::new(
+        422,
+        "parameter_diff_base",
+        "Parameter comparison requires the verified base BREP",
+    )
+}
+
+pub(crate) fn verified_geometry(
+    conn: &rusqlite::Connection,
+    preview: &str,
+    identity: &Value,
+) -> Result<(Vec<u8>, Value, Value)> {
+    let artifact = |name: &str, limit: usize| -> Result<Vec<u8>> {
+        let (bytes, digest): (Vec<u8>, String) = conn
+            .query_row(
+                "SELECT content,sha256 FROM snapshot_artifacts WHERE preview_id=?1 AND name=?2",
+                [preview, name],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(invalid_geometry)?;
+        if bytes.len() > limit || crate::snapshot::hash(&bytes) != digest {
+            return Err(invalid_geometry());
+        }
+        Ok(bytes)
+    };
+    let brep = artifact("model.brep", 4 * 1024 * 1024)?;
+    let index = artifact("geometry-index.json", 1024 * 1024)?;
+    let manifest = artifact("manifest.json", 128 * 1024)?;
+    let bound_manifest: String = conn.query_row(
+        "SELECT manifest_sha256 FROM preview_snapshots WHERE preview_id=?1",
+        [preview],
+        |row| row.get(0),
+    )?;
+    if crate::snapshot::hash(&manifest) != bound_manifest {
+        return Err(invalid_geometry());
+    }
+    let manifest: Value = serde_json::from_slice(&manifest).map_err(|_| invalid_geometry())?;
+    let index_value: Value = serde_json::from_slice(&index).map_err(|_| invalid_geometry())?;
+    let matches_inventory = |name: &str, bytes: &[u8]| {
+        manifest["artifacts"][name]["sha256"] == crate::snapshot::hash(bytes)
+            && manifest["artifacts"][name]["bytes"].as_u64() == Some(bytes.len() as u64)
+    };
+    let digest = crate::snapshot::hash(&brep);
+    if brep.is_empty()
+        || manifest["schema"] != "cad-sample-snapshot/v1"
+        || manifest["identity"] != *identity
+        || identity["geometry_sha256"] != digest
+        || index_value["schema"] != "cad-geometry-index/v1"
+        || index_value["identity"] != *identity
+        || index_value["units"] != "mm"
+        || !matches_inventory("model.brep", &brep)
+        || !matches_inventory("geometry-index.json", &index)
+    {
+        return Err(invalid_geometry());
+    }
+    Ok((brep, index_value, manifest))
+}
+
+fn unresolved_pick() -> Error {
+    Error::new(422, "source_pick", "请在所选版本上重新勾选面、边或零件。")
+}
+
+pub(crate) struct Pick {
+    // Original session-scoped locator. Never expose it as a model argument.
+    pub reference: GeometryReference,
+    pub part: String,
+    pub summary: Value,
+    pub detail: Value,
+}
+
+pub(crate) struct Picks {
+    pub items: Vec<Pick>,
+    pub owners: Vec<String>,
+    parts: Vec<String>,
+}
+
+impl Picks {
+    pub(crate) fn for_message(
+        conn: &rusqlite::Connection,
+        preview: &str,
+        identity: &Value,
+        commit: &str,
+        tags: &[SourceEvidence],
+    ) -> Result<Self> {
+        if tags.iter().any(|tag| {
+            tag.cad_identity.as_ref() != Some(identity)
+                || tag.source_commit_id.as_deref() != Some(commit)
+        }) {
+            return Err(unresolved_pick());
+        }
+        let (_, index, manifest) = verified_geometry(conn, preview, identity)?;
+        Self::resolve(
+            preview,
+            &index,
+            &manifest,
+            tags.iter().map(|t| &t.attachment),
+        )
+    }
+
+    fn resolve<'a>(
+        preview: &str,
+        index: &Value,
+        manifest: &Value,
+        tags: impl Iterator<Item = &'a Value>,
+    ) -> Result<Self> {
+        let parts: Vec<String> = if let Some(ids) = index.get("parts") {
+            let names: Vec<String> =
+                serde_json::from_value(ids.clone()).map_err(|_| invalid_geometry())?;
+            let tips = manifest["native"]["parts"]
+                .as_array()
+                .ok_or_else(invalid_geometry)?;
+            if index["identity"]["version"] != crate::source_project::NATIVE_VERSION
+                || !(2..=8).contains(&names.len())
+                || names.len() != tips.len()
+                || names.iter().zip(tips).any(|(id, tip)| tip["tip"] != *id)
+            {
+                return Err(invalid_geometry());
+            }
+            names
+        } else {
+            vec![
+                index["identity"]["part_id"]
+                    .as_str()
+                    .ok_or_else(invalid_geometry)?
+                    .to_owned(),
+            ]
+        };
+        let mut owners = Vec::new();
+        let mut items = Vec::new();
+        for (i, tag) in tags.enumerate() {
+            let pick = resolve_pick(i + 1, tag, preview, index, manifest, &parts)?;
+            if !owners.contains(&pick.part) {
+                owners.push(pick.part.clone());
+            }
+            items.push(pick);
+        }
+        Ok(Self {
+            items,
+            owners,
+            parts,
+        })
+    }
+
+    pub(crate) fn multipart(&self) -> bool {
+        self.parts.len() > 1
+    }
+
+    pub(crate) fn get(&self, number: usize) -> Option<&Pick> {
+        self.items.get(number.checked_sub(1)?)
+    }
+
+    // Re-resolve at build AND archive. References on other parts never widen write scope.
+    pub(crate) fn target(&self, number: Option<usize>) -> Result<Option<SelectedPart>> {
+        if self.owners.len() > 1 {
+            let item = number
+                .and_then(|n| self.get(n))
+                .ok_or_else(unresolved_pick)?;
+            return Ok(Some(SelectedPart {
+                parts: self.parts.clone(),
+                part_id: item.part.clone(),
+            }));
+        }
+        if number.is_some() {
+            return Err(unresolved_pick());
+        }
+        if !self.multipart() {
+            return Ok(None);
+        }
+        let part_id = self.owners.first().ok_or_else(unresolved_pick)?.clone();
+        Ok(Some(SelectedPart {
+            parts: self.parts.clone(),
+            part_id,
+        }))
+    }
+}
+
+// Resolve IDs solely inside the archived index. Only typed geometry leaves
+// the host, never the annotation text, view, raw topology or project paths.
+fn resolve_pick(
+    n: usize,
+    tag: &Value,
+    preview: &str,
+    index: &Value,
+    manifest: &Value,
+    parts: &[String],
+) -> Result<Pick> {
+    let reference = &tag["source"]["annotation"]["reference"];
+    if tag["source"]["kind"] != "annotation"
+        || tag["preview_id"] != preview
+        || reference["preview_id"] != preview
+    {
+        return Err(unresolved_pick());
+    }
+    let entity = reference["entity_id"]
+        .as_str()
+        .ok_or_else(unresolved_pick)?;
+    let kind = reference["kind"].as_str().ok_or_else(unresolved_pick)?;
+    let (part, element) = match kind {
+        "part" => (entity, None),
+        "face" | "edge" => {
+            let (owner, id) = entity.split_once('/').ok_or_else(unresolved_pick)?;
+            (owner, Some(id))
+        }
+        _ => return Err(unresolved_pick()),
+    };
+    let pos = parts
+        .iter()
+        .position(|p| p == part)
+        .ok_or_else(unresolved_pick)?;
+    let mut summary = json!({"pick":n, "part":part, "kind":kind});
+    let mut detail = json!({"pick":n,"part":part,"kind":kind});
+    if let Some(id) = element {
+        let collection = if kind == "face" { "faces" } else { "edges" };
+        let row = index[collection]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|r| r["element_id"] == id))
+            .ok_or_else(unresolved_pick)?;
+        let bound = &row["reference"];
+        if bound["part_id"] != part
+            || bound["kind"] != kind
+            || bound["element_id"] != id
+            || bound["preview_id"] != index["identity"]["preview_id"]
+        {
+            return Err(unresolved_pick());
+        }
+        let d = &row["description"];
+        summary["element"] = json!(id);
+        if let Some(t) = d["geometry_type"]
+            .as_str()
+            .filter(|s| s.len() <= 32 && s.bytes().all(|c| c.is_ascii_uppercase() || c == b'_'))
+        {
+            summary["geometry"] = json!(t);
+        }
+        let vector = |v: &Value| serde_json::from_value::<[f64; 3]>(v.clone()).ok();
+        if let Some(center) = vector(&d["centre_mm"]) {
+            summary["center_mm"] = json!(center);
+        }
+        for key in ["normal_xyz", "tangent_xyz", "midpoint_mm"] {
+            if let Some(v) = vector(&d[key]) {
+                detail[key] = json!(v);
+            }
+        }
+        if let (Some(min), Some(max)) = (vector(&d["bbox_mm"]["min"]), vector(&d["bbox_mm"]["max"]))
+        {
+            detail["bbox_mm"] = json!({"min":min,"max":max});
+        }
+        for key in ["area_mm2", "length_mm"] {
+            if let Some(value) = d[key].as_f64() {
+                detail[key] = json!(value);
+            }
+        }
+        // Only the archived analytic support can give a diameter. The centroid
+        // in the pick summary need not lie on the axis of a trimmed surface.
+        let a = &row["analytic"];
+        if let (Some(diameter), Some(axis)) = (a["diameter_mm"].as_f64(), vector(&a["axis_xyz"]))
+            && diameter > 0.0
+        {
+            if kind == "edge"
+                && d["geometry_type"] == "CIRCLE"
+                && let (Some(center), Some(closed), Some(sweep)) = (
+                    vector(&a["circle_center_mm"]),
+                    a["closed"].as_bool(),
+                    a["sweep_deg"].as_f64(),
+                )
+                && sweep > 0.0
+            {
+                detail["diameter_mm"] = json!(diameter);
+                detail["axis_xyz"] = json!(axis);
+                detail["circle_center_mm"] = json!(center);
+                detail["closed"] = json!(closed);
+                detail["sweep_deg"] = json!(sweep);
+            } else if kind == "face"
+                && d["geometry_type"] == "CYLINDER"
+                && let Some(point) = vector(&a["axis_point_mm"])
+            {
+                detail["diameter_mm"] = json!(diameter);
+                detail["axis_xyz"] = json!(axis);
+                detail["axis_point_mm"] = json!(point);
+            }
+        }
+        // A known native driver is optional evidence, never a gate or a prescribed edit.
+        let bore = &row["native_bore"];
+        if let (Some(key), Some(r)) = (bore["property"].as_str(), bore["radius_mm"].as_f64())
+            && key.len() <= 96
+            && key.ends_with(".Radius")
+            && r > 0.0
+            && manifest["parameters"][key].as_f64() == Some(r)
+        {
+            detail["lengths_mm"] = json!({(key):r});
+        }
+    }
+    let tip = if parts.len() > 1 {
+        &manifest["native"]["parts"][pos]
+    } else {
+        &manifest["native"]
+    };
+    if let Some(name) = tip["tip"].as_str().filter(|s| s.len() <= 96) {
+        detail["final_object"] = json!(name);
+    }
+    if parts.len() > 1 {
+        if let Some(center) = serde_json::from_value::<[f64; 3]>(tip["center_mm"].clone()).ok() {
+            detail["part_center_mm"] = json!(center);
+        }
+        if let Some(volume) = tip["volume_mm3"].as_f64() {
+            detail["part_volume_mm3"] = json!(volume);
+        }
+    } else if let Some(volume) = manifest["volume_mm3"].as_f64() {
+        detail["part_volume_mm3"] = json!(volume);
+    }
+    // The final object's driver is a part hint, not a claim about the picked face.
+    if let Some(driver) = tip["driver"].as_str().filter(|s| s.len() <= 96)
+        && let Some(value) = manifest["parameters"][driver].as_f64()
+    {
+        detail["part_length_mm"] = json!({(driver):value});
+    }
+    Ok(Pick {
+        reference: serde_json::from_value(reference.clone()).map_err(|_| unresolved_pick())?,
+        part: part.into(),
+        summary,
+        detail,
+    })
 }
 
 #[derive(Serialize)]
@@ -481,6 +848,8 @@ impl Store {
             text,
             message: None,
             parameter: None,
+            target_pick: None,
+            model_intent: None,
         };
         goal.validate()?;
         Ok(StartAttempt {
@@ -494,18 +863,26 @@ impl Store {
         let conn = self.connection()?;
         let row = fence(&conn, attempt, input.input_revision, true)?;
         crate::operation_trace::validate_build_call(&conn, attempt, input.tool_call_id.as_deref())?;
-        if let Some(project) = crate::source_project::ProjectGoal::for_attempt(&row) {
-            project.validate()?;
-            let files = project.files();
+        if let Some(files) = crate::source_project::initial_files(&row) {
+            use crate::source_project::{ManagedRoot, ProjectGoal};
+            let root_identity = if let Some(project) = ProjectGoal::for_attempt(&row) {
+                project.validate()?;
+                ProjectGoal::identity(&row["model_uid"])
+            } else {
+                if !crate::provider::source::authorized(&conn, attempt, &row) {
+                    return Err(Error::missing());
+                }
+                ManagedRoot::for_attempt(&row)
+                    .ok_or_else(Error::missing)?
+                    .identity(&row["model_uid"])
+            };
             if files != input.files {
                 return Err(Error::invalid(
                     "New workspace source differs from the accepted design",
                 ));
             }
             return Ok(BuildJob {
-                identity: BuildIdentity::Initial {
-                    root_identity: crate::source_project::ProjectGoal::identity(&row["model_uid"]),
-                },
+                identity: BuildIdentity::Initial { root_identity },
                 files,
                 parameter_diff_base: None,
             });
@@ -539,6 +916,8 @@ impl Store {
         let parameter_diff_base = if let Some(parameter) = &goal.parameter {
             crate::parameters::verify_source_goal(self.root(), &conn, base, &goal, parameter)?;
             Some(ParameterDiffBase::read(&conn, base, &identity)?)
+        } else if crate::provider::source::authorized(&conn, attempt, &row) {
+            Some(ParameterDiffBase::managed(&conn, attempt, base, &identity)?)
         } else {
             None
         };

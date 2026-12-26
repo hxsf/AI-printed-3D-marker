@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Single fixed-producer Worker. API state and CAD scratch never share a volume.
 
-An unresolved claim is durable and blocks further work. Restart reconciles it;
-it never starts CAD again. This is deliberately not a source/model executor.
+Only an unstarted reservation can be confirmed after restart. Once CAD may
+have started, recovery only reconciles the existing execution.
 """
 import argparse
 import base64
 import hashlib
+
+from decimal import Decimal
 import fcntl
+from http.client import HTTPException
 import json
 import math
 import os
@@ -29,6 +32,7 @@ TERMINAL = {"completed", "failed", "superseded"}
 JOURNAL_SCHEMA = "fixed-cad-worker-journal/v1"
 IDENTITY_SCHEMA = "fixed-cad-worker-identity/v1"
 MAX_RESPONSE = 1024 * 1024
+WASHER_PROFILE = "cad-source-parameters/v2"
 
 
 class Blocked(Exception):
@@ -123,12 +127,12 @@ class API:
             response = self.opener.open(request, timeout=timeout or self.timeout)
         except HTTPError as error:
             response = error
-        except (URLError, TimeoutError, OSError):
+        except (URLError, TimeoutError, OSError, HTTPException):
             raise APIError(None, "api_unreachable") from None
         with response:
             try:
                 raw = response.read(MAX_RESPONSE + 1)
-            except (TimeoutError, OSError):
+            except (TimeoutError, OSError, HTTPException):
                 raise APIError(None, "api_unreachable") from None
             if len(raw) > MAX_RESPONSE:
                 raise APIError(response.status, "api_response_too_large")
@@ -136,12 +140,75 @@ class API:
                 value = json.loads(raw)
             except (ValueError, UnicodeError):
                 raise APIError(response.status, "api_response_invalid") from None
+            if not isinstance(value, dict):
+                raise APIError(response.status, "api_response_invalid")
             if not 200 <= response.status < 300:
                 # Do not log remote messages, raw tools, request data or URLs.
-                code = value.get("error", {}).get("code") if isinstance(value, dict) else None
+                error = value.get("error")
+                code = error.get("code") if isinstance(error, dict) else None
                 code = code if isinstance(code, str) and code.replace("_", "").isalnum() else "api_error"
                 raise APIError(response.status, code)
             return value
+
+
+def validate_washer(project, patch=None):
+    """Check the API's frozen permissions and dimensions before spawning CAD."""
+    names = {"side_mm", "hole_diameter_mm", "thickness_mm"}
+    if not isinstance(project, dict) or project.get("command") != "create_cad_source_project":
+        raise Blocked("invalid_initial_project")
+    keys = names | {"command"}
+    editable = {"hole_diameter_mm", "thickness_mm"}
+    if project.get("parameter_schema") == WASHER_PROFILE:
+        keys.add("parameter_schema")
+        editable.add("side_mm")
+        if patch is not None and "through_holes_mm" in project:
+            holes = project["through_holes_mm"]
+            if not isinstance(holes, list) or not 1 <= len(holes) <= 12:
+                raise Blocked("invalid_drill_parent")
+            keys.add("through_holes_mm")
+    elif patch is not None and project.get("diameter_only") is True:
+        keys.add("diameter_only")
+        editable.remove("thickness_mm")
+    if set(project) != keys:
+        raise Blocked("invalid_initial_project")
+
+    def hundredths(value):
+        if type(value) not in {int, float} or not 0 <= value <= 200 or not math.isfinite(value):
+            raise Blocked("invalid_initial_project")
+        units = Decimal(str(value)) * 100
+        if units != units.to_integral_value():
+            raise Blocked("invalid_initial_project")
+        return int(units)
+
+    def valid(dims):
+        return (1000 <= dims["side_mm"] <= 20000 and 100 <= dims["thickness_mm"] <= 3000
+                and 200 <= dims["hole_diameter_mm"] <= dims["side_mm"] - 400)
+
+    dimensions = {name: hundredths(project[name]) for name in names}
+    if not valid(dimensions):
+        raise Blocked("invalid_initial_project")
+    if patch is not None:
+        parameter = patch.get("parameter")
+        if parameter is None and project.get("parameter_schema") == WASHER_PROFILE:
+            edits = patch.get("edits")
+            if (set(patch) != {"command", "source_commit_id", "edits"} or not isinstance(edits, list)
+                    or len(edits) != 1 or not isinstance(edits[0], dict)
+                    or set(edits[0]) != {"kind", "path", "before", "after"}
+                    or edits[0]["kind"] != "replace" or edits[0]["path"] != "model.py"):
+                raise Blocked("invalid_drill_patch")
+            # The agent re-derives the complete source from validated dimensions
+            # and coordinates. No patch text is run as Python.
+            return
+        if (not isinstance(parameter, dict) or set(parameter) != {"parameter_id", "value"}
+                or not isinstance(parameter["parameter_id"], str) or parameter["parameter_id"] not in editable
+                or not isinstance(patch.get("edits"), list) or len(patch["edits"]) != 1):
+            raise Blocked("invalid_washer_patch")
+        name = parameter["parameter_id"]
+        value = hundredths(parameter["value"])
+        if value == dimensions[name] or not valid({**dimensions, name: value}):
+            raise Blocked("invalid_washer_patch")
+        # cad-agent compares the applied patch with the installed exact recipe.
+        # No source from this job is ever passed to the Python CAD runner.
 
 
 def validate_job(job, worker_id):
@@ -154,7 +221,7 @@ def validate_job(job, worker_id):
     revision = job.get("input_revision")
     if type(revision) is not int or not 0 < revision <= 2**63 - 1:
         raise Blocked("invalid_job_revision")
-    if job.get("state") not in {"claimed", "settled"}:
+    if job.get("state") not in {"reserved", "claimed", "settled"}:
         raise Blocked("invalid_job_state")
     if "step" in job:
         step = job["step"]
@@ -169,11 +236,58 @@ def validate_job(job, worker_id):
             raise Blocked("invalid_step_binding")
         canonical_uuid(step["project_id"])
         return job
-    canonical_uuid(job.get("base_preview_id"))
     try:
         goal = json.loads(job["goal"])
     except (KeyError, TypeError, ValueError):
         raise Blocked("invalid_fixed_goal") from None
+    kind = job.get("kind", "manual_recess")
+    if kind == "washer_hole":
+        canonical_uuid(job.get("base_preview_id"))
+        canonical_uuid(job.get("model_uid"))
+        if (not isinstance(goal, dict) or goal.get("command") != "edit_cad_source"
+                or not isinstance(job.get("parameter_diff_base"), dict)):
+            raise Blocked("invalid_washer_patch")
+        validate_washer(job.get("frozen_project"), goal)
+        return job
+    if kind in ("initial_square_washer", "initial_rect_pocket"):
+        expected = {"id", "attempt_id", "session_id", "input_revision", "base_preview_id",
+                    "goal", "state", "worker_id", "attempt_state", "kind", "model_uid", "frozen_project"}
+        if set(job) != expected:
+            raise Blocked("invalid_initial_job")
+        canonical_uuid(job["model_uid"])
+        if kind == "initial_rect_pocket" and job["base_preview_id"] is not None:
+            canonical_uuid(job["base_preview_id"])
+            plan = job["frozen_project"]
+            if (not isinstance(goal, dict) or goal.get("command") != "edit_cad_source"
+                    or not isinstance(plan, dict) or plan.get("request_id") != job["attempt_id"]
+                    or plan.get("base_preview_id") != job["base_preview_id"]
+                    or plan.get("source_commit_id") != goal.get("source_commit_id")
+                    or not isinstance(plan.get("inspection"), dict)
+                    or plan["inspection"].get("binding", {}).get("kind") != "rect-pocket-v1"):
+                raise Blocked("invalid_pocket_parent")
+            return job
+        if job["base_preview_id"] is not None:
+            raise Blocked("invalid_initial_job")
+        if (not isinstance(goal, dict) or set(goal) != {"command", "message_id", "clarification_of"}
+                or goal["command"] != "plan_initial_source_project"
+                or type(goal["message_id"]) is not int or not 0 < goal["message_id"] <= 2**63 - 1):
+            raise Blocked("invalid_initial_goal")
+        if goal["clarification_of"] is not None:
+            canonical_uuid(goal["clarification_of"])
+        project = job["frozen_project"]
+        if kind == "initial_rect_pocket":
+            if (not isinstance(project, dict)
+                    or set(project) != {"kind", "dims100", "input_sha256", "chain_sha256"}
+                    or project["kind"] != "rect-pocket-v1"
+                    or not isinstance(project["dims100"], list) or len(project["dims100"]) != 8
+                    or any(type(n) is not int or not 0 < n <= 20000 for n in project["dims100"])):
+                raise Blocked("invalid_pocket_plan")
+        else:
+            validate_washer(project)
+        return job
+    if kind != "manual_recess" or job.get("frozen_project") is not None:
+        raise Blocked("invalid_fixed_goal")
+    canonical_uuid(job.get("base_preview_id"))
     if not isinstance(goal, dict) or set(goal) != {"command", "depth_mm"}:
         raise Blocked("invalid_fixed_goal")
     value = goal["depth_mm"]
@@ -186,6 +300,19 @@ def validate_job(job, worker_id):
 
 def step_claim(job):
     return {k: job[k] for k in ("worker_id", "input_revision", "step")}
+
+def job_binding(job):
+    """Missing kind only denotes the original, strictly validated manual job."""
+    binding = {key: job[key] for key in ("id", "attempt_id", "session_id", "input_revision",
+                                       "base_preview_id", "goal", "worker_id")}
+    binding["kind"] = job.get("kind", "manual_recess")
+    if binding["kind"] == "washer_hole":
+        binding["parameter_diff_base"] = job["parameter_diff_base"]
+    if binding["kind"] in ("initial_square_washer", "initial_rect_pocket", "washer_hole"):
+        binding.update(model_uid=job["model_uid"], frozen_project=job["frozen_project"])
+    if "step" in job:
+        binding["step"] = job["step"]
+    return binding
 
 
 class Worker:
@@ -214,6 +341,7 @@ class Worker:
         self.workspaces.mkdir(mode=0o700, exist_ok=True)
         self.cad_agent, self.python, self.producer_dir = cad_agent, python, str(producer_dir)
         self.poll_seconds, self.task_timeout, self.stop_timeout = poll_seconds, task_timeout, stop_timeout
+        self.slice_lane = None
         self.stopping = threading.Event()
         self.child = None
 
@@ -245,7 +373,12 @@ class Worker:
         if journal.get("schema") != JOURNAL_SCHEMA or journal.get("worker_id") != self.worker_id:
             raise Blocked("invalid_local_journal")
         validate_job(journal.get("job"), self.worker_id)
-        if journal.get("phase") not in {"claimed", "spawn_pending", "running", "exited", "settled"}:
+        if journal.get("phase") == "reserved":
+            canonical_uuid(journal.get("journal_id"))
+            if (journal["job"]["state"] != "reserved" or journal.get("child_group_exited") is not False
+                    or "child" in journal or "workspace" in journal):
+                raise Blocked("invalid_local_journal")
+        elif journal.get("phase") not in {"claimed", "spawn_pending", "running", "exited", "settled"}:
             raise Blocked("invalid_local_journal")
         return journal
 
@@ -257,6 +390,17 @@ class Worker:
                 raise Blocked("attempt_binding_mismatch")
         if attempt.get("id") != job["attempt_id"]:
             raise Blocked("attempt_binding_mismatch")
+        if job.get("kind") in ("initial_square_washer", "initial_rect_pocket"):
+            schema = ("rect-pocket-create-v1" if job["kind"] == "initial_rect_pocket"
+                      else "initial-source-project/v1")
+            if job["kind"] == "initial_rect_pocket" and job["base_preview_id"] is not None:
+                schema = "rect-pocket-edit-v1"
+            checkpoint = attempt.get("checkpoint")
+            if (attempt.get("model_uid") != job["model_uid"] or not isinstance(checkpoint, dict)
+                    or set(checkpoint) != {"schema", "project"}
+                    or checkpoint["schema"] != schema
+                    or checkpoint["project"] != job["frozen_project"]):
+                raise Blocked("attempt_binding_mismatch")
         if attempt.get("state") not in TERMINAL | {"running"}:
             raise Blocked("attempt_state_unknown")
         return attempt
@@ -265,9 +409,40 @@ class Worker:
         job = journal["job"]
         response = self.api.request("GET", f"/v1/worker/jobs/{job['id']}?" + urlencode({"worker_id": self.worker_id}))
         current = validate_job(response.get("job"), self.worker_id)
-        for key in ("id", "attempt_id", "session_id", "input_revision", "base_preview_id", "goal", "worker_id", "step"):
-            if current.get(key) != job.get(key):
-                raise Blocked("job_binding_mismatch")
+        if (job_binding(current) != job_binding(job)
+                or (current["state"] == "reserved" and job["state"] != "reserved")):
+            raise Blocked("job_binding_mismatch")
+
+    def confirm(self, journal):
+        job = journal["job"]
+        if ((self.workspaces / job["id"]).exists()
+                or (self.history / f"{job['id']}.json").exists()):
+            raise Blocked("reservation_has_execution_history")
+        # Repeat the durability barrier on recovery: a previous process could
+        # have died after replacing active.json but before syncing its directory.
+        self.save(journal)
+        try:
+            response = self.api.request("POST", f"/v1/worker/jobs/{job['id']}/confirm",
+                                        {"worker_id": self.worker_id, "input_revision": job["input_revision"],
+                                         "journal_id": journal["journal_id"]})
+        except APIError as error:
+            # A reservation may have been cancelled while a receipt was lost.
+            if error.status != 409 or error.code != "stale_attempt":
+                raise
+            self.check_owner(journal)
+            if self.attempt(journal)["state"] not in TERMINAL:
+                raise
+            journal.update(child_group_exited=True, exit_reason="not_spawned")
+            return self.acknowledge(journal)
+        confirmed = validate_job(response.get("job"), self.worker_id)
+        if (response.get("journal_id") != journal["journal_id"]
+                or confirmed["state"] != "claimed" or confirmed.get("attempt_state") != "running"
+                or job_binding(confirmed) != job_binding(job)):
+            raise Blocked("invalid_confirmation_receipt")
+        # From this durable barrier onward recovery can only reconcile, never execute.
+        journal.update(phase="claimed", job=confirmed)
+        self.save(journal)
+        self.execute(journal)
 
     def acknowledge(self, journal):
         job = journal["job"]
@@ -280,9 +455,8 @@ class Worker:
         response = self.api.request("POST", f"/v1/worker/jobs/{job['id']}/complete",
                                     {"worker_id": self.worker_id, "input_revision": job["input_revision"]})
         done = validate_job(response.get("job"), self.worker_id)
-        if (response.get("released") is not True or done.get("step") != job.get("step")
-                or any(done[key] != job[key] for key in ("id", "attempt_id", "session_id",
-                       "input_revision", "base_preview_id", "goal", "worker_id"))
+        if (response.get("released") is not True
+                or job_binding(done) != job_binding(job)
                 or done["state"] != "settled" or done.get("attempt_state") not in TERMINAL):
             raise Blocked("invalid_completion_receipt")
         journal.update(phase="settled", attempt_state=done["attempt_state"])
@@ -375,6 +549,8 @@ class Worker:
         if self.child is not None:
             raise Blocked("previous_child_cleanup_pending")
         job = journal["job"]
+        if journal["phase"] != "claimed" or job["state"] != "claimed":
+            raise Blocked("execution_not_confirmed")
         self.check_owner(journal)
         if self.attempt(journal)["state"] != "running":
             return self.reconcile(journal)
@@ -425,6 +601,8 @@ class Worker:
             return
         command = [self.cad_agent, "--api", self.api.url, "--attempt", job["attempt_id"],
                    "--workspace", str(workspace), "--python", self.python]
+        if job.get("kind") in ("initial_square_washer", "initial_rect_pocket", "washer_hole"):
+            command.extend(["--worker-initial-project", "--worker-id", self.worker_id])
         environment = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/tmp",
                        "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
                        "XDG_CACHE_HOME": str(workspace / "cache")}
@@ -485,27 +663,43 @@ class Worker:
 
     def step(self):
         if self.active.exists():
-            return self.reconcile(self.load_journal())
+            journal = self.load_journal()
+            if journal["phase"] == "reserved":
+                return self.confirm(journal)
+            return self.reconcile(journal)
         receipt = self.api.request("POST", "/v1/worker/jobs/claim", {"worker_id": self.worker_id})
         if receipt.get("job") is None:
             if receipt.get("resumed") is not False:
                 raise Blocked("invalid_empty_claim")
             return
         job = validate_job(receipt["job"], self.worker_id)
-        if receipt.get("resumed") is not False:
+        if job["state"] == "claimed":
             raise Blocked("claimed_job_has_no_local_journal")
-        if job["state"] != "claimed":
+        if job["state"] != "reserved" or type(receipt.get("resumed")) is not bool:
             raise Blocked("invalid_new_claim")
+        # Only the API's explicit reserved state permits a new journal.
         journal = {"schema": JOURNAL_SCHEMA, "worker_id": self.worker_id, "job": job,
-                   "phase": "claimed", "child_group_exited": False}
-        self.save(journal)
-        self.execute(journal)
+                   "phase": "reserved", "journal_id": str(uuid4()), "child_group_exited": False}
+        self.confirm(journal)
 
     def run(self):
         last_error = None
+        if os.environ.get("MARKER_SLICE_SCRATCH"):
+            from worker_slice import SliceLane
+            try:
+                self.slice_lane = SliceLane(Path(os.environ["MARKER_SLICE_SCRATCH"]),
+                                            Path(os.environ.get("MARKER_BAMBU_ROOT", "/opt/bambu")))
+            except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+                print(f"Check read-only /opt/bambu, H2C presets and slice volume: {exc}",
+                      file=sys.stderr, flush=True)
+                raise Blocked("bambu_preflight_failed") from exc
         self.log("worker_ready")
         while not self.stopping.is_set():
             try:
+                if self.slice_lane and not self.active.exists():
+                    self.slice_lane.poll(self)
+                    if self.stopping.is_set():
+                        break
                 self.step()
                 last_error = None
             except (APIError, Blocked) as error:
@@ -518,6 +712,8 @@ class Worker:
         self.log("worker_stopped", unresolved=self.active.exists())
 
     def close(self):
+        if self.slice_lane:
+            self.slice_lane.close()
         if self.child is not None:
             self.terminate_group(self.child)
             self.child = None

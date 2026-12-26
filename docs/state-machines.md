@@ -72,20 +72,61 @@ stateDiagram-v2
 
 ## 显式单 Worker 的持久领取
 
-这一分支仅在 `--single-worker` 下接受公开 B 的类型化参数修改和受限 STEP 导入。未启用时仍走原 `AgentSupervisor`；以下逐尝试 Docker 生命周期不适用于此分支。普通消息不启动 Worker，源码、首件、通用停止及替换入口也未接入。
+这一分支在 `--single-worker` 下接受公开 B 与内置方垫片的类型化参数修改、受限 STEP 导入、[可选方垫片首件](#单-worker-的首件交接)、[本地改径](#单-worker-的方垫片改径)和[在线单参数编辑](#单-worker-的在线单参数编辑)。未启用时仍走原 `AgentSupervisor`。以下逐尝试 Docker 生命周期不适用于此分支。下图的等待阶段位于 API 内，此时尚无 Worker 任务。
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Queued: 核对归属和参数或 STEP 字节后同事务入队
-    Queued --> Claimed: 固定 Worker UUID 领取
+    [*] --> Saved: 在线发送缺少 source_context，仅保存消息
+    [*] --> Waiting: 已受理在线首件消息，等待模型决策
+    [*] --> Waiting: 已选方垫片或盲槽板，消息标记 provider_parameter
+    Waiting --> Queued: 原子写入首件计划、单参数目标或追加通孔补丁及对应任务
+    Waiting --> Finished: 追问、无需建模或决策失败
+    Waiting --> Interrupted: API 重启，核实未派发后结束尝试
+    [*] --> Queued: 核对归属及参数、STEP 字节或方垫片计划后同事务入队
+    note right of Queued
+        身份不匹配的领取仍返回 409
+        近期多次拒绝只影响普通建模的会话提示
+        提示到期或读取失败时恢复状态未知
+        阶段、项目写锁和撤回条件不变
+    end note
+    Queued --> Cancelled: 普通建模的精确 stop 先提交，原子结算并释放项目
+    Cancelled --> Cancelled: 原会话、尝试和修订重试，只读原回执
+    Queued --> Reserved: 固定 Worker UUID 预约
+    Reserved --> Reserved: 领取回执丢失，原 owner 重领
+    Reserved --> Claimed: 本地预约日志已同步，API 绑定日志 UUID
+    Reserved --> Settled: 确认前 STEP 已取消，原 owner 核实后结算
     Queued --> Settled: 派发前过期或用户取消 STEP
-    Claimed --> Claimed: 重复领取或执行状态未知
-    Claimed --> Settled: 原 owner 确认原 revision 已终态
+    Claimed --> Claimed: 原日志重试确认，或执行状态未知
+    Claimed --> Building: CAD 子进程启动后报告 cad_build
+    Claimed --> Settling: 未报告 cad_build 就已写终态
+    Building --> Settling: 已归档或失败，保留领取和项目写锁
+    Settling --> Settled: 原 owner 对原 revision 提交 complete
 ```
 
-Store 的 owner 在首次领取时持久固定；同一 Store 仅一个 claimed，同会话的 queued/claimed 未结算时拒绝新增参数任务。job ID 等于 attempt ID，revision 仍必须精确匹配。`settled` 只表示领取已结算，业务成功或失败以 attempt 的 `completed` / `failed` / `superseded` 为准；API 终态不会自动释放 claimed。
+图中 `Cancelled` 是已结算的撤回结果，`Building` 和 `Settling` 是领取期间的可见进展，数据库保留原状态集。普通建模的[会话查询和撤回](api-contract.md#单-worker-建模状态与撤回)只允许从 `Queued` 取消。撤回和领取竞争同一即时写事务，先提交的决定结果。预约一经提交，即使确认回执丢失、日志缺失、启动或退出情况不明，停止按钮和原请求都不能释放占位。等待模型决策的尝试尚无作业，STEP 始终使用单独入口。
 
-Worker journal 经原子替换及文件、目录 `fsync` 保存 `claimed → spawn_pending → running → exited → settled`。仅新领取且没有旧 journal 的任务可启动一次；恢复 journal 或收到 resumed claim 都不能再次运行 CAD。丢失本地 journal、进程身份未知，或跨 PID namespace 且 API attempt 仍 running 时保持阻塞，不从超时或空进程列表猜测可接替。同 namespace 中须核对进程身份和组退出；只有已确认退出才能把未完成尝试报 failed，再请求结算。任务执行超时会先终止并确认本地进程组，不是领取租约到期。
+用 `python3 -B tests/worker_claim_health_browser.py target/debug web/dist /usr/bin/chromium` 在临时目录检查[单卷恢复与配对](compose-deployment.md#排队时检查-worker)。使用生产 Web、Playwright、离线决策和 CadQuery。只恢复 API 时应见重复领取被拒、写锁保留和零 CAD 启动。读取失败、证据过期或新尝试不能继承旧提示。挂起真实会话 GET，等提示自行过期后再放行旧响应，下一次轮询返回之前仍须显示状态未知。恢复原 Worker 后在预约回执丢失处检查提示已撤除，继续确认、建模和结算一次。无需模型凭据或切片器。
+
+构建二进制和生产 Web 后，运行 `python3 -B tests/worker_model_job_http.py target/debug web/dist` 检查会话与修订绑定、重复请求、写入回滚、领取与确认竞争、迟到写入、同项目接续和 STEP 边界。再运行 `python3 -B tests/worker_model_job_browser.py target/debug web/dist`，用 Chromium、Playwright、OpenSSL、CadQuery 和回环 HTTPS 替身，从对话撤回排队首件、重新发送，核对另一项目实际领取、授权、启动、退出结算和重启后的预览。改径撤回回执丢失后须从 GET 恢复，旧版所有归档摘要保持一致。
+
+启动时，API 核对会话与当前尝试均为 `running`、输入修订一致，且首件目标、受理事件、原消息和冻结输入相符。首件恢复只接受尚无基准、检查点、预览和任何 Worker 任务的尝试。在线改参另需有基准、`provider_parameter` 标记和匹配的原消息、提交及临时目标，同样不得有检查点、预览或任务。API 在一个即时事务中追加可见的 `progress` 消息（`code=provider_interrupted`）和 `attempt_finished`，将尝试置为 `failed`、会话置为 `idle`，保留消息、尝试 ID 和输入修订。重启与原提交重试都不重发模型请求。用户可按当前修订发起新请求，同项目其他会话也可继续。已入队或已领取的任务仍走原结算流程。
+
+构建 API、cad-agent 和 Web 后，用 `python3 tests/worker_provider_recovery.py target/debug web/dist` 在临时目录复验。脚本使用本机 HTTPS 替身、OpenSSL 和 CadQuery，在等待模型回复时强制结束测试 API，检查两次重启、迟到写入拒绝、显式续发和原任务及归档读回。
+
+Store 的 owner 在首次领取时持久固定。预约和授权共占一个全局位置，任务结算前保留同项目的写入限制。job ID 等于 attempt ID，revision 必须精确匹配。`settled` 表示领取已结算，业务结果以 attempt 的 `completed` / `failed` / `superseded` 为准。API 终态不会自动释放位置。
+
+Worker 以原子替换及文件、目录 `fsync` 保存 `reserved → claimed → spawn_pending → running → exited → settled`。每次都核对任务归属和冻结输入。
+
+| 中断位置 | 原 owner 的恢复动作 |
+| --- | --- |
+| 预约已提交，领取回执或本地日志丢失 | API 仍返回 `reserved`。Worker 为原任务创建日志并确认，继续按 FIFO 处理。 |
+| 已持久化 `reserved`，确认请求或回执丢失 | 仅以原日志 UUID 重试确认。核对回执后先写 `claimed`，启动前再写 `spawn_pending`。若确认前已取消，核对终态并结算，不启动。 |
+| API 返回 `claimed`，本地没有日志 | 保持 `claimed_job_has_no_local_journal`。旧版本的未知领取同样处理。 |
+| 本地已写 `claimed` 或之后阶段 | 只对账。若尚未写 `spawn_pending` 可证明没有启动。进程身份未知、组仍存活，或跨 PID namespace 且尝试仍 running 时保持阻塞。确认未启动或进程组已退出后才可把未完成尝试报 failed 并结算。 |
+
+同 namespace 中须核对进程身份和组退出。执行超时先终止并确认本地进程组，不允许另一 Worker 按时间接管。
+
+构建 `marker-api`、`cad-agent` 和生产 Web 后，运行 `python3 tests/worker_claim_recovery.py target/debug web/dist`。需要 Linux、Chromium、Playwright、OpenSSL 和 CadQuery。脚本在临时目录用 HTTPS 回环替身，从工作台创建两个项目并发送消息。代理在 API 提交后分别丢弃领取与确认回执，检查重启后每个任务只启动一次 CAD、归档摘要一致、浏览器可打开对应预览。另一组在 CAD 构建后阻断发布，移走测试日志验证阻塞，恢复原始退出证据后 A 失败且不重跑，B 正常完成。脚本还核对结算后迟到进度被拒绝，以及 STEP 在两种回执丢失后均可取消且不启动 CAD。此验收不调用真实模型或打印机。
 
 跨 namespace 时，API 已有终态可用于结算且不再执行该任务，但只证明旧写入已被围栏拒绝，不证明旧 namespace 的资源已经退出。已有归档不因失败或结算改写；新任务必须使用正常入口的明确版本和新修订。本模式没有自动接替，旧 Docker 故障验收不能覆盖这些转换。通用入口为 `python3 tests/compose_worker_http.py --help`。
 
@@ -96,7 +137,7 @@ Worker journal 经原子替换及文件、目录 `fsync` 保存 `claimed → spa
 ```mermaid
 stateDiagram-v2
     [*] --> queued: 建立新会话和修订 1
-    queued --> claimed: 固定 Worker 领取
+    queued --> claimed: 固定 Worker 占位，包含预约和授权阶段
     queued --> cancelled: 清除输入并结算
     claimed --> cancelled: 写入终态并阻止结果发布
     claimed --> failed: 原生转换失败或超时后确认退出
@@ -139,7 +180,7 @@ flowchart LR
 
 ### 用户主动停止与清理回执
 
-停止复用 `failed` 尝试终态，不增加 cancelled 状态。API 在同一事务内写失败围栏、`attempt_finished` 和单次 `attempt_stop_requested`，保留输入修订、检查点与预览。以下 pending/cleaned/blocked 是停止回执的清理状态，不是新的持久尝试状态：
+受管模式的停止复用 `failed` 尝试终态。API 在同一事务内写失败围栏、`attempt_finished` 和单次 `attempt_stop_requested`，保留输入修订、检查点与预览。以下 pending/cleaned/blocked 仅表示受管停止回执的清理状态。
 
 ```mermaid
 flowchart LR
@@ -198,9 +239,46 @@ stateDiagram-v2
 
 每一次纠偏产生独立尝试，事件携带前序 ID，旧尝试保留在同一条消息下。进程恢复复制检查点，孔深纠偏按新参数建立计划。冻结的 B 版标注与候选的剖面使用各自的预览 ID。读取失败保留已打开视图并显示重试，刷新后从 API 恢复历史和当前候选。会话当前预览在完成归档前继续指向上一次成功快照。
 
-读取连接与尝试状态独立：项目 GET 失败后继续原轮询，已有 running 会话约 500 ms，否则约 1800 ms，成功空清单不安排下一轮。历史消息 GET 仅在 error 状态约 1800 ms 重试；成功停止这条错误重试，切会话或卸载时取消旧请求和定时器。已加载页面从上次成功游标续接，reload 从 API 重新读回；这些转换不创建尝试、不自动发送 POST，也不表示已覆盖消息回执丢失。[对应 API 契约](api-contract.md)
+## 会话事件订阅
 
-「已接收 · 启动中」来自尝试写事务中的同一个会话事件。POST 回执和刷新轮询按事件 ID 合并。旧容器启动或清理期间也可接受多次纠偏。清理完成后监督器选择最新目标执行。确实开始执行的 Agent 单独提交 `cad_build` 进展，清理或启动失败沿用原有失败事件。旧修订的候选写入始终由事务围栏拦截。
+```mermaid
+stateDiagram-v2
+    [*] --> Snapshot
+    Snapshot --> Stream: 单会话已协商 h2 或 h3
+    Snapshot --> WS: 单会话协议未知或 HTTP/1
+    Stream --> WS: 下行中断或超时
+    WS --> SSE: 升级失败或断开
+    SSE --> Poll: 建连失败或断开
+    Poll --> Snapshot: 退避重连
+```
+
+连接状态独立于尝试状态。订阅从最后成功合入的 ID 续接。断线、大事件通知或积压时用 GET 补取，按会话和事件 ID 去重，永不因此重发 POST。切会话或卸载时取消旧读请求、订阅和定时器。全页刷新从 API 恢复，旧的多会话目录沿用轮询。
+
+运行、排队或结算期间约每 500 ms 核对状态，以覆盖未产生事件的变更。空闲时连接正常约 12 秒兜底读取，断线约 1800 ms，全部流失败后每 3 至 60 秒退避重连。成功空清单不安排下一轮。消息历史 GET 仍仅在读取错误时约 1800 ms 重试。
+
+验收时在同一会话保持 HTTP/2 下行打开，确认同连接另一条流能提交消息或进度并收到回执。依次断开下行和 WS，检查 WS、SSE 各从已合入游标续接，每条进度只展示一次，写请求没有因降级而重发。[会话事件契约](api-contract.md#会话事件流)
+
+### 临时模型状态
+
+```mermaid
+stateDiagram-v2
+    [*] --> Thinking
+    Thinking --> Text: 可见回复
+    Text --> Text: 累计前缀
+    Thinking --> Preparing: 工具名
+    Text --> Preparing: 说明后发出调用
+    Preparing --> Running: 宿主开始查询
+    Running --> Thinking: 带回工具结果
+    Thinking --> Cleared
+    Preparing --> Cleared
+    Running --> Cleared
+    Text --> Cleared
+    Cleared --> [*]
+```
+
+草稿绑定当前会话、执行与输入修订。收到终态、连接断开或切会话时撤掉，不能替代正式回复、授权或检查点。验收时分别在正文与函数调用过程中暂停上游，检查先显示前缀和准备状态，完成后只留下正式回执。截断不触发工具。
+
+「已接收 · 启动中」来自尝试写事务中的同一个会话事件。POST 回执、订阅与刷新按事件 ID 合并。旧容器启动或清理期间也可接受多次纠偏。清理完成后监督器选择最新目标执行。确实开始执行的 Agent 单独提交 `cad_build` 进展，清理或启动失败沿用原有失败事件。旧修订的候选写入始终由事务围栏拦截。
 
 生产 API 正常关停时先停止接收新请求，再终止本进程管理的 Agent；独立源码 CAD 使用相同的取消与清理屏障，等待已登记构建结束并取得清理结果。无法确认移除时记录需重启清理，不将 API 退出当成清理成功。已接受且仍在运行的 CAD 尝试结算为失败，保留上次成功预览。完成的切片及队列按原 ID 恢复。 [单机关停验收](single-host-deployment.md)
 
@@ -224,14 +302,25 @@ stateDiagram-v2
 
 对之后新建的 `SourceGoal.parameter` 候选，`Running → Ready` 的归档前条件还包括：API 核验冻结单件基准的 BREP、manifest 和索引，隔离 worker 在该次构建中生成旧格式 Diff，API 校验报告、区域资产与两版身份后，才沿原事务归档完整候选。比较失败、绑定不符或修订过期仍进入原失败/过期路径，不单独归档模型或改写旧快照。这是现有运行态内的校验步骤，没有新增持久状态、自动重建或现存 pair 的补档转换；首件、普通源码消息及原启动安全失败策略不变。[对应 API 契约](api-contract.md)
 
-参数写入口没有消息提交 UUID 的幂等回执协议，不能套用普通 `messages` 的“同 UUID 返回原结果”。它沿用 `expected_input_revision` / `input_revision`、当前尝试和事务围栏；修订冲突或响应不确定时先读取会话及尝试状态，不用旧修订盲目重发。该扩展不改变普通消息的冻结、四孔授权或现有 API 启动安全失败转换。
+手调和纠偏各自携带独立的 `submission_id`。API 在事务内先核对已受理的请求。相同请求只返回首次回执，复用 ID 改动入口、目标或内容则拒绝，两者均不触发状态转换。新请求和省略 ID 的旧请求仍须通过修订、当前尝试和项目写入围栏。普通消息、上游改参确认和启动安全失败规则不变。
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Applied: 从声明版本打开草稿
+    [*] --> Applied: 从声明版本另开草稿或继续指定草稿
+    Applied --> Applied: 切换前未发出请求，保留输入待显式重试
     Applied --> Submitting: 停顿或提交有效输入
     Submitting --> Applied: 请求无效或被拒绝，保留已应用归档
-    Submitting --> Accepted: API 提交尝试和接收事件
+    Submitting --> Accepted: 回执或查询匹配本次提交与接收事件
+    Submitting --> Unconfirmed: 回执丢失或下一修订属于另一请求
+    Unconfirmed --> Accepted: 查询核实本次提交已受理
+    Unconfirmed --> Submitting: 用户核对输入后显式重试
+    Accepted --> ReadOnly: 手调仍在排队，原提交页已关闭
+    ReadOnly --> ReadOnly: 无 Web Locks、其他页面持锁或证据不足
+    ReadOnly --> Withdrawable: 用户主动恢复，核对原回执和排队状态并取得独占锁
+    Withdrawable --> Applied: 用户取消，复核通过且先于预约提交
+    Withdrawable --> ReadOnly: 切换会话、刷新或失去核对依据
+    ReadOnly --> Building: Worker 先预约并启动
+    Withdrawable --> Building: Worker 先预约并启动
     Accepted --> Building: Agent 写入实际 cad_build 进展
     Accepted --> Submitting: 用户提交新目标
     Building --> Submitting: 用户提交纠偏
@@ -240,7 +329,11 @@ stateDiagram-v2
     Building --> Applied: 构建失败，保留已应用归档
 ```
 
-在服务端自动恢复时，浏览器沿匹配参数和基准的 `attempt_resumed` 事件续订。更新只朝草稿组应用，原相机、切面位置及观察方向沿用。
+每份草稿独立跟踪输入和尝试。标签内同会话写请求串行提交，跨标签按草稿合并记录。切换草稿会停止尚未提交的输入，已发出的请求仍由原草稿跟踪。页面重载只查询，不自动重发。即使基准、修订、参数和值都相同，也不能认领其他提交或对话的尝试。手调纠偏限原提交标签。原页关闭后，其他页面只可显式恢复同一笔手调的排队撤销入口。服务端自动恢复时沿提交 ID、参数和基准均匹配的 `attempt_resumed` 事件续订。原相机、切面位置及观察方向沿用。
+
+用 `tests/worker_parameter_receipts.py` 核验并发重放、冲突和撤回后重启。用 `tests/worker_parameter_tabs_browser.py` 在同一浏览器的两个标签对历史 Ø8 垫片同填 5.62 mm，分别中断未送达和已受理的请求，核对唯一归属、输入保留及真实 CAD 归档。
+
+用 `python3 -B tests/worker_parameter_recovery_browser.py target/debug web/dist /usr/bin/chromium` 复验关页后同项目仍报 `project_busy`、恢复只读、撤销释放占用、错配拒绝和真实 Worker 抢先预约。另用禁用 Web Locks 的同源弹窗验证复制的请求编号不能取得撤销权限。只用离线决策生成两份合成方垫片归档。
 
 ## 预览与标注不变量
 
@@ -308,19 +401,26 @@ stateDiagram-v2
 
 ```mermaid
 flowchart LR
+    View["已绑定的原始 3D 视图 · 测量 → 最短距离"] --> First["选第一个面或边"]
+    First -->|选另一处可辨认的面或边| Request
+    First -->|切换版本或退出工具| Clear["清空选择，取消未完成的请求"]
     Request["固定 API 预览 ID 与查询参数"] --> Archive["读取归档 BREP 与索引"]
     Archive --> Kernel["CAD 子进程"]
     Kernel --> Result["剖面 / 拾取方向 / 边环 / 测量结果"]
+    Kernel -->|两条不同的面或边引用| Gap["裁剪几何最短距离与一对最近点"]
+    Gap --> Apply
     Request -->|"无效引用或无绑定"| Error["查询错误"]
     Kernel -->|"失败或超时"| Error
     Result --> Apply["调用方核对预览、BREP 摘要、切面 ID 与修订"]
-    Apply -->|"仍匹配"| Current["显示对应切面结果"]
+    Apply -->|"仍匹配"| Current["显示绑定版本的查询结果"]
     Apply -->|"已过期"| Discard["丢弃该响应"]
 ```
 
 剖面实切、重合、空、点接触均是正常结果。边环可返回多候选，由调用方选定。查询允许判断历史快照，也允许同一切面的不同修订独立返回。查询前后会话状态、候选指针、预览及归档保持一致。晚到结果由调用方按切面身份过滤，API 不维护切面的“当前修订”。重启后从归档重新计算。[HTTP 契约](api-contract.md#实时-cad-查询)
 
-3D 测量响应绑定所选预览及原生引用。非圆边仍可查询并返回 `unsupported`，无孔径数值。剖面测量随当次预览、切面 ID 与修订读取既有截线。测量不会追加会话事件。
+浏览器在有归档 BREP 的模型中提供“测量 → 最短距离”。依次选两个面或边，核对高亮对象和内核最近点连线。原有“两点距离”仍按点选位置计算。切换预览后清空当前测量，迟到的结果不得标在新版本上。
+
+3D 测量响应绑定所选预览及原生引用。核对最短距离时，用两最近点的欧氏距离复核毫米值。平行面可有多个等距解，零距离只表明所选几何相触或相交。非圆边仍可查询并返回 `unsupported`，无孔径数值。剖面测量随当次预览、切面 ID 与修订读取既有截线。浏览器直接测量不追加会话事件。受管对话中由模型调用时，API 另将实测回执写入这次对话。
 
 ## 模型 Viewer 的零件显隐
 
@@ -355,7 +455,7 @@ stateDiagram-v2
     Pending --> Editable: 核对持久回执，清除已接收且未再更改的项
 ```
 
-- 默认只追加消息。已有模型时，未配置源码执行、未传 `source_context` 或普通聊天不推进 `input_revision`，不创建或替换执行。空会话首件另由管理员显式决策程序启用，见下节。启用后的建模消息将消息、尝试和接收结果一起提交。相同 UUID 和载荷返回原记录及原结果，不重新判断意图或目标；同 UUID 的不同载荷返回冲突。附件或执行目标无效则整条拒绝。
+- 默认只追加消息。已有模型时，未配置源码执行、未传 `source_context` 或普通聊天不推进 `input_revision`，不创建或替换执行。空会话可显式请求[单 Worker 内置首件](#单-worker-的首件交接)，受管模式的管理员决策程序见下节。启用后的建模消息将消息、尝试和接收结果一起提交。相同 UUID 和载荷返回原记录及原结果，不重新判断意图或目标；同 UUID 的不同载荷返回冲突。附件或执行目标无效则整条拒绝。
 - 草稿归属会话。文字编辑、勾选变更和重新添加附件都更新本地版本。回执仅对当次提交的版本生效。明确拒绝后输入仍可编辑，结果未确认时可用原提交重试。
 - `Retryable` 在可用 localStorage 已保存后可跨刷新保留；读取历史不让它自动进入已确认状态，也不自动 POST。用户明确重试仍使用原 UUID、正文、附件和源码目标，只有匹配回执才清除本次未改动项；存储失败或写入前卸载不在此保证内。[对应 API 契约](api-contract.md)复用这一既有状态，不新增消息或尝试状态。
 - 历史边环取冻结的 CAD 边集合。历史剖面单独打开只读标签，用原预览、修订、截线、显示方向和观察状态回放。活跃切面调整后仍可回看旧修订，API 重启后也无需重新求交。圈选、画笔、文字及箭头用原模型相机或冻结剖面显示数据回放，在窗格尺寸变化时保持捕获画幅。
@@ -373,7 +473,7 @@ stateDiagram-v2
     Bound --> Bound: 重试原消息或重读历史
 ```
 
-[文件回执](api-contract.md#对话文件回执)绑定原会话。首次暂存固定显示名或无名状态。同一文件 ID 重传不改名，发送时按完整回执核对。API 在同一个 `BEGIN IMMEDIATE` 事务内清理过期正文、处理同 ID 重放，再对新增文件核对当前会话的 16 份及 8 MiB 上限并写入。只有 Staged 占暂存额度。重试不重复占用，取消、到期和发送释放额度。上传失败不动草稿中的其他选择。取消和发送在同一数据库写入边界竞争，取消先提交则发送整条回滚，发送先提交则拒绝取消。带文件的消息不能同时请求源码处理，也不走旧的自动首件路径。冻结标注可同发，回放仍按原预览。此流程没有新建会话、切换模型或排队转换的步骤。
+[文件回执](api-contract.md#对话文件回执)绑定原会话。首次暂存固定显示名或无名状态。同一文件 ID 重传不改名，发送时按完整回执核对。API 在同一个 `BEGIN IMMEDIATE` 事务内清理过期正文、处理同 ID 重放，再对新增文件核对当前会话的 16 份及 8 MiB 上限并写入。只有 Staged 占暂存额度。重试不重复占用，取消、到期和发送释放额度。上传失败不动草稿中的其他选择。取消和发送在同一数据库写入边界竞争，取消先提交则发送整条回滚，发送先提交则拒绝取消。普通发送文件不请求源码处理，也不走旧的自动首件路径。冻结标注可同发，回放仍按原预览。此流程没有新建会话、切换模型或排队转换的步骤。
 
 ### 普通消息的源码接收与补答
 
@@ -385,7 +485,11 @@ flowchart LR
     Check -->|"已启用的建模要求"| Bound["核对目标 commit、修订与可选最新追问"]
     Bound -->|"目标缺失、错配或会话忙"| Rejected["回滚消息与执行 · 可读错误"]
     Bound --> Accepted["同事务保存消息、源码尝试与关联 · 修订加一"]
-    Accepted --> Supervisor["既有受管监督器"]
+    Accepted -->|逐尝试 Docker| Supervisor["既有受管监督器"]
+    Bound -->|单 Worker 方垫片| Washer["核对固定配方和直径"]
+    Washer -->|需补答| Asked
+    Washer -->|声明参数单行补丁| Queue["消息、尝试与 washer_hole 一起入库"]
+    Queue -->|领取并完成 CAD| Archived
     Supervisor --> Decision["源码离线策略"]
     Decision -->|"缺目标、尺寸或本轮修改范围"| Asked["追问 checkpoint + 完成事件 · 会话 idle"]
     Asked -->|"新消息 / 新 UUID / 同基准补答"| Input
@@ -490,9 +594,18 @@ capture 可引用明确 `ready` slice job 的盘号，经批准关联验证其 p
 
 ```mermaid
 flowchart LR
-    Preview["冻结的 bound CAD 预览"] -->|"核对所选 UUID 和 manifest 摘要"| Approved["不可变模型审批"]
+    Preview["冻结的 bound CAD 预览"] -->|打开准备切片或明确选版| Target["工作台固定目标 UUID 与 manifest"]
+    Target -->|当前编辑区同版 GLB 与画布就绪| Submit["用户点击审批"]
+    Target -->|缺档、切走、加载中或失败| Blocked["禁止提交"]
+    Blocked -->|恢复原版或显式重选后重新核对| Target
+    Submit -->|"API 核对所选 UUID 和 manifest 摘要"| Approved["不可变模型审批"]
     Preview -->|"按同一预览追加"| Material["文字、图片或精确剖面，可回放"]
-    Approved -->|"固定预设、摆放与支撑选项"| Running["切片作业 running"]
+    Approved -->|"提交 UUID、固定预设、逐盘摆放与支撑"| Request{"已有提交回执？"}
+    Request -->|"同 UUID 同请求"| Replay["返回原 202，不触发作业转换"]
+    Request -->|"未收到有效回执"| Unknown["原标签保留提交 UUID，GET 复核任务"]
+    Unknown -->|"用户明确按原配置重试"| Request
+    Request -->|"同 UUID 换审批或配置"| Conflict["409，保留原作业"]
+    Request -->|"新请求获准执行，原子写入"| Running["切片作业 running"]
     Running -->|"同次 CLI 输出核对模型摆放、首层足迹及盘绑定后原子归档"| Ready["作业 ready · 凭证与资产"]
     Running -->|"执行或归档失败、服务重启发现中断"| Failed["作业 failed · 可读诊断"]
     Ready -->|"核对凭证、3MF、各盘 G-code 及归档字节"| Confirmed["不可变切片确认"]
@@ -500,9 +613,9 @@ flowchart LR
     Confirmed -->|"明确选择该 CAD 和 3MF，填写 SemVer"| Released["本地正式发布"]
 ```
 
-审批一直指向用户选定的预览。新候选与其补充材料到达后，旧候选的审批及切片确认仍引用自己的冻结归档。作业身份包含审批、逐盘计划和实际配置。重新切片创建独立作业，失败后从原审批重试也使用新 ID。旧包或摘要只允许匹配其自身的成功作业。确认记录是单独的不可变行，作业保持 `ready`，相同确认请求重复返回原确认。客户端可在确认后分别发起正式发布或入队。 [同一生产浏览器复现](combined-production-validation.md)
+审批一直指向用户选定的预览。新候选与其补充材料到达后，旧候选的审批及切片确认仍引用自己的冻结归档。作业身份包含审批、逐盘计划和实际配置。受理回执丢失时重发原 UUID，按原作业 ID 查询当前状态，包含 `ready`、`failed` 和中断诊断。明确重新切片时用新提交 UUID，允许同审批、同配置再切一次。旧包或摘要只允许匹配其自身的成功作业。确认记录是单独的不可变行，作业保持 `ready`，相同确认请求重复返回原确认。客户端可在确认后分别发起正式发布或入队。 [同一生产浏览器复现](combined-production-validation.md)
 
-已知会话的只读切片目录仅列出经审批关联到该会话预览的 `ready` 作业，不增加状态、schema 或事件；Web 从第一页按 UUID 游标恢复原结果卡，保留本机新建/运行引用，自动加载不打开 Viewer 或记动作，明确打开后仍核对原 receipt 与资产摘要。它不发现未知会话或恢复未 ready 的历史任务，也不把 UUID 顺序当作时间顺序。[目录契约](api-contract.md#m3--模型审批切片作业与确认)
+已知会话通过 `slice-jobs` 发现运行与失败项，通过原 `slices` 目录恢复已就绪归档。浏览器按切片 ID 合并记录，UUID 顺序不代表时间。自动读取列表和轮询运行项都不改变业务状态，不代替用户重试或确认。回执不确定时只从服务端重新读取。原标签显式重试即使再次收到 `running` 受理回执，仍以查询到的实际状态为准。打开结果后按原流程校验 receipt 与资产摘要。[目录契约](api-contract.md#m3--模型审批切片作业与确认)
 
 `running` 和 `failed` 无可确认结果。完成凭证和所有正式归档资产同时可见。失败可单独保留日志，进程被强制中断时下一次持有切片锁的 API 将旧作业记为 `slice_interrupted`，放弃其暂存输出。HTTP 转换见[切片契约](api-contract.md#m3--模型审批切片作业与确认)，实测见 [M3 复现](m3-slice-validation.md)。
 
@@ -523,6 +636,10 @@ stateDiagram-v2
 ```
 
 持久化的是不可变队列绑定和可一次写入的取消时间。API 对未取消项按当次完整性核对派生 `pending` 或 `blocked`，不把旧的可用状态缓存成结果。取消优先显示 `cancelled`，归档状态仍独立核对。对同一次确认的重试会保留原队列项及取消时间，归档异常时返回错误。若要再次加入队列，可创建并确认新的切片作业。
+
+复核是独立的浏览器状态。选择原队列项与盘号后进入校验，核对通过才显示刀路。切盘或刷新会重新核对对应引用，迟到结果不能覆盖新选择。错误时清空画布，重试仍绑定原项。待打印及已取消的完整归档可复核，阻塞或缺失归档不能用其他模型代替。整个过程不改变上图中的持久状态。
+
+切片确认、入队或取消的响应丢失时，浏览器只刷新 GET。仅在查到该切片的确认、对应的入队记录或原条目的取消状态后，才清除相应的回执缺失提示。未送达的请求保留提示，明确拒绝和归档校验错误按原错误展示。切片详情核对期间不提供入队操作，已取消记录保留只读复核入口。
 
 `printable` 只表示未取消且归档完整的本机待打印项。状态机止于等待、阻塞或取消。 [HTTP 契约](api-contract.md#m4--本机待打印队列)
 
@@ -578,15 +695,77 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    S["201 · 固定预览 ID 和源 commit"] --> E["读取并应用本轮编辑"]
+    Doc["暂存 FCStd"] -->|普通发送| Saved
+    Doc -->|明确只读导入 · 工作台口令 · 空白修订 0| Import["201 · fcstd_import · 绑定消息附件"]
+    Import -->|隔离读取缓存实体并核对原件| Baseline["只读修订 1 · 可预览和下载"]
+    Import -->|不支持或校验失败| NoModel["保留原附件，不创建预览"]
+    Baseline -->|已识别独立长方体 · 单标注 · 受管设置| Param["201 · fcstd_parameter · 冻结父版与唯一工件"]
+    Param -->|模型答复或无效提案| Done
+    Param -->|旧值与目标通过校验| Copy["隔离执行原生单属性重算"]
+    Copy -->|回读一致| Child["新增 FCStd 子版和网格 · 保留父版"]
+    Copy -->|校验失败| F
+    F["暂存 model.py"] -->|普通发送| Saved["仅保存附件"]
+    F -->|显式构建 · 工作台口令 · 空白修订 0| FileRoot["201 · freecad_file · 绑定文件并冻结原文"]
+    FileRoot -->|不请求模型| Root
+    R["201 · 空白首件 · provider_source"] -->|ask| Q["等待同一配置下的补答"]
+    Q -->|明确补答，空目标| R
+    Q -->|明确补答，原版与原提交| Check
+    Q -->|过期或目标不符| StopReply["拒绝续接，保留草稿"]
+    Q -->|另发新要求| Fresh["按新消息独立处理"]
+    R -->|create_and_build · 冻结引擎与 model.py| Root["Agent 写入首件源码"]
+    Root --> Fenced
+    R -->|普通回答或无效操作| Done
+    S["201 · 固定预览 ID 和源 commit"] -->|直接编辑| E["读取并应用本轮编辑"]
+    Redo["用户在受管子版选择纠正，打开其父版"] -->|父版与所选候选匹配 · 发送补充| S
+    Redo -->|切换版本 · 保留草稿| Redo
+    S -->|provider_source| Check{"已勾选引用都属于冻结基准"}
+    Check -->|否 · 请重新选择| Done
+    Check -->|是 · 发送编号与摘要| P["模型按意图选择，API 持有配置代次和基准"]
+    P -->|ask · 暂停并保留有效回执| Q
+    P -->|按需读取局部几何或源码，共三次| P
+    P -->|模型选择两个面或边| Gap["核对归档、实测最短距离"]
+    Gap -->|保留原版回执 · 请求尚有余量| P
+    Gap -->|请求用尽或测量失败| Done
+    P -->|两件可查且模型请求干涉检查| Common["核对归档并计算交集体积和最小间隙"]
+    Common -->|写入父版实测回执 · 请求尚有余量| P
+    Common -->|请求用尽或测量失败| Done
+    P -->|不匹配，可纠正一次| P
+    P -->|唯一替换，复核设置、修订与目标工件| E
+    P -->|模型答复或未通过校验| Done["结束，不创建预览"]
     E --> Fenced["早期核对修订 · 登记到尝试 CAD scope"]
     Fenced --> B["隔离容器完整重算"]
-    B --> A["当前修订 · 源码 commit 和候选同时可见"]
+    B -->|模型生成的 FreeCAD 首件 · 可定位的首次错误| Repair["已清理 runner · 消耗一次修正机会"]
+    Repair -->|同配置和修订 · 唯一单行替换| B
+    Repair -->|未得到有效补丁| F
+    B -->|FreeCAD| Native["核对可编辑特征与重开后 BREP"]
+    Native -->|单件归档一致，续改保留父版引擎| A
+    Native -->|多件首版 · 独立实体和有序零件清单一致| A
+    Native -->|多件续改 · 仅目标有差异且其余工件位置不变| A
+    Native -->|缺失或不一致| F
+    B -->|CadQuery| A["当前修订 · 源码 commit 和候选同时可见"]
     E -->|冲突| F["失败 · 现有候选保留"]
     B -->|构建或校验失败| F
     Fenced -->|修订失效或 scope 已关闭| X["拒绝构建或归档 · 现有候选保留"]
     B -->|修订失效| X
 ```
+
+`ask` 后会话空闲，尝试查询显示 `awaiting_input`。空白首件和已有版本使用相同的 `source_question`。补答应带原提问 ID 和当前输入修订。核对原标注编号、最后源码窗口和测量结果，浏览另一版时不能改用该版。另发要求不继承问题。相同提交号重放返回原回执。
+
+在无模型设置的受管工作台解锁并用回形针导入有两个工件的 FCStd。检查原消息里的只读修订号、工件显示名、零件树显隐以及附件下载摘要。该版不应含源码或成为源码工具的修改目标。
+
+另选一份仅有独立长方体的文件。配置受管模型后，打开修订 1，标注挡板的一个面并勾选。发送「把这个工件的高度改为 16 毫米」。核对修订卡显示正确父版与高度变化。下载副本，在 FreeCAD 中核对挡板高度、两件位置、底板尺寸和原附件摘要。
+
+勾选同版的两个不同面或边。模型可直接测量，无须抄录长 ID。核对回执中的修订、标注顺序及最近点与距离。追问后沿用实测结果，仅测量时不产生新预览。
+
+同版勾选不同工件，按编号指定一对并说明有干涉时才修改其中一件。核对实测事件绑定父版与指定工件，下一请求包含交集体积、最小间隙和重叠状态，不重复求交。只测量或追问时预览数不变。若生成子版，实测仍指向原父版。
+
+多件首版可用盒体和挡板验收。检查一次发送只生成一个根版，零件树隐藏挡板后盒体仍可见。下载同版 FCStd 并独立重开，按名称找到两个最终对象，调整挡板高度后仅挡板变化。续改时勾选挡板面标注并发送新高度，审查消息中的精确父子对，差异仅应归属于挡板。下载两版重开后，盒体世界坐标下的双向差集应为空。
+
+受管首件验收时，从空项目发送缺少总高的双孔 L 形支架要求。追问期间预览应为空，补答后应仅有一个无父提交的根版。核对该消息下载的源码和 STEP 与归档一致，并从 BREP 读取几何。FreeCAD 工程还需检查 FCStd 摘要，在独立副本修改一个输入特征、重算并另存重开，确认最终实体随之变化。
+
+选区续改时，打开历史版本，在同一件勾选面和边，用编号指明目标与参考。再以两个不同工件的标注说明只改其中一件。核对 UI 编号与冻结顺序、提案目标及实际差异，其他工件保持不动。切换到另一版后，旧标注应被拒绝。
+
+原生续改时，明确打开父版，从输入区核对修订。用相对尺寸请求修改一项特征，检查所读片段对应的归档值和父子差异。分别下载两份 FCStd 并核对旧版未变、子版特征可再编辑。
 
 源码尝试保留接收回执和冻结补丁。重试时从同一版本和补丁重启计算。首版没有 CAD 中间状态检查点。正式发布仍依据已确认的明确产物。 [HTTP 契约](api-contract.md#从历史版本编辑-cad-源码)
 
@@ -614,3 +793,94 @@ flowchart LR
 同一回合可对工作区多次补丁。每次接受的补丁与已改动文件、摘要和决策位置一起作为 API 检查点提交。接替者从新目录恢复修改后字节，已接受的补丁不再执行。未收到补丁回执的读和暂存写可重新执行。归档前原预览保持有效，旧修订无法写检查点或归档。归档与完成同事务提交，该尝试随后失去写入资格。每个会话由各自的监督任务接替。 [故障注入验收](evidence/source-dialogue-recovery-http.json)
 
 补丁检查点可恢复不等于 CAD 进程已清理。独立 runner 的接替必须在精确归属的旧 CAD 退出并清理确认后启动；一次接替不应改变另一会话的工作或已有归档。故障用例可分别从构建前和真实 CAD 运行中检查这些边界，不能相互替代。
+
+### 单 Worker 的首件交接
+
+空白项目的 `local_initial` 消息或管理员决策程序的有效首件请求 → 冻结计划与 queued 同事务提交 → reserved → 确认后 claimed → 生成独立源码根和预览 → settled。澄清或不执行时不入队。相同提交重读原回执，不重新决策。带文件的消息仍只绑定附件，既有模型不交给首件计划。
+
+使用 [Responses](../deploy/provider.md) 时，已保存的消息对应一次规划尝试。仅参数齐全且通过校验的单个工具调用 能进入上述队列。输出达到 token 上限、其他未完成、拒答、非法决策、认证或连接失败时，API 在同一事务写入固定提示并结束为 `failed`，保留消息，不保存部分计划，不自动重试。
+
+```mermaid
+flowchart LR
+    Local["方垫片或居中矩形盲槽板 · 普通消息"] --> Bound{"空白项目、会话修订与追问匹配"}
+    Bound -->|失效| Reject["拒绝 · 不建模"]
+    Bound -->|缺尺寸| Need["awaiting_input · 保存已知尺寸"]
+    Need -->|新提交指定原追问| Local
+    Bound -->|方垫片三项或盲槽板六项尺寸通过校验| Queue
+    Accepted["已受理的在线首件尝试"] --> Check{"新要求或有效补答"}
+    Check -->|绑定失效| Failed["failed · 固定提示，无 CAD"]
+    Check -->|通过| Request["一次 HTTPS 请求"]
+    Request -->|配置已变、响应无效或再追问超限| Failed
+    CheckDims -->|工具参数含缺项| Ask["awaiting_input · 绑定工具、已知尺寸与缺项"]
+    Ask -->|用户以新提交补答| Accepted
+    Request -->|助手文本| Done["completed · 显示回复，无 CAD"]
+    Request -->|一个受信工具调用| CheckDims{"核对输入数值、字段和几何约束"}
+    CheckDims -->|越界或不符| Failed
+    CheckDims -->|方垫片三项或盲槽板六项齐全| Queue["冻结计划与 queued 同事务提交"]
+```
+
+重新保存配置、清除配置、重启或待答绑定被淘汰后，已受理的旧问题补答不会发出模型请求。HTTPS 期间更换配置时，原请求可能已经发出，迟到的结果不会进入队列。
+
+选版加深盲槽也使用 `provider_parameter`。模型未给出数值时，`source_pocket_depth` 追问目标值，`source_pocket_increment` 追问增量。两者均进入 `awaiting_input`，不创建 Worker 任务。补答须锁定原预览、源码提交、问题和设置版本。通过后冻结计划并排队，完成时写入直接子版。验证失败不切换到其他预览。
+
+### 单 Worker 的方垫片改径
+
+用户可以从同会话明确选中的历史版派生。基准预览和源码提交必须成对匹配，`expected_input_revision` 使用会话最新修订。任何错配、非孔壁标注、多选或未结算的任务都使本次写入回滚。相同提交 UUID 与相同载荷重读原回执，不再建模。
+
+```mermaid
+stateDiagram-v2
+    [*] --> Bound: 明确选版并核验固定配方
+    Bound --> AwaitingInput: 缺单位、目标不明确、越界或相同值
+    Bound --> Restate: 复合要求或补答方向冲突
+    Restate --> Restate: 仅补答数值
+    Restate --> Bound: 单独重述改径要求
+    AwaitingInput --> Bound: 新 UUID 补答绑定当前追问、原基准与最新修订
+    Bound --> Queued: 已验证的直径与唯一补丁
+    Queued --> Cancelled: 预约前按尝试和修订撤回
+    Queued --> Reserved: 原 Worker 预约 washer_hole
+    Reserved --> Claimed: 确认执行
+    Claimed --> Archived: 一次性归档子版、差异和源码提交
+    Archived --> Settled: 原 Worker 结算
+```
+
+两类追问沿用 `scripted-cad-clarification/v1`，原会话回到 idle。查询都显示 `awaiting_input`，不写 Worker 任务，不改变当前预览。`source_washer_diameter` 可补答带单位的目标直径，`source_washer_command` 要求单独重述修改范围。补答不沿用其他会话、其他版本或过期追问。生成时只有固定配方的孔径发生变化，旧版及当时的当前版都保留完整归档。原离线标注程序的当前版限制保留。
+
+### 单 Worker 的在线单参数编辑
+
+```mermaid
+stateDiagram-v2
+    [*] --> Selected: 用户明确选择已核验的同会话归档
+    Selected --> Local: 改径、本地补答或未启用在线决策时的明确边长赋值
+    Selected --> SavedOnly: 在线改参未启用且不匹配本地命令
+    SavedOnly --> Draft: 用户打开匹配原版的可编辑草稿
+    Draft --> Queued: 用户另行输入并提交合法声明值
+    Selected --> Deciding: 受理纯文本并保存 provider_parameter
+    Selected --> Draft: 从参数面板手动打开
+    Local --> Queued: 声明允许的有效孔径或边长
+    Local --> Selected: 边长未声明、超范围或不变，拒绝且不追问孔径
+    Local --> LocalAsk: 需补充孔径或重述范围
+    LocalAsk --> Local: 补答仍绑定本地追问
+    Deciding --> Queued: 选定源码与通孔坐标校验通过，冻结追加补丁
+    Deciding --> OnlineAsk: 询问参数或厚度
+    Deciding --> Proposed: 有效改动但原文不足以授权，冻结建议并释放项目
+    Proposed --> Deciding: 普通发送补答，仍按原参数策略重新判断
+    Proposed --> Proposed: 项目被占用或写入回滚，保留建议
+    Proposed --> Expired: 待答绑定失效或会话进入新修订
+    Proposed --> Queued: 该条建议确认通过，新尝试、唯一任务和回执一起提交
+    OnlineAsk --> Deciding: 同一配置、版本和追问的相邻补答
+    OnlineAsk --> Local: 同版独立本地命令，核对原追问后处理
+    Proposed --> Local: 同版独立本地命令，原建议随新修订失效
+    Deciding --> Finished: 无操作、校验失败或 API 重启中断
+    Deciding --> Queued: 核对声明、原文、操作、单位及冻结值后原子写入补丁和任务
+    Queued --> Cancelled: 撤回先提交，空闲且无新预览
+    Queued --> Reserved: 预约先提交，禁止撤回
+    Reserved --> Settled: 原 Worker 确认、建模、结算
+```
+
+边长沿用同一单参数流程。只有选中版本声明了 `side_mm`，才允许改边长。新首件和子版成功结算后，可从各自的消息下载源码。切换当前预览不会改变旧消息的下载版本。
+
+仅保存的 `disabled` 回执没有尝试。Web 可以在明确的厚度修改消息旁显示原版草稿入口。该入口只读取并核对原版声明，既不授权建模，也不把消息里的数值填入草稿。解锁或重新聚焦不重发旧消息。
+
+建议沿用 `source_washer_parameter` 待答状态。当前修订与所选基准修订可以不同。显示确认按钮和点击时都核对原版预览、完整源码提交、待答问题和提问时的会话修订。未完成的草稿即使仍显示原版，也不能用它确认建议。确认任务及候选保留在原消息下。另一次提交不能重复消费。原确认 UUID 在排队、结算、撤回、后续修订和重启后都只返回第一次受理结果，不触发状态转换。旧建议文字、通用追问及普通「确认」没有按钮授权。
+
+两种追问都释放项目，尝试查询显示 `awaiting_input`，不会出现撤回按钮。在线追问锁定原配置和归档，厚度补答不会进入本地改径。撤回后用新消息明确提出下一项修改，重放旧撤回只读原回执。撤回只清除对应任务的跟踪和输入。参数草稿保留上次成功的值及用户后来输入的内容。见[单参数契约](api-contract.md#单-worker-的方垫片单参数编辑)和[串联复验](compose-deployment.md#单参数与撤回复验)。
