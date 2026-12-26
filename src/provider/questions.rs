@@ -106,11 +106,12 @@ impl Selection {
             return Ok(None);
         };
         if let Some(preview) = built {
-            let Some(commit) = crate::message_source::after_build_commit(db, sid, id, &preview)?
+            let Some((decision, commit)) =
+                crate::message_source::after_build_target(db, sid, id, &preview)?
             else {
                 return Ok(None);
             };
-            question.target = json!(["provider_source", preview, commit]);
+            question.target = json!([decision, preview, commit]);
         }
         Ok(Some((authorized, question)))
     }

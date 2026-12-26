@@ -125,36 +125,90 @@ fn goal(
     Ok(input)
 }
 
-/// A question about a completed build starts at that exact source archive.
-/// This uses only immutable archive metadata. Source preparation still checks
-/// the full Git tree and geometry before a tool can use the new version.
+/// A post-build question is about the archive created by the asking attempt.
+/// The immutable dispatch decides the capability. A missing source commit on
+/// a source build must never turn that build into an imported document.
+pub(crate) fn after_build_target(
+    conn: &Connection,
+    sid: &str,
+    question: &str,
+    preview: &str,
+) -> Result<Option<(String, Option<String>)>> {
+    let binding = conn
+        .query_row(
+            "SELECT json_extract(i.outcome,'$.decision'),c.commit_id,a.base_preview_id
+           FROM attempts a JOIN previews p ON p.attempt_id=a.id AND p.session_id=a.session_id
+             AND p.input_revision=a.input_revision AND p.base_preview_id IS a.base_preview_id
+           LEFT JOIN preview_source_commits c ON c.preview_id=p.id
+           JOIN conversation_source_inputs i ON i.attempt_id=a.id
+           JOIN conversation_messages m ON m.id=i.message_id AND m.session_id=a.session_id
+          WHERE a.session_id=?1 AND a.id=?2 AND a.state='completed' AND p.id=?3
+            AND json_extract(a.checkpoint,'$.after_build_preview_id')=p.id
+            AND json_extract(a.checkpoint,'$.message_id')=m.id
+            AND json_extract(i.outcome,'$.status')='accepted'
+            AND json_extract(i.outcome,'$.attempt_id')=a.id
+            AND json_extract(i.context,'$.expected_input_revision')+1=a.input_revision
+            AND json_extract(i.context,'$.base_preview_id') IS a.base_preview_id
+            AND ((json_extract(i.outcome,'$.decision')='provider_source'
+                   AND p.source_python<>'' AND c.commit_id IS NOT NULL)
+              OR (json_extract(i.outcome,'$.decision')='fcstd_parameter' AND a.goal=?4
+                   AND p.source_python='' AND c.commit_id IS NULL
+                   AND json_extract(i.outcome,'$.base_preview_id')=a.base_preview_id
+                   AND json_type(i.context,'$.source_commit_id')='null'
+                   AND json_type(i.outcome,'$.source_commit_id')='null'))",
+            params![sid, question, preview, crate::fcstd::GOAL],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((decision, commit, parent)) = binding else {
+        return Ok(None);
+    };
+    if decision == "fcstd_parameter" {
+        let Some(parent) = parent else {
+            return Ok(None);
+        };
+        // The manifest's base is a CAD identity, not the API preview ID.
+        // Check both it and the exact parent FCStd digest. The regular
+        // Target::read still verifies the file and geometry before use.
+        let frozen: bool = conn.query_row(
+            "SELECT EXISTS(
+               SELECT 1 FROM previews p JOIN preview_snapshots b ON b.preview_id=p.id
+               JOIN snapshot_artifacts original ON original.preview_id=p.id
+                 AND original.name=CASE WHEN p.input_revision=1 THEN 'origin.FCStd' ELSE 'model.FCStd' END
+               JOIN preview_snapshots s ON s.preview_id=?3
+               JOIN snapshot_artifacts m ON m.preview_id=s.preview_id AND m.name='manifest.json'
+                 AND m.sha256=s.manifest_sha256
+               JOIN snapshot_artifacts f ON f.preview_id=s.preview_id AND f.name='model.FCStd'
+              WHERE p.id=?1 AND p.session_id=?2 AND p.source_python=''
+                AND json_extract(b.cad_identity,'$.version')='fcstd-frozen-v1'
+                AND json_extract(s.cad_identity,'$.version')='fcstd-frozen-v1'
+                AND json_extract(CAST(m.content AS TEXT),'$.source.kind')='frozen_fcstd'
+                AND json_extract(CAST(m.content AS TEXT),'$.source.sha256')=f.sha256
+                AND json_extract(CAST(m.content AS TEXT),'$.box_edit.parent_sha256')=original.sha256
+                AND json_extract(CAST(m.content AS TEXT),'$.box_edit.base')=json_extract(b.cad_identity,'$.preview_id')
+                AND json_extract(CAST(m.content AS TEXT),'$.base_preview_id')=json_extract(b.cad_identity,'$.preview_id'))",
+            params![parent,sid,preview],|r| r.get(0))?;
+        if !frozen {
+            return Ok(None);
+        }
+    }
+    Ok(Some((decision, commit)))
+}
+
+/// Only source-backed edits can be traced through source corrections.
 pub(crate) fn after_build_commit(
     conn: &Connection,
     sid: &str,
     question: &str,
     preview: &str,
 ) -> Result<Option<String>> {
-    Ok(conn
-        .query_row(
-            "SELECT c.commit_id FROM attempts a
-           JOIN previews p ON p.attempt_id=a.id AND p.session_id=a.session_id
-             AND p.input_revision=a.input_revision AND p.base_preview_id IS a.base_preview_id
-           JOIN preview_source_commits c ON c.preview_id=p.id
-           JOIN conversation_source_inputs i ON i.attempt_id=a.id
-           JOIN conversation_messages m ON m.id=i.message_id AND m.session_id=a.session_id
-          WHERE a.session_id=?1 AND a.id=?2 AND a.state='completed'
-            AND p.id=?3 AND p.source_python<>''
-            AND json_extract(a.checkpoint,'$.after_build_preview_id')=p.id
-            AND json_extract(a.checkpoint,'$.message_id')=m.id
-            AND json_extract(i.outcome,'$.status')='accepted'
-            AND json_extract(i.outcome,'$.attempt_id')=a.id
-            AND json_extract(i.outcome,'$.decision')='provider_source'
-            AND json_extract(i.context,'$.expected_input_revision')+1=a.input_revision
-            AND json_extract(i.context,'$.base_preview_id') IS a.base_preview_id",
-            params![sid, question, preview],
-            |row| row.get(0),
-        )
-        .optional()?)
+    Ok(after_build_target(conn, sid, question, preview)?.and_then(|(_, commit)| commit))
 }
 
 /// An in-place question preserves pick numbers. After a build, the new
@@ -192,8 +246,8 @@ pub(crate) fn bind_answer(
     }
     let saved: Value = if let Some(preview) = built {
         let base = preview.as_str().ok_or_else(stale)?;
-        let commit = after_build_commit(conn, sid, question, base)?.ok_or_else(stale)?;
-        if context.source_commit_id.as_deref() != Some(commit.as_str()) {
+        let (_, commit) = after_build_target(conn, sid, question, base)?.ok_or_else(stale)?;
+        if context.source_commit_id != commit {
             return Err(stale());
         }
         json!([])
