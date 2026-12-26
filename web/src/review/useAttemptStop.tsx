@@ -24,7 +24,7 @@ export function stopStatus(events: SessionEvent[]): Cleanup | undefined {
 
 // Only an explicit click may post a stop. A replay must use the original
 // triple, even while the event stream is settling or a different tab advances.
-export function useAttemptStop(session: SessionReview | undefined, managed: boolean, refresh: () => void) {
+export function useAttemptStop(session: SessionReview | undefined, managed: boolean | undefined, refresh: () => void) {
   const sid = session?.id
   const aid = session?.status.current_attempt_id
   const revision = session?.status.input_revision
@@ -32,7 +32,10 @@ export function useAttemptStop(session: SessionReview | undefined, managed: bool
   const owned = !!(attempt && attempt.session_id === sid && attempt.id === aid &&
     attempt.input_revision === revision && session?.status.id === sid && !session.readOnlyStep)
   const events = owned ? session.events.filter(e => e.session_id === sid && e.attempt_id === aid) : []
-  const active = owned && managed && session?.status.state === 'running' && attempt.state === 'running' &&
+  // Runtime is advisory and may still be loading (or time out) on reopen.
+  // The session history already identifies the running dialogue or parameter job.
+  const stoppable = managed ?? !!(attempt && (attempt.source_dialogue || attempt.parameter_edit))
+  const active = owned && stoppable && session?.status.state === 'running' && attempt.state === 'running' &&
     !events.some(e => e.kind === 'attempt_finished')
   const recorded = stopStatus(events)
   const scope = useMemo(() => Symbol(), [sid, aid, revision])
@@ -70,7 +73,7 @@ export function useAttemptStop(session: SessionReview | undefined, managed: bool
 
   const pending = cleanup === 'pending' || cleanup === 'blocked'
   const control = (active || pending || current?.cleanup || current?.error) && recorded !== 'cleaned' &&
-    <small className="compose-status" role="status" data-attempt-stop={aid}>
+    <small key={aid} className="compose-status" role="status" data-attempt-stop={aid}>
       {cleanup ? labels[cleanup] : current?.sending ? '正在请求停止…' : active && '本轮正在执行。'}
       {current?.error}
       {(active || pending) && cleanup !== 'cleaned' && <button type="button" disabled={current?.sending} onClick={() => void stop()}>

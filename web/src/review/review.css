@@ -50,6 +50,9 @@
 .preview-symbol { display: grid; place-items: center; flex: 0 0 36px; height: 34px; border-radius: 6px; background: var(--hover); color: var(--muted); }
 .preview-play { margin-left: auto; color: var(--section-accent); }
 .conversation-draft { flex: 0 0 auto; padding: 9px 12px 12px; background: var(--panel); border-top: 1px solid var(--line); }
+.conversation > [data-attempt-stop] { flex: none; margin: 4px 9px; }
+.conversation > [data-attempt-stop] button { margin-left: 5px; min-height: 25px; font-size: 12px; }
+.conversation > [data-attempt-stop] + .conversation-draft { flex-shrink: 1; max-height: 65%; overflow: auto; }
 .attachment-list { display: flex; flex-wrap: wrap; gap: 6px; max-height: 108px; overflow: auto; margin-bottom: 8px; }
 .attachment-chip { display: flex; align-items: center; min-width: 0; max-width: 100%; background: var(--surface); border: 1px solid var(--line); border-radius: 7px; padding-left: 4px; }
 .attachment-chip:has(input:checked) { background: var(--accent-surface); border-color: var(--accent-outline); }

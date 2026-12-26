@@ -309,7 +309,7 @@ export function Conversation({
   const chooseTarget = ordinary && !session?.readOnlyStep && !sourceAsk && !draft.correction &&
     !draft.pending && !draft.file?.checked && !status?.sending && !waitingForTarget &&
     session?.previews.some(canTarget) && (!target || target.id !== viewed?.id)
-  const stop = useAttemptStop(session, runtime?.mode === 'projects' || runtime?.mode === 'managed', refreshProject)
+  const stop = useAttemptStop(session, runtime ? runtime.mode === 'projects' || runtime.mode === 'managed' : undefined, refreshProject)
   const waiting = waitingForTarget || chooseTarget || stop.busy ||
     sourceAsk && (!onOriginal || replyLocked || resume?.state !== 'ready' || Boolean(answerError))
   const nativeBase = editContext && session?.previews.find(p => p.id === editContext.base_preview_id &&
@@ -528,8 +528,8 @@ export function Conversation({
       </nav>}
       {hint && hint.session === session?.id && <div className="message-tick-hint" role="tooltip">{hint.text}</div>}
     </div>
+    {stop.control}
     <div className="conversation-draft">
-      {stop.control}
       {draft.attachments.length > 0 && <div className="attachment-list" aria-label="标注附件">
         {draft.attachments.map(item => {
           const attachment = draftAttachment(item)
