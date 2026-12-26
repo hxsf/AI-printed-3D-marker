@@ -3,7 +3,8 @@
 use super::Selection;
 use crate::{
     message_source::SourceContext,
-    snapshot::hash,
+    snapshot::{hash, indexed_parts},
+    source_edit::{Picks, verified_geometry},
     store::{Error, Result},
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -45,14 +46,22 @@ impl Selection {
                     AND a.input_revision=?2 AND a.state='completed' AND t.generation=?3
                     AND i.message_id=(SELECT id FROM conversation_messages
                         WHERE session_id=a.session_id AND id<?4 ORDER BY id DESC LIMIT 1)
-                    AND ((t.reply_event_id IS NOT NULL AND a.base_preview_id IS ?5)
+                    AND ((a.base_preview_id IS ?5
+                          AND json_extract(i.context,'$.source_commit_id') IS ?6
+                          AND (t.reply_event_id IS NOT NULL
+                            OR (a.checkpoint IS NULL AND a.base_preview_id IS NOT NULL
+                                AND NOT EXISTS (SELECT 1 FROM previews p WHERE p.attempt_id=a.id)
+                                AND EXISTS (SELECT 1 FROM events e WHERE e.session_id=a.session_id
+                                    AND e.attempt_id=a.id AND e.kind='progress'
+                                    AND json_extract(e.payload,'$.measured_preview_id')=?5))))
                       OR EXISTS (SELECT 1 FROM previews p WHERE p.id=?5 AND p.attempt_id=a.id))",
                 params![
                     id,
                     context.expected_input_revision,
                     generation,
                     message["id"].as_i64().ok_or_else(Error::missing)?,
-                    context.base_preview_id
+                    context.base_preview_id,
+                    context.source_commit_id
                 ],
                 |r| r.get(0),
             )
@@ -66,19 +75,22 @@ impl Selection {
     }
 
     pub(super) fn previous_turn(&self, db: &Connection, id: &str) -> Result<Option<Value>> {
-        Ok(db.query_row(
+        let prior = db.query_row(
             "SELECT a.input_revision, m.text, json_extract(e.payload,'$.message'),
-                    p.input_revision, result.input_revision
+                    p.input_revision, result.input_revision, a.id, p.id,
+                    CASE WHEN result.id IS NULL AND json_array_length(m.attachments)>0
+                         THEN m.attachments END, s.cad_identity
                FROM model_turns t JOIN attempts current ON current.id=t.attempt_id
-               JOIN model_turns prior ON prior.attempt_id=t.previous
+               JOIN model_turns prior ON prior.attempt_id=t.previous AND prior.generation=t.generation
                JOIN attempts a ON a.id=prior.attempt_id AND a.session_id=current.session_id
                JOIN conversation_source_inputs i ON i.attempt_id=a.id
                JOIN conversation_messages m ON m.id=i.message_id AND m.session_id=a.session_id
-               LEFT JOIN previews p ON p.id=a.base_preview_id
+               LEFT JOIN previews p ON p.id=a.base_preview_id AND p.session_id=a.session_id
+               LEFT JOIN preview_snapshots s ON s.preview_id=p.id
                LEFT JOIN previews result ON result.id=current.base_preview_id AND result.attempt_id=a.id
-               LEFT JOIN events e ON e.id=prior.reply_event_id AND e.attempt_id=a.id
+               LEFT JOIN events e ON e.id=prior.reply_event_id AND e.attempt_id=a.id AND e.session_id=a.session_id
               WHERE t.attempt_id=?1 AND t.generation=?2 AND a.state='completed'
-                AND ((a.base_preview_id IS current.base_preview_id AND e.id IS NOT NULL)
+                AND ((a.base_preview_id IS current.base_preview_id AND (e.id IS NOT NULL OR a.checkpoint IS NULL))
                   OR result.id IS NOT NULL)",
             params![id,self.generation()],
             |r| {
@@ -100,8 +112,154 @@ impl Selection {
                 if clipped {
                     v["truncated"] = json!(true);
                 }
-                Ok(v)
+                Ok((v, r.get::<_,String>(5)?, r.get::<_,Option<String>>(6)?,
+                    r.get::<_,Option<String>>(7)?, r.get::<_,Option<String>>(8)?))
             },
-        ).optional()?)
+        ).optional()?;
+        let Some((mut turn, attempt, base, tags, identity)) = prior else {
+            return Ok(None);
+        };
+        // A child selected as the new base never inherits measurements of its parent.
+        if let (Some(base), Some(tags), Some(identity)) = (base, tags, identity)
+            && let Some(picks) = prior_picks(db, &base, &tags, &identity)
+        {
+            let mut query = db.prepare(
+                "SELECT json_extract(e.payload,'$.measurement')
+                   FROM events e JOIN attempts a ON a.id=e.attempt_id AND a.session_id=e.session_id
+                  WHERE a.id=?1 AND e.kind='progress' AND json_extract(e.payload,'$.stage')='model_reply'
+                    AND json_extract(e.payload,'$.input_revision')=a.input_revision
+                    AND json_extract(e.payload,'$.measured_preview_id')=?2
+                    AND json_extract(e.payload,'$.measurement.revision')=?3
+                    AND json_type(e.payload,'$.measurement.ok')='true'
+                  ORDER BY e.id DESC LIMIT 5")?;
+            let mut receipts = Vec::new();
+            for row in query.query_map(
+                params![attempt, base, turn["base_revision"].as_i64()],
+                |r| crate::store::parse(r.get(0)?),
+            )? {
+                if let Some(receipt) = measurement(&row?, &picks) {
+                    receipts.push(receipt);
+                }
+            }
+            receipts.reverse();
+            turn["picks"] = json!(
+                picks
+                    .items
+                    .into_iter()
+                    .map(|p| p.summary)
+                    .collect::<Vec<_>>()
+            );
+            if !receipts.is_empty() {
+                turn["measurements"] = json!(receipts);
+            }
+        }
+        // A final measurement can consume the last call without a prose reply.
+        Ok((turn.get("reply").is_some()
+            || turn.get("result_revision").is_some()
+            || turn.get("measurements").is_some())
+        .then_some(turn))
+    }
+}
+
+// Project only the same compact pick summaries used for a live selection.
+// Never forward old attachment JSON, inspection detail or editing grants.
+fn prior_picks(db: &Connection, base: &str, tags: &str, identity: &str) -> Option<Picks> {
+    let tags: Vec<Value> = serde_json::from_str(tags).ok()?;
+    let identity: Value = serde_json::from_str(identity).ok()?;
+    let (_, index, manifest) = verified_geometry(db, base, &identity).ok()?;
+    if identity["version"] != "fcstd-frozen-v1" {
+        return Picks::resolve(base, &index, &manifest, tags.iter()).ok();
+    }
+    let parts = indexed_parts(&index, identity["part_id"].as_str()?).ok()?;
+    Picks::from_geometry(
+        base,
+        &index,
+        &manifest,
+        tags.iter(),
+        parts.into_iter().map(str::to_owned).collect(),
+    )
+    .ok()
+}
+
+// References in this receipt resolve *only* in previous_turn.picks. Rebuild
+// the wire value from typed fields, never copy arbitrary event payloads.
+fn measurement(data: &Value, picks: &Picks) -> Option<Value> {
+    let mut result = json!({"tool":data["tool"],"revision":data["revision"],"ok":true});
+    match data["tool"].as_str()? {
+        "measure_gap" => {
+            let [a, b]: [usize; 2] = serde_json::from_value(data["picks"].clone()).ok()?;
+            if a == b
+                || [a, b].iter().any(|&n| {
+                    !matches!(
+                        picks.get(n).and_then(|p| p.summary["kind"].as_str()),
+                        Some("face" | "edge")
+                    )
+                })
+            {
+                return None;
+            }
+            let points: [[f64; 3]; 2] = serde_json::from_value(data["points_mm"].clone()).ok()?;
+            result["picks"] = json!([a, b]);
+            result["distance_mm"] = json!(data["distance_mm"].as_f64().filter(|n| *n >= 0.)?);
+            result["points_mm"] = json!(points);
+        }
+        "check_interference" => {
+            let [a, b]: [String; 2] = serde_json::from_value(data["parts"].clone()).ok()?;
+            if a == b || !picks.owners.contains(&a) || !picks.owners.contains(&b) {
+                return None;
+            }
+            let volume = data["volume_mm3"].as_f64().filter(|n| *n >= 0.)?;
+            let gap = match data.get("minimum_gap_mm")? {
+                Value::Null if volume == 0. => None,
+                v => Some(
+                    v.as_f64()
+                        .filter(|n| *n >= 0. && (volume == 0. || *n == 0.))?,
+                ),
+            };
+            result["parts"] = json!([a, b]);
+            result["volume_mm3"] = json!(volume);
+            result["minimum_gap_mm"] = json!(gap);
+            result["overlap"] = json!(volume > 0.);
+        }
+        _ => return None,
+    }
+    Some(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn historical_measurements_are_local_to_their_picks_and_drop_extra_fields() {
+        let tag = |part: &str| {
+            json!({"preview_id":"parent","source":{"kind":"annotation",
+            "annotation":{"text":"private","reference":{"preview_id":"parent",
+                "entity_id":part,"kind":"part"}}}})
+        };
+        let tags = [tag("Body"), tag("Cover")];
+        let picks = Picks::from_geometry(
+            "parent",
+            &json!({}),
+            &json!({}),
+            tags.iter(),
+            vec!["Body".into(), "Cover".into()],
+        )
+        .unwrap();
+        let mut data = json!({"tool":"check_interference","ok":true,"revision":2,
+            "parts":["Body","Cover"],"volume_mm3":0.0,"minimum_gap_mm":0.0,"overlap":false});
+        let expected = data.clone();
+        data["source"] = json!("private");
+        assert_eq!(measurement(&data, &picks), Some(expected));
+        data["parts"][1] = json!("Other");
+        assert!(measurement(&data, &picks).is_none());
+        assert!(
+            measurement(
+                &json!({"tool":"measure_gap","picks":[1,2],
+            "distance_mm":1.0,"points_mm":[[0,0,0],[1,0,0]]}),
+                &picks
+            )
+            .is_none()
+        );
     }
 }
