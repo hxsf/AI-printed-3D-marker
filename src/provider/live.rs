@@ -107,6 +107,7 @@ impl Drop for Turn {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Change {
+    Activity,
     Text {
         delta: String,
     },
@@ -130,18 +131,33 @@ pub(super) async fn read(
     stdout: impl AsyncRead + Unpin,
     mut emit: impl FnMut(&str, &str, Option<&str>) -> std::result::Result<(), &'static str>,
 ) -> std::result::Result<Option<Output>, &'static str> {
-    const MAX_PIPE: u64 = 512 * 1024;
-    let mut bounded = stdout.take(MAX_PIPE + 1);
-    let mut lines = BufReader::new(&mut bounded).lines();
+    const MAX_FRAME: u64 = 1024 * 1024;
+    let mut input = BufReader::new(stdout);
+    let mut line = Vec::new();
     let mut text = String::new();
     let mut tool = None;
     let mut result = None;
     emit("thinking", "", None)?;
-    while let Some(line) = lines.next_line().await.map_err(|_| "network")? {
-        if result.is_some() {
+    loop {
+        line.clear();
+        let read = tokio::time::timeout(
+            std::time::Duration::from_secs(150),
+            (&mut input)
+                .take(MAX_FRAME + 1)
+                .read_until(b'\n', &mut line),
+        )
+        .await
+        .map_err(|_| "timeout")?
+        .map_err(|_| "network")?;
+        if read == 0 {
+            return Ok(result);
+        }
+        if result.is_some() || read as u64 > MAX_FRAME || line.last() != Some(&b'\n') {
             return Err("format");
         }
-        match serde_json::from_str::<Change>(&line).map_err(|_| "format")? {
+        match serde_json::from_slice::<Change>(&line).map_err(|_| "format")? {
+            // Forward liveness without exposing hidden tokens or tool arguments.
+            Change::Activity => {}
             Change::Text { delta } if text.len() + delta.len() <= 4 * 4096 => text.push_str(&delta),
             Change::Tool { name }
                 if tool.is_none()
@@ -161,13 +177,15 @@ pub(super) async fn read(
             _ => return Err("format"),
         }
         emit(
-            if tool.is_some() { "preparing" } else { "text" },
+            if tool.is_some() {
+                "preparing"
+            } else if text.is_empty() {
+                "thinking"
+            } else {
+                "text"
+            },
             &text,
             tool.as_deref(),
         )?;
     }
-    if bounded.limit() == 0 {
-        return Err("format");
-    }
-    Ok(result)
 }

@@ -3,13 +3,16 @@ import http.client
 import json
 import ssl
 import sys
+import time
 from urllib.parse import urlsplit
 
 # Errors are reported by exit code only, never as result frames (see provider.rs).
 NETWORK, TIMEOUT, REJECTED, INVALID = 1, 2, 3, 4
 AUTH, TOKEN_LIMIT, INCOMPLETE, REFUSAL = 5, 6, 7, 8
 MAX_REPLY = 256 * 1024
-MAX_STREAM = 1024 * 1024  # Includes SSE framing, heartbeats, deltas and the final reply.
+# Only the transient browser draft is clipped. The completed message is
+# validated independently against the bounded Responses event.
+LIVE_CHARS = 4096
 
 
 def obj(**properties):
@@ -191,14 +194,12 @@ def emit(**event):
 def events(response):
     # HTTP chunk boundaries are unrelated to SSE lines. Only a blank line
     # commits an event. Never dispatch the partial data left by a disconnect.
-    remaining = MAX_STREAM
     data = bytearray()
     while True:
-        line = response.readline(min(remaining, MAX_REPLY) + 1)
+        line = response.readline(MAX_REPLY + 1)
         if not line:
             return
-        remaining -= len(line)
-        if remaining < 0 or len(line) > MAX_REPLY:
+        if len(line) > MAX_REPLY:
             raise ValueError
         if line.startswith(b"data:"):
             data.extend(line[5:])
@@ -217,8 +218,15 @@ def stream_reply(response, request):
     allowed = {tool["name"] for tool in request.get("tools", [])}
     assistant = announced = None
     visible = 0
+    last_activity = time.monotonic()
     for event in events(response):
         kind = event["type"]
+        now = time.monotonic()
+        if now - last_activity >= 15:
+            # Tool arguments and reasoning can stream for a long time. Only
+            # signal progress, never relay their contents as user-visible text.
+            emit(type="activity")
+            last_activity = now
         if kind == "response.completed":
             return event["response"], announced
         if kind == "response.incomplete":
@@ -240,9 +248,8 @@ def stream_reply(response, request):
             delta = event["delta"]
             if not isinstance(delta, str):
                 raise ValueError
+            delta = delta[:LIVE_CHARS - visible]
             visible += len(delta)
-            if visible > 4096:
-                raise ValueError
             if delta:
                 emit(type="text", delta=delta)
     # EOF or [DONE] without a terminal Responses object.
@@ -271,9 +278,9 @@ def main():
         if config["input"].get("added_picks"):
             request["instructions"] += " added_picks are the new pick numbers in this answer. The user may point without typing."
     request["stream"] = True
-    body = json.dumps(dict(model=config["model"], store=False, max_output_tokens=1024, **request),
+    body = json.dumps(dict(model=config["model"], store=False, **request),
                       ensure_ascii=False, separators=(",", ":")).encode()
-    conn = http.client.HTTPSConnection(endpoint.hostname, endpoint.port, timeout=20,
+    conn = http.client.HTTPSConnection(endpoint.hostname, endpoint.port, timeout=120,
                                        context=ssl.create_default_context())
     headers = {"Authorization": "Bearer " + config["key"], "Content-Type": "application/json"}
     headers["Accept"] = "text/event-stream, application/json"
@@ -312,9 +319,9 @@ def main():
         part, = message["content"]
         if part["type"] == "refusal":
             return REFUSAL
-        if part["type"] != "output_text" or not isinstance(part["text"], str) or len(part["text"]) > 4096:
+        if part["type"] != "output_text" or not isinstance(part["text"], str):
             return INVALID
-        result = json.dumps(dict(reply=part["text"]))
+        result = json.dumps(dict(reply=part["text"]), ensure_ascii=False)
     calls = [item for item in items if item["type"] == "function_call"]
     if calls:
         call, = calls

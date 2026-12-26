@@ -263,24 +263,28 @@ async fn transport(
     if let Some(ca) = std::env::var_os("SSL_CERT_FILE") {
         cmd.env("SSL_CERT_FILE", ca);
     }
-    let io = async {
-        let mut child = cmd
-            .args(["-I", "-c", include_str!("responses.py")])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()?;
-        child.stdin.take().unwrap().write_all(&payload).await?;
-        match live::read(child.stdout.take().unwrap(), emit).await {
-            Err(reason) => Ok::<_, std::io::Error>(Err(reason)),
-            Ok(output) => Ok(Ok((child.wait().await?, output))),
-        }
-    };
-    let (status, output) = tokio::time::timeout(Duration::from_secs(25), io)
+    let mut child = cmd
+        .args(["-I", "-c", include_str!("responses.py")])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| "start")?;
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        child.stdin.take().unwrap().write_all(&payload),
+    )
+    .await
+    .map_err(|_| "timeout")?
+    .map_err(|_| "start")?;
+    // A live stream can last longer than any single network read. The child
+    // is dropped on cancellation; never retry a provider call in transit.
+    let output = live::read(child.stdout.take().unwrap(), emit).await?;
+    let status = tokio::time::timeout(Duration::from_secs(15), child.wait())
         .await
         .map_err(|_| "timeout")?
-        .map_err(|_| "start")??;
+        .map_err(|_| "start")?;
     match status.code() {
         Some(0) => output.ok_or("incomplete"),
         Some(1) => Err("network"),

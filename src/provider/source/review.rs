@@ -1,5 +1,5 @@
 //! A successful build is a tool result. Keep the validated draft private to
-//! this live invocation until the model replies, asks, or runs out of calls.
+//! this live invocation until the model replies, asks or is interrupted.
 //! One attempt publishes at most one preview, based on the user's frozen parent.
 use super::{
     CadWorker, Host, INVALID, MAX_REPLACEMENTS, ManagedRoot, NATIVE_VERSION, Outcome, Picks,
