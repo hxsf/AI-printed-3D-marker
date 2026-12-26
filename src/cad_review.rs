@@ -1,7 +1,7 @@
 use crate::{
     contract::{CadReviewInput, EntityKind},
-    snapshot::{Artifact, hash, safe_name},
-    store::{Error, Result, Store},
+    snapshot::{Artifact, ValidatedSnapshot, hash, safe_name},
+    store::{CadSnapshot, Error, Result, Store},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -39,16 +39,19 @@ impl CadWorker {
         }
     }
 
+    fn local_slot(&self) -> Result<tokio::sync::SemaphorePermit<'_>> {
+        self.slots
+            .try_acquire()
+            .map_err(|_| Error::new(503, "cad_busy", "CAD query workers are busy"))
+    }
+
     pub async fn query(
         &self,
         store: Arc<Store>,
         preview_id: String,
         input: CadReviewInput,
     ) -> Result<Value> {
-        let _slot = self
-            .slots
-            .try_acquire()
-            .map_err(|_| Error::new(503, "cad_busy", "CAD query workers are busy"))?;
+        let _slot = self.local_slot()?;
         let job = tokio::task::spawn_blocking(move || Job::prepare(&store, preview_id, input))
             .await
             .map_err(|error| Error::internal(error.to_string()))??;
@@ -465,8 +468,56 @@ fn legacy_comparison_binding(
 
 impl Job {
     fn prepare(store: &Store, preview_id: String, input: CadReviewInput) -> Result<Self> {
-        use CadReviewInput::*;
         let archive = store.cad_snapshot(&preview_id)?;
+        Self::prepare_snapshot(store, preview_id, input, archive)
+    }
+
+    // The only pre-archive operation is intersection of two named solids.
+    // Pin this private job to the validated manifest, never a preview in SQLite.
+    fn for_candidate(store: &Store, draft: &ValidatedSnapshot, parts: [String; 2]) -> Result<Self> {
+        if parts.iter().any(|name| {
+            !draft
+                .geometry_refs
+                .iter()
+                .any(|r| r.kind == EntityKind::Part && &r.entity_id == name)
+        }) {
+            return Err(Error::reference("Unknown candidate part"));
+        }
+        let manifest = draft
+            .artifacts
+            .iter()
+            .find(|a| a.name == "manifest.json")
+            .ok_or_else(worker_error)?;
+        if hash(&manifest.bytes) != manifest.sha256 || draft.manifest["identity"] != draft.identity
+        {
+            return Err(worker_error());
+        }
+        // Like Store::cad_snapshot, stage the manifest's artifacts for local
+        // verification, but never stage the separate executable source tree.
+        let archive = CadSnapshot {
+            identity: draft.identity.clone(),
+            files: draft
+                .artifacts
+                .iter()
+                .filter(|a| !a.name.starts_with("source/"))
+                .map(|a| (a.name.clone(), a.bytes.clone()))
+                .collect(),
+        };
+        Self::prepare_snapshot(
+            store,
+            manifest.sha256.clone(),
+            CadReviewInput::PartInterference { parts },
+            archive,
+        )
+    }
+
+    fn prepare_snapshot(
+        store: &Store,
+        preview_id: String,
+        input: CadReviewInput,
+        archive: CadSnapshot,
+    ) -> Result<Self> {
+        use CadReviewInput::*;
         let scratch = tempfile::Builder::new().prefix("marker-cad-").tempdir()?;
         let mut args = Vec::new();
         let mut native_references = Vec::new();

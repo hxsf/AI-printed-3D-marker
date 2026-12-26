@@ -4,7 +4,10 @@ use super::{
     CadReviewInput, CadWorker, DEADLINE, Error, Job, OUTPUT_LIMIT, Result, Store, Value, hash,
     json, query_timeout, worker_error,
 };
-use crate::project_runtime::{Operation, Scope};
+use crate::{
+    project_runtime::{Operation, Scope},
+    snapshot::ValidatedSnapshot,
+};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{fs, sync::Arc};
 use tokio::{
@@ -27,12 +30,55 @@ impl CadWorker {
         };
         let (job, line) = tokio::task::spawn_blocking(move || {
             let job = Job::prepare(&store, preview_id, input)?;
-            let line = job.project_request(&store)?;
+            let preview = store.preview(&job.preview_id)?;
+            if preview["cad_identity"] != job.identity {
+                return Err(worker_error());
+            }
+            let line = job.project_request(
+                preview["snapshot"]["manifest_sha256"]
+                    .as_str()
+                    .ok_or_else(worker_error)?,
+            )?;
             Ok::<_, Error>((job, line))
         })
         .await
         .map_err(|_| worker_error())??;
 
+        job.run_project(scope, line).await
+    }
+
+    pub(crate) async fn candidate_interference(
+        &self,
+        store: Arc<Store>,
+        draft: Arc<ValidatedSnapshot>,
+        parts: [String; 2],
+        scope: Option<&Scope>,
+    ) -> Result<Value> {
+        let in_project = scope.is_some();
+        let _slot = if in_project {
+            None
+        } else {
+            Some(self.local_slot()?)
+        };
+        let (job, line) = tokio::task::spawn_blocking(move || {
+            let job = Job::for_candidate(&store, &draft, parts)?;
+            let line = in_project
+                .then(|| job.project_request(&job.preview_id))
+                .transpose()?;
+            Ok::<_, Error>((job, line))
+        })
+        .await
+        .map_err(|_| worker_error())??;
+        match (scope, line) {
+            (Some(scope), Some(line)) => job.run_project(scope, line).await,
+            (None, None) => job.once(&self.python).await,
+            _ => Err(worker_error()),
+        }
+    }
+}
+
+impl Job {
+    async fn run_project(self, scope: &Scope, line: Vec<u8>) -> Result<Value> {
         let mut stream = scope.connect(Operation::Query).await?;
         let mut output = Vec::new();
         timeout(DEADLINE, async {
@@ -49,22 +95,17 @@ impl CadWorker {
         if output.is_empty() || output.len() > OUTPUT_LIMIT {
             return Err(worker_error());
         }
-        let path = job.scratch.path().join("stdout.json");
+        let path = self.scratch.path().join("stdout.json");
         tokio::task::spawn_blocking(move || fs::write(path, output))
             .await
             .map_err(|_| worker_error())??;
-        job.complete(true).await
+        self.complete(true).await
     }
-}
 
-impl Job {
-    fn project_request(&self, store: &Store) -> Result<Vec<u8>> {
+    fn project_request(&self, manifest_sha256: &str) -> Result<Vec<u8>> {
         let root = self.scratch.path().join("snapshot");
         let manifest_bytes = fs::read(root.join("manifest.json"))?;
-        let preview = store.preview(&self.preview_id)?;
-        if preview["cad_identity"] != self.identity
-            || preview["snapshot"]["manifest_sha256"] != hash(&manifest_bytes)
-        {
+        if hash(&manifest_bytes) != manifest_sha256 {
             return Err(worker_error());
         }
         let manifest: Value = serde_json::from_slice(&manifest_bytes)?;
