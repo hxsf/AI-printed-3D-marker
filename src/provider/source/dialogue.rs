@@ -72,6 +72,7 @@ pub(super) fn open(
             "measurement",
             "gaps",
             "read",
+            "earlier_read",
         ] {
             if let Some(v) = saved.get(key) {
                 input[key] = v.clone();
@@ -137,31 +138,78 @@ pub(super) fn pause(arguments: &str, input: &Value) -> Plan<Outcome> {
             resume[k] = v.clone();
         }
     }
-    if let Some(read) = input.get("read") {
-        resume["read"] = json!({"path":read["path"],"first_line":read["first_line"],"last_line":read["last_line"]});
+    for key in ["read", "earlier_read"] {
+        if let Some(read) = input.get(key) {
+            resume[key] = json!({"path":read["path"],"first_line":read["first_line"],"last_line":read["last_line"]});
+        }
     }
     Ok(Outcome::Ask(question, resume))
 }
 
-pub(super) fn restore_read(project: &Project, input: &mut Value) -> Plan<Option<(String, String)>> {
-    let Some(read) = input.get_mut("read") else {
-        return Ok(None);
-    };
-    let path = read["path"].as_str().ok_or(RESTART)?.to_owned();
-    let start = read["first_line"].as_u64().ok_or(RESTART)? as usize;
-    let end = read["last_line"].as_u64().ok_or(RESTART)? as usize;
-    let file = project.files.get(&path).ok_or(RESTART)?;
-    let lines = if project.native_parameters.is_some() && path == "model.py" {
-        let (_, _, lines) = super::native_window(file, start, end, "")?.ok_or(RESTART)?;
-        lines
-    } else {
-        super::read_excerpt(file, start, end)
-            .map_err(|_| RESTART)?
-            .0
-    };
-    read["tool"] = json!("read_source");
-    read["ok"] = json!(true);
-    read["lines"] = json!(lines);
-    project.add_lengths(read, &lines);
-    Ok(Some((path, lines)))
+pub(super) fn forget_reads(input: &mut Value) {
+    if let Some(map) = input.as_object_mut() {
+        map.remove("read");
+        map.remove("earlier_read");
+    }
+}
+
+// A second short window lets one operation span distant features without ever
+// exposing the intervening source. Retain it only for the same native file.
+pub(super) fn remember_read(
+    project: &Project,
+    input: &mut Value,
+    path: &str,
+    start: usize,
+    end: usize,
+    lines: &str,
+) {
+    let prior = &input["read"];
+    if project.native_parameters.is_none() || path != "model.py" || prior["path"] != path {
+        forget_reads(input);
+    } else if prior["first_line"] != start || prior["last_line"] != end {
+        if prior["first_line"]
+            .as_u64()
+            .is_some_and(|n| n >= start as u64)
+            && prior["last_line"].as_u64().is_some_and(|n| n <= end as u64)
+        {
+            input.as_object_mut().unwrap().remove("earlier_read");
+        } else {
+            input["earlier_read"] = prior.clone();
+        }
+    }
+    input["read"] = json!({"tool":"read_source","ok":true,"path":path,"first_line":start,"last_line":end,"lines":lines});
+    project.add_lengths(&mut input["read"], lines);
+}
+
+pub(super) fn restore_reads(project: &Project, input: &mut Value) -> Plan<()> {
+    if let Some(earlier) = input.get("earlier_read")
+        && (project.native_parameters.is_none()
+            || earlier["path"] != "model.py"
+            || input["read"]["path"] != earlier["path"])
+    {
+        return Err(RESTART);
+    }
+    for key in ["earlier_read", "read"] {
+        let Some(read) = input.get_mut(key) else {
+            continue;
+        };
+        let path = read["path"].as_str().ok_or(RESTART)?;
+        let start = read["first_line"].as_u64().ok_or(RESTART)? as usize;
+        let end = read["last_line"].as_u64().ok_or(RESTART)? as usize;
+        let file = project.files.get(path).ok_or(RESTART)?;
+        let (lines, actual_end) = if project.native_parameters.is_some() && path == "model.py" {
+            let (_, last, lines) = super::native_window(file, start, end, "")?.ok_or(RESTART)?;
+            (lines, last)
+        } else {
+            super::read_excerpt(file, start, end).map_err(|_| RESTART)?
+        };
+        if actual_end != end {
+            return Err(RESTART);
+        }
+        read["tool"] = json!("read_source");
+        read["ok"] = json!(true);
+        read["lines"] = json!(lines);
+        project.add_lengths(read, &lines);
+    }
+    Ok(())
 }

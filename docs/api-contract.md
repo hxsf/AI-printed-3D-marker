@@ -384,6 +384,8 @@ curl -fsS "$API/v1/attempts/$ATTEMPT/previews/$PREVIEW_B/supplements" \
 
 API 冻结 `managed-source-root/v1` 检查点，协调 Agent 在本次尝试目录写入源码并调用私有 `build-source`。API 对照已接受消息、会话、修订及完整源码，沿用无挂载的 CAD runner。首次预览的 `base_preview_id` 与 Git 父提交均为 null，CAD 的 `model_uid` 由会话给出。根版可继续作为已有源码编辑的明确基准。原生版本的 CAD 身份标记为 `managed-freecad-v1`，保留 `model.FCStd`。清单中的 `native` 绑定原生文件摘要、重开后导出的 BREP 摘要、结果特征和原生可编辑尺寸。归档缺项即失败。
 
+受管源码的 `patch_and_build` 使用 `changes` 传一组精确替换，保留原有的版本、工件与配置绑定。API 以同一父版为基准核对全部片段，项目 Worker 只接收一次匿名原文和修改列表。一个预览对应整组变更，任何冲突都不能部分归档。此工具仅用于模型调用，浏览器无需构造补丁。
+
 受管原生续改可在同一 `source_context` 下勾选 `annotation`、`edge_loop`、`section_contour` 或 `view_ink`。整圈只占一个编号，补答追加新标注不会重排。轮廓与端点只提供所选剖面的局部几何，笔迹只作画面位置提示，两者不能单独授权选择多件中的改动对象。API 核对消息、提交与几何索引。模型按冻结顺序看到从 1 开始的 `picks`，通过 `inspect_pick` 查询局部几何。只有跨工件修改才需在模型补丁中传 `target_pick`，由服务端校验并冻结，客户端不能直接写入。目标唯一时宿主自动绑定。选区跨版或无法解析时不请求模型、不发补丁。涉及至少两件时可按需指定一对计算交集和最小间隙。`measurement.volume_mm3` 为实体交集体积，`minimum_gap_mm` 为非负距离，未求出距离时为 null。API 的 `progress` 事件保留 `measured_preview_id` 和 `measurement`。后续模型请求只接收后者，模型可继续读取、追问或提交修改。见[工具契约](agent-tools.md#受管对话的工具粒度)。
 
 受管对话可按需对同版两个不同面或边调用 `measure_gap`。宿主把标注编号还原为已核验的原生引用，调用与浏览器相同的 `cad-review`。每次实测写入 `progress` 事件的 `payload.measured_preview_id` 和 `payload.measurement`，后者含 `tool`、`ok`、`revision`、`picks`、`distance_mm`、`points_mm`。模型通过 `gaps` 读取最近五条实测回执，补答沿用原编号。重复请求同一对时复用已知值，不再计算。单独测量不产生子版。

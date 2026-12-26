@@ -4,8 +4,8 @@ use super::{Host, Outcome, Patch, Selection, Task, Turn, Work, authorized, progr
 use crate::{
     snapshot::hash,
     source_edit::{
-        BuildJob, MAX_SOURCE_BYTES, SourceEdit, SourceGoal, SourceObservation, unique_fragment,
-        validate_edit,
+        BuildJob, MAX_SOURCE_BYTES, Replacement, SourceEdit, SourceGoal, SourceObservation,
+        unique_fragment, validate_edit,
     },
     source_project::{ENTRYPOINT, ManagedRoot, SourceEngine},
     store::{self, Error, Result, Store},
@@ -25,7 +25,7 @@ struct DraftPatch {
     base: String,
     goal: String,
     digest: String,
-    span: Range<usize>,
+    spans: Vec<Range<usize>>,
 }
 
 impl RepairGrant {
@@ -44,43 +44,62 @@ impl RepairGrant {
         original: &str,
         draft: &str,
     ) -> Option<Self> {
-        let SourceEdit::Replace {
-            path,
-            before,
-            after,
-        } = edit
-        else {
-            return None;
-        };
-        if path != ENTRYPOINT || after.is_empty() {
+        if edit.path() != ENTRYPOINT
+            || !matches!(
+                edit,
+                SourceEdit::Replace { .. } | SourceEdit::ReplaceMany { .. }
+            )
+        {
             return None;
         }
-        // plan() already applied this exact, unique replacement to the parent.
-        let start = original.find(before)?;
+        // Offsets refer to the built draft, in the submitted change order.
+        let spans = edit.replacement_ranges(original).ok()?;
+        if spans.iter().all(|span| span.is_empty()) {
+            return None;
+        }
         Some(Self {
             selected: selected.clone(),
             patch: Some(DraftPatch {
                 base: base.into(),
                 goal: goal.into(),
                 digest: hash(draft.as_bytes()),
-                span: start..start + after.len(),
+                spans,
             }),
         })
     }
 }
 
 impl DraftPatch {
-    // Keep a single exact replacement against the same parent. Even a valid
-    // line repair cannot rewrite characters outside the submitted fragment.
-    fn corrected_goal(&self, draft: &str, corrected: &str) -> Result<String> {
+    // Never give the model a line that implicates two replacements. Deletions
+    // have no surviving bytes to authorize, even inside the reported line.
+    fn owner(&self, line: Range<usize>) -> Option<usize> {
+        let mut hits =
+            self.spans.iter().enumerate().filter(|(_, span)| {
+                !span.is_empty() && line.start < span.end && line.end > span.start
+            });
+        let (index, _) = hits.next()?;
+        hits.next().is_none().then_some(index)
+    }
+
+    // The prefix and suffix cover every other change, including those on
+    // either side of a partial-line replacement. Keep the frozen parent goal.
+    fn corrected_goal(&self, index: usize, draft: &str, corrected: &str) -> Result<String> {
+        let span = &self.spans[index];
         let replacement = corrected
-            .strip_prefix(&draft[..self.span.start])
-            .and_then(|s| s.strip_suffix(&draft[self.span.end..]))
+            .strip_prefix(&draft[..span.start])
+            .and_then(|s| s.strip_suffix(&draft[span.end..]))
             .ok_or_else(Error::missing)?;
         let mut goal = SourceGoal::read(&self.goal).ok_or_else(Error::missing)?;
-        let [SourceEdit::Replace { after, .. }] = goal.edits.as_mut_slice() else {
-            return Err(Error::missing());
+        let after = match goal.edits.as_mut_slice() {
+            [SourceEdit::Replace { after, .. }] if index == 0 => after,
+            [SourceEdit::ReplaceMany { changes, .. }] => {
+                &mut changes.get_mut(index).ok_or_else(Error::missing)?.after
+            }
+            _ => return Err(Error::missing()),
         };
+        if draft.get(span.clone()) != Some(after.as_str()) {
+            return Err(Error::missing());
+        }
         *after = replacement.into();
         goal.validate()?;
         Ok(serde_json::to_string(&goal)?)
@@ -141,15 +160,16 @@ impl DraftError {
                     && unique_fragment(source, line)
             })
             .ok_or_else(invalid)?;
-        if let Some(edit) = &patch {
-            let start = source.find(line).ok_or_else(invalid)?;
-            if digest != edit.digest
-                || start >= edit.span.end
-                || start + line.len() <= edit.span.start
-            {
+        let target_patch = if let Some(edit) = &patch {
+            if digest != edit.digest {
                 return Err(invalid());
             }
-        }
+            let start = source.find(line).ok_or_else(invalid)?;
+            let index = edit.owner(start..start + line.len()).ok_or_else(invalid)?;
+            Some((edit, index))
+        } else {
+            None
+        };
         let frozen = |db: &rusqlite::Connection| -> Result<Value> {
             let row = store::fence(db, id, rev, true)?;
             let matches = match &patch {
@@ -215,7 +235,9 @@ impl DraftError {
         let Outcome::Repair(arguments) = host.execute(scope).await.map_err(|_| invalid())? else {
             return Err(invalid());
         };
-        let Patch { before, after } = serde_json::from_str(&arguments).map_err(|_| invalid())?;
+        let Patch { changes } = serde_json::from_str(&arguments).map_err(|_| invalid())?;
+        let [Replacement { before, after }]: [Replacement; 1] =
+            changes.try_into().map_err(|_| invalid())?;
         if before != line
             || after.trim().is_empty()
             || after.len() > MAX_LINE
@@ -242,8 +264,8 @@ impl DraftError {
         if state.as_ref().is_none_or(|c| c.version != selected.version) {
             return Err(invalid());
         }
-        let target = if let Some(edit) = &patch {
-            let goal = edit.corrected_goal(source, &corrected)?;
+        let target = if let Some((edit, index)) = target_patch {
+            let goal = edit.corrected_goal(index, source, &corrected)?;
             tx.execute(
                 "UPDATE attempts SET goal=?1 WHERE id=?2",
                 rusqlite::params![goal, id],

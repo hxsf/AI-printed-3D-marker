@@ -1,4 +1,4 @@
-//! Managed planning submits one root file or a patch from one bounded read.
+//! Managed planning submits one root file or one atomic patch from bounded reads.
 //! Only the existing mount-free CAD runner executes project source.
 use super::{RESTART, Selection, live::Turn, transport, transport_message};
 use crate::{
@@ -6,7 +6,8 @@ use crate::{
     project_dialogue::ProjectDialogue,
     snapshot::hash,
     source_edit::{
-        Picks, SourceEdit, SourceGoal, SourceObservation, read_excerpt, validate_source_path,
+        MAX_REPLACEMENTS, Picks, Replacement, SourceEdit, SourceGoal, SourceObservation,
+        read_excerpt, validate_source_path,
     },
     source_git::verified_tree,
     source_project::{ManagedRoot, NATIVE_VERSION, SourceEngine},
@@ -34,7 +35,7 @@ enum Wire {
 
 const INVALID: &str = "模型没有给出可核对的工具操作";
 const UNSUPPORTED: &str = "请打开有可读 model.py 和已归档几何的受管源码版本";
-const CONFLICT: &str = "没有在刚读取的源码里找到唯一匹配的片段，请重新说明修改";
+const CONFLICT: &str = "改动片段不唯一、存在重叠或未在当前读取范围内，未写入任何改动";
 const MAX_CALLS: usize = 5;
 const EXHAUSTED: &str = "本轮工具请求已用完。未生成新版本，请缩小选区或补充目标后继续。";
 
@@ -366,8 +367,7 @@ fn native_window(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Patch {
-    before: String,
-    after: String,
+    changes: Vec<Replacement>,
 }
 
 // Serialize the tool fields from the same type that decodes the call.
@@ -380,11 +380,48 @@ struct Inspect<T = usize> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EditPatch {
-    before: String,
-    after: String,
+    changes: Vec<Replacement>,
     target_pick: Option<usize>,
     #[serde(default)]
     intent: String,
+}
+
+// The model can quote only bytes currently visible from this one frozen file.
+// Never concatenate disjoint excerpts into a fictitious source fragment.
+fn checked_patch(
+    input: &Value,
+    files: &BTreeMap<String, String>,
+    mut changes: Vec<Replacement>,
+) -> Option<SourceEdit> {
+    let path = input["read"]["path"].as_str()?;
+    if !(1..=MAX_REPLACEMENTS).contains(&changes.len())
+        || changes.iter().any(|change| {
+            !["read", "earlier_read"].iter().any(|&key| {
+                input[key]["path"] == path
+                    && input[key]["lines"]
+                        .as_str()
+                        .is_some_and(|lines| lines.contains(&change.before))
+            })
+        })
+    {
+        return None;
+    }
+    let edit = if changes.len() == 1 {
+        let Replacement { before, after } = changes.pop()?;
+        SourceEdit::Replace {
+            path: path.into(),
+            before,
+            after,
+        }
+    } else {
+        SourceEdit::ReplaceMany {
+            path: path.into(),
+            changes,
+        }
+    };
+    crate::source_edit::validate_edit(&edit).ok()?;
+    edit.apply(Some(files.get(path)?)).ok()?;
+    Some(edit)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -535,6 +572,7 @@ fn prepare(
         });
     }
     if matches!(access, Task::Source) {
+        input["_change_limit"] = json!(MAX_REPLACEMENTS);
         if picks.multipart() {
             input["multipart"] = json!(true);
         }
@@ -588,7 +626,7 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
     let freecad = project.native_parameters.is_some();
     let picks = &project.picks;
     let elements = measurement::eligible_elements(picks);
-    let mut observed = dialogue::restore_read(project, &mut input)?;
+    dialogue::restore_reads(project, &mut input)?;
     for remaining in (0..MAX_CALLS).rev() {
         input["calls_after_this"] = json!(remaining);
         let wire = worker.request(&input, false, freecad).await?;
@@ -711,8 +749,7 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                 };
                 let Ok(Some((first_line, end, lines))) = window else {
                     // Never authorize a patch against a window preceding a failed read.
-                    observed = None;
-                    input.as_object_mut().unwrap().remove("read");
+                    dialogue::forget_reads(&mut input);
                     input["error"] = if window.is_err() {
                         json!({"tool":tool,"ok":false,"code":"invalid_range","retry":"Use a shorter range of 1–64 lines or a shorter search."})
                     } else {
@@ -727,15 +764,11 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                         last_line: end,
                     })
                     .await?;
-                input["read"] = json!({"tool":tool,"ok":true,"path":path,"first_line":first_line,"last_line":end,"lines":lines});
-                project.add_lengths(&mut input["read"], &lines);
-                observed = Some((path, lines));
+                dialogue::remember_read(project, &mut input, &path, first_line, end, &lines);
             }
             Wire::Call { tool, arguments } if tool == "patch_and_build" => {
-                let (path, lines) = observed.as_ref().ok_or(INVALID)?;
                 let EditPatch {
-                    before,
-                    after,
+                    changes,
                     target_pick,
                     intent,
                 } = serde_json::from_str(&arguments).map_err(|_| INVALID)?;
@@ -744,22 +777,14 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                         "retry":"Use a pick on the requested part, or clarify the target."});
                     continue;
                 }
-                let seen = lines.contains(&before);
-                let edit = SourceEdit::Replace {
-                    path: path.clone(),
-                    before,
-                    after,
-                };
-                if !seen
-                    || crate::source_edit::validate_edit(&edit).is_err()
-                    || edit.apply(Some(&files[path])).is_err()
-                {
+                let Some(edit) = checked_patch(&input, files, changes) else {
                     if remaining == 0 {
                         return Err(CONFLICT);
                     }
-                    input["error"] = json!({"tool":tool,"ok":false,"code":"patch_conflict","retry":"Quote a unique exact fragment from read.lines."});
+                    input["error"] = json!({"tool":tool,"ok":false,"code":"patch_conflict",
+                        "retry":"Quote unique non-overlapping fragments from the visible reads. All changes use the original file."});
                     continue;
-                }
+                };
                 if !matches!(work.task, Task::Source) {
                     return Err(INVALID);
                 }
@@ -898,7 +923,7 @@ pub(crate) async fn plan(
             goal.message = None;
             goal.target_pick = target_pick;
             goal.model_intent = intent;
-            if !goal.edits.is_empty() || !matches!(edit, SourceEdit::Replace { .. }) {
+            if !goal.edits.is_empty() || matches!(edit, SourceEdit::Create { .. }) {
                 return Err(Error::missing());
             }
             goal.edits.push(edit);
@@ -928,6 +953,10 @@ pub(crate) async fn plan(
             {
                 return Err(Error::missing());
             }
+            let change_count = match edit {
+                SourceEdit::ReplaceMany { changes, .. } => format!("共 {} 处", changes.len()),
+                _ => String::new(),
+            };
             let scope = goal
                 .target_pick
                 .map(|n| format!(" · 修改标注 {n} 所在零件"))
@@ -935,7 +964,7 @@ pub(crate) async fn plan(
             progress(
                 &tx,
                 row,
-                &format!("已核对 {path} 的修改{scope}，准备隔离构建子版"),
+                &format!("已核对 {path} 的修改{change_count}{scope}，准备隔离构建子版"),
                 SourceObservation::PatchSource {
                     path: path.into(),
                     sha256: hash(patched.as_bytes()),

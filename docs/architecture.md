@@ -121,7 +121,7 @@ flowchart LR
     Read -->|两件可查且模型请求干涉检查| Common["CAD 复核进程 · 归档 BREP 求交与最小间隙"]
     Common -->|保存原版实测回执 · 有剩余请求| Read
     Common -->|仅展示实测回执或明确失败| End
-    Read -->|窗口内唯一匹配 · 冻结补丁和目标工件| G
+    Read -->|同一底稿上各处唯一且不重叠 · 冻结整组和工件| G
     Read -->|ask| Wait["SQLite · 待答问题、已核实回执和窗口位置"]
     Wait -->|同版补答 · 重启后先重授权| A
     Read -->|直接回复或校验失败| End["不构建，保留原版"]
@@ -130,7 +130,7 @@ flowchart LR
     Scope -->|"stdin · 完整可运行源码"| C["独立 rootless CAD runner · 无挂载、无网络"]
     C -->|FreeCAD| N["系统 Python 写入 FCStd · 新进程重开并导出 BREP"]
     N -->|模型首件或受管续改触及行报错 · 容器已移除且有预算| Fix["API 从冻结草稿读取出错行 · 原模型最多修正一次"]
-    Fix -->|原配置、修订与目标 · 更新同一检查点或冻结补丁| Scope
+    Fix -->|原配置、修订与目标 · 更新同一检查点或单一命中项| Scope
     N -->|单件| M["同一 BREP 导出网格、索引及 STEP"]
     N -->|多件工程| Parts["逐件核对重开实体 · 按声明顺序组成 BREP compound"]
     Parts -->|每个面和边归属唯一的 FreeCAD Name| M
