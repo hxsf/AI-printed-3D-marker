@@ -41,6 +41,9 @@ class Responses(unittest.TestCase):
         self.assertFalse(err.getvalue(), "transport wrote diagnostics")
         self.assertEqual(connect.call_count, 1)
         self.assertEqual(conn.request.call_count, 1)
+        request = json.loads(conn.request.call_args.args[2])
+        self.assertNotIn("max_output_tokens", request)
+        self.assertNotIn("calls_after_this", json.loads(request["input"]))
         if status != 200:
             response.read.assert_not_called()
 
@@ -65,6 +68,11 @@ class Responses(unittest.TestCase):
             self.check_transport(code, status=status, reply=dict(error=dict(message=PRIVATE)))
         self.check_transport(1, failure=ConnectionError(PRIVATE))
         self.check_transport(2, failure=TimeoutError(PRIVATE))
+
+    def test_completed_message_joins_visible_parts_and_leaves_generation_to_provider(self):
+        output = message(type="output_text", text=REPLY[:12])
+        output["content"].append(dict(type="output_text",text=REPLY[12:]))
+        self.check_transport(0, reply=dict(status="completed", output=[output]), text=REPLY)
 
     def test_completed_text_preserves_original_number_tokens_for_rust(self):
         output = [dict(type="reasoning", summary=[PRIVATE]), message(type="output_text", text=REPLY)]

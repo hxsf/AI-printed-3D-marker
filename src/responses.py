@@ -316,12 +316,16 @@ def main():
         message, = messages
         if message["type"] != "message" or message["role"] != "assistant" or message["status"] != "completed":
             return INVALID
-        part, = message["content"]
-        if part["type"] == "refusal":
-            return REFUSAL
-        if part["type"] != "output_text" or not isinstance(part["text"], str):
+        parts = message["content"]
+        if not isinstance(parts, list) or not parts:
             return INVALID
-        result = json.dumps(dict(reply=part["text"]), ensure_ascii=False)
+        for part in parts:
+            if part["type"] == "refusal":
+                return REFUSAL
+            if part["type"] != "output_text" or not isinstance(part["text"], str):
+                return INVALID
+        text = "".join(part["text"] for part in parts)
+        result = json.dumps(dict(reply=text), ensure_ascii=False)
     calls = [item for item in items if item["type"] == "function_call"]
     if calls:
         call, = calls
@@ -339,7 +343,7 @@ def main():
     # Keep the original number tokens inside the final frame.
     frame = dict(type="result", data=result)
     if messages and calls:
-        frame["comment"] = part["text"]
+        frame["comment"] = text
     emit(**frame)
     return 0
 
