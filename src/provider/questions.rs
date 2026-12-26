@@ -74,10 +74,11 @@ impl Selection {
             .ok_or_else(stale)?;
         // The session cursor, frozen dispatch and final checkpoint must agree.
         // No client-supplied selection, path or transcript enters this query.
-        Ok(db.query_row(
+        let pending = db.query_row(
             "SELECT q.generation, q.resume, a.input_revision, i.message_id,
                     json_extract(i.outcome,'$.decision'), a.base_preview_id,
-                    json_extract(i.context,'$.source_commit_id')
+                    json_extract(i.context,'$.source_commit_id'),
+                    json_extract(a.checkpoint,'$.after_build_preview_id')
                FROM model_questions q JOIN sessions s ON s.id=q.session_id
                JOIN attempts a ON a.id=q.attempt_id AND a.session_id=s.id
                JOIN conversation_source_inputs i ON i.attempt_id=a.id
@@ -87,6 +88,8 @@ impl Selection {
                 AND q.destination=?3 AND json_extract(a.checkpoint,'$.schema')=?4
                 AND json_extract(a.checkpoint,'$.need')=?5
                 AND json_extract(a.checkpoint,'$.provider_tool')='ask'
+                AND (json_type(a.checkpoint,'$.after_build_preview_id') IS NULL
+                     OR json_type(a.checkpoint,'$.after_build_preview_id')='text')
                 AND json_extract(a.checkpoint,'$.message_id')=i.message_id
                 AND json_extract(a.checkpoint,'$.question')=json_extract(q.resume,'$.clarification.question')
                 AND json_extract(i.context,'$.base_preview_id') IS a.base_preview_id",
@@ -97,8 +100,19 @@ impl Selection {
                 revision:r.get(2)?,message_id:r.get(3)?,
                 target:json!([r.get::<_,String>(4)?,r.get::<_,Option<String>>(5)?,r.get::<_,Option<String>>(6)?]),
                 resume:Some(parse(r.get(1)?)?),
-            })),
-        ).optional()?)
+            },r.get::<_,Option<String>>(7)?)),
+        ).optional()?;
+        let Some((authorized, mut question, built)) = pending else {
+            return Ok(None);
+        };
+        if let Some(preview) = built {
+            let Some(commit) = crate::message_source::after_build_commit(db, sid, id, &preview)?
+            else {
+                return Ok(None);
+            };
+            question.target = json!(["provider_source", preview, commit]);
+        }
+        Ok(Some((authorized, question)))
     }
 
     pub(crate) fn bind_question(

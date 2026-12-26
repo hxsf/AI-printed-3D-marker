@@ -125,8 +125,40 @@ fn goal(
     Ok(input)
 }
 
-/// Carry the old numbered selection across ask. A text-only response inherits
-/// the saved references. A visible extra pick may only extend that same revision.
+/// A question about a completed build starts at that exact source archive.
+/// This uses only immutable archive metadata. Source preparation still checks
+/// the full Git tree and geometry before a tool can use the new version.
+pub(crate) fn after_build_commit(
+    conn: &Connection,
+    sid: &str,
+    question: &str,
+    preview: &str,
+) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT c.commit_id FROM attempts a
+           JOIN previews p ON p.attempt_id=a.id AND p.session_id=a.session_id
+             AND p.input_revision=a.input_revision AND p.base_preview_id IS a.base_preview_id
+           JOIN preview_source_commits c ON c.preview_id=p.id
+           JOIN conversation_source_inputs i ON i.attempt_id=a.id
+           JOIN conversation_messages m ON m.id=i.message_id AND m.session_id=a.session_id
+          WHERE a.session_id=?1 AND a.id=?2 AND a.state='completed'
+            AND p.id=?3 AND p.source_python<>''
+            AND json_extract(a.checkpoint,'$.after_build_preview_id')=p.id
+            AND json_extract(a.checkpoint,'$.message_id')=m.id
+            AND json_extract(i.outcome,'$.status')='accepted'
+            AND json_extract(i.outcome,'$.attempt_id')=a.id
+            AND json_extract(i.outcome,'$.decision')='provider_source'
+            AND json_extract(i.context,'$.expected_input_revision')+1=a.input_revision
+            AND json_extract(i.context,'$.base_preview_id') IS a.base_preview_id",
+            params![sid, question, preview],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// An in-place question preserves pick numbers. After a build, the new
+/// geometry starts with no picks and accepts only its own new references.
 pub(crate) fn bind_answer(
     conn: &Connection,
     sid: &str,
@@ -134,27 +166,39 @@ pub(crate) fn bind_answer(
     context: &SourceContext,
     marks: &mut Vec<Value>,
 ) -> Result<usize> {
+    let prior = attempt(conn, question)?;
+    let current = session(conn, sid)?;
+    let built = prior["checkpoint"].get("after_build_preview_id");
     let stale = || {
         Error::new(
             409,
             "source_clarification_stale",
-            "请回到原版补答并保留原标注，或明确另发新要求。",
+            if built.is_some() {
+                "请回到刚生成的版本补答，只勾选该版的标注。"
+            } else {
+                "请回到原版补答并保留原标注，或明确另发新要求。"
+            },
         )
     };
-    let prior = attempt(conn, question)?;
-    let current = session(conn, sid)?;
     if pending_clarification(&prior) != Some(ClarificationNeed::SourceQuestion)
         || prior["session_id"] != sid
         || current["current_attempt_id"] != question
         || current["input_revision"] != context.expected_input_revision
         || prior["input_revision"] != context.expected_input_revision
-        || prior["base_preview_id"].as_str() != context.base_preview_id.as_deref()
+        || built.unwrap_or(&prior["base_preview_id"]).as_str() != context.base_preview_id.as_deref()
         || context.correction_of.is_some()
     {
         return Err(stale());
     }
-    let saved: Value = conn
-        .query_row(
+    let saved: Value = if let Some(preview) = built {
+        let base = preview.as_str().ok_or_else(stale)?;
+        let commit = after_build_commit(conn, sid, question, base)?.ok_or_else(stale)?;
+        if context.source_commit_id.as_deref() != Some(commit.as_str()) {
+            return Err(stale());
+        }
+        json!([])
+    } else {
+        conn.query_row(
             "SELECT m.attachments FROM conversation_source_inputs i
          JOIN conversation_messages m ON m.id=i.message_id
          WHERE i.attempt_id=?1 AND m.session_id=?2 AND m.id=?3
@@ -171,7 +215,8 @@ pub(crate) fn bind_answer(
             |r| parse(r.get(0)?),
         )
         .optional()?
-        .ok_or_else(stale)?;
+        .ok_or_else(stale)?
+    };
     let previous = saved.as_array().ok_or_else(stale)?;
     if context.base_preview_id.is_none() && (!marks.is_empty() || !previous.is_empty()) {
         return Err(stale());
