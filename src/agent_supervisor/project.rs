@@ -36,24 +36,29 @@ impl Runtime {
             input.push(b'\n');
             let mut pipe = scope.connect(Operation::Build).await?;
             trace.status = "start_requested";
-            pipe.write_all(&input).await?;
-            let mut bytes = Vec::new();
-            let mut output = pipe.take(12 * 1024 * 1024 + 1);
-            output.read_to_end(&mut bytes).await?;
-            if output.limit() == 0 || bytes.is_empty() {
-                return Err(Error::new(
-                    422,
-                    "source_build_failed",
-                    "隔离 CAD 进程没有返回有效结果。",
-                ));
-            }
-            trace.decode(&bytes)
+            // The manager acknowledges creation first, then allows 90s
+            // to run and 90s to dispose of the container before replying.
+            timeout(Duration::from_secs(195), async {
+                pipe.write_all(&input).await?;
+                let mut bytes = Vec::new();
+                let mut output = pipe.take(12 * 1024 * 1024 + 1);
+                output.read_to_end(&mut bytes).await?;
+                if output.limit() == 0 || bytes.is_empty() {
+                    return Err(Error::new(
+                        422,
+                        "source_build_failed",
+                        "隔离 CAD 进程没有返回有效结果。",
+                    ));
+                }
+                trace.decode(&bytes)
+            })
+            .await
+            .map_err(|_| Error::new(422, "source_build_timeout", "CAD 构建超时。"))?
         };
         let result = tokio::select! {
             biased;
             _=cancelled(&mut cancel)=> Err(cancelled_build()),
-            result=timeout(Duration::from_secs(125),work)=> result.unwrap_or_else(|_|Err(Error::new(
-                422,"source_build_timeout","CAD 构建超时。"))),
+            result=work=>result,
         };
         trace.elapsed_ms = Some(start.elapsed().as_millis() as u64);
         trace.returned(&result);
@@ -69,6 +74,42 @@ impl Runtime {
 }
 
 impl AgentSupervisor {
+    /// A failed manager acknowledgement is not proof of a leaked runner.
+    /// Retain the exact writer and recheck only its settlement, never its job.
+    pub(super) async fn settle_project(
+        &self,
+        builds: &AttemptBuilds,
+        shutdown: &mut watch::Receiver<bool>,
+    ) -> Result<()> {
+        let drained = builds.drain(None).await;
+        let scope = builds.project.as_ref().ok_or_else(Error::missing)?;
+        // Only a lost project settle acknowledgement can be superseded by a
+        // later one. Local task panics and unrelated errors stay fail-closed.
+        if let Err(error) = drained
+            && error.code != "project_worker_unavailable"
+        {
+            return Err(error);
+        }
+        let mut delay = 1;
+        loop {
+            match scope.settle().await {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    if *shutdown.borrow() {
+                        return Err(error);
+                    }
+                    self.store
+                        .record_stop_cleanup(&builds.attempt_id, "blocked")?;
+                    tokio::select! {
+                        _ = shutdown.changed() => return Err(error),
+                        _ = tokio::time::sleep(Duration::from_secs(delay)) => {}
+                    }
+                    delay = (delay * 2).min(15);
+                }
+            }
+        }
+    }
+
     pub(crate) fn project_runtime(&self) -> Option<&ProjectRuntime> {
         match &self.runtime {
             Runtime::Desktop(..) => None,

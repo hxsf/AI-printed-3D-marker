@@ -1,8 +1,8 @@
 //! Exact model tools use the current project's kernel. The browser keeps its
 //! own local review lane. Neither DB access nor CLI arguments cross this link.
 use super::{
-    CadReviewInput, CadWorker, DEADLINE, Error, Job, OUTPUT_LIMIT, Result, Store, Value, hash,
-    json, query_timeout, worker_error,
+    CadReviewInput, CadWorker, Error, Job, OUTPUT_LIMIT, Result, Store, Value, hash, json,
+    query_timeout, worker_error,
 };
 use crate::{
     project_runtime::{Operation, Scope},
@@ -81,7 +81,9 @@ impl Job {
     async fn run_project(self, scope: &Scope, line: Vec<u8>) -> Result<Value> {
         let mut stream = scope.connect(Operation::Query).await?;
         let mut output = Vec::new();
-        timeout(DEADLINE, async {
+        // The project manager gives the kernel 60s, independently of
+        // startup and the desktop worker's local process deadline.
+        timeout(std::time::Duration::from_secs(70), async {
             // LF terminates the request. Closing the write half cancels the job.
             stream.write_all(&line).await?;
             stream

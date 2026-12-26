@@ -221,7 +221,10 @@ class Manager:
         if key is None:
             self.resetting = True
         try:
-            async with asyncio.timeout(15):
+            # A stop may race cold creation and subsequent removal (up to
+            # 90s each plus network and CLI cleanup). Never acknowledge a
+            # half-cleaned attempt or retire the whole project on this wait.
+            async with asyncio.timeout(300):
                 while (self.active if key is None else key in self.active):
                     await asyncio.sleep(.05)
                 if key is None:

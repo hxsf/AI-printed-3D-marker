@@ -22,7 +22,13 @@ fn unavailable() -> Error {
 
 impl DockerBroker {
     async fn handshake(&self, header: Value) -> Result<UnixStream> {
-        timeout(Duration::from_secs(120), async {
+        // The manager can still be finishing a cancelled cold launch and
+        // removal when it receives a barrier. Allow its cleanup deadline.
+        let deadline = match header["op"].as_str() {
+            Some("reset" | "settle") => 315,
+            _ => 135,
+        };
+        timeout(Duration::from_secs(deadline), async {
             let mut stream = UnixStream::connect(&self.0)
                 .await
                 .map_err(|_| unavailable())?;

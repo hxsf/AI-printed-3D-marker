@@ -1912,12 +1912,7 @@ impl AgentSupervisor {
                 Runtime::Projects(_) => {
                     // Closing the plan/stage pipe cancels a Docker exec. The broker
                     // acknowledges after that invocation and its runner are gone.
-                    let drained = builds.drain(None).await;
-                    let settled = match &builds.project {
-                        Some(scope) => scope.settle().await,
-                        None => Err(Error::missing()),
-                    };
-                    drained.and(settled)
+                    self.settle_project(&builds, &mut shutdown).await
                 }
                 Runtime::Desktop(docker, _) => {
                     if matches!(exit, Exit::NoCoordinator) {
