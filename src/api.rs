@@ -115,6 +115,10 @@ pub fn router_with_services(
                         post(crate::provider::settings).layer(DefaultBodyLimit::max(8192)),
                     )
                     .route(
+                        "/v1/sessions/{sid}/questions/{attempt_id}/resume",
+                        post(crate::provider::questions::handle).layer(DefaultBodyLimit::max(256)),
+                    )
+                    .route(
                         "/v1/projects/{pid}/model-context",
                         post(crate::provider::model_context::handle)
                             .layer(DefaultBodyLimit::max(8192)),

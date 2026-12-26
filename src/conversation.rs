@@ -739,23 +739,6 @@ pub(crate) async fn send(
         return Ok((false, record));
     }
 
-    // Check only fresh replies, after replay lookup. A changed provider may
-    // never receive a saved request or a source window from another generation.
-    if supervisor.is_some()
-        && let Some(question) = input
-            .source_context
-            .as_ref()
-            .and_then(|c| c.clarification_of.as_deref())
-        && !selected
-            .as_ref()
-            .is_some_and(|p| p.can_resume(&sid, question))
-    {
-        return Err(Error::new(
-            409,
-            "source_clarification_stale",
-            "模型设置已变更或问题已失效，请另发新要求。",
-        ));
-    }
     let mut attachments = Vec::with_capacity(input.attachments.len());
     let mut bytes = 0;
     for attachment in &input.attachments {
@@ -801,7 +784,7 @@ pub(crate) fn persist(
     store: &Store,
     prepared: PreparedMessage,
     admission: MessageAdmission,
-    model: Option<&mut crate::provider::Selection>,
+    mut model: Option<&mut crate::provider::Selection>,
 ) -> Result<(bool, Value)> {
     let online = model.is_some();
     let PreparedMessage {
@@ -841,10 +824,12 @@ pub(crate) fn persist(
                 .ok_or_else(Error::missing)?,
         )?;
     }
-    if online
-        && let Some(context) = input.source_context.as_ref()
+    if let Some(context) = input.source_context.as_ref()
         && let Some(question) = context.clarification_of.as_deref()
     {
+        // Replay above never needs a second grant. Only fresh answers can
+        // consume the active question, under this same write transaction.
+        crate::provider::Selection::bind_question(&tx, model.as_deref_mut(), &sid, question)?;
         let added = message_source::bind_answer(&tx, &sid, question, context, &mut attachments)?;
         if input.text.trim().is_empty() && added == 0 {
             return Err(Error::invalid("请补充文字或勾选新标注。"));

@@ -326,6 +326,15 @@ CREATE TABLE IF NOT EXISTS model_turns (
     reply_event_id INTEGER UNIQUE REFERENCES events(id)
 );
 
+-- Only a current ask may be resumed. No endpoint, key or source window contents.
+CREATE TABLE IF NOT EXISTS model_questions (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id),
+    attempt_id TEXT NOT NULL UNIQUE REFERENCES model_turns(attempt_id),
+    destination TEXT NOT NULL,
+    generation TEXT NOT NULL,
+    resume TEXT NOT NULL
+);
+
 -- Explicit HTTP user-operation records, bounded independently of Agent events.
 CREATE TABLE IF NOT EXISTS feedback_actions (
     sequence INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -1,6 +1,6 @@
 //! ask is a suspension of the current managed dialogue, independent of its CAD tools.
-//! SQLite binds the question to the attempt. Only the same in-memory provider
-//! generation may see its short history and receipts. Never retain source bytes here.
+//! The host persists the minimum receipts and restores them only after checking
+//! the current grant. Never persist a source window's contents.
 use super::{INVALID, Outcome, Project, RESTART, Selection, Store};
 use crate::provider::Question;
 use rusqlite::params;
@@ -18,9 +18,8 @@ pub(super) fn open(
     let id = row["id"].as_str().ok_or(RESTART)?;
     let sid = row["session_id"].as_str().ok_or(RESTART)?;
     let revision = row["input_revision"].as_i64().ok_or(RESTART)?;
-    let (message_id, context, decision, text): (i64, Value, String, String) = store
-        .connection()
-        .map_err(|_| RESTART)?
+    let db = store.connection().map_err(|_| RESTART)?;
+    let (message_id, context, decision, text): (i64, Value, String, String) = db
         .query_row(
             "SELECT i.message_id,i.context,json_extract(i.outcome,'$.decision'),m.text
          FROM conversation_source_inputs i JOIN conversation_messages m ON m.id=i.message_id
@@ -45,7 +44,6 @@ pub(super) fn open(
         return Err(RESTART);
     }
     input["text"] = json!(text);
-    let db = store.connection().map_err(|_| RESTART)?;
     if let Some(turn) = selected.previous_turn(&db, id).map_err(|_| RESTART)? {
         input["previous_turn"] = turn;
     }
@@ -54,15 +52,10 @@ pub(super) fn open(
         input["design_defaults"] = defaults.clone();
     }
     if let Some(previous) = context["clarification_of"].as_str() {
-        let state = selected.config.lock().unwrap();
-        let config = state
+        let saved = selected
+            .answer
             .as_ref()
-            .filter(|c| c.version == selected.version)
-            .ok_or(RESTART)?;
-        let saved = config
-            .pending
-            .iter()
-            .find(|q| {
+            .filter(|q| {
                 q.session_id == sid
                     && q.attempt_id == previous
                     && q.target == target

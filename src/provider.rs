@@ -7,7 +7,6 @@ use axum::{Extension, Json, body::Bytes, http::HeaderMap};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::VecDeque,
     os::unix::fs::PermissionsExt,
     process::Stdio,
     sync::{Arc, Mutex},
@@ -17,6 +16,7 @@ use tokio::io::AsyncWriteExt;
 mod history;
 pub(crate) mod live;
 pub(crate) mod model_context;
+pub(crate) mod questions;
 pub(crate) mod source;
 
 #[derive(Clone)]
@@ -30,7 +30,6 @@ struct Config {
     model: String,
     key: String,
     version: String,
-    pending: VecDeque<Question>,
 }
 
 // A selection authorizes one settings generation. Never look up a new
@@ -39,21 +38,21 @@ struct Config {
 pub(crate) struct Selection {
     version: String,
     defaults: Option<Value>,
+    answer: Option<Question>,
     config: Arc<Mutex<Option<Config>>>,
 }
 
 // Bind a follow-up to the exact settings generation and accepted question.
+#[derive(Clone)]
 struct Question {
     session_id: String,
     target: Value,
     attempt_id: String,
     revision: i64,
     message_id: i64,
-    // The managed tool loop pauses within this settings generation only.
     resume: Option<Value>,
 }
 
-const MAX_QUESTIONS: usize = 64;
 const RESTART: &str = "模型设置已更改或追问已失效，请重新发送完整要求";
 
 impl Provider {
@@ -130,6 +129,7 @@ impl Provider {
         Ok(Some(Selection {
             version: current.version.clone(),
             defaults: None,
+            answer: None,
             config: self.config.clone(),
         }))
     }
@@ -150,6 +150,7 @@ enum Settings {
 }
 
 pub(crate) async fn settings(
+    axum::extract::State(store): axum::extract::State<Arc<Store>>,
     Extension(provider): Extension<Provider>,
     headers: HeaderMap,
     body: Bytes,
@@ -157,10 +158,19 @@ pub(crate) async fn settings(
     provider.authorize(&headers)?;
     let action: Settings =
         serde_json::from_slice(&body).map_err(|_| Error::invalid("设置格式错误"))?;
+    crate::api::run(store, move |s| apply(s, &provider, action)).await
+}
+
+fn apply(store: &Store, provider: &Provider, action: Settings) -> Result<Json<Value>> {
+    // Keep database -> configuration lock order consistent with plan admission.
+    let db = store.connection()?;
     let mut state = provider.config.lock().unwrap();
     match action {
         Settings::Read => (),
-        Settings::Clear => *state = None,
+        Settings::Clear => {
+            db.execute("DELETE FROM model_questions", [])?;
+            *state = None;
+        }
         Settings::Save {
             base,
             model,
@@ -203,13 +213,14 @@ pub(crate) async fn settings(
             if key.len() > 2048 || !key.bytes().all(|b| b.is_ascii_graphic()) {
                 return Err(Error::invalid("Key 格式错误"));
             }
-            *state = Some(Config {
+            let next = Config {
                 base,
                 model,
                 key,
                 version: uuid::Uuid::new_v4().to_string(),
-                pending: VecDeque::new(),
-            });
+            };
+            next.activate(&db, state.is_none())?;
+            *state = Some(next);
         }
     }
     let mut result = match state.as_ref() {
@@ -220,28 +231,6 @@ pub(crate) async fn settings(
     Ok(Json(result))
 }
 
-impl Config {
-    fn remember(&mut self, sid: &str, next: Option<Question>) {
-        self.pending.retain(|q| q.session_id != sid);
-        if let Some(next) = next {
-            if self.pending.len() == MAX_QUESTIONS {
-                self.pending.pop_front();
-            }
-            self.pending.push_back(next);
-        }
-    }
-}
-
-impl Selection {
-    pub(crate) fn can_resume(&self, sid: &str, id: &str) -> bool {
-        self.config.lock().unwrap().as_ref().is_some_and(|c| {
-            c.version == self.version
-                && c.pending
-                    .iter()
-                    .any(|q| q.session_id == sid && q.attempt_id == id && q.resume.is_some())
-        })
-    }
-}
 async fn transport(
     payload: Vec<u8>,
     emit: impl FnMut(&str, &str, Option<&str>) -> std::result::Result<(), &'static str>,

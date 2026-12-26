@@ -802,7 +802,7 @@ pub(crate) async fn plan(
     if frozen["goal"] != row["goal"] || !may_observe(&tx, id, &frozen) {
         return Err(Error::missing());
     }
-    let mut state = selected.config.lock().unwrap();
+    let state = selected.config.lock().unwrap();
     let result = if state
         .as_ref()
         .is_some_and(|c| c.version == selected.version)
@@ -811,7 +811,6 @@ pub(crate) async fn plan(
     } else {
         Err(RESTART.to_string())
     };
-    let mut pending = None;
     let next = match result {
         Ok(Outcome::BoxCopy(change)) => {
             let (parent, ..) = crate::fcstd::Target::bound(&tx, &frozen)?;
@@ -825,15 +824,17 @@ pub(crate) async fn plan(
             Some(job)
         }
         Ok(Outcome::Ask(question, resume)) => {
-            let mut binding = binding.ok_or_else(Error::missing)?;
-            binding.resume = Some(resume);
+            let binding = binding.ok_or_else(Error::missing)?;
             let checkpoint = json!({
                 "schema":crate::contract::CLARIFICATION_SCHEMA, "question":question,
                 "message_id":binding.message_id, "provider_tool":"ask",
                 "need":crate::contract::ClarificationNeed::SourceQuestion,
             });
             crate::message_source::pause_for_answer(&tx, &frozen, checkpoint)?;
-            pending = Some(binding);
+            state
+                .as_ref()
+                .ok_or_else(Error::missing)?
+                .suspend(&tx, &binding, resume)?;
             None
         }
         Ok(Outcome::Create(project)) => {
@@ -932,8 +933,5 @@ pub(crate) async fn plan(
         }
     };
     tx.commit()?;
-    if let Some(config) = state.as_mut().filter(|c| c.version == selected.version) {
-        config.remember(sid, pending);
-    }
     Ok(next)
 }

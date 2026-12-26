@@ -265,6 +265,7 @@ pub(crate) fn accept(
         outcome["context_sources"] = sources;
     }
     selection.bind_turn(conn, id, record, context)?;
+    conn.execute("DELETE FROM model_questions WHERE session_id=?1", [sid])?;
     save_dispatch(conn, record, context, &outcome, Some(id))
 }
 
