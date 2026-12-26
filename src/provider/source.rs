@@ -658,8 +658,35 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                         json!({"tool":tool,"ok":false,"code":"invalid_pair","retry":retry});
                     continue;
                 };
+                let already = |m: &Value| {
+                    m["parts"] == json!(parts) || m["parts"] == json!([parts[1], parts[0]])
+                };
+                if already(&input["measurement"])
+                    || input["earlier_measurements"]
+                        .as_array()
+                        .is_some_and(|v| v.iter().any(already))
+                {
+                    input["error"] = json!({"tool":tool,"ok":false,"code":"already_measured","retry":"Use the existing result for this pair."});
+                    continue;
+                }
                 worker.publish("running", "", Some(&tool))?;
-                input.as_object_mut().unwrap().remove("can_measure");
+                if picks.owners.len() == 2 {
+                    input.as_object_mut().unwrap().remove("can_measure");
+                }
+                if input["measurement"].is_object() {
+                    let previous = input["measurement"].take();
+                    let history = input
+                        .as_object_mut()
+                        .unwrap()
+                        .entry("earlier_measurements")
+                        .or_insert_with(|| json!([]))
+                        .as_array_mut()
+                        .ok_or(RESTART)?;
+                    history.push(previous);
+                    if history.len() > MAX_CALLS {
+                        history.remove(0);
+                    }
+                }
                 input["measurement"] = worker.call(Request::Interference(parts)).await?;
                 // A measurement is evidence about the parent, not a request to
                 // edit it. The next action remains the model's choice.

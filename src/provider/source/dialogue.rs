@@ -68,8 +68,11 @@ pub(super) fn open(
         for key in [
             "clarification",
             "redo",
+            "model",
+            "parts",
             "geometry",
             "measurement",
+            "earlier_measurements",
             "gaps",
             "read",
             "earlier_read",
@@ -89,7 +92,10 @@ pub(super) fn open(
             input["added_picks"] = json!(((old + 1)..=count).collect::<Vec<_>>());
         }
         // Reuse a previous pair. A newly indicated part can require a new pair.
-        if input["measurement"].is_object() && count == old {
+        if input["measurement"].is_object()
+            && count == old
+            && input["picks"].as_array().is_some_and(|p| p.len() == 2)
+        {
             input.as_object_mut().unwrap().remove("can_measure");
         }
     }
@@ -133,7 +139,15 @@ pub(super) fn pause(arguments: &str, input: &Value) -> Plan<Outcome> {
     }
     let mut resume = json!({"clarification":clarification,
         "pick_count": input["picks"].as_array().map_or(0, Vec::len)});
-    for k in ["redo", "geometry", "measurement", "gaps"] {
+    for k in [
+        "redo",
+        "model",
+        "parts",
+        "geometry",
+        "measurement",
+        "earlier_measurements",
+        "gaps",
+    ] {
         if let Some(v) = input.get(k) {
             resume[k] = v.clone();
         }
