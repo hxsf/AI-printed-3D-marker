@@ -7,9 +7,11 @@ import ssl
 import sys
 from urllib.parse import urlsplit
 
-# Only exit codes cross the process boundary on failure (see provider.rs).
+# Errors are reported by exit code only, never as result frames (see provider.rs).
 NETWORK, TIMEOUT, REJECTED, INVALID = 1, 2, 3, 4
 AUTH, TOKEN_LIMIT, INCOMPLETE, REFUSAL = 5, 6, 7, 8
+MAX_REPLY = 256 * 1024
+MAX_STREAM = 1024 * 1024  # Includes SSE framing, heartbeats, deltas and the final reply.
 CREATE_MARKER = "rect-pocket-create-v1"
 CREATE_INPUT = "rect-pocket-create-input/v1"
 # Individual limits for a previously verified partial specification. The API
@@ -329,8 +331,78 @@ def invalid_constant(_):
     raise ValueError
 
 
+def decode(text):
+    return json.loads(text, object_pairs_hook=unique_object, parse_constant=invalid_constant)
+
+
+def emit(**event):
+    print(json.dumps(event, ensure_ascii=False, separators=(",", ":")), flush=True)
+
+
+def events(response):
+    # HTTP chunk boundaries are unrelated to SSE lines. Only a blank line
+    # commits an event. Never dispatch the partial data left by a disconnect.
+    remaining = MAX_STREAM
+    data = bytearray()
+    while True:
+        line = response.readline(min(remaining, MAX_REPLY) + 1)
+        if not line:
+            return
+        remaining -= len(line)
+        if remaining < 0 or len(line) > MAX_REPLY:
+            raise ValueError
+        if line.startswith(b"data:"):
+            data.extend(line[5:])
+            if len(data) > MAX_REPLY:
+                raise ValueError
+        elif line in (b"\n", b"\r\n") and data:
+            if data.strip() == b"[DONE]":
+                return
+            yield decode(data.decode("utf-8"))
+            data.clear()
+
+
+def stream_reply(response, request):
+    # Emit only visible assistant text and host-declared tool names. The
+    # completed response alone supplies arguments, status and the decision.
+    allowed = {tool["name"] for tool in request.get("tools", [])}
+    assistant = announced = None
+    visible = 0
+    for event in events(response):
+        kind = event["type"]
+        if kind == "response.completed":
+            return event["response"], announced
+        if kind == "response.incomplete":
+            if event["response"]["status"] != "incomplete":
+                raise ValueError
+            return event["response"], announced
+        if kind in ("error", "response.failed"):
+            raise ValueError
+        if kind in ("response.output_item.added", "response.output_item.done"):
+            item = event["item"]
+            if item["type"] == "function_call" and item["name"] in allowed and announced is None:
+                announced = item["name"]
+                emit(type="tool", name=announced)
+            elif ("text" not in request and item["type"] == "message"
+                  and item.get("role") == "assistant"):
+                assistant = (event["output_index"], item["id"]) if kind.endswith(".added") else None
+        elif (kind == "response.output_text.delta" and assistant is not None
+              and assistant == (event["output_index"], event["item_id"])):
+            delta = event["delta"]
+            if not isinstance(delta, str):
+                raise ValueError
+            visible += len(delta)
+            if visible > 4096:
+                raise ValueError
+            if delta:
+                emit(type="text", delta=delta)
+    # EOF or [DONE] without a terminal Responses object.
+    raise SystemExit(INCOMPLETE)
+
+
 def main():
     config = json.load(sys.stdin, object_pairs_hook=unique_object, parse_constant=invalid_constant)
+    stream = config.pop("stream", False) is True
     endpoint = urlsplit(config["base"] + "/responses")
     if (endpoint.scheme != "https" or not endpoint.hostname or endpoint.username is not None
             or endpoint.query or endpoint.fragment or "\\" in config["base"]):
@@ -365,21 +437,30 @@ def main():
                                     "and your question. text is the latest answer. Reuse the provided results.")
         if config["input"].get("added_picks"):
             request["instructions"] += " added_picks are the new pick numbers in this answer. The user may point without typing."
+    if stream:
+        request["stream"] = True
     body = json.dumps(dict(model=config["model"], store=False, max_output_tokens=1024, **request),
                       ensure_ascii=False, separators=(",", ":")).encode()
     conn = http.client.HTTPSConnection(endpoint.hostname, endpoint.port, timeout=20,
                                        context=ssl.create_default_context())
-    conn.request("POST", endpoint.path, body, {"Authorization": "Bearer " + config["key"],
-                                               "Content-Type": "application/json"})
+    headers = {"Authorization": "Bearer " + config["key"], "Content-Type": "application/json"}
+    if stream:
+        headers["Accept"] = "text/event-stream, application/json"
+    conn.request("POST", endpoint.path, body, headers)
     response = conn.getresponse()
     if response.status in (401, 403):
         return AUTH
     if response.status != 200:
         return REJECTED
-    raw = response.read(262145)
-    if len(raw) > 262144:
-        return INVALID
-    reply = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object, parse_constant=invalid_constant)
+    announced = None
+    if stream and response.headers.get_content_type() == "text/event-stream":
+        reply, announced = stream_reply(response, request)
+    else:
+        # Some endpoints accept stream=true but send one JSON object.
+        raw = response.read(MAX_REPLY + 1)
+        if len(raw) > MAX_REPLY:
+            return INVALID
+        reply = decode(raw.decode("utf-8"))
     details = reply.get("incomplete_details")
     if reply["status"] == "incomplete":
         if isinstance(details, dict) and details.get("reason") == "max_output_tokens":
@@ -387,26 +468,44 @@ def main():
         return INCOMPLETE
     if reply["status"] != "completed" or reply.get("error") is not None or details is not None:
         return INVALID
-    message, = [item for item in reply["output"] if item["type"] != "reasoning"]
-    if "tools" in request and message["type"] == "function_call":
-        name, arguments = message["name"], message["arguments"]
-        if (message.get("status") != "completed" or name not in {t["name"] for t in request["tools"]}
-                or not isinstance(arguments, str) or len(arguments) > (8192 if root else 4096 if source else 2048)
-                or not isinstance(json.loads(arguments, object_pairs_hook=unique_object,
-                                             parse_constant=invalid_constant), dict)):
+    items = [item for item in reply["output"] if item["type"] != "reasoning"]
+    # A managed call may include one completed assistant explanation. Only
+    # the single, independently validated function call can drive execution.
+    if not 1 <= len(items) <= (2 if root or source else 1):
+        return INVALID
+    messages = [item for item in items if item["type"] != "function_call"]
+    if messages:
+        message, = messages
+        if message["type"] != "message" or message["role"] != "assistant" or message["status"] != "completed":
             return INVALID
-        # Preserve raw numeric tokens. No assistant text can become a tool call.
-        sys.stdout.write(json.dumps(dict(tool=name, arguments=arguments)))
-        return 0
-    if message["type"] != "message" or message["role"] != "assistant" or message["status"] != "completed":
+        part, = message["content"]
+        if part["type"] == "refusal":
+            return REFUSAL
+        if part["type"] != "output_text" or not isinstance(part["text"], str) or len(part["text"]) > 4096:
+            return INVALID
+        result = json.dumps(dict(reply=part["text"])) if initial or pocket else part["text"]
+    calls = [item for item in items if item["type"] == "function_call"]
+    if calls:
+        call, = calls
+        name, arguments = call["name"], call["arguments"]
+        if (call.get("status") != "completed" or name not in {t["name"] for t in request.get("tools", [])}
+                or (announced is not None and name != announced)
+                or not isinstance(arguments, str) or len(arguments) > (8192 if root else 4096 if source else 2048)
+                or not isinstance(decode(arguments), dict)):
+            return INVALID
+        if stream and announced is None:
+            emit(type="tool", name=name)
+        result = json.dumps(dict(tool=name, arguments=arguments))
+    elif announced is not None:
         return INVALID
-    part, = message["content"]
-    if part["type"] == "refusal":
-        return REFUSAL
-    if part["type"] != "output_text" or not isinstance(part["text"], str) or len(part["text"]) > 4096:
-        return INVALID
-    # Preserve the original number tokens for Rust's dimensional checks.
-    sys.stdout.write(json.dumps(dict(reply=part["text"])) if initial or pocket else part["text"])
+    # Preserve the old wire string (including exact number tokens) in both modes.
+    if stream:
+        frame = dict(type="result", data=result)
+        if messages and calls:
+            frame["comment"] = part["text"]
+        emit(**frame)
+    else:
+        sys.stdout.write(result)
     return 0
 
 
