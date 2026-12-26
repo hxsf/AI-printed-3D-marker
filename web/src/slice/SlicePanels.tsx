@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ReleasePublisher } from '../releases/ReleasePanels'
 import { SliceTasks } from './SliceTasks'
+import { useRuntime } from '../review/runtime'
 import { errorMessage } from '../review/api'
 import type { Preview, SessionReview } from '../review/api'
 import { previewName } from '../review/names'
 import { useResource } from '../review/useResource'
-import { canSlice, cancelQueued, confirmSlice, enqueueSlice, pathKey, readConfirmation, readQueuedSlice, startSlice } from './api'
+import { pendingSliceFor, canSlice, cancelQueued, confirmSlice, enqueueSlice, pathKey, readConfirmation, readQueuedSlice, startSlice } from './api'
 import type { Metric, QueueItem, ReadySlice, SlicePlan, SliceReference } from './api'
 import { queueProblem, queueReference } from './queueReview'
 import type { SliceViewInfo, SliceViewState } from './SliceViewer'
@@ -73,6 +74,12 @@ export function SliceConversation({ session, jobs, preparation, created, open, m
     observer.observe(stage, { attributeFilter: ['data-state', 'data-preview-id'], childList: true, subtree: true })
     return () => observer.disconnect()
   }, ready)
+  const plates: SlicePlan['plates'] = [{ center_mm: [100, 110], orientation: 'upright' }]
+  if (twoPlates) plates.push({ center_mm: [104, 130], orientation: 'flipped_x' })
+  const plan: SlicePlan = { plates, enable_support: support }
+  const { status: runtime, refresh } = useRuntime()
+  const blocked = runtime === undefined || (runtime?.slicing === 'disabled' && !(preview && pendingSliceFor(preview, plan)))
+  useEffect(() => { if (target) refresh() }, [target, refresh])
   const form = useRef<HTMLDetailsElement>(null)
   const [error, setError] = useState<string>()
   const [taskRefresh, setTaskRefresh] = useState(0)
@@ -83,14 +90,12 @@ export function SliceConversation({ session, jobs, preparation, created, open, m
   }, [target])
 
   async function submit() {
-    if (busy || pending.current || !form.current?.open || !preview || !reviewed || !ready()) return
+    if (blocked || busy || pending.current || !form.current?.open || !preview || !reviewed || !ready()) return
     pending.current = true
     change({ busy: true })
     setError(undefined)
-    const plates: SlicePlan['plates'] = [{ center_mm: [100, 110], orientation: 'upright' }]
-    if (twoPlates) plates.push({ center_mm: [104, 130], orientation: 'flipped_x' })
     try {
-      created(await startSlice(preview, { plates, enable_support: support }))
+      created(await startSlice(preview, plan))
     } catch (error) {
       // The API may already have accepted a job. Re-read the directory without
       // adopting a matching row, consuming the pending UUID or sending another POST.
@@ -131,7 +136,15 @@ export function SliceConversation({ session, jobs, preparation, created, open, m
           onChange={event => change({ support: event.target.checked })}/> 启用支撑</label>
         <small role="status">{reviewed ? 'H2C 0.4 mm · PETG Basic · 0.20 mm Standard' : '请先打开所选版本并等待模型加载完成'}</small>
         {error && <p className="error-text" role="alert">{error}</p>}
-        <button type="submit" className="primary" disabled={busy || !reviewed}>{busy ? '正在提交…' : '审批模型并切片'}</button>
+        <small role="status">{runtime?.slicing === 'disabled' ? blocked
+          ? '未启用切片，无法审批并新建切片任务。'
+          : '未启用切片，仅可用上次提交的设置核对回执。'
+          : runtime?.slicing === 'worker' ? '已配置切片 Worker，是否空闲以提交时为准。'
+          : runtime?.slicing === 'local' ? '已配置本机切片，尚未检查运行状态。'
+          : runtime === null ? '切片配置未知，请检查 API 连接。' : '正在读取切片配置…'}</small>
+        <button type="submit" className="primary" disabled={busy || !reviewed || blocked}>
+          {busy ? '正在提交…' : runtime?.slicing === 'disabled' && !blocked ? '核对上次切片回执' : '审批模型并切片'}
+        </button>
       </form>
     </details>}
     <SliceTasks key={taskRefresh} session={session} jobs={jobs} open={open}/>

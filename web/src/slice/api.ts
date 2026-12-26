@@ -148,6 +148,29 @@ function parseJson<T>(body: ArrayBuffer): T {
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body))
 }
 
+// A disabled slicer can still replay an accepted request. Look for the
+// original tab-local intent without issuing an approval or minting a UUID.
+// startSlice and the server still verify the returned approval and plan.
+export function pendingSliceFor(preview: Preview, plan: SlicePlan) {
+  const manifest = preview.snapshot?.manifest_sha256
+  const model = preview.snapshot?.artifacts.find(item => item.name === 'model.stl')
+  if (!manifest || !model) return false
+  const prefix = 'slice-submit-v1:' + preview.session_id + ':'
+  try {
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const key = sessionStorage.key(i)
+      if (!key?.startsWith(prefix)) continue
+      const binding = key.slice(prefix.length)
+      let entry: unknown
+      try { entry = JSON.parse(binding) } catch { continue }
+      if (!Array.isArray(entry) || typeof entry[0] !== 'string' || !uuid.test(entry[0])) continue
+      const approval = { id: entry[0], preview_id: preview.id, manifest_sha256: manifest, model_stl_sha256: model.sha256 }
+      if (binding === submissionBinding(approval, plan, slicePresets) && uuid.test(sessionStorage.getItem(key) ?? '')) return true
+    }
+  } catch { /* The tab's retry identity is unavailable. */ }
+  return false
+}
+
 export function canSlice(preview: Preview) {
   return preview.binding_status === 'bound' && Boolean(preview.snapshot?.artifacts.some(item => item.name === 'manifest.json'))
 }

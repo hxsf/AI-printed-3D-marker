@@ -1,12 +1,15 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { Settings } from 'lucide-react'
 import { activeProvider, managedFileToken, revokeProvider, unlock } from './providerAccess'
+import { runtimeSummary, useRuntime } from './runtime'
 import { ModelingContext } from './ModelingContext'
 import type { Project } from './projectDirectory'
 
 const official = 'https://api.openai.com/v1'
 
 export function ProviderSettings({ project }: { project?: Project }) {
+  const { status, refresh } = useRuntime()
+  const disabled = status?.model === 'disabled'
   const dialog = useRef<HTMLDialogElement>(null)
   const access = useRef<HTMLInputElement>(null)
   const key = useRef<HTMLInputElement>(null)
@@ -87,8 +90,9 @@ export function ProviderSettings({ project }: { project?: Project }) {
       setToken('')
       dialog.current!.showModal()
       const current = managedFileToken()
-      if (current) void apply('read', current)
-    }}><Settings size={17}/>{activeProvider() && '已配置'}</button>
+      if (current && !disabled) void apply('read', current)
+      else refresh()
+    }}><Settings size={17}/>{activeProvider() && (!status || status.model === 'configured') && '已配置'}</button>
     <dialog ref={dialog} className="provider-settings" aria-label="模型设置" onCancel={event => {
       if (busy) event.preventDefault()
     }} onClose={() => {
@@ -97,24 +101,27 @@ export function ProviderSettings({ project }: { project?: Project }) {
       if (access.current) access.current.value = ''
     }}>
       <strong>模型设置 · Responses</strong>
-      <p>模型配置由工作台共享。解锁后可在空白会话导入 FCStd 或构建 FreeCAD model.py。对话建模需配置支持 Responses 工具调用的模型。刷新后需重新解锁。STEP 导入和切片由服务端单独启用。</p>
-      <p>发送时会分享文字、修订号、源码文件名和勾选标注的零件名、几何编号及位置。模型可按需读取源码片段、特征尺寸、选区几何和测量结果。补答或纠偏会附带原请求和相关工具结果。相机和标注备注留在本机。每条消息可能多次调用模型并计费，修改另存子版。</p>
-      {token ? <>
-        <label>API Base URL<input value={base} onChange={e => {
-          setBase(e.target.value)
-          key.current!.value = ''
-        }} disabled={busy}/></label>
-        <label>模型 ID<input value={model} onChange={e => setModel(e.target.value)} disabled={busy}/></label>
-        <label>API Key · {saved ? '已配置' : '未配置'}<input ref={key} type="password" autoComplete="new-password"
-          placeholder={saved && saved === base ? '留空保留，输入替换' : '请输入此地址的 Key'} disabled={busy}/></label>
-      </> : <label>工作台访问口令<input type="password" autoComplete="new-password" ref={access} disabled={busy}/></label>}
-      {token && project && <ModelingContext key={project.project_id} project={project} token={token}/>}
+      <p role="status">{runtimeSummary(status)}</p>
+      {disabled ? <p>在此服务中，普通发送只保存消息。对话建模请使用项目建模栈或宿主机受管工作台。</p> : <>
+        <p>模型配置由工作台共享。解锁后可在空白会话导入 FCStd 或构建 FreeCAD model.py。对话建模需配置支持 Responses 工具调用的模型。刷新后需重新解锁。STEP 导入和切片由服务端单独启用。</p>
+        <p>发送时会分享文字、修订号、源码文件名和勾选标注的零件名、几何编号及位置。模型可按需读取源码片段、特征尺寸、选区几何和测量结果。补答或纠偏会附带原请求和相关工具结果。笔迹只提供视向和屏幕方位，不分享完整相机参数或标注备注。每条消息可能多次调用模型并计费，修改另存子版。</p>
+        {token ? <>
+          <label>API Base URL<input value={base} onChange={e => {
+            setBase(e.target.value)
+            key.current!.value = ''
+          }} disabled={busy}/></label>
+          <label>模型 ID<input value={model} onChange={e => setModel(e.target.value)} disabled={busy}/></label>
+          <label>API Key · {saved ? '已配置' : '未配置'}<input ref={key} type="password" autoComplete="new-password"
+            placeholder={saved && saved === base ? '留空保留，输入替换' : '请输入此地址的 Key'} disabled={busy}/></label>
+        </> : <label>工作台访问口令<input type="password" autoComplete="new-password" ref={access} disabled={busy}/></label>}
+        {token && project && <ModelingContext key={project.project_id} project={project} token={token}/>}
+      </>}
       {error && <p role="alert">{error}</p>}
       <div>
-        {token ? <>
+        {!disabled && (token ? <>
           <button type="button" disabled={busy || !saved} onClick={() => void apply('clear')}>清除 Key</button>
           <button type="button" disabled={busy} onClick={() => void apply('save')}>保存并允许发送源码片段</button>
-        </> : <button type="button" disabled={busy} onClick={() => void apply('read', access.current!.value)}>解锁</button>}
+        </> : <button type="button" disabled={busy} onClick={() => void apply('read', access.current!.value)}>解锁</button>)}
         <button type="button" disabled={busy} onClick={() => dialog.current!.close()}>关闭</button>
       </div>
     </dialog>

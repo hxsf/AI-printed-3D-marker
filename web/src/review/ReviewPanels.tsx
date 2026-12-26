@@ -5,6 +5,7 @@ import type { Annotation, Preview, SessionReview } from './api'
 import { assetUrl, matchesAcceptance, previewSourcePath } from './api'
 import { elementName, previewName } from './names'
 import { IconButton } from '../workbench/controls'
+import { modelingHint, useRuntime } from './runtime'
 import { activeProvider, managedFilesEnabled, subscribeAccess } from './providerAccess'
 import { downloadFile, downloadName, fcstdFile, fcstdType, freecadFile, sameFiles } from './messageFiles'
 import type { FileAction, FileReceipt } from './messageFiles'
@@ -279,6 +280,9 @@ export function Conversation({
   const added = binding && !draft.pending ? addedPicks(binding, checked) : []
   const onOriginal = binding && sourceContext()?.clarification_of === sourceAsk?.id
   const ordinary = useSyncExternalStore(subscribeAccess, activeProvider)
+  const { status: runtime, refresh: refreshRuntime } = useRuntime()
+  const localBuild = !!(copy || frozenFile || sourceFile)
+  const runtimeHint = modelingHint(runtime, localBuild)
   const replyLocked = sourceAsk && !ordinary
   const resume = sourceAsk?.resume
   const answerError = binding && answerProblem(binding, draft)
@@ -518,12 +522,12 @@ export function Conversation({
           <span title={fileName}>{fileName}</span>
           <IconButton type="button" label={`移除文件 ${fileName}`} onClick={() => selectFile()}><X size={13}/></IconButton>
         </div>}
-        <textarea ref={composer} rows={2} value={draft.message} aria-label="对话草稿" disabled={!session || !!copy}
+        <textarea ref={composer} onFocus={refreshRuntime} rows={2} value={draft.message} aria-label="对话草稿" disabled={!session || !!copy}
           placeholder={copy ? '构建独立首版后，继续对话修改…' : sourceAsk ? parent
             ? '直接补答或勾选新标注，原标注会保留…' : '直接回答上方追问…'
             : correction ? '补充哪里需要改，可以重新勾选标注…' : session?.readOnlyStep
             ? 'STEP 只读会话，发送仅保存消息与标注…' : !ordinary
-            ? '普通发送仅保存消息。对话建模需在受管工作台配置模型…' : '描述想建模或修改的内容…'}
+            ? '普通发送仅保存消息…' : '描述想建模或修改的内容…'}
           onChange={event => {
             const message = event.target.value
             const textVersion = crypto.randomUUID()
@@ -545,6 +549,9 @@ export function Conversation({
           disabled={!session || waiting || status?.sending || !canSend(draft, fileError)}>
           <Send size={18}/></IconButton>
       </form>
+      {session && !session.readOnlyStep && !draft.pending && (!draft.file?.checked || localBuild) && runtimeHint &&
+        <small className="compose-status" role="status">{runtimeHint}
+          {!ordinary && !localBuild && !sourceAsk && '。普通发送仅保存消息。'}</small>}
       {draft.file?.checked && file && !frozenFile && !sourceFile && !fileError && !draft.pending &&
         <small className="compose-status">STEP 随消息保存为附件，不自动导入或发送给模型。</small>}
       {(frozenFile || sourceFile) && !draft.pending && !fileError && <small className="compose-status">
