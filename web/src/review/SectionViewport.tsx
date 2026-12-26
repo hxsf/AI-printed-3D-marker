@@ -43,7 +43,7 @@ interface ViewProps {
   source: string
   onViewport: (aspect: number) => void
   onFrame: (points: Point[] | null, revision?: number) => void
-  selectContour?: (capture: SectionCapture) => void
+  attachContours?: (captures: SectionCapture[], reading?: string) => void
   selectedContour?: SectionCapture
   ink?: InkInput; inkReplay?: InkSource
 }
@@ -68,7 +68,7 @@ export function ArchivedSectionViewport({ preview, archive, ...props }: ViewProp
     error={state.phase === 'error' || state.phase === 'timeout' ? state.detail : undefined} timedOut={state.phase === 'timeout'}/>
 }
 
-export function SectionReplayViewport({ capture, preview, ...props }: Omit<ViewProps, 'retry' | 'error' | 'selectedContour' | 'selectContour'> & {
+export function SectionReplayViewport({ capture, preview, ...props }: Omit<ViewProps, 'retry' | 'error' | 'selectedContour' | 'attachContours'> & {
   capture: SectionFrameCapture & { section?: ExactSection }
   preview: Preview
 }) {
@@ -90,7 +90,7 @@ export function SupplementSectionViewport({ preview, material, ...props }: Omit<
 }
 
 export function SectionViewport({ id, section, mesh, previewId, cut, adjust, beginDrag, error, timedOut, retry, view, change, motion,
-  tool = sectionDefault, interaction, onInteraction, cancelToken, source, onViewport, onFrame, replay, selectContour,
+  tool = sectionDefault, interaction, onInteraction, cancelToken, source, onViewport, onFrame, replay, attachContours,
   selectedContour, drawingWindow, hideControls, placement, ink, inkReplay, comparison }: ViewProps & {
   comparison?: ComparisonBinding
   mesh?: SectionMesh; previewId?: string; beginDrag?: (pointer: number) => void
@@ -123,6 +123,20 @@ export function SectionViewport({ id, section, mesh, previewId, cut, adjust, beg
   const hovering = hover?.key === geometryKey ? hover?.hit : undefined
   const measurement = current?.measurement
   const picked = current?.selection
+  const selectContour = tool.mode === 'mark' && attachContours
+  function capture(edge: number, endpoint?: SectionCapture['endpoint']): SectionCapture | undefined {
+    if (!exact?.brep || !display || !attachContours || replay || inkReplay || comparison) return
+    return {
+      section_id: exact.section_id, revision: exact.revision, name: cut?.name ?? '归档剖面', plane: display,
+      view: { x: view.x, y: view.y, zoom: view.zoom, flipped: view.flipped },
+      brep_sha256: exact.brep.sha256, edge_ordinal: edge, endpoint,
+    }
+  }
+  const pickedContour = picked?.edge && capture(picked.edge.brep_edge_ordinal, picked.endpoint)
+  const measured = current?.measurementPicks?.flatMap(pick => {
+    const ref = pick.edge && capture(pick.edge.brep_edge_ordinal, pick.endpoint)
+    return ref ? [ref] : []
+  })
   const confirmed = tool.mode === 'measure' ? current?.measurementPick : picked
   const selected = selectedContour && selectedContour.brep_sha256 === exact?.brep?.sha256 && selectedContour?.revision === revision
     ? selectedContour.edge_ordinal : undefined
@@ -182,12 +196,8 @@ export function SectionViewport({ id, section, mesh, previewId, cut, adjust, beg
         measuring: tool.mode === 'measure' && tool.method !== 'diameter', marking: tool.mode === 'mark' })
     }
     const confirmContour = (edge: number, endpoint?: SectionCapture['endpoint']) => {
-      if (!exact?.brep || !display) return
-      selectContour?.({
-        section_id: exact.section_id, revision: exact.revision, name: cut?.name ?? '归档剖面', plane: display,
-        view: { x: view.x, y: view.y, zoom: view.zoom, flipped: view.flipped },
-        brep_sha256: exact.brep.sha256, edge_ordinal: edge, endpoint,
-      })
+      const result = capture(edge, endpoint)
+      if (selectContour && result) selectContour([result])
     }
     const mark = (point: Point, className: string, key: string | number) => {
       if (!drawing) return null
@@ -257,7 +267,10 @@ export function SectionViewport({ id, section, mesh, previewId, cut, adjust, beg
         const hit = resolve(event)
         if (tool.mode === 'measure') {
           const next = measureSection(tool, hit, measurement)
-          onInteraction?.({ ...current, key: geometryKey, measurementPick: next.phase === 'error' ? undefined : hit, measurement: next })
+          const measurementPicks = next === measurement ? current?.measurementPicks :
+            !hit || next.phase === 'error' ? undefined :
+            next.phase === 'distance' ? [...(current?.measurementPicks ?? []), hit] : [hit]
+          onInteraction?.({ ...current, key: geometryKey, measurementPick: measurementPicks?.at(-1), measurementPicks, measurement: next })
         } else if (tool.mode === 'mark') {
           if (hit?.edge) {
             onInteraction?.({ ...current, key: geometryKey, selection: hit })
@@ -334,6 +347,7 @@ export function SectionViewport({ id, section, mesh, previewId, cut, adjust, beg
       <button type="button" onClick={retry}>重试</button></>}
     {!cut && <span>{replay || inkReplay ? '回放' : '归档'} · 切面只读</span>}
     {picked && <span>{picked.kind === 'vertex' ? '剖面端点' : '剖面曲线'} {picked.edge?.brep_edge_ordinal}</span>}
+    {pickedContour && tool.mode === 'pick' && <button type="button" onClick={() => attachContours?.([pickedContour])}>附到对话</button>}
     <span className="status-source">{source}</span></>}>
     <div className="section-stage">
       {cut && adjust && rotation && <CutFineControls cut={cut} change={adjust} rotation={rotation} beginDrag={beginDrag}
@@ -348,7 +362,8 @@ export function SectionViewport({ id, section, mesh, previewId, cut, adjust, beg
           },
           view: { x: view.x, y: view.y, zoom: view.zoom, flipped: view.flipped }, brep_sha256: exact.brep.sha256,
         } : undefined}>
-        {content}<MeasurementReadout value={measurement}/>
+        {content}<MeasurementReadout value={measurement} attach={measurement && 'mm' in measurement &&
+          measured?.length === measurement.points.length ? reading => attachContours?.(measured, reading) : undefined}/>
       </InkFrame></div>
     </div>
   </Viewer>

@@ -19,6 +19,7 @@ export interface SectionInteraction {
   key: string
   selection?: SectionPick
   measurementPick?: SectionPick
+  measurementPicks?: SectionPick[]
   measurement?: Measurement
 }
 

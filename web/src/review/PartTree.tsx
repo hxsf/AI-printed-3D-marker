@@ -1,4 +1,4 @@
-import { Box, Eye, EyeOff, Focus } from 'lucide-react'
+import { Box, Eye, EyeOff, Focus, Paperclip } from 'lucide-react'
 import { IconButton } from '../workbench/controls'
 import type { Preview, Reference } from './api'
 
@@ -11,8 +11,9 @@ export function hiddenPartIds(preview: Preview, hidden?: string[], solo?: string
   return hidden?.filter(part => parts.includes(part))
 }
 
-export function PartTree({ preview, hidden, solo, selected, select, toggle, isolate }: {
+export function PartTree({ preview, hidden, solo, selected, select, toggle, isolate, attach }: {
   preview?: Preview; hidden?: string[]; solo?: string; selected?: string
+  attach?: (part: string) => void
   select: (part: string) => void; toggle: (part: string) => void; isolate: (part: string) => void
 }) {
   if (!preview) return <div className="panel-empty">在当前窗格打开模型以管理零件</div>
@@ -24,6 +25,8 @@ export function PartTree({ preview, hidden, solo, selected, select, toggle, isol
       return <li className="part-row" key={part} data-part-id={part}>
         <button type="button" className="part-name" aria-pressed={selected === part}
           disabled={!visible} onClick={() => select(part)}><Box size={15}/><span>{part}</span></button>
+        {attach && visible && selected === part && <IconButton label={`将零件 ${part} 附到对话`}
+          onClick={() => attach(part)}><Paperclip size={15}/></IconButton>}
         <IconButton label={`${visible ? '隐藏' : '显示'} ${part}`} onClick={() => toggle(part)}>
           {visible ? <Eye size={15}/> : <EyeOff size={15}/>}
         </IconButton>

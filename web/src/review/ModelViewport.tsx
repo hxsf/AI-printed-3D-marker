@@ -49,7 +49,7 @@ const toolHelp = (tool: ModelTool) => tool.mode === 'move'
   : `${tool.mode === 'mark' ? '标注' : '选择'} · ${{ auto: '点／边／面', point: '几何点', face: '表面', edge: '边', part: '零件' }[tool.kind]}`
 
 export function ModelViewport({
-  preview, pose, theme, tool, selection: requestedSelection, measurement, measurementPick, cancelToken, planes, dragPlane, loopEdges, hiddenParts, navigator, cutTools, highlight, onPick, onPose, onViewport, mini = false, ink, inkReplay, explosion, reportExplosion, onGesture,
+  preview, pose, theme, tool, selection: requestedSelection, measurement, measurementPick, cancelToken, planes, dragPlane, loopEdges, hiddenParts, navigator, cutTools, highlight, onPick, onAttach, onPose, onViewport, mini = false, ink, inkReplay, explosion, reportExplosion, onGesture,
 }: {
   preview: Preview; pose?: CameraPose; theme: string; tool: ModelTool; selection: Selection | null
   measurement?: SceneState['measurement']; measurementPick?: Selection; cancelToken?: number
@@ -58,6 +58,7 @@ export function ModelViewport({
   highlight?: DiffHighlight
   ink?: InkInput; inkReplay?: InkSource
   explosion?: number; reportExplosion?: (reason: string | null) => void; onGesture?: (held: boolean) => void
+  onAttach?: (picks: Selection[], reading?: string) => void
   onPick?: (selection: Selection | null) => void; onPose?: (pose: CameraPose) => void
   onViewport?: (aspect: number) => void
 }) {
@@ -185,6 +186,8 @@ export function ModelViewport({
   const visiblePick = hover ?? confirmed
   const readout = explosion ? undefined : visiblePick?.point ?? cursor
   const [first, second] = marks.measurement
+  const measured = measurement && 'mm' in measurement && measurement.references?.length === measurement.points.length
+    ? measurement.references.map((reference, index) => ({ reference, point: measurement.points[index] })) : undefined
   const glb = preview.snapshot?.artifacts.find(item => item.name === 'model.glb')
   const content = <div className={`model-stage ${mini ? 'model-mini' : ''}`} data-state={result.state}>
     <div className="model-canvas" data-preview-id={previewId} data-explosion={explosion} ref={mount}
@@ -200,7 +203,7 @@ export function ModelViewport({
         {marks.selection && <circle className="snap-point" cx={marks.selection[0]} cy={marks.selection[1]} r={4}/>}
         {marks.hover && <circle className="snap-point snap-hover" cx={marks.hover[0]} cy={marks.hover[1]} r={5}/>}
       </svg>
-      <MeasurementReadout value={measurement}/>
+      <MeasurementReadout value={measurement} attach={onAttach && measured ? reading => onAttach(measured, reading) : undefined}/>
     </>}
     {cutTools?.selected && cutTools.mode === 'coordinates' && <CutCoordinates key={cutTools.selected.id}
       cut={cutTools.selected} change={cutTools.adjust} dismiss={cutTools.dismiss}/>}
@@ -232,6 +235,9 @@ export function ModelViewport({
       </span> : <span data-selection={confirmed?.reference.kind}>
         {visiblePick ? `${visiblePick.snap ? `${snapLabel[visiblePick.snap]} · ` : ''}${elementName(visiblePick.reference)}` : '未选中几何'}
       </span>}
+      {result.state === 'ready' && selection && tool.mode !== 'measure' && onAttach &&
+        <button type="button" aria-label={`将选中的${elementName(selection.reference)}附到对话`}
+          onClick={() => onAttach([selection])}>附到对话</button>}
       {result.state === 'ready' && <span className="coordinates">{readout ? readout.map((v, i) =>
         `${'XYZ'[i]} ${v.toFixed(2)}`).join('  ·  ') + ' mm' : `${explosion ? '原模型尺寸 · ' : ''}${extent?.map(v => Number(v.toFixed(2))).join(' × ')} mm`}</span>}
       <span className="status-source" title={label}>{label}</span>

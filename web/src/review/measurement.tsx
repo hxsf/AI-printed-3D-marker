@@ -5,13 +5,14 @@ import type { Selection } from './modelData'
 import type { ModelTool } from './picking'
 
 type Tool = Extract<ModelTool, { mode: 'measure' }>
-export type Measurement =
+export type Measurement = (
   | { phase: 'first'; points: [Point]; elements?: string[] }
   | { phase: 'pending'; points: Point[]; elements?: string[] }
   | { phase: 'gap'; points: [Point, Point]; elements: string[]; mm: number }
   | { phase: 'distance'; points: [Point, Point]; mm: number }
   | { phase: 'diameter'; points: [Point]; edge: string | number; mm: number; radius: number; closed: boolean }
   | { phase: 'error'; detail: string }
+) & { references?: Reference[] }
 
 type Anchor = Selection & { point: Point; method: Tool['method'] }
 type GapReply = {
@@ -113,7 +114,7 @@ export function useModelMeasurements() {
         if (!sameReference(preview, anchor.reference, result.reference)) throw new Error('CAD 圆边与请求的引用不一致')
         if (result.status === 'measured') {
           show(id, {
-            phase: 'diameter', points: [anchor.point], edge: anchor.reference.entity_id,
+            phase: 'diameter', points: [anchor.point], references: [anchor.reference], edge: anchor.reference.entity_id,
             mm: result.diameter_mm, radius: result.radius_mm, closed: result.closed,
           })
         } else {
@@ -138,7 +139,7 @@ export function useModelMeasurements() {
           throw new Error('最短距离与所选版本或面、边不匹配')
         }
         setPicks(picks => ({ ...picks, [id]: { ...anchor, point: result.points_mm[1] } }))
-        show(id, { phase: 'gap', points: result.points_mm, mm: result.distance_mm, elements })
+        show(id, { phase: 'gap', points: result.points_mm, mm: result.distance_mm, elements, references })
       } else if (previous) {
         const anchors = [previous, anchor]
         show(id, { phase: 'pending', points: [previous.point, anchor.point] })
@@ -147,10 +148,12 @@ export function useModelMeasurements() {
           points: anchors.map(({ reference, point }) => ({ reference, point_mm: point, max_distance_mm: toleranceMm })),
         }, signal)
         if (signal.aborted) return
-        if (!result.points.every((point, index) => sameReference(preview, anchors[index].reference, point.reference))) {
+        if (result.points.length !== 2 || !result.points.every((point, index) =>
+            sameReference(preview, anchors[index].reference, point.reference))) {
           throw new Error('CAD 吸附位置与请求的引用不一致')
         }
-        show(id, { phase: 'distance', points: [result.points[0].point_mm, result.points[1].point_mm], mm: result.distance_mm })
+        show(id, { phase: 'distance', points: [result.points[0].point_mm, result.points[1].point_mm],
+          mm: result.distance_mm, references: anchors.map(a => a.reference) })
       }
     } catch (error) {
       if (!signal.aborted) {
@@ -169,7 +172,7 @@ const gapMm = new Intl.NumberFormat('zh-CN', {
   useGrouping: false, minimumFractionDigits: 2, maximumFractionDigits: 6,
 })
 
-export function MeasurementReadout({ value }: { value?: Measurement }) {
+export function MeasurementReadout({ value, attach }: { value?: Measurement; attach?: (reading: string) => void }) {
   if (!value) return null
   const text = value.phase === 'first' ? value.elements ? '请再选一个不同的面或边，避开交点' : '请选择第二点'
     : value.phase === 'pending' ? '正在读取精确 CAD 测量…'
@@ -178,6 +181,15 @@ export function MeasurementReadout({ value }: { value?: Measurement }) {
     : value.phase === 'gap' ? `最短距离 ${value.mm > 0 && value.mm < 0.000001 ? value.mm.toExponential(3) : gapMm.format(value.mm)} mm` +
       (value.mm === 0 ? ' · 未判断体积干涉' : '')
     : `${value.closed ? '圆径' : '开弧'} Ø${value.mm.toFixed(2)} mm · R${value.radius.toFixed(2)} mm`
+  // Keep unrounded values in explicit draft inserts.
+  const reading = 'mm' in value && Number.isFinite(value.mm) && value.mm >= 0
+    ? (value.phase === 'gap' ? '最短距离' : value.phase === 'distance' ? '两点距离' :
+        value.closed ? '圆径' : '开弧直径') + ' ' + value.mm + ' mm'
+    : undefined
   return <output className="measurement-readout" aria-label="测量读数" data-phase={value.phase}
-    data-reference={value.phase === 'diameter' ? value.edge : undefined}>{text}</output>
+    data-reference={value.phase === 'diameter' ? value.edge : undefined}>{text}
+    {reading && attach && <button type="button" aria-label="把测量和引用附到对话"
+      onClick={() => attach(reading + (value.phase === 'distance' ?
+        ' · 端点 XYZ (mm) ' + value.points.map(point => '(' + point.join(', ') + ')').join(' → ') : ''))}>附到对话</button>}
+  </output>
 }

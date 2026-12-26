@@ -47,7 +47,7 @@ import { edgeLoops, pickDirection } from './cadReview'
 import type { EdgeLoop } from './cadReview'
 import type { InkCapture, InkInput, InkSource, ShowInk } from './ReviewInk'
 import { draftAttachment, inkLabel, useConversation, validLoop } from './conversation'
-import type { Attachment, AttachmentSource, ModelAttachmentView, SectionCapture, SourceContext } from './conversation'
+import type { Attachment, AttachmentSource, Draft, ModelAttachmentView, SectionCapture, SourceContext } from './conversation'
 import { comparisonCut, diffFocus, diffSideName } from './geometricDiff'
 import type { DiffHighlight, DiffPair } from './geometricDiff'
 import { DiffPanel } from './DiffPanel'
@@ -162,11 +162,12 @@ function scenePlanes(cuts: CutPlane[], activeId?: string, archive?: ScenePlane):
   return archive ? [archive, ...planes] : planes
 }
 
-function ReviewCanvas({ view, state, theme, showArchive, cutTools, operation, loop, measurement, measurementPick, sectionInteraction, cancelToken, onChange, onPick, onContour, onSectionInteraction, onViewport, onFrame, ink, explosion, reportExplosion, onGesture }: {
+function ReviewCanvas({ view, state, theme, showArchive, cutTools, operation, loop, measurement, measurementPick, sectionInteraction, cancelToken, onChange, onPick, onAttach, onContour, onSectionInteraction, onViewport, onFrame, ink, explosion, reportExplosion, onGesture }: {
   view: View; state: ViewState; theme: Theme; showArchive: boolean; ink?: InkInput
   cutTools: ModelCutTools; operation?: CutOperation; loop?: EdgeLoop
   onChange: (change: Partial<ViewState>) => void; onPick: (selection: Selection | null) => void
-  onContour: (capture: SectionCapture) => void
+  onAttach?: (picks: Selection[], reading?: string) => void
+  onContour: (captures: SectionCapture[], reading?: string) => void
   measurement?: Measurement; measurementPick?: Selection; sectionInteraction?: SectionInteraction; cancelToken?: number
   onSectionInteraction: (value: SectionInteraction) => void
   onViewport: (ratio: number) => void
@@ -181,7 +182,7 @@ function ReviewCanvas({ view, state, theme, showArchive, cutTools, operation, lo
       change: (sectionView: SectionViewState) => onChange({ sectionView }), onViewport, onFrame,
       tool, motion: tool.mode === 'move' ? tool.motion : 'pan' as const, source: previewName(view.preview),
       interaction: sectionInteraction, onInteraction: onSectionInteraction, cancelToken,
-      selectContour: tool.mode === 'mark' && !view.replay && !view.supplement ? onContour : undefined }
+      attachContours: !view.replay && !view.supplement ? onContour : undefined }
     if (view.inkReplay?.frame.kind === 'section') {
       const { frame, section } = view.inkReplay
       return <SectionReplayViewport {...props} view={frame.view} tool={sectionDefault}
@@ -207,7 +208,7 @@ function ReviewCanvas({ view, state, theme, showArchive, cutTools, operation, lo
     measurement={explosion ? undefined : measurement} measurementPick={explosion ? undefined : measurementPick} cancelToken={cancelToken}
     planes={explosion ? undefined : planes} dragPlane={explosion ? undefined : dragPlane} loopEdges={explosion ? undefined : loopEntities(loop)}
     hiddenParts={hiddenPartIds(view.preview, state.hiddenParts, state.soloPart)} explosion={explosion} reportExplosion={reportExplosion} onGesture={onGesture}
-    onPick={onPick} onPose={pose => onChange({ pose })} onViewport={onViewport} ink={ink}/>
+    onPick={onPick} onAttach={onAttach} onPose={pose => onChange({ pose })} onViewport={onViewport} ink={ink}/>
 }
 
 function Navigator({ active, state, theme, aspect, cuts, frame, showArchive, exploded }: {
@@ -972,12 +973,33 @@ export function App() {
     setMessage('已将完整 CAD 边环添加到对话草稿')
   }
 
-  function attachContour(view: View, contour: SectionCapture) {
-    const id = crypto.randomUUID()
-    updateDraft(view.preview.session_id, draft => ({ ...draft,
-      attachments: [...draft.attachments, { contour, previewId: view.preview.id, id, checked: true, version: id }],
-    }))
-    setMessage('已将剖面轮廓添加到对话草稿')
+  // Add all references from a measurement in one draft update. The
+  // editable reading is only included when the user explicitly requests it.
+  function attachEvidence(view: View, items: Draft['attachments'], reading?: string) {
+    const { preview } = view
+    const extra = reading && '修订 ' + preview.input_revision + ' · ' + reading
+    const version = crypto.randomUUID()
+    updateDraft(preview.session_id, draft => {
+      const attachments = [...draft.attachments]
+      for (const item of items) {
+        const id = draftAttachment(item).id
+        const pos = attachments.findIndex(existing => draftAttachment(existing).id === id)
+        if (pos < 0) attachments.push(item)
+        else attachments[pos] = { ...attachments[pos], checked: true, version }
+      }
+      return { ...draft, attachments, ...(extra && {
+        message: draft.message ? draft.message + '\n' + extra : extra, textVersion: version,
+      }) }
+    })
+  }
+
+  function attachContours(view: View, contours: SectionCapture[], reading?: string) {
+    const marks = contours.map(contour => {
+      const id = crypto.randomUUID()
+      return { contour, previewId: view.preview.id, id, checked: true, version: id }
+    })
+    attachEvidence(view, marks, reading && '剖面 · ' + reading)
+    setMessage(reading ? '剖面读数与轮廓已附到对话草稿' : '已将剖面轮廓添加到对话草稿')
   }
 
   function attachInk(view: View, ink: InkCapture) {
@@ -1066,22 +1088,45 @@ export function App() {
     }
   }
 
-  async function persistAnnotation(view: View, selection: Selection, text: string) {
-    const saved = { pose: viewState[view.id]?.pose, point: selection.point }
-    await checkReference(view.preview, selection.reference)
-    const annotation = await saveAnnotation(selection.reference, text)
-    setAnnotationViews(state => ({ ...state, [annotation.id]: saved }))
-    updateDraft(view.preview.session_id, draft => ({ ...draft,
-      attachments: [...draft.attachments, { annotation, checked: true, view: saved, version: annotation.id }],
-    }))
-    setAnnotationRevision(value => value + 1)
-    if (annotation.reference.preview_id === selection.reference.preview_id &&
-        annotation.reference.preview_id === view.preview.id &&
-        annotation.reference.kind === selection.reference.kind &&
-        annotation.reference.entity_id === selection.reference.entity_id) {
-      void recordViewerAction(available, view.preview, { kind: 'annotation_selected', annotation_id: annotation.id })
+  async function annotationItem(view: View, selection: Selection, text: string, existing?: Annotation) {
+    const { reference } = selection
+    await checkReference(view.preview, reference)
+    const annotation = existing ?? await saveAnnotation(reference, text)
+    if (!annotation.id || annotation.reference.preview_id !== view.preview.id ||
+        annotation.reference.kind !== reference.kind || annotation.reference.entity_id !== reference.entity_id) {
+      throw new Error('标注与所选几何不匹配。')
     }
-    return annotation
+    const saved = existing ? annotationViews[existing.id] : { pose: stateFor(view).pose, point: selection.point }
+    if (!existing && saved) {
+      setAnnotationViews(state => ({ ...state, [annotation.id]: saved }))
+      setAnnotationRevision(value => value + 1)
+    }
+    void recordViewerAction(available, view.preview, { kind: 'annotation_selected', annotation_id: annotation.id })
+    return { annotation, checked: true, view: saved, version: annotation.id }
+  }
+
+  async function persistAnnotation(view: View, selection: Selection, text: string) {
+    const item = await annotationItem(view, selection, text)
+    attachEvidence(view, [item])
+    return item.annotation
+  }
+
+  async function attachPicks(view: View, picks: Selection[], reading?: string, saved?: Annotation) {
+    try {
+      const selectedId = stateFor(view).annotationId
+      const items = await Promise.all(picks.map(pick => {
+        const existing = saved ?? (reading ? undefined : annotations.data?.find(a => a.id === selectedId &&
+          a.reference.kind === pick.reference.kind && a.reference.entity_id === pick.reference.entity_id))
+        const text = pick.reference.kind === 'part' ? elementName(pick.reference)
+          : (pick.snap ? snapLabel[pick.snap] + ' · ' : '') + elementName(pick.reference)
+        return annotationItem(view, pick, text, existing)
+      }))
+      attachEvidence(view, items, reading)
+      if (visibleChat.current === view.preview.session_id)
+        setMessage(reading ? '测量读数与引用已附到对话草稿' : '已将选中的几何附到对话草稿')
+    } catch (error) {
+      if (visibleChat.current === view.preview.session_id) setMessage(errorMessage(error))
+    }
   }
 
   async function pick(view: View, selection: Selection | null) {
@@ -1336,7 +1381,9 @@ export function App() {
       measurement={measurements.results[measurementKey(view)]} measurementPick={measurements.picks[measurementKey(view)]} sectionInteraction={sectionInteractions[id]} cancelToken={cancelTokens[id]}
       onSectionInteraction={value => setSectionInteractions(current => ({ ...current, [id]: value }))}
       onPick={selection => { void pick(view, selection) }}
-      onContour={capture => attachContour(view, capture)} onChange={patch => updateView(id, patch)}
+      onAttach={view.preview.binding_status === 'bound' && !operation
+        ? (picks, reading) => void attachPicks(view, picks, reading) : undefined}
+      onContour={(captures, reading) => attachContours(view, captures, reading)} onChange={patch => updateView(id, patch)}
       onViewport={aspect => setAspects(values => values[id] === aspect ? values : { ...values, [id]: aspect })}
       onFrame={(points, revision) => setFrames(frames => ({ ...frames, [id]: { previewId: view.preview.id, points, revision } }))}/>
   }
@@ -1411,6 +1458,9 @@ export function App() {
     { id: 'parts', railLabel: '零件', title: '零件树', icon: Boxes, initialSide: 'right', collapsible: true, render: () =>
       <PartTree preview={partView?.preview} hidden={visiblePartMask} solo={partView && activeState.soloPart}
         selected={partView && activeState.selection ? partOf(activeState.selection.reference) : undefined}
+        attach={partView?.preview.binding_status === 'bound' ? part => void attachPicks(partView, [{
+          reference: { preview_id: partView.preview.id, kind: 'part', entity_id: part },
+        }]) : undefined}
         select={part => {
           if (!partView) return
           chooseOperation(partView.id)
@@ -1445,7 +1495,8 @@ export function App() {
     { id: 'annotations', railLabel: '标注', title: '已保存标注', icon: Tags, initialSide: 'right', render: () =>
       <><SnapshotDetails preview={active?.preview}/>
         <AnnotationList annotations={active ? annotations.data : []} error={annotations.error}
-          retry={annotations.retry} selected={activeState.annotationId} open={reveal}/></> },
+          retry={annotations.retry} selected={activeState.annotationId} open={reveal}
+          attach={mark => { if (active) void attachPicks(active, [{ reference: mark.reference }], undefined, mark) }}/></> },
     { id: 'parameters', railLabel: '参数', title: '参数', icon: SlidersHorizontal, initialSide: 'right', render: () =>
       frozen ? <div className="panel-empty">归档起点只读。编辑参数请切回来源会话。</div> :
       <ParameterPanel preview={active?.preview} draft={parameterDraft} buildEvents={parameterBuildEvents}

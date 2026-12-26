@@ -46,15 +46,20 @@ function AttachmentChip({ item, reveal, edit, origin, number }: {
   item: Attachment
   origin: string
   reveal: (item: Attachment) => void
-  edit?: { checked: boolean; check: (checked: boolean) => void; remove: () => void }
+  edit?: { insert: (text: string) => void; checked: boolean; check: (checked: boolean) => void; remove: () => void }
 }) {
   const title = attachmentLabel(item.source)
+  const note = item.source.kind === 'annotation' ? item.source.annotation.text
+    : item.source.kind === 'view_ink' && item.source.drawing === 'text' ? item.source.text : undefined
   return <div className="attachment-chip">
     {edit && <input type="checkbox" checked={edit.checked} aria-label={`附带标注 ${title}`}
       onChange={event => edit.check(event.target.checked)}/>}
     <button type="button" aria-label={title} title={`${title} · ${origin}`} onClick={() => reveal(item)}>
       <span>{number && number + ' · '}{title}</span><small className="attachment-origin">{origin.split(' · ')[0]}</small>
     </button>
+    {edit?.checked && note && <button type="button" className="insert-note"
+      title="备注默认不发给模型。点击插入草稿，编辑后再发送。" aria-label={`把备注插入消息 ${note}`}
+      onClick={() => edit.insert(note)}>插入备注</button>}
     {edit && <IconButton label={`移除草稿附件 ${title}`} onClick={edit.remove}><X size={13}/></IconButton>}
   </div>
 }
@@ -525,7 +530,7 @@ export function Conversation({
         {draft.attachments.map(item => {
           const attachment = draftAttachment(item)
           return <AttachmentChip key={attachment.id} item={attachment} reveal={reveal} origin={namePreview(attachment.preview_id)} edit={{
-            checked: item.checked,
+            checked: item.checked, insert: insertText,
             check: checked => {
               const version = crypto.randomUUID()
               changeDraft(draft => ({ ...draft, attachments: draft.attachments.map(entry =>
@@ -705,19 +710,24 @@ export function History({ sessions, current, open, materials, openMaterial }: {
   </div>
 }
 
-export function AnnotationList({ annotations, error, retry, selected, open }: {
+export function AnnotationList({ annotations, error, retry, selected, open, attach }: {
+  attach: (annotation: Annotation) => void
   annotations?: Annotation[]; error?: string; retry: () => void; selected?: string
   open: (annotation: Annotation) => void
 }) {
   if (error) return <div className="panel-empty" role="alert">{error} <button onClick={retry}>重试</button></div>
   if (!annotations) return <div className="panel-empty">正在读取标注…</div>
   if (!annotations.length) return <div className="panel-empty">此预览暂无已保存标注</div>
-  return <div className="saved-list">{annotations.map(annotation => <button type="button" key={annotation.id}
-    aria-pressed={selected === annotation.id} onClick={() => open(annotation)}>
-    <FileText size={16}/>
-    <span>{annotation.text}<small>{elementName(annotation.reference)}</small></span>
-    {selected === annotation.id && <Check size={15}/>}
-  </button>)}</div>
+  return <div className="saved-list">{annotations.map(annotation => <div className="saved-annotation" key={annotation.id}>
+    <button type="button" aria-pressed={selected === annotation.id} onClick={() => open(annotation)}>
+      <FileText size={16}/>
+      <span>{annotation.text}<small>{elementName(annotation.reference)}</small></span>
+      {selected === annotation.id && <Check size={15}/>}
+    </button>
+    <IconButton label={`将标注「${annotation.text}」附到对话`} onClick={() => attach(annotation)}>
+      <Paperclip size={15}/>
+    </IconButton>
+  </div>)}</div>
 }
 
 export function SnapshotDetails({ preview }: { preview?: Preview }) {
