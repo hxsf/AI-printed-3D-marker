@@ -9,7 +9,7 @@ import { activeProvider, managedFilesEnabled, subscribeAccess } from './provider
 import { downloadFile, downloadName, fcstdFile, fcstdType, freecadFile } from './messageFiles'
 import type { FileAction, FileReceipt } from './messageFiles'
 import { addedPicks, answerProblem, attachmentLabel, canSend, draftAttachment,
-  checkedReferences } from './conversation'
+  checkedReferences, recallPicks, savedPicksMatch } from './conversation'
 import type { Attachment, Draft, Message, SourceAsk, SourceContext } from './conversation'
 import { LiveReply, PreviewCard, SessionRun } from './ConversationCards'
 import type { LiveFeed } from './sessionStream'
@@ -18,7 +18,29 @@ import type { Density } from './ConversationCards'
 import { baseFor, diffReport } from './geometricDiff'
 import type { Materials, OpenMaterialSection } from './previewMaterials'
 
-function AttachmentChip({ item, reveal, edit, origin }: {
+// Display one number for each attachment, including a whole CAD ring. Ink
+// never designates a part, even if the displayed stroke snapped to an edge.
+function pickOwner({ source }: Attachment, base?: Preview) {
+  if (source.kind === 'annotation') return source.annotation.reference.entity_id.split('/')[0]
+  if (source.kind === 'edge_loop') return source.ring.edge_references[0]?.part_id
+  if (source.kind === 'section_contour') {
+    const parts = base?.geometry_refs.filter(ref => ref.kind === 'part')
+    if (parts?.length === 1) return parts[0].entity_id
+  }
+}
+
+function pickName(item: Attachment, multipart = false) {
+  const { source } = item
+  if (source.kind === 'view_ink') return attachmentLabel(source) + '（仅供定位）'
+  if (source.kind === 'section_contour') return attachmentLabel(source) + ' · 曲线 ' + source.edge_ordinal
+  const owner = multipart && (source.kind === 'edge_loop' || source.annotation.reference.kind !== 'part')
+    ? pickOwner(item) : undefined
+  return (owner ? owner + ' ' : '') + (source.kind === 'annotation'
+    ? elementName(source.annotation.reference) : attachmentLabel(source))
+}
+
+function AttachmentChip({ item, reveal, edit, origin, number }: {
+  number?: number
   item: Attachment
   origin: string
   reveal: (item: Attachment) => void
@@ -29,7 +51,7 @@ function AttachmentChip({ item, reveal, edit, origin }: {
     {edit && <input type="checkbox" checked={edit.checked} aria-label={`附带标注 ${title}`}
       onChange={event => edit.check(event.target.checked)}/>}
     <button type="button" aria-label={title} title={`${title} · ${origin}`} onClick={() => reveal(item)}>
-      <span>{title}</span><small className="attachment-origin">{origin.split(' · ')[0]}</small>
+      <span>{number && number + ' · '}{title}</span><small className="attachment-origin">{origin.split(' · ')[0]}</small>
     </button>
     {edit && <IconButton label={`移除草稿附件 ${title}`} onClick={edit.remove}><X size={13}/></IconButton>}
   </div>
@@ -108,7 +130,7 @@ function FrozenFcstd({ message, preview }: { message: Message; preview: Preview 
   })
   return <div className="conversation-reply" data-fcstd-preview={preview.id}>
     <strong>FreeCAD 只读基线 · 修订 {preview.input_revision}</strong><br/>
-    {parts.join('、')}<br/>点击上方附件可下载原件。打开预览，勾选面、边或零件标注，可向模型询问几何信息。
+    {parts.join('、')}<br/>点击上方附件可下载原件。打开预览，勾选同版标注，可向模型询问几何信息。
     {Object.keys(preview.parameters?.boxes ?? {}).length > 0
       ? '只选同一件已识别的独立长方体时，还可改长、宽或高。副本保留工件名称、尺寸和位置，不复制视图或文档元数据。'
       : '本版仅支持只读检查。'}
@@ -185,8 +207,9 @@ function ManagedSourceArchive({ session, message, preview, openDiff, correct }: 
       {editable && parent && <>系统确认 · 修订 {parent.input_revision} → {preview.input_revision}
         {edit?.target_part && <> · {edit.target_part}</>}{edit?.target_pick && <> · 标注 {edit.target_pick}</>}<br/></>}
       {(change || volumes.length > 0) && <><strong>实际变化 · {[change, ...volumes].filter(Boolean).join(' · ')}</strong><br/></>}
-      {editable && parent && correct && <button type="button" className="review-action"
-        onClick={() => correct(message, preview, parent)}>纠正这次修改</button>}
+      {editable && parent && correct && (savedPicksMatch(parent, message.attachments)
+        ? <button type="button" className="review-action" onClick={() => correct(message, preview, parent)}>纠正这次修改</button>
+        : <small>原标注与父版不匹配，请回到父版重新标注。</small>)}
       {parent && openDiff && <button className="review-action" type="button" onClick={() => openDiff(preview, parent)}>
         <GitCompare size={14}/>审查修订 {parent.input_revision} → {preview.input_revision}
       </button>}
@@ -261,18 +284,18 @@ export function Conversation({
   const importedBase = ordinary && editContext && editContext.source_commit_id === null &&
     session?.previews.find(p => p.id === editContext.base_preview_id && p.session_id === session.id &&
       p.binding_status === 'bound' && !p.source_commit_id && p.cad_identity?.version === 'fcstd-frozen-v1')
-  const pickedBase = nativeBase || importedBase
+  const pickedBase = nativeBase || importedBase || undefined
   const refs = pickedBase ? checkedReferences(pickedBase, checked) : undefined
-  const owners = new Set(refs?.map(ref => ref.entity_id.split('/')[0]))
-  if (importedBase && onOriginal && binding?.decision === 'fcstd_parameter') {
-    for (const { source } of binding.original.attachments) {
-      if (source.kind === 'annotation') owners.add(source.annotation.reference.entity_id.split('/')[0])
-    }
+  const owners = new Set<string>()
+  const marks = onOriginal && binding ? [...binding.original.attachments, ...added] : refs
+  for (const mark of marks ?? []) {
+    const owner = pickOwner(mark, pickedBase)
+    if (owner) owners.add(owner)
   }
   const boxes = importedBase ? importedBase.parameters?.boxes : undefined
   const boxName = owners.size === 1 ? [...owners][0] : undefined
   const selectedBox = boxes && boxName && Object.hasOwn(boxes, boxName) ? boxes[boxName] : undefined
-  const multipart = nativeBase && nativeBase.geometry_refs.filter(ref => ref.kind === 'part').length > 1
+  const multipart = pickedBase && pickedBase.geometry_refs.filter(ref => ref.kind === 'part').length > 1
   const newest = messages.at(-1)?.id
   const blocked = Boolean(draft.pending || status?.sending || historyError || readError)
   const anchorId = (id: number) => `user-message-${session?.id}-${id}`
@@ -291,14 +314,12 @@ export function Conversation({
     const pin = { candidate: candidate.id, parent: parent.id, commit: parent.source_commit_id,
       providerVersion: provider.version, restored }
     // Keep explicit new selections. Otherwise recall the original numbered picks in order.
-    const marks = message.attachments.flatMap(({ source, preview_id }) =>
-      source.kind === 'annotation' && preview_id === parent.id && source.annotation.reference.preview_id === parent.id
-        ? [{ annotation: source.annotation, view: source.view, checked: true, version: restored }] : [])
+    const original = recallPicks(message.attachments, restored)
     open(parent)
     changeDraft(value => {
       if (value.attachments.some(item => item.checked)) return { ...value, correction: pin }
-      const recalled = marks.filter(mark => !value.attachments.some(item =>
-        'annotation' in item && item.annotation.id === mark.annotation.id))
+      const existing = new Set(value.attachments.map(item => draftAttachment(item).id))
+      const recalled = original.filter(mark => !existing.has(draftAttachment(mark).id))
       return { ...value, correction: pin, attachments: [...recalled, ...value.attachments] }
     })
     composer.current?.focus({ preventScroll: true })
@@ -397,7 +418,7 @@ export function Conversation({
           {defaults && <small>本轮上下文 · {[defaults.project_note && '项目约定', defaults.preferences && '通用偏好']
             .filter(Boolean).join('、')}</small>}
           {message.attachments.length > 0 && <div className="attachment-list sent-attachments" aria-label="已发送附件">
-            {message.attachments.map(item => <AttachmentChip key={item.id} item={item} reveal={reveal} origin={namePreview(item.preview_id)}/>)}
+            {message.attachments.map((item, i) => <AttachmentChip key={item.id} number={i + 1} item={item} reveal={reveal} origin={namePreview(item.preview_id)}/>)}
           </div>}
           {message.files?.map(item => <SentFile key={item.version} message={message} file={item}/>)}
           <SessionRun events={sourceEvents} density={density}/>
@@ -537,11 +558,10 @@ export function Conversation({
           {parent ? '补答修订 ' + parent.input_revision : '补答新建模型'}
           {' · '}{binding.question}
           <button type="button" onClick={() => jump(binding.original)}>查看原消息</button>
-          {binding.original.attachments.length > 0 && <> · 沿用原标注 {binding.original.attachments.map(({ source }, i) =>
-            (i + 1) + ' ' + (source.kind === 'annotation' ? elementName(source.annotation.reference) : attachmentLabel(source))).join('、')}</>}
-          {!answerError && added.length > 0 && <> · 新增标注 {added.map(({ source }, i) =>
-            (binding.original.attachments.length + i + 1) + ' ' +
-              (source.kind === 'annotation' ? elementName(source.annotation.reference) : attachmentLabel(source))).join('、')}</>}
+          {binding.original.attachments.length > 0 && <> · 沿用原标注 {binding.original.attachments.map((item, i) =>
+            (i + 1) + ' ' + pickName(item, multipart)).join('、')}</>}
+          {!answerError && added.length > 0 && <> · 新增标注 {added.map((item, i) =>
+            (binding.original.attachments.length + i + 1) + ' ' + pickName(item, multipart)).join('、')}</>}
           {!onOriginal && (parent ? <> · 当前视图与原版不符，已暂停发送。
             <button type="button" onClick={() => open(parent)}>回到原版</button></>
             : ' · 请先核对原会话，已暂停发送。')}
@@ -558,8 +578,11 @@ export function Conversation({
         <button type="button" onClick={() => changeDraft(value => ({ ...value, separateRequest: undefined }))}>恢复补答</button>
       </small>}
       {importedBase && <small className="compose-status" data-box-base={importedBase.id}>
-        FreeCAD 修订 {importedBase.input_revision} · {!refs ? '请只勾选本版的面、边或零件标注'
-          : !owners.size ? '未勾选标注，发送仅保存消息。勾选后可询问模型。'
+        FreeCAD 修订 {importedBase.input_revision} · {!sourceAsk && refs?.length
+          ? refs.map((item, i) => (i + 1) + ' · ' + pickName(item, multipart)).join('，') + ' · ' : null}
+        {!refs ? '请只勾选本版的有效标注'
+          : !marks?.length ? '未勾选标注，发送仅保存消息。勾选后可询问模型。'
+          : !owners.size ? '可询问原视图。要修改零件，请勾选该件的几何标注。'
           : selectedBox ? <>{boxName} · 长 × 宽 × 高 {selectedBox.Length} × {selectedBox.Width} × {selectedBox.Height} mm · 可检查或单改一项，另存副本</>
           : <>{[...owners].join('、')} · 只读几何检查</>}
       </small>}
@@ -574,12 +597,12 @@ export function Conversation({
       </small>}
       {!sourceAsk && nativeBase && (!correction || nativeBase.id === correction.parent) && <small className="compose-status" data-native-base={nativeBase.id}>
         FreeCAD 修订 {nativeBase.input_revision} · {!refs
-          ? '请重新勾选本版的面、边或零件'
+          ? '请重新勾选本版的有效标注'
           : !refs.length
             ? multipart ? '要修改哪个零件？请在该件上勾选标注' : '修改后另存子版'
-            : <>{refs.map((ref, n) => (n + 1) + ' · ' +
-              (multipart && ref.kind !== 'part' ? ref.entity_id.split('/')[0] + ' ' : '') + elementName(ref)).join('，')}
-              {owners.size > 1 ? ' · 请说明要改哪一件，其余作为参考' : ' · 修改后另存子版'}
+            : <>{refs.map((item, n) => (n + 1) + ' · ' + pickName(item, multipart)).join('，')}
+              {!owners.size ? ' · 要指定工件，请勾选该件的几何标注'
+                : owners.size > 1 ? ' · 请说明要改哪一件，其余作为参考' : ' · 修改后另存子版'}
               {owners.size >= 2 && '，也可指定两件检查干涉'}</>}
       </small>}
       {fileError && <small className="compose-status error-text" role="alert">{fileError}</small>}

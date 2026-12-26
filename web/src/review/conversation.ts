@@ -1,7 +1,7 @@
 import { activeProvider, managedFileToken, revokeProvider } from './providerAccess'
 import { useEffect, useRef, useState } from 'react'
 import { usePreference } from '../workbench/preferences'
-import { writeError, json, RequestError } from './api'
+import { writeError, json, matchesCadReference, RequestError, sameIdentity } from './api'
 import type { Annotation, Point, Preview, SessionReview } from './api'
 import type { EdgeLoop, ExactSection } from './cadReview'
 import type { PlaneBasis } from './cutPlanes'
@@ -82,7 +82,7 @@ export interface Submission {
 
 type DraftAttachment = { checked: boolean; version?: string } & (
   { annotation: Annotation; view?: ModelAttachmentView } |
-  { ring: EdgeLoop; previewId: string; view?: ModelAttachmentView } |
+  { ring: EdgeLoop; id?: string; previewId: string; view?: ModelAttachmentView } |
   { contour: SectionCapture; id: string; previewId: string } |
   { ink: InkCapture; id: string; previewId: string }
 )
@@ -153,8 +153,7 @@ function resolveSourceAsk(session: SessionReview | undefined, messages: Message[
     if (dispatch.decision === 'provider_source' ? !base.source_commit_id || base.source_commit_id !== ctx.source_commit_id
           : ctx.source_commit_id !== null || base.source_commit_id || !original.attachments.length ||
             base.cad_identity?.version !== 'fcstd-frozen-v1') return unresolved
-    if (original.attachments.some(item => item.preview_id !== base.id || item.source.kind !== 'annotation' ||
-        item.source.annotation.id !== item.id || !boundReference(base, item.source.annotation.reference))) return unresolved
+    if (!savedPicksMatch(base, original.attachments)) return unresolved
   }
   if (retry && (retry.sessionId !== session.id || retry.decision !== dispatch.decision ||
       frozen?.base_preview_id !== ctx.base_preview_id || frozen.source_commit_id !== ctx.source_commit_id ||
@@ -172,7 +171,7 @@ export function draftAttachment(item: DraftAttachment): Attachment {
     source: { kind: 'annotation', annotation: item.annotation, view: item.view },
   }
   if ('ring' in item) return {
-    id: `${item.previewId}/${item.ring.loop_id}`, preview_id: item.previewId,
+    id: item.id ?? `${item.previewId}/${item.ring.loop_id}`, preview_id: item.previewId,
     source: { kind: 'edge_loop', ring: item.ring, view: item.view },
   }
   if ('ink' in item) return { id: item.id, preview_id: item.previewId, source: { kind: 'view_ink', ...item.ink } }
@@ -201,10 +200,16 @@ function freezeInput(attachment: Attachment): AttachmentOf<SourceInput> {
       return { id, preview_id, source: { kind: source.kind, loop_id: source.ring.loop_id,
         edge_id: `${edge.part_id}/${edge.element_id}`, view: source.view } }
     }
-    case 'section_contour':
-    case 'view_ink': {
+    case 'section_contour': {
       const { section: _section, ...capture } = source
       return { id, preview_id, source: capture }
+    }
+    case 'view_ink': {
+      // Re-send only capture fields. The API resolves native anchors and the
+      // frozen drawing itself; neither is valid input to a later request.
+      const { section: _section, anchors, ...capture } = source
+      return { id, preview_id, source: { ...capture, anchors: anchors?.map(anchor =>
+        anchor?.kind === 'model' ? { kind: anchor.kind, reference: anchor.reference } : anchor) } }
     }
   }
 }
@@ -221,15 +226,57 @@ function boundReference(base: Preview, ref: Annotation['reference']) {
     r.kind === ref.kind && r.entity_id === ref.entity_id)
 }
 
-export function checkedReferences(base: Preview, checked: DraftAttachment[]) {
-  const refs: Annotation['reference'][] = []
-  for (const item of checked) {
-    if (!('annotation' in item)) return
-    const ref = item.annotation.reference
-    if (!boundReference(base, ref)) return
-    refs.push(ref)
+export function validLoop(preview: Preview, loop: EdgeLoop) {
+  const edges = loop.edge_references
+  return Boolean(loop.loop_id && edges?.length && edges.every(ref =>
+    ref.kind === 'edge' && ref.part_id === edges[0].part_id && matchesCadReference(preview, ref)))
+}
+
+// Fresh sections carry the kernel digest. The API resolves that digest again
+// on send. A saved pick must also match the exact drawing on its receipt.
+function boundSection(base: Preview, frame: SectionFrameCapture, section: ExactSection | undefined, saved: boolean) {
+  return Boolean(base.cad_identity && frame.section_id && /^[a-f0-9]{64}$/.test(frame.brep_sha256) &&
+    (section ? sameIdentity(base.cad_identity, section.identity) && section.section_id === frame.section_id &&
+      section.revision === frame.revision && section.brep?.sha256 === frame.brep_sha256 : !saved))
+}
+
+function boundPick(base: Preview, { id, preview_id, source }: Attachment, saved = false) {
+  if (base.id !== preview_id) return false
+  switch (source.kind) {
+    case 'annotation': return source.annotation.id === id && boundReference(base, source.annotation.reference)
+    case 'edge_loop': return validLoop(base, source.ring)
+    case 'section_contour':
+      return boundSection(base, source, source.section, saved) && source.edge_ordinal > 0 &&
+        (!source.section || source.section.edges.some(edge => edge.brep_edge_ordinal === source.edge_ordinal &&
+          (!source.endpoint || !edge.closed)))
+    case 'view_ink': {
+      const frame = source.frame
+      return frame.kind === 'section' ? boundSection(base, frame, source.section, saved)
+        : base.snapshot?.artifacts.some(asset => asset.name === 'model.glb' && asset.sha256 === frame.glb_sha256) &&
+          !source.anchors?.some(a => a && (a.kind !== 'model' || !boundReference(base, a.reference)))
+    }
   }
-  return refs
+}
+
+export function checkedReferences(base: Preview, checked: DraftAttachment[]) {
+  const picks = checked.map(draftAttachment)
+  if (picks.every(item => boundPick(base, item))) return picks
+}
+
+export function savedPicksMatch(base: Preview, picks: Attachment[]) {
+  return picks.every(item => boundPick(base, item, true))
+}
+
+export function recallPicks(picks: Attachment[], version: string): DraftAttachment[] {
+  return picks.map(({ id, preview_id: previewId, source }) => {
+    const mark = { id, previewId, checked: true, version }
+    switch (source.kind) {
+      case 'annotation': return { ...mark, annotation: source.annotation, view: source.view }
+      case 'edge_loop': return { ...mark, ring: source.ring, view: source.view }
+      case 'section_contour': return { ...mark, contour: source }
+      case 'view_ink': return { ...mark, ink: source }
+    }
+  })
 }
 
 export function addedPicks(reply: NonNullable<SourceAsk['binding']>, checked: DraftAttachment[]) {
@@ -241,7 +288,7 @@ export function answerProblem(reply: NonNullable<SourceAsk['binding']>, draft: D
   if (draft.pending) return
   const checked = draft.attachments.filter(item => item.checked)
   if (draft.file?.checked || (!reply.base && checked.length)) return '请移除附件后补答。'
-  if (reply.base && !checkedReferences(reply.base, checked)) return '只能追加原版的面、边或零件标注。'
+  if (reply.base && !checkedReferences(reply.base, checked)) return '只能追加同一修订上的有效标注。'
   const added = addedPicks(reply, checked).length
   if (added + reply.original.attachments.length > 16) return '原标注与新增标注合计最多 16 个。'
   if (!draft.message.trim() && !added) return checked.length ? '已沿用原标注，请补充文字或勾选新标注。' : '请回答追问。'
@@ -466,7 +513,7 @@ export function useConversation(session?: SessionReview, projectId?: string) {
     if (!draft.pending && !fileAction && grant && !session?.readOnlyStep && !draft.file?.checked) {
       const base = session?.previews.find(p => p.id === sourceContext?.base_preview_id)
       const imported = base?.cad_identity?.version === 'fcstd-frozen-v1' && !base.source_commit_id
-      const tagged = payload.attachments.some(item => item.source.kind === 'annotation')
+      const tagged = payload.attachments.length > 0
       if (imported && (!tagged || (!payload.text.trim() && !reply))) {
         // Store plain chat without a target. A reply may add a pick without text.
         delete pending.providerVersion
@@ -476,7 +523,7 @@ export function useConversation(session?: SessionReview, projectId?: string) {
             (imported ? sourceContext?.source_commit_id !== null :
               !base.source_commit_id || base.source_commit_id !== sourceContext?.source_commit_id) ||
             !checkedReferences(base, draft.attachments.filter(item => item.checked))) {
-          return stop('请打开目标修订，只勾选该版的面、边或零件标注。草稿已保留。')
+          return stop('请打开目标修订，只勾选该版的有效标注。草稿已保留。')
         }
         pending.providerVersion = grant.version
       }

@@ -16,7 +16,7 @@ import { activateTab, closeTab, group, groups, placeTab, resizeSplit } from '../
 import type { EditorTree, Placement } from '../workbench/editorTree'
 import { IconButton, Menu, ViewportMessage } from '../workbench/controls'
 import { usePreference } from '../workbench/preferences'
-import { assetUrl, checkReference, errorMessage, loadSection, readAnnotations, matchesCadReference, sameIdentity, saveAnnotation } from './api'
+import { assetUrl, checkReference, errorMessage, loadSection, readAnnotations, sameIdentity, saveAnnotation } from './api'
 import type { Annotation, Point, Preview } from './api'
 import { recordViewerAction } from './feedbackActions'
 import { elementName, previewName } from './names'
@@ -46,7 +46,7 @@ import type { ModelCutTools } from './ModelCutTools'
 import { edgeLoops, pickDirection } from './cadReview'
 import type { EdgeLoop } from './cadReview'
 import type { InkCapture, InkInput, InkSource, ShowInk } from './ReviewInk'
-import { inkLabel, useConversation } from './conversation'
+import { inkLabel, useConversation, validLoop } from './conversation'
 import type { Attachment, AttachmentSource, ModelAttachmentView, SectionCapture, SourceContext } from './conversation'
 import { comparisonCut, diffFocus, diffSideName } from './geometricDiff'
 import type { DiffHighlight, DiffPair } from './geometricDiff'
@@ -151,11 +151,6 @@ const reviewDock: DockLayout = {
   slots: { left: ['chat', 'history'], right: ['navigator', 'annotations'], bottom: [] },
   open: ['history', 'annotations', 'toolbar'],
   floating: ['navigator'],
-}
-
-function validLoop(preview: Preview, loop: EdgeLoop) {
-  return Boolean(loop.edge_references.length && loop.edge_references.every(ref =>
-    ref.kind === 'edge' && matchesCadReference(preview, ref)))
 }
 
 const loopEntities = (loop?: EdgeLoop) => loop?.edge_references.map(ref => `${ref.part_id}/${ref.element_id}`)
@@ -610,7 +605,7 @@ export function App() {
     if (!view || view.comparison || view.replay || view.inkReplay || view.supplement) return null
     const preview = view.preview
     if (preview.binding_status !== 'bound') return null
-    if (view.kind === 'model' && !view.draftId && preview.cad_identity?.version === 'fcstd-frozen-v1' &&
+    if ((view.kind === 'model' || view.cut) && !view.draftId && preview.cad_identity?.version === 'fcstd-frozen-v1' &&
         !preview.source_commit_id) {
       return { base_preview_id: preview.id, source_commit_id: null }
     }
