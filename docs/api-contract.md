@@ -106,7 +106,7 @@
 | `running` | 宿主开始处理通过相应检查的工具请求。构建进度仍以执行器原有事件为准。 |
 | `clear` | 清除这一尝试的临时内容。最终文字和工具回执从持久事件读取。 |
 
-普通模型对话向已配置的 HTTPS Responses 端点请求 `stream: true`。仅处理与助手消息对应的可见文本增量和本轮声明的工具名。推理内容、函数参数增量、内部错误体不转发。只有 `response.completed` 中完整有效的结果能进入原决策链，截断或失败不提交半个调用。受管模型随单个工具调用给出的已完成说明以 `progress` 的 `stage: "model_comment"` 保存，不能充当内核测量。若上游直接返回完整 JSON，仍在同一次请求中解析，无自动重发。整个上游 SSE 最多 1 MiB，单事件或非流式响应最多 256 KiB，可见正文上限 4096 个字符。
+普通模型对话向已配置的 HTTPS Responses 端点请求 `stream: true`。仅处理与助手消息对应的可见文本增量和本轮声明的工具名。推理内容、函数参数增量、内部错误体不转发。只有 `response.completed` 中完整有效的结果能进入原决策链，截断或失败不提交半个调用。受管模型随单个工具调用给出的已完成说明以 `progress` 的 `stage: "model_comment"` 保存，不能充当内核测量。若上游直接返回完整 JSON，仍在同一次请求中解析，无自动重发。单个上游事件或非流式响应最多 256 KiB。流式预览最多显示 4096 个字符，最终结果按完整响应处理。活动帧保持链路存活，不传输推理文本。
 
 ### 原事件内的操作阶段观察
 
@@ -372,7 +372,7 @@ curl -fsS "$API/v1/attempts/$ATTEMPT/previews/$PREVIEW_B/supplements" \
 }
 ```
 
-受管模型模式下，两项均为 null 的纯文字仅在无归档起点、无预览的空白会话中进入首件规划。API 校验 `expected_input_revision`，复用 `POST /v1/sessions/{id}/messages` 的 `provider_source` 回执。模型收到本次文字，按权限附带项目约定、紧邻的已完成对话或已绑定的追问上下文。普通回答不构建，`ask({question})` 进入待补答，`create_and_build({engine, model_py})` 提交一份不超过 4096 UTF-8 字节的 `model.py`。`freecad` 优先，`make_model(doc)` 返回关联原生可编辑尺寸的最终对象或具名对象列表。`cadquery` 沿用返回单实体 `cq.Shape` 的 `make_model(variant)`。工具没有路径、基准、运行程序或归档参数。
+受管模型模式下，两项均为 null 的纯文字仅在无归档起点、无预览的空白会话中进入首件规划。API 校验 `expected_input_revision`，复用 `POST /v1/sessions/{id}/messages` 的 `provider_source` 回执。模型收到本次文字，按权限附带项目约定、紧邻的已完成对话或已绑定的追问上下文。普通回答不构建，`ask({question})` 进入待补答，`create_and_build({engine, model_py})` 提交一份不超过 64 KiB（UTF-8）的 `model.py`。`freecad` 优先，`make_model(doc)` 返回关联原生可编辑尺寸的最终对象或具名对象列表。`cadquery` 沿用返回单实体 `cq.Shape` 的 `make_model(variant)`。工具没有路径、基准、运行程序或归档参数。
 
 **受管对话的补答**　`ask` 不构建。尝试查询返回 `state=awaiting_input` 与 `source_dialogue.{message_id,clarification}`，其中 `clarification` 含 `need=source_question` 和模型的原问句 `message`。下一条 `messages` 使用新 `submission_id`，沿用原来的 `base_preview_id` 与 `source_commit_id`（空白新建均为 null），`source_context.clarification_of` 填提问尝试 ID，`expected_input_revision` 填该次输入修订。不同时提交 `correction_of`。勾选的同版新标注追加到原顺序末尾。仅文字补答可传空 `attachments`，由宿主沿用原标注。另发新要求省略 `clarification_of`。
 
@@ -384,7 +384,7 @@ curl -fsS "$API/v1/attempts/$ATTEMPT/previews/$PREVIEW_B/supplements" \
 
 API 冻结 `managed-source-root/v1` 检查点，协调 Agent 在本次尝试目录写入源码并调用私有 `build-source`。API 对照已接受消息、会话、修订及完整源码，沿用无挂载的 CAD runner。首次预览的 `base_preview_id` 与 Git 父提交均为 null，CAD 的 `model_uid` 由会话给出。根版可继续作为已有源码编辑的明确基准。原生版本的 CAD 身份标记为 `managed-freecad-v1`，保留 `model.FCStd`。清单中的 `native` 绑定原生文件摘要、重开后导出的 BREP 摘要、结果特征和原生可编辑尺寸。归档缺项即失败。
 
-受管源码的 `patch_and_build` 接受 1–4 处同一文件的精确替换。首次构建后，若仍有模型请求预算，项目 Worker 可继续观察已校验草稿并提出下一次修改。期间采用同一尝试、输入修订和原始父版。仅最终结果写入 `previews` 和源码提交。模型正文在 `progress` 的 `stage=model_reply`、`build_review=reply`，受预算或调用中断影响时标记 `build_review=incomplete`。
+受管源码的 `patch_and_build` 接受 1–4 处同一文件的精确替换。构建后，项目 Worker 可继续观察已校验草稿并提出下一次修改。期间采用同一尝试、输入修订和原始父版。仅最终结果写入 `previews` 和源码提交。模型正文在 `progress` 的 `stage=model_reply`、`build_review=reply`，复核调用中断时标记 `build_review=incomplete`。
 
 普通追问继续沿用原目标。若 `source_dialogue.clarification.after_build_preview_id` 存在，回答的 `base_preview_id` 必须等于该 ID，`source_commit_id` 必须是同会话、同尝试、同修订的对应源码提交。数据型 FCStd 副本保持 `fcstd_parameter` 和空提交，另核对父子归档、文件摘要及原始参数目标。起始选区为空，只接受这个预览的新标注。继续使用原 `clarification_of` 和问题授权。
 

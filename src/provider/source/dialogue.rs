@@ -133,7 +133,7 @@ pub(super) fn pause(arguments: &str, input: &Value) -> Plan<Outcome> {
         clarification["history"] = history;
     }
     // Limit the actual accumulated context rather than assigning a step number
-    // to ask. Each new user message still has its own bounded tool budget.
+    // to ask. This governs saved context only, not how many calls the model makes.
     if clarification.to_string().len() > 8192 {
         return Err("这段追问已较长，请把确定的要求合成一条新消息");
     }
