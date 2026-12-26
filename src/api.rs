@@ -439,6 +439,9 @@ fn project_dialogue(attempt: &mut Value) {
         attempt["state"] = json!("awaiting_input");
         attempt["source_dialogue"] = json!({"message_id":attempt["checkpoint"]["message_id"],
                 "clarification":{"need":need,"message":attempt["checkpoint"]["question"]}});
+        if let Some(pid) = attempt["checkpoint"].get("after_build_preview_id").cloned() {
+            attempt["source_dialogue"]["clarification"]["after_build_preview_id"] = pid;
+        }
     }
 }
 

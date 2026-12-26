@@ -354,8 +354,14 @@ pub(crate) fn pause_for_answer(
         .ok_or_else(Error::missing)?;
     crate::store::fence(conn, id, revision, true)?;
     if conn.execute(
-        "UPDATE attempts SET checkpoint=?1 WHERE id=?2 AND checkpoint IS NULL",
-        params![checkpoint.to_string(), id],
+        // A generated root still has its build checkpoint. Only replace
+        // that checkpoint in the same transaction as this exact preview.
+        "UPDATE attempts SET checkpoint=?1 WHERE id=?2 AND
+         (checkpoint IS NULL OR (json_extract(checkpoint,'$.schema')=?3 AND EXISTS(
+            SELECT 1 FROM previews p JOIN preview_source_commits c ON c.preview_id=p.id
+            WHERE p.id=json_extract(?1,'$.after_build_preview_id') AND p.attempt_id=?2
+            AND p.session_id=?4 AND p.input_revision=?5)))",
+        params![checkpoint.to_string(), id, crate::source_project::MANAGED_ROOT, sid, revision],
     )? != 1
     {
         return Err(Error::new(
