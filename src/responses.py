@@ -78,7 +78,7 @@ def source_request(data, freecad):
                           description=description, parameters=obj(**fields)))
     if picks and data["calls_after_this"] > 0:
         tools.append(dict(type="function", name="inspect_pick", strict=True,
-                          description="Read one numbered pick. CAD XYZ in mm. A loop includes its perimeter and boundaries.",
+                          description="Read one pick: CAD facts, saved view_hint axes and snapped anchors when available.",
                           parameters=obj(**inspect_fields)))
     if "selected_box" in data:
         mm = dict(type="number", minimum=0.1, maximum=1000)
@@ -133,7 +133,7 @@ def source_request(data, freecad):
     if data.get("multipart"):
         entry += "Preserve part names and order. Change only one selected part. "
     if any(p["kind"] == "view_ink" for p in picks):
-        entry += "Ink marks indicate screen regions only, never CAD points or edit targets. "
+        entry += "Ink anchors identify references only. Screen hints are not CAD points or edit targets. "
     if any(p["kind"] == "section_contour" for p in picks):
         entry += "Section curves belong to a cut, not the original edges. "
     if "redo" in data:

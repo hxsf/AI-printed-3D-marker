@@ -687,7 +687,10 @@ impl Picks {
         let mut owners = Vec::new();
         let mut items = Vec::new();
         for (i, tag) in tags.enumerate() {
-            let pick = resolve_pick(i + 1, tag, preview, index, manifest, &parts)?;
+            let mut pick = resolve_pick(i + 1, tag, preview, index, manifest, &parts)?;
+            if let Some(hint) = picks::view_hint(&tag["source"])? {
+                pick.detail["view_hint"] = hint;
+            }
             if let Some(part) = &pick.part
                 && !owners.contains(part)
             {
@@ -782,7 +785,7 @@ fn resolve_pick(
     match source["kind"].as_str() {
         Some("edge_loop") => return picks::edge_loop(n, &source["ring"], index, parts),
         Some("section_contour") => return picks::contour(n, source, index, parts),
-        Some("view_ink") => return picks::ink(n, source, index, manifest),
+        Some("view_ink") => return picks::ink(n, source, preview, index, manifest),
         Some("annotation") => {}
         _ => return Err(unresolved_pick()),
     }

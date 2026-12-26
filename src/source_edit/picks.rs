@@ -231,9 +231,129 @@ pub(super) fn contour(n: usize, source: &Value, index: &Value, parts: &[String])
     })
 }
 
-// A stroke stays in the viewport. Report just its coarse location and
-// orientation, never label text, raw paths, snapped entities or CAD lengths.
-pub(super) fn ink(n: usize, source: &Value, index: &Value, manifest: &Value) -> Result<Pick> {
+// Emit only directions in CAD axes. A camera pose, its target, a click or
+// a label must never leave the workbench as part of an observation.
+pub(super) fn view_hint(source: &Value) -> Result<Option<Value>> {
+    let frame = match source["kind"].as_str() {
+        Some("view_ink") => &source["frame"],
+        Some("section_contour") => source,
+        _ => &source["view"],
+    };
+    if matches!(frame["kind"].as_str(), Some("section" | "section_contour")) {
+        let plane = &frame["plane"];
+        // Older contours may carry just the verified plane and no display axes.
+        if plane.get("horizontal_axis").is_none() || plane.get("vertical_axis").is_none() {
+            return Ok(None);
+        }
+        let sign = if frame["view"]["flipped"] == true {
+            -1.
+        } else {
+            1.
+        };
+        return Ok(Some(json!({
+            "view_direction_xyz":xyz(&plane["normal"])?.map(|v| -sign * v),
+            "screen_right_xyz":xyz(&plane["horizontal_axis"])?.map(|v| sign * v),
+            "screen_up_xyz":xyz(&plane["vertical_axis"])?
+        })));
+    }
+    let pose = &frame["pose"];
+    if pose.is_null() {
+        return Ok(None);
+    }
+    // Orthographic OrbitControls uses world +Y up, which is CAD +Z.
+    let [x, y, z] = xyz(&pose["position"])?;
+    let [a, b, c] = xyz(&pose["target"])?;
+    let dir = [a - x, z - c, b - y];
+    let length = dir[0].hypot(dir[1]).hypot(dir[2]);
+    if !length.is_finite() || length == 0. {
+        return Ok(None);
+    }
+    let [dx, dy, dz] = dir.map(|v| v / length);
+    let mut hint = json!({"view_direction_xyz":[dx,dy,dz]});
+    let horizontal = dx.hypot(dy);
+    if horizontal > 1e-10 {
+        hint["screen_right_xyz"] = json!([dy / horizontal, -dx / horizontal, 0.]);
+        hint["screen_up_xyz"] = json!([-dx * dz / horizontal, -dy * dz / horizontal, horizontal]);
+    }
+    Ok(Some(hint))
+}
+
+// Resolve the two arrow ends independently. Snapping identifies an element,
+// never a precise point on it or an implicit edit/measurement selection.
+fn anchor_fact(anchor: &Value, source: &Value, preview: &str, index: &Value) -> Result<Value> {
+    let frame = &source["frame"];
+    match (frame["kind"].as_str(), anchor["kind"].as_str()) {
+        (Some("model"), Some("model")) => {
+            let reference = &anchor["cad_reference"];
+            let api = &anchor["reference"];
+            let part = reference["part_id"].as_str().ok_or_else(unresolved_pick)?;
+            let kind = reference["kind"]
+                .as_str()
+                .filter(|s| matches!(*s, "face" | "edge"))
+                .ok_or_else(unresolved_pick)?;
+            let row = member(index, reference, part, kind)?;
+            let id = row["element_id"].as_str().ok_or_else(unresolved_pick)?;
+            if api["preview_id"] != preview
+                || api["kind"] != kind
+                || api["entity_id"] != format!("{part}/{id}")
+            {
+                return Err(unresolved_pick());
+            }
+            let mut fact = json!({"part":part,"kind":kind,"element":id});
+            let d = &row["description"];
+            if let Some(t) = d["geometry_type"]
+                .as_str()
+                .filter(|s| s.len() <= 32 && s.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'))
+            {
+                fact["geometry"] = json!(t);
+            }
+            if let Ok(center) = xyz(&d["centre_mm"]) {
+                fact["element_center_mm"] = json!(center);
+            }
+            for key in ["normal_xyz", "tangent_xyz"] {
+                if let Ok(direction) = xyz(&d[key]) {
+                    fact[key] = json!(direction);
+                }
+            }
+            Ok(fact)
+        }
+        (Some("section"), Some("section")) => {
+            // check_cut has verified the section against this revision.
+            let ordinal = anchor["edge_ordinal"]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|n| *n > 0)
+                .ok_or_else(unresolved_pick)?;
+            let edge = &source["section"]["edges"][ordinal - 1];
+            if edge["brep_edge_ordinal"] != ordinal {
+                return Err(unresolved_pick());
+            }
+            let mut fact = json!({"kind":"section_contour","section_edge":ordinal,
+                "section_revision":source["section"]["revision"]});
+            if let Some(endpoint) = anchor.get("endpoint") {
+                let key = match (edge["closed"].as_bool(), endpoint.as_str()) {
+                    (Some(false), Some("start")) => "start_mm",
+                    (Some(false), Some("end")) => "end_mm",
+                    _ => return Err(unresolved_pick()),
+                };
+                fact["endpoint"] = endpoint.clone();
+                fact["point_mm"] = json!(xyz(&edge[key])?);
+            }
+            Ok(fact)
+        }
+        _ => Err(unresolved_pick()),
+    }
+}
+
+// Viewport hints and verified anchor facts stay separate. Neither promotes
+// ink to a picked entity, even when one endpoint was snapped.
+pub(super) fn ink(
+    n: usize,
+    source: &Value,
+    preview: &str,
+    index: &Value,
+    manifest: &Value,
+) -> Result<Pick> {
     let frame = &source["frame"];
     let points: Vec<[f64; 2]> =
         serde_json::from_value(source["points"].clone()).map_err(|_| unresolved_pick())?;
@@ -249,47 +369,44 @@ pub(super) fn ink(n: usize, source: &Value, index: &Value, manifest: &Value) -> 
             high[axis] = high[axis].max(point[axis]);
         }
     }
-    let summary = json!({"pick":n,"kind":"view_ink","drawing":drawing,
-        "view":frame["kind"],"hint_only":true});
-    let mut detail = summary.clone();
-    let percent = |xy: &[f64; 2]| xy.map(|v| (v * 100.).round() as u8);
-    detail["space"] = json!("screen % from top left, x right y down");
-    match (drawing, points.as_slice()) {
-        ("arrow", [tail, tip]) => {
-            detail["from"] = json!(percent(tail));
-            detail["to"] = json!(percent(tip));
-        }
-        ("text", [point]) => detail["at"] = json!(percent(point)),
-        ("brush" | "lasso", [_, _, ..]) => detail["box"] = json!([percent(&low), percent(&high)]),
-        _ => return Err(unresolved_pick()),
-    }
     match frame["kind"].as_str() {
         Some("model")
             if frame["glb_sha256"].is_string()
-                && frame["glb_sha256"] == manifest["artifacts"]["model.glb"]["sha256"] =>
-        {
-            // Camera is in glTF world axes. Only return the viewing direction
-            // in CAD axes, matching modelData.worldToCad, without the camera pose.
-            let [x, y, z] = xyz(&frame["pose"]["position"])?;
-            let [a, b, c] = xyz(&frame["pose"]["target"])?;
-            let dir = [a - x, z - c, b - y];
-            let norm = dir[0].hypot(dir[1]).hypot(dir[2]);
-            if norm > 0. && norm.is_finite() {
-                detail["view_direction_xyz"] = json!(dir.map(|v| v / norm));
+                && frame["glb_sha256"] == manifest["artifacts"]["model.glb"]["sha256"] => {}
+        Some("section") => check_cut(frame, &source["section"], index)?,
+        _ => return Err(unresolved_pick()),
+    }
+    let mut summary = json!({"pick":n,"kind":"view_ink","drawing":drawing,
+        "view":frame["kind"],"hint_only":true});
+    let mut detail = summary.clone();
+    let percent = |xy: &[f64; 2]| xy.map(|v| (v * 100.).round() as u8);
+    let mut screen = json!({"space":"screen % from top left, x right y down"});
+    match (drawing, points.as_slice()) {
+        ("arrow", [tail, tip]) => {
+            screen["from"] = json!(percent(tail));
+            screen["to"] = json!(percent(tip));
+        }
+        ("text", [point]) => screen["at"] = json!(percent(point)),
+        ("brush" | "lasso", [_, _, ..]) => screen["box"] = json!([percent(&low), percent(&high)]),
+        _ => return Err(unresolved_pick()),
+    }
+    detail["screen_hint"] = screen;
+    if let Some(anchors) = source.get("anchors") {
+        let slots: &[&str] = match drawing {
+            "arrow" => &["from", "to"],
+            "text" => &["at"],
+            _ => return Err(unresolved_pick()),
+        };
+        let anchors = anchors
+            .as_array()
+            .filter(|a| a.len() == slots.len())
+            .ok_or_else(unresolved_pick)?;
+        for (&slot, anchor) in slots.iter().zip(anchors) {
+            if !anchor.is_null() {
+                detail["anchors"][slot] = anchor_fact(anchor, source, preview, index)?;
+                summary["anchored"] = json!(true);
             }
         }
-        Some("section") => {
-            check_cut(frame, &source["section"], index)?;
-            let right = xyz(&frame["plane"]["horizontal_axis"])?;
-            let sign = if frame["view"]["flipped"] == true {
-                -1.
-            } else {
-                1.
-            };
-            detail["screen_right_xyz"] = json!(right.map(|v| v * sign));
-            detail["screen_up_xyz"] = json!(xyz(&frame["plane"]["vertical_axis"])?);
-        }
-        _ => return Err(unresolved_pick()),
     }
     Ok(Pick {
         reference: None,
