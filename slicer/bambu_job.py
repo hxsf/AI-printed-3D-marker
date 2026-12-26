@@ -64,9 +64,14 @@ def flatten(root, kind, name, sources, chain=()):
     return {**(flatten(root, kind, parent, sources, (*chain, name)) if parent else {}), **settings}
 
 
-def stl_mesh(data):
+def binary_triangle_count(data):
     count = struct.unpack_from("<I", data, 80)[0] if len(data) >= 84 else 0
-    if count and len(data) == 84 + 50 * count:
+    return count if len(data) == 84 + 50 * count else 0
+
+
+def stl_mesh(data):
+    count = binary_triangle_count(data)
+    if count:
         points = (
             vertex
             for index in range(count)
@@ -88,8 +93,51 @@ def stl_mesh(data):
     return vertices, indices, bounds
 
 
+def load_meshes(job, stl):
+    verify(sha(stl) == job["approval"]["model_stl_sha256"], "Frozen STL digest differs")
+    plates = job["plan"]["plates"]
+    if not any("part_id" in p or "part_stl_sha256" in p for p in plates):
+        return stl_mesh(stl)
+
+    # The API binds each ID to its indexed triangles and digest. Check the
+    # exact ordered records against the approved binary STL in a single scan.
+    total = binary_triangle_count(stl)
+    bound = {}
+    meshes = {}
+    for number, plate in enumerate(plates, 1):
+        part, digest = plate.get("part_id"), plate.get("part_stl_sha256")
+        verify(isinstance(part, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", part)
+               and isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
+               and bound.setdefault(part, digest) == digest,
+               f"Plate {number} has an incomplete or inconsistent part binding")
+        path = Path(f"plate_{number}.stl")
+        verify(not path.is_symlink() and path.is_file() and path.stat().st_size < len(stl),
+               f"Plate {number} requires a separate part STL")
+        data = path.read_bytes()
+        verify(sha(data) == digest and data[:80] == stl[:80] and 0 < binary_triangle_count(data) < total,
+               f"Plate {number} part STL differs from the frozen input")
+        cursor = 84
+        for offset in range(84, len(stl), 50):
+            if stl[offset:offset + 50] == data[cursor:cursor + 50]:
+                cursor += 50
+                if cursor == len(data):
+                    break
+        verify(cursor == len(data), f"Plate {number} is not an ordered subset of the approved STL")
+        meshes[number, part, digest] = stl_mesh(data)
+    return meshes
+
+
+def plate_mesh(mesh, number, plate):
+    if not isinstance(mesh, dict):
+        verify("part_id" not in plate and "part_stl_sha256" not in plate,
+               f"Plate {number} cannot use the whole STL for a part")
+        return mesh
+    key = (number, plate.get("part_id"), plate.get("part_stl_sha256"))
+    verify(key in mesh, f"Plate {number} part binding differs from the prepared mesh")
+    return mesh[key]
+
+
 def input_project(job, mesh):
-    vertices, indices, (lo, hi) = mesh
     model = ET.Element("model", unit="millimeter", xmlns=CORE, attrib={"xmlns:BambuStudio": "http://schemas.bambulab.com/package/2021"})
     ET.SubElement(model, "metadata", name="BambuStudio:3mfVersion").text = "1"
     resources = ET.SubElement(model, "resources")
@@ -97,6 +145,7 @@ def input_project(job, mesh):
     settings = ET.Element("config")
     expected = []
     for number, plate in enumerate(job["plan"]["plates"], 1):
+        vertices, indices, (lo, hi) = plate_mesh(mesh, number, plate)
         x, y = plate["center_mm"]
         width, depth, height = (upper - lower for lower, upper in zip(lo, hi))
         bbox = [x - width / 2, y - depth / 2, x + width / 2, y + depth / 2]
@@ -109,11 +158,11 @@ def input_project(job, mesh):
         transform = [1, 0, 0, 0, sign, 0, 0, 0, sign, *shift]
         name = f"marker-{job['slice_id']}-plate-{number}"
         obj = ET.SubElement(resources, "object", id=str(number), type="model", name=name)
-        mesh = ET.SubElement(obj, "mesh")
-        verts = ET.SubElement(mesh, "vertices")
+        surface = ET.SubElement(obj, "mesh")
+        verts = ET.SubElement(surface, "vertices")
         for point in vertices:
             ET.SubElement(verts, "vertex", dict(zip("xyz", map(str, point))))
-        faces = ET.SubElement(mesh, "triangles")
+        faces = ET.SubElement(surface, "triangles")
         for offset in range(0, len(indices), 3):
             ET.SubElement(faces, "triangle", dict(zip(("v1", "v2", "v3"), map(str, indices[offset:offset + 3]))))
         ET.SubElement(build, "item", objectid=str(number), printable="1",
@@ -360,7 +409,8 @@ def capture(job, expected, marker, mesh):
                         for obj in xml_plate.findall("object")] == [(identify_id, object_name, "false")]
                    and packed_meta.get("outside") == "false",
                    f"Plate {number} geometry does not match the frozen plan")
-            transform, model_bbox = check_exported_mesh(archive, objects[key], items[key], plan, mesh)
+            transform, model_bbox = check_exported_mesh(
+                archive, objects[key], items[key], plan, plate_mesh(mesh, number, plan))
             check_report_bounds(reported["objects"][0], plan, model_bbox)
             plate_path = f"Metadata/plate_{number}.json"
             placement = archive.read(plate_path)
@@ -426,8 +476,7 @@ def check_runtime(studio, profiles):
 
 def main(studio, profiles):
     job = json.loads(Path("job.json").read_bytes())
-    stl = Path("model.stl").read_bytes()
-    verify(sha(stl) == job["approval"]["model_stl_sha256"], "Frozen STL digest differs")
+    mesh = load_meshes(job, Path("model.stl").read_bytes())
     sources = {}
     prepared = {kind: flatten(Path(profiles), kind, name, sources) for kind, name in PRESETS.items()}
     verify(prepared["machine"]["printable_area"] == ["0x0", "330x0", "330x320", "0x320"],
@@ -439,7 +488,6 @@ def main(studio, profiles):
     for kind, profile in prepared.items():
         write_json(f"{kind}.json", profile)
     write_json("preset-sources.json", {"resolved_presets": PRESETS, "source_file_sha256": sources})
-    mesh = stl_mesh(stl)
     expected = input_project(job, mesh)
     inputs = {name: sha(Path(name).read_bytes()) for name in
               ("machine.json", "process.json", "filament.json", "input.3mf", "preset-sources.json")}
