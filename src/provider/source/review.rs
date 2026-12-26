@@ -26,6 +26,14 @@ pub(crate) struct ReviewGrant {
     round: usize,
 }
 
+/// The host chooses one authorization domain before preparing a model request.
+/// A document never receives project source, and a source task never receives
+/// an imported document or its parameter setter.
+pub(crate) enum Subject<'a> {
+    Source(&'a mut BuildJob),
+    Document(&'a mut Value),
+}
+
 pub(crate) enum Decision {
     Rebuild,
     Finish(Completion),
@@ -158,7 +166,7 @@ impl ReviewGrant {
         &mut self,
         store: &Arc<Store>,
         snapshot: Arc<ValidatedSnapshot>,
-        job: &mut BuildJob,
+        subject: Subject<'_>,
         cad: Option<Arc<CadWorker>>,
         scope: Option<&Scope>,
     ) -> Result<Decision> {
@@ -172,10 +180,19 @@ impl ReviewGrant {
         self.round += 1;
         let id = &self.binding.attempt_id;
         let rev = self.binding.revision;
+        let document = matches!(subject, Subject::Document(_));
+        let tool = if document {
+            "set_box_dimension"
+        } else if self.round == 1 && self.context.get("parent").is_none() {
+            "create_and_build"
+        } else {
+            "patch_and_build"
+        };
         let (row, delta) = {
             let db = store.connection()?;
-            let (row, delta) = store.check_snapshot(&db, id, rev, true, &snapshot)?;
-            if !authorized(&db, id, &row) {
+            let (row, delta) = store.check_snapshot(&db, id, rev, !document, &snapshot)?;
+            if (row["goal"] == crate::fcstd::GOAL) != document || !super::may_observe(&db, id, &row)
+            {
                 return Err(Error::missing());
             }
             store::event(
@@ -186,7 +203,7 @@ impl ReviewGrant {
                 "progress",
                 json!({
                     "stage":"source_tool","input_revision":rev,
-                    "tool":if self.round==1 && row["base_preview_id"].is_null() {"create_and_build"} else {"patch_and_build"},
+                    "tool":tool,
                     "message":format!("草稿 {} 已构建，正在将实际几何结果交回模型。",self.round)
                 }),
             )?;
@@ -201,21 +218,50 @@ impl ReviewGrant {
                 .ok_or_else(Error::missing)?
                 .bytes,
         )?;
-        let picks = Picks::resolve("", &index, &snapshot.manifest, std::iter::empty())?;
         let mut input = self.context.clone();
         input["revision"] = json!(rev);
         input["units"] = json!("mm");
-        input["files"] = json!(job.files.keys().collect::<Vec<_>>());
-        input["_change_limit"] = json!(MAX_REPLACEMENTS);
-        input["built"] = json!({"tool":if self.round==1 && row["base_preview_id"].is_null() {"create_and_build"} else {"patch_and_build"},
-            "ok":true,"draft":self.round});
-        if let Some(mut change) = delta {
-            change.as_object_mut().unwrap().remove("base_preview_id");
-            input["built"]["from_parent"] = change;
-        }
-        if native {
-            input["model_lines"] = json!(job.files["model.py"].lines().count());
-        }
+        input["built"] = json!({"tool":tool,"ok":true,"draft":self.round});
+        let (picks, files) = match &subject {
+            Subject::Source(job) => {
+                input["files"] = json!(job.files.keys().collect::<Vec<_>>());
+                input["_change_limit"] = json!(MAX_REPLACEMENTS);
+                if let Some(mut change) = delta {
+                    change.as_object_mut().unwrap().remove("base_preview_id");
+                    input["built"]["from_parent"] = change;
+                }
+                if native {
+                    input["model_lines"] = json!(job.files["model.py"].lines().count());
+                }
+                (
+                    Picks::resolve("", &index, &snapshot.manifest, std::iter::empty())?,
+                    job.files.clone(),
+                )
+            }
+            Subject::Document(edit) => {
+                let part = edit["part"].as_str().ok_or_else(Error::missing)?;
+                let names = crate::snapshot::indexed_parts(
+                    &index,
+                    snapshot.identity["part_id"]
+                        .as_str()
+                        .ok_or_else(Error::missing)?,
+                )?
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+                let picks = Picks::from_geometry(
+                    "",
+                    &index,
+                    &snapshot.manifest,
+                    std::iter::empty(),
+                    names,
+                )?;
+                input["imported"] = json!(true);
+                input["selected_box"] = json!({"part":part,"field":edit["field"],"mm":snapshot.parameters["boxes"][part]});
+                input["built"]["from_parent"] = json!({"target_part":part,"field":edit["field"],"before_mm":edit["expected_mm"],"after_mm":edit["value_mm"]});
+                (picks, Default::default())
+            }
+        };
         if picks.multipart() && cad.is_some() {
             input["can_measure"] = json!(true);
         }
@@ -226,7 +272,7 @@ impl ReviewGrant {
             },
             input,
             project: Some(Project {
-                files: job.files.clone(),
+                files,
                 native_parameters: native.then(|| snapshot.parameters.clone()),
                 revision: rev,
                 picks,
@@ -254,22 +300,39 @@ impl ReviewGrant {
         let used = host.permits.load(Ordering::Relaxed);
         self.remaining = self.remaining.saturating_sub(used);
         let measurements = candidate.measurements.into_inner().unwrap();
-        match result {
-            Ok(Outcome::Build {
-                edit,
-                target_pick: None,
-                intent,
-            }) if used > 0 => {
+        match (subject, result) {
+            (
+                Subject::Source(job),
+                Ok(Outcome::Build {
+                    edit,
+                    target_pick: None,
+                    intent,
+                }),
+            ) if used > 0 => {
                 self.refine(store, &row, job, edit, intent)?;
-                self.context["previous_draft"] =
-                    json!({"draft":self.round,"measurements":measurements});
-                Ok(Decision::Rebuild)
             }
-            other => Ok(Decision::Finish(Completion {
-                result: other,
-                measurements,
-            })),
+            (Subject::Document(edit), Ok(Outcome::BoxCopy(change))) if used > 0 => {
+                let db = store.connection()?;
+                let frozen = store::fence(&db, id, rev, true)?;
+                let (parent, ..) = crate::fcstd::Target::bound(&db, &frozen)?;
+                let state = self.selected.config.lock().unwrap();
+                if state
+                    .as_ref()
+                    .is_none_or(|c| c.version != self.selected.version)
+                {
+                    return Err(Error::missing());
+                }
+                *edit = parent.refine(edit, serde_json::from_value(change)?)?;
+            }
+            (_, other) => {
+                return Ok(Decision::Finish(Completion {
+                    result: other,
+                    measurements,
+                }));
+            }
         }
+        self.context["previous_draft"] = json!({"draft":self.round,"measurements":measurements});
+        Ok(Decision::Rebuild)
     }
 
     // Apply a bounded read-based patch to the current draft, then collapse
@@ -384,11 +447,19 @@ impl ReviewGrant {
         let mut db = store.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let row = store::fence(&tx, id, rev, true)?;
-        if !authorized(&tx, id, &row) {
-            return Err(Error::missing());
+        let source = row["goal"] != crate::fcstd::GOAL;
+        if source {
+            if !authorized(&tx, id, &row) {
+                return Err(Error::missing());
+            }
+        } else {
+            let (parent, ..) = crate::fcstd::Target::bound(&tx, &row)?;
+            if snapshot.parameters != parent.expected_parameters(&snapshot.manifest["box_edit"])? {
+                return Err(Error::missing());
+            }
         }
         crate::step_import::reject_generic(&tx, id)?;
-        let preview = store.archive_validated(&tx, id, rev, false, true, snapshot)?;
+        let preview = store.archive_validated(&tx, id, rev, false, source, snapshot)?;
         let pid = preview["id"].as_str().ok_or_else(Error::missing)?;
         for mut receipt in completion.measurements {
             receipt.as_object_mut().unwrap().remove("draft");

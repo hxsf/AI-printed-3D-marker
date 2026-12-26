@@ -333,6 +333,8 @@ flowchart LR
     Native -->|版本、特征、选定工件和其余工件核过| Draft
     Native -->|缺失或不一致| F
     B -->|CadQuery 校验通过| Draft{"已核验草稿 · 是否属于当前授权的模型回合"}
+    DataOnly["导入 FCStd 的已授权原生数值操作"] -->|隔离重算，核对父档和预期参数| Draft
+    Review -->|数据型副本仅再调原字段| DataOnly
     Draft -->|手动提交或无剩余请求| A["当前修订 · 源码 commit 和候选同时可见"]
     Draft -->|有余量 · 同一预算| Review["模型取得本次构建回执和几何概况"]
     Review -->|查当前草稿、读源码、查两件干涉| Review

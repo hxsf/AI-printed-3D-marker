@@ -131,6 +131,20 @@ impl Target {
         Ok(expected)
     }
 
+    // A refinement changes the same field again. Verify its old value on
+    // the draft and reconstruct a single edit against the immutable import.
+    pub fn refine(&self, applied: &Value, mut change: Change) -> Result<Value> {
+        self.expected_parameters(applied)?;
+        if applied["field"] != change.field
+            || applied["value_mm"].as_f64() != Some(change.expected_mm)
+            || (change.value_mm - change.expected_mm).abs() < 1e-6
+        {
+            return Err(invalid());
+        }
+        change.expected_mm = applied["expected_mm"].as_f64().ok_or_else(invalid)?;
+        self.edit(change).ok_or_else(invalid)
+    }
+
     pub fn edit(&self, change: Change) -> Option<Value> {
         let part = self.editable.as_deref()?;
         let Change {

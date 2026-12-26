@@ -697,19 +697,8 @@ BEGIN SELECT RAISE(ABORT,'Parameter confirmations are immutable'); END;")?;
         &self,
         aid: &str,
         input: crate::contract::SnapshotInput,
-        edit: Option<&Value>,
     ) -> Result<Value> {
         let mut conn = self.connection()?;
-        if let Some(edit) = edit {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let row = attempt(&tx, aid)?;
-            let rev = row["input_revision"].as_i64().ok_or_else(Error::missing)?;
-            let (parent, ..) = crate::fcstd::Target::bound(&tx, &row)?;
-            let snapshot = crate::snapshot::validate_box_copy(input, &parent, edit)?;
-            let result = self.archive_validated(&tx, aid, rev, true, false, &snapshot)?;
-            tx.commit()?;
-            return Ok(result);
-        }
         let data = crate::message_files::frozen_fcstd(&conn, aid)?;
         let snapshot = crate::snapshot::validate_fcstd(input, &data)?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;

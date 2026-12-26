@@ -26,7 +26,7 @@ mod measurement;
 mod repair;
 mod review;
 pub(crate) use repair::{DraftError, RepairGrant, repair_failed};
-pub(crate) use review::{Decision, ReviewGrant};
+pub(crate) use review::{Decision, ReviewGrant, Subject};
 
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
@@ -794,7 +794,9 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                     json!({"tool":tool,"ok":true,"data":item.detail});
             }
             Wire::Call { tool, arguments } if tool == "set_box_dimension" => {
-                if !matches!(work.task, Task::Imported) {
+                if !matches!(work.task, Task::Imported | Task::Review { .. })
+                    || !input["selected_box"].is_object()
+                {
                     return Err(INVALID);
                 }
                 return Ok(Outcome::BoxCopy(
@@ -930,7 +932,10 @@ pub(crate) async fn plan(
             };
             let result = host.execute(scope).await;
             let used = host.permits.load(std::sync::atomic::Ordering::Relaxed);
-            if matches!(result, Ok(Outcome::Build { .. } | Outcome::Create(_))) {
+            if matches!(
+                result,
+                Ok(Outcome::Build { .. } | Outcome::Create(_) | Outcome::BoxCopy(_))
+            ) {
                 review = Some(ReviewGrant::start(
                     selected.clone(),
                     question.clone(),

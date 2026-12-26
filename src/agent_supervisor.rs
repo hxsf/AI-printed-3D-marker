@@ -1469,7 +1469,8 @@ impl AgentSupervisor {
                     let decision = tokio::select! {
                         biased;
                         _ = cancelled(&mut cancel)=>return (Err(cancelled_build()),cleanup),
-                        next=model.advance(&self.store,draft.clone(),&mut job,self.cad_worker(),scope.project.as_ref())=>next,
+                        next = model.advance(&self.store, draft.clone(), crate::provider::source::Subject::Source(&mut job),
+                            self.cad_worker(), scope.project.as_ref()) => next,
                     };
                     match decision {
                         Ok(Decision::Rebuild) => {
@@ -1528,7 +1529,8 @@ impl AgentSupervisor {
     ) -> Result<Value> {
         use base64::{Engine, engine::general_purpose::STANDARD};
         let id = builds.attempt_id.clone();
-        let job = {
+        use crate::provider::source::{Decision, Subject};
+        let mut job = {
             let db = self.store.connection()?;
             let a = crate::store::fence(
                 &db,
@@ -1550,29 +1552,70 @@ impl AgentSupervisor {
         let manager = self.clone();
         let scope = builds.clone();
         let name = format!("marker-cad-source-{}", uuid::Uuid::new_v4());
-        let response = builds
-            .register(name.clone(), async move {
+        let owner = name.clone();
+        let work = async move {
+            let mut grant = scope.review.lock().await.take();
+            let mut cancel = scope.cancel.subscribe();
+            loop {
                 let (result, cleanup, _) = manager
                     .runtime
-                    .build_source(&job, &name, &scope, scope.cancel.subscribe())
+                    .build_source(&job, &name, &scope, cancel.clone())
                     .await;
-                let value = match result {
-                    Ok(snapshot) if cleanup.is_ok() && !*scope.cancel.borrow() => {
-                        crate::api::run(manager.store.clone(), move |store| {
-                            store.archive_fcstd(
-                                &id,
-                                snapshot,
-                                job["box_edit"].as_object().map(|_| &job["box_edit"]),
-                            )
-                        })
-                        .await
-                    }
-                    Ok(_) => Err(cancelled_build()),
-                    Err(error) => Err(error),
+                let snapshot = match result {
+                    Ok(snapshot) if cleanup.is_ok() && !*scope.cancel.borrow() => snapshot,
+                    Ok(_) => return (Err(cancelled_build()), cleanup),
+                    Err(error) => return (Err(error), cleanup),
                 };
-                (value, cleanup)
-            })
-            .await?;
+                // An explicit file import is never a model session. Only a
+                // live typed edit can observe or refine its checked document.
+                if job["box_edit"].is_null() {
+                    let value = crate::api::run(manager.store.clone(), move |s| {
+                        s.archive_fcstd(&id, snapshot)
+                    })
+                    .await;
+                    return (value, cleanup);
+                }
+                let Some(model) = &mut grant else {
+                    return (Err(Error::missing()), cleanup);
+                };
+                let attempt = id.clone();
+                let edit = job["box_edit"].clone();
+                let checked = crate::api::run(manager.store.clone(), move |store| {
+                    let parent = {
+                        let db = store.connection()?;
+                        let row = crate::store::attempt(&db, &attempt)?;
+                        crate::fcstd::Target::bound(&db, &row)?.0
+                    };
+                    crate::snapshot::validate_box_copy(snapshot, &parent, &edit).map(Arc::new)
+                })
+                .await;
+                let draft = match checked {
+                    Ok(snapshot) => snapshot,
+                    Err(error) => return (Err(error), cleanup),
+                };
+                let decision = tokio::select! {
+                    biased;
+                    _ = cancelled(&mut cancel) => return (Err(cancelled_build()),cleanup),
+                    next = model.advance(&manager.store, draft.clone(), Subject::Document(&mut job["box_edit"]),
+                        manager.cad_worker(),scope.project.as_ref()) => next,
+                };
+                match decision {
+                    Ok(Decision::Rebuild) => continue,
+                    Ok(Decision::Finish(done)) => {
+                        let value = crate::api::run(manager.store.clone(), move |s| {
+                            if *scope.cancel.borrow() {
+                                return Err(cancelled_build());
+                            }
+                            grant.ok_or_else(Error::missing)?.archive(s, &draft, done)
+                        })
+                        .await;
+                        return (value, cleanup);
+                    }
+                    Err(error) => return (Err(error), cleanup),
+                }
+            }
+        };
+        let response = builds.register(owner, work).await?;
         response
             .await
             .map_err(|_| cleanup_pending("FCStd import did not finish"))?

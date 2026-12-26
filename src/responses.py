@@ -82,10 +82,12 @@ def source_request(data, freecad):
                           parameters=obj(**inspect_fields)))
     if "selected_box" in data:
         mm = dict(type="number", minimum=0.1, maximum=1000)
+        locked = data["selected_box"].get("field")
+        dimension = strings(locked) if locked else strings("Length", "Width", "Height")
         tools.append(dict(type="function", name="set_box_dimension", strict=True,
                           description="Copy this part with one dimension changed. Length=X, Width=Y, Height=Z. "
                                       "Keep its minimum corner. Supply current and new mm.",
-                          parameters=obj(field=strings("Length", "Width", "Height"), expected_mm=mm, value_mm=mm)))
+                          parameters=obj(field=dimension, expected_mm=mm, value_mm=mm)))
     if data.get("gap_picks"):
         eligible = data["gap_picks"]
         pick = dict(type="integer", enum=eligible)
@@ -145,7 +147,7 @@ def source_request(data, freecad):
         entry += "Section curves belong to a cut, not the original edges. "
     if "built" in data:
         entry += ("The build succeeded. model and tools refer to this draft only. Parent picks are historical. "
-                  "Check the request against actual results. Read and refine if necessary, ask to pause on this version, "
+                  "Check actual results. Refine within the allowed scope if needed, ask to pause on this version, "
                   "or reply to finish. Only the last valid draft is published. ")
         if data["built"].get("from_parent", {}).get("target_part"):
             entry += "The original target part stays locked. Leave all others unchanged. "

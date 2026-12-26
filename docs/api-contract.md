@@ -386,7 +386,7 @@ API 冻结 `managed-source-root/v1` 检查点，协调 Agent 在本次尝试目�
 
 受管源码的 `patch_and_build` 接受 1–4 处同一文件的精确替换。首次构建后，若仍有模型请求预算，项目 Worker 可继续观察已校验草稿并提出下一次修改。期间采用同一尝试、输入修订和原始父版。仅最终结果写入 `previews` 和源码提交。模型正文在 `progress` 的 `stage=model_reply`、`build_review=reply`，受预算或调用中断影响时标记 `build_review=incomplete`。
 
-普通追问继续沿用原目标。若 `source_dialogue.clarification.after_build_preview_id` 存在，回答的 `base_preview_id` 必须等于该 ID，`source_commit_id` 必须是同会话、同尝试、同修订的对应源码提交。起始选区为空，只接受这个预览的新标注。继续使用原 `clarification_of` 和问题授权。
+普通追问继续沿用原目标。若 `source_dialogue.clarification.after_build_preview_id` 存在，回答的 `base_preview_id` 必须等于该 ID，`source_commit_id` 必须是同会话、同尝试、同修订的对应源码提交。数据型 FCStd 副本保持 `fcstd_parameter` 和空提交，另核对父子归档、文件摘要及原始参数目标。起始选区为空，只接受这个预览的新标注。继续使用原 `clarification_of` 和问题授权。
 
 受管原生续改可在同一 `source_context` 下勾选 `annotation`、`edge_loop`、`section_contour` 或 `view_ink`。整圈只占一个编号，补答追加新标注不会重排。轮廓与端点只提供所选剖面的局部几何，笔迹只作画面位置提示，两者不能单独授权选择多件中的改动对象。API 核对消息、提交与几何索引。模型按冻结顺序看到从 1 开始的 `picks`，通过 `inspect_pick` 查询局部几何。只有跨工件修改才需在模型补丁中传 `target_pick`，由服务端校验并冻结，客户端不能直接写入。目标唯一时宿主自动绑定。选区跨版或无法解析时不请求模型、不发补丁。涉及至少两件时可按需指定一对计算交集和最小间隙。`measurement.volume_mm3` 为实体交集体积，`minimum_gap_mm` 为非负距离，未求出距离时为 null。API 的 `progress` 事件保留 `measured_preview_id` 和 `measurement`。后续模型请求只接收后者，模型可继续读取、追问或提交修改。见[工具契约](agent-tools.md#受管对话的工具粒度)。
 
