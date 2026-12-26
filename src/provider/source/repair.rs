@@ -254,6 +254,7 @@ impl DraftError {
             cad: None,
             candidate: None,
             work: &work,
+            inspections: Default::default(),
             measurements: Default::default(),
             permitted: Default::default(),
         };

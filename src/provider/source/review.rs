@@ -133,6 +133,7 @@ impl ReviewGrant {
         selected: Selection,
         binding: Question,
         input: &Value,
+        observations: Value,
         mut measurements: Vec<Value>,
     ) -> Self {
         let mut context = json!({});
@@ -148,7 +149,8 @@ impl ReviewGrant {
             }
         }
         if let Some(revision) = input.get("revision") {
-            context["parent"] = json!({"revision":revision});
+            context["parent"] = observations;
+            context["parent"]["revision"] = revision.clone();
             if let Some(picks) = input.get("picks") {
                 context["parent"]["picks"] = picks.clone();
             }
@@ -304,10 +306,12 @@ impl ReviewGrant {
             candidate: Some(&candidate),
             live: &live,
             work: &work,
+            inspections: Default::default(),
             measurements: Default::default(),
             permitted: Default::default(),
         };
         let result = host.execute(scope).await;
+        let prior = host.observations();
         let measurements = host.measurements.into_inner().unwrap();
         match (subject, result) {
             (
@@ -342,7 +346,9 @@ impl ReviewGrant {
                 }));
             }
         }
-        self.context["previous_draft"] = json!({"draft":self.round,"measurements":measurements});
+        self.context["previous_draft"] = prior;
+        self.context["previous_draft"]["draft"] = json!(self.round);
+        self.context["previous_draft"]["measurements"] = json!(measurements);
         Ok(Decision::Rebuild)
     }
 

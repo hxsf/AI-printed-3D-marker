@@ -777,14 +777,12 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                     input["error"] = json!({"tool":tool,"ok":false,"code":"invalid_pick","retry":"Pass one integer pick number."});
                     continue;
                 };
-                let Some(item) = picks.get(pick) else {
+                if picks.get(pick).is_none() {
                     input["error"] = json!({"tool":tool,"ok":false,"code":"unknown_pick","retry":"Use a number in picks."});
                     continue;
                 };
                 worker.publish("running", "", Some(&tool))?;
-                worker.call(Request::Inspect(pick)).await?;
-                input["geometry"][pick.to_string()] =
-                    json!({"tool":tool,"ok":true,"data":item.detail});
+                input["geometry"][pick.to_string()] = worker.call(Request::Inspect(pick)).await?;
             }
             Wire::Call { tool, arguments } if tool == "set_box_dimension" => {
                 if !matches!(work.task, Task::Imported | Task::Review)
@@ -925,6 +923,7 @@ pub(crate) async fn plan(
                 cad: cad.as_deref(),
                 candidate: None,
                 work: &work,
+                inspections: Default::default(),
                 measurements: Default::default(),
                 permitted: Default::default(),
             };
@@ -937,6 +936,7 @@ pub(crate) async fn plan(
                     selected.clone(),
                     question.clone(),
                     &work.input,
+                    host.observations(),
                     host.measurements.into_inner().unwrap(),
                 ));
             }

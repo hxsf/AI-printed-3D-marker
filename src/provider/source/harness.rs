@@ -61,12 +61,30 @@ pub(super) struct Host<'a> {
     pub work: &'a Work,
     pub candidate: Option<&'a super::review::Candidate>,
     // Keep the exact receipts returned by this host, not model paraphrases.
+    pub inspections: std::sync::Mutex<Value>,
     pub measurements: std::sync::Mutex<Vec<Value>>,
     // A project worker cannot submit a decision without authorization.
     pub permitted: AtomicBool,
 }
 
 impl Host<'_> {
+    // Carry only geometry that the model actually inspected or resumed.
+    // Source windows and patch permissions never cross a build.
+    pub(super) fn observations(&self) -> Value {
+        let mut seen = self.inspections.lock().unwrap().take();
+        if let Some(summary) = self.work.input.get("model") {
+            seen["model"] = summary.clone();
+        }
+        for key in ["parts", "geometry"] {
+            if let Some(previous) = self.work.input[key].as_object() {
+                for (number, value) in previous {
+                    seen[key][number] = value.clone();
+                }
+            }
+        }
+        seen
+    }
+
     fn publish(&self, phase: &str, text: &str, tool: Option<&str>) -> Reply<()> {
         if self
             .selected
@@ -135,6 +153,12 @@ impl Host<'_> {
                     };
                     record(json!({"input_revision":rev,"stage":"source_tool",
                         "tool":receipt["tool"],"message":message}))?;
+                    let mut seen = self.inspections.lock().unwrap();
+                    if let Request::InspectPart(number) = &req {
+                        seen["parts"][number.to_string()] = receipt.clone();
+                    } else {
+                        seen["model"] = receipt.clone();
+                    }
                     return Ok(receipt);
                 }
                 Request::Inspect(pick) => {
@@ -143,10 +167,14 @@ impl Host<'_> {
                         Some(part) => format!("已读取标注 {pick} 的几何信息 · {part}"),
                         None => format!("已读取标注 {pick} 的参考信息，未绑定工件"),
                     };
-                    return record(
+                    record(
                         json!({"input_revision":rev,"stage":"source_tool","tool":"inspect_pick",
                         "message":message}),
-                    );
+                    )?;
+                    let receipt = json!({"tool":"inspect_pick","ok":true,"data":item.detail});
+                    self.inspections.lock().unwrap()["geometry"][pick.to_string()] =
+                        receipt.clone();
+                    return Ok(receipt);
                 }
                 Request::Read {
                     path,
