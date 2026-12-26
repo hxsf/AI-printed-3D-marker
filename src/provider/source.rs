@@ -148,8 +148,8 @@ pub(crate) fn correction(
             "请从原修改消息重新选择要纠正的版本。",
         )
     };
-    let (text, tags, revision, event, prior, result): (String, Value, i64, Value, Value, Value) = db.query_row(
-        "SELECT m.text,m.attachments,c.input_revision,e.payload,p.parameters,c.parameters
+    let (text, tags, revision, event, prior, result, identity): (String, Value, i64, Value, Value, Value, Value) = db.query_row(
+        "SELECT m.text,m.attachments,c.input_revision,e.payload,p.parameters,c.parameters,b.cad_identity
          FROM previews c
          JOIN previews p ON p.id=c.base_preview_id AND p.session_id=c.session_id
          JOIN attempts a ON a.id=c.attempt_id AND a.session_id=c.session_id
@@ -170,7 +170,7 @@ pub(crate) fn correction(
             AND json_extract(i.context,'$.base_preview_id')=p.id",
         params![candidate,sid,base,commit,NATIVE_VERSION],
         |r| Ok((r.get(0)?,store::parse(r.get(1)?)?,r.get(2)?,store::parse(r.get(3)?)?,
-            store::parse(r.get(4)?)?,store::parse(r.get(5)?)?)),
+            store::parse(r.get(4)?)?,store::parse(r.get(5)?)?,store::parse(r.get(6)?)?)),
     ).optional()?.ok_or_else(stale)?;
     let mut previous = json!({"candidate_revision":revision,"request":text});
     let edit = &event["source_edit"];
@@ -187,22 +187,20 @@ pub(crate) fn correction(
             }
         }
     }
-    // Only references from this parent. Notes, views, scripts and private IDs stay local.
-    let refs = tags
-        .as_array()
-        .ok_or_else(stale)?
-        .iter()
-        .enumerate()
-        .map(|(i, tag)| {
-            let r = &tag["source"]["annotation"]["reference"];
-            if tag["preview_id"] != base || r["preview_id"] != base {
-                return Err(stale());
-            }
-            Ok(json!({"pick":i+1,"kind":r["kind"],"entity":r["entity_id"]}))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    if !refs.is_empty() {
-        previous["picks"] = json!(refs);
+    // Resolve previous picks against the parent only. These summaries cannot
+    // grant edit rights or become current inspect_pick numbers.
+    let tags = tags.as_array().ok_or_else(stale)?;
+    if !tags.is_empty() {
+        let (_, index, manifest) =
+            crate::source_edit::verified_geometry(db, base, &identity).map_err(|_| stale())?;
+        let picks = Picks::resolve(base, &index, &manifest, tags.iter()).map_err(|_| stale())?;
+        previous["picks"] = json!(
+            picks
+                .items
+                .into_iter()
+                .map(|item| item.summary)
+                .collect::<Vec<_>>()
+        );
     }
     let changes: BTreeMap<_, _> = result
         .as_object()
@@ -363,10 +361,11 @@ struct Patch {
     after: String,
 }
 
-#[derive(Deserialize)]
+// Serialize the tool fields from the same type that decodes the call.
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Inspect {
-    pick: usize,
+struct Inspect<T = usize> {
+    pick: T,
 }
 
 #[derive(Deserialize)]
@@ -502,7 +501,7 @@ fn prepare(
             .and_then(SourceGoal::read)
             .ok_or(RESTART)?;
         let project = project(store, row, &goal).map_err(|err| match err.code {
-            "source_pick" => "标注和当前版本无法对应，请在同一版重新勾选面、边或零件。",
+            "source_pick" => "标注和当前版本无法对应，请回到原版重新勾选。",
             _ => UNSUPPORTED,
         })?;
         let input = json!({"text":goal.text.take().ok_or(RESTART)?,
@@ -522,11 +521,14 @@ fn prepare(
     }
     if !picks.items.is_empty() {
         input["picks"] = json!(picks.items.iter().map(|p| &p.summary).collect::<Vec<_>>());
+        input["_inspect_fields"] = json!(Inspect {
+            pick: json!({"type":"integer","minimum":1,"maximum":picks.items.len()})
+        });
     }
     if picks.multipart() && matches!(access, Task::Source) {
         input["multipart"] = json!(true);
         if picks.owners.is_empty() {
-            input["edit_blocked"] = json!("Select a part, face or edge to edit.");
+            input["edit_blocked"] = json!("Select a part, face, edge or loop to edit.");
         }
         if picks.owners.len() > 1 {
             input["choose_target"] = json!(true);
@@ -645,7 +647,10 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                 }
             }
             Wire::Call { tool, arguments } if tool == "inspect_pick" && !picks.items.is_empty() => {
-                let Inspect { pick } = serde_json::from_str(&arguments).map_err(|_| INVALID)?;
+                let Ok(Inspect { pick }) = serde_json::from_str::<Inspect>(&arguments) else {
+                    input["error"] = json!({"tool":tool,"ok":false,"code":"invalid_pick","retry":"Pass one integer pick number."});
+                    continue;
+                };
                 let Some(item) = picks.get(pick) else {
                     input["error"] = json!({"tool":tool,"ok":false,"code":"unknown_pick","retry":"Use a number in picks."});
                     continue;

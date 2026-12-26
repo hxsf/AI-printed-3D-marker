@@ -107,9 +107,13 @@ impl Host<'_> {
                 }
                 Request::Inspect(pick) => {
                     let item = project()?.picks.get(*pick).ok_or(INVALID)?;
+                    let message = match item.part.as_deref() {
+                        Some(part) => format!("已读取标注 {pick} 的几何信息 · {part}"),
+                        None => format!("已读取标注 {pick} 的参考信息，未绑定工件"),
+                    };
                     return record(
                         json!({"input_revision":rev,"stage":"source_tool","tool":"inspect_pick",
-                        "message":format!("已读取标注 {pick} 的几何信息 · {}",item.part)}),
+                        "message":message}),
                     );
                 }
                 Request::Read {

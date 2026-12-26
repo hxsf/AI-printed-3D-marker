@@ -178,16 +178,30 @@ pub(crate) fn bind_answer(
     }
     if marks.is_empty() {
         marks.clone_from(previous);
-    } else if marks.len() < previous.len()
-        || previous.iter().zip(marks.iter()).any(|(a, b)| {
-            a["id"] != b["id"] || a["source"]["annotation"] != b["source"]["annotation"]
-        })
-    {
-        return Err(stale());
+    } else {
+        let prefix = marks.get_mut(..previous.len()).ok_or_else(stale)?;
+        for (old, new) in previous.iter().zip(prefix) {
+            let (a, b) = (&old["source"], &new["source"]);
+            if old["id"] != new["id"]
+                || old["preview_id"] != new["preview_id"]
+                || a["kind"] != b["kind"]
+                || match a["kind"].as_str() {
+                    Some("annotation") => a["annotation"] != b["annotation"],
+                    Some("edge_loop") => a["ring"] != b["ring"],
+                    _ => true,
+                }
+            {
+                return Err(stale());
+            }
+            // The original evidence owns its number, even if the camera moved.
+            new.clone_from(old);
+        }
     }
     if marks.iter().any(|m| {
-        m["source"]["kind"] != "annotation"
-            || m["preview_id"].as_str() != context.base_preview_id.as_deref()
+        !matches!(
+            m["source"]["kind"].as_str(),
+            Some("annotation" | "edge_loop")
+        ) || m["preview_id"].as_str() != context.base_preview_id.as_deref()
     }) {
         return Err(stale());
     }

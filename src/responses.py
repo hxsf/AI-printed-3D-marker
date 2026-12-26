@@ -48,7 +48,8 @@ def source_request(data, freecad):
     # The host owns the revision, file when unique, and the selection order.
     tools = []
     picks = data.get("picks", [])
-    ordinal = dict(type="integer", minimum=1, maximum=len(picks))
+    inspect_fields = data.pop("_inspect_fields", None)
+    part_pick = dict(type="integer", enum=[p["pick"] for p in picks if "part" in p])
     # Only expose observations when a later model turn can consume them.
     # The draft repair turn has no access to the project.
     if data.get("files") and data["calls_after_this"] > 0:
@@ -64,8 +65,8 @@ def source_request(data, freecad):
                           description=description, parameters=obj(**fields)))
     if picks and data["calls_after_this"] > 0:
         tools.append(dict(type="function", name="inspect_pick", strict=True,
-                          description="Read one pick: bounds, direction and round geometry when known. CAD XYZ in mm.",
-                          parameters=obj(pick=ordinal)))
+                          description="Read one numbered pick. CAD XYZ in mm. A loop includes its perimeter and boundaries.",
+                          parameters=obj(**inspect_fields)))
     if "selected_box" in data:
         mm = dict(type="number", minimum=0.1, maximum=1000)
         tools.append(dict(type="function", name="set_box_dimension", strict=True,
@@ -82,17 +83,17 @@ def source_request(data, freecad):
                                        ("Choose two different gap_picks." if choose else "Both picks are bound.")),
                           parameters=obj(first_pick=pick, second_pick=pick) if choose else obj()))
     if data.get("can_measure"):
-        choose = len({p["part"] for p in picks}) > 2
+        choose = len({p["part"] for p in picks if "part" in p}) > 2
         tools.append(dict(type="function", name="check_interference", strict=True,
                           description=("Measure common volume (mm³) and minimum gap (mm) on this revision. " +
                                        ("Pick two different parts by number." if choose else "Both parts are bound.")),
-                          parameters=obj(first_pick=ordinal, second_pick=ordinal) if choose else obj()))
+                          parameters=obj(first_pick=part_pick, second_pick=part_pick) if choose else obj()))
     if "read" in data and not data.get("imported") and "edit_blocked" not in data:
         fields = dict(before=dict(type="string"), after=dict(type="string"))
         if freecad and "build_error" not in data:
             fields["intent"] = dict(type="string", description="Intended change in the user's language, one short sentence. Empty if unclear.")
         if data.get("choose_target"):
-            fields["target_pick"] = dict(ordinal, description="Pick on the one part to change. Other parts stay fixed.")
+            fields["target_pick"] = dict(part_pick, description="Pick on the one part to change. Other parts stay fixed.")
         tools.append(dict(type="function", name="patch_and_build", strict=True,
                           description="Replace one unique exact fragment from read.lines. Build a child preview.",
                           parameters=obj(**fields)))

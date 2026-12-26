@@ -19,7 +19,7 @@ pub(super) fn eligible_elements(picks: &Picks) -> Vec<usize> {
         .iter()
         .enumerate()
         .filter_map(|(index, pick)| {
-            let key = &pick.reference;
+            let key = pick.reference.as_ref()?;
             (key.kind != EntityKind::Part && seen.insert((&key.kind, &key.entity_id)))
                 .then_some(index + 1)
         })
@@ -49,7 +49,10 @@ pub(super) async fn gap(
     let [a, b] = pair;
     let left = project.picks.get(a).ok_or(RESTART)?;
     let right = project.picks.get(b).ok_or(RESTART)?;
-    let references = [left.reference.clone(), right.reference.clone()];
+    let references = [
+        left.reference.clone().ok_or(RESTART)?,
+        right.reference.clone().ok_or(RESTART)?,
+    ];
     let checked = cad
         .model_query(
             store.clone(),
@@ -79,7 +82,9 @@ pub(super) async fn gap(
     };
     let message = format!(
         "修订 {} · 标注 {a}（{}）与 {b}（{}）的最短距离为 {display} mm{note}",
-        project.revision, left.part, right.part
+        project.revision,
+        left.part.as_deref().ok_or(RESTART)?,
+        right.part.as_deref().ok_or(RESTART)?
     );
     let receipt = json!({"tool":"measure_gap","ok":true,"revision":project.revision,
         "picks":pair,"distance_mm":mm,"points_mm":result["points_mm"]});
@@ -94,8 +99,8 @@ pub(super) fn owners(picks: &Picks, arguments: &str) -> Option<[String; 2]> {
             .then(|| [a.clone(), b.clone()]);
     }
     let pair: Pair = serde_json::from_str(arguments).ok()?;
-    let a = &picks.get(pair.first_pick)?.part;
-    let b = &picks.get(pair.second_pick)?.part;
+    let a = picks.get(pair.first_pick)?.part.as_ref()?;
+    let b = picks.get(pair.second_pick)?.part.as_ref()?;
     (a != b).then(|| [a.clone(), b.clone()])
 }
 

@@ -1,4 +1,6 @@
 //! Bounded source mutations shared by the trusted Agent and the API.
+mod picks;
+
 use crate::{
     contract::{GeometryReference, ParameterEdit},
     snapshot::safe_name,
@@ -484,14 +486,18 @@ pub(crate) fn verified_geometry(
 }
 
 fn unresolved_pick() -> Error {
-    Error::new(422, "source_pick", "请在所选版本上重新勾选面、边或零件。")
+    Error::new(
+        422,
+        "source_pick",
+        "标注和所选版本不匹配，请回到原版重新勾选。",
+    )
 }
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Pick {
-    // Original session-scoped locator. Never expose it as a model argument.
-    pub reference: GeometryReference,
-    pub part: String,
+    // Only a directly picked entity can be used for element-to-element distance.
+    pub reference: Option<GeometryReference>,
+    pub part: Option<String>,
     pub summary: Value,
     pub detail: Value,
 }
@@ -526,7 +532,7 @@ impl Picks {
         )
     }
 
-    fn resolve<'a>(
+    pub(crate) fn resolve<'a>(
         preview: &str,
         index: &Value,
         manifest: &Value,
@@ -570,8 +576,10 @@ impl Picks {
         let mut items = Vec::new();
         for (i, tag) in tags.enumerate() {
             let pick = resolve_pick(i + 1, tag, preview, index, manifest, &parts)?;
-            if !owners.contains(&pick.part) {
-                owners.push(pick.part.clone());
+            if let Some(part) = &pick.part
+                && !owners.contains(part)
+            {
+                owners.push(part.clone());
             }
             items.push(pick);
         }
@@ -598,10 +606,10 @@ impl Picks {
                 .ok_or_else(unresolved_pick)?;
             return Ok(Some(SelectedPart {
                 parts: self.parts.clone(),
-                part_id: item.part.clone(),
+                part_id: item.part.clone().ok_or_else(unresolved_pick)?,
             }));
         }
-        if number.is_some() {
+        if number.is_some() || (!self.items.is_empty() && self.owners.is_empty()) {
             return Err(unresolved_pick());
         }
         if !self.multipart() {
@@ -620,14 +628,19 @@ impl Picks {
 // A part can be selected even without a feature tree. Use the bounds of
 // all its indexed faces, never the overall assembly or an adjacent part.
 fn part_bounds(index: &Value, part: &str) -> Option<Value> {
+    bounds(
+        index["faces"]
+            .as_array()?
+            .iter()
+            .filter(|face| face["reference"]["part_id"] == part),
+    )
+}
+
+fn bounds<'a>(rows: impl Iterator<Item = &'a Value>) -> Option<Value> {
     let mut low = [f64::INFINITY; 3];
     let mut high = [f64::NEG_INFINITY; 3];
-    for face in index["faces"]
-        .as_array()?
-        .iter()
-        .filter(|face| face["reference"]["part_id"] == part)
-    {
-        let bbox = &face["description"]["bbox_mm"];
+    for row in rows {
+        let bbox = &row["description"]["bbox_mm"];
         let min = serde_json::from_value::<[f64; 3]>(bbox["min"].clone()).ok()?;
         let max = serde_json::from_value::<[f64; 3]>(bbox["max"].clone()).ok()?;
         for axis in 0..3 {
@@ -649,11 +662,17 @@ fn resolve_pick(
     manifest: &Value,
     parts: &[String],
 ) -> Result<Pick> {
-    let reference = &tag["source"]["annotation"]["reference"];
-    if tag["source"]["kind"] != "annotation"
-        || tag["preview_id"] != preview
-        || reference["preview_id"] != preview
-    {
+    if tag["preview_id"] != preview {
+        return Err(unresolved_pick());
+    }
+    let source = &tag["source"];
+    match source["kind"].as_str() {
+        Some("edge_loop") => return picks::edge_loop(n, &source["ring"], index, parts),
+        Some("annotation") => {}
+        _ => return Err(unresolved_pick()),
+    }
+    let reference = &source["annotation"]["reference"];
+    if reference["preview_id"] != preview {
         return Err(unresolved_pick());
     }
     let entity = reference["entity_id"]
@@ -781,8 +800,8 @@ fn resolve_pick(
         detail["part_length_mm"] = json!({(driver):value});
     }
     Ok(Pick {
-        reference: serde_json::from_value(reference.clone()).map_err(|_| unresolved_pick())?,
-        part: part.into(),
+        reference: Some(serde_json::from_value(reference.clone()).map_err(|_| unresolved_pick())?),
+        part: Some(part.into()),
         summary,
         detail,
     })

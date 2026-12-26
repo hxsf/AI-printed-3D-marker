@@ -28,7 +28,7 @@ pub(crate) struct Target {
 }
 
 fn invalid() -> Error {
-    Error::reference("请打开导入的 FreeCAD 修订，勾选同一版的面、边或工件。")
+    Error::reference("请打开导入的 FreeCAD 修订，重新勾选同版标注。")
 }
 
 impl Target {
