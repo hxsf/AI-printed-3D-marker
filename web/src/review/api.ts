@@ -139,6 +139,26 @@ export interface SessionReview extends SessionSource {
 
 export interface ReviewProject { project: string; sessions: SessionReview[] }
 
+// A question may follow a successful build. Only its owning message can
+// expose that specific result while the turn remains open for an answer.
+export function archivedAttempt(session: SessionReview, preview: Preview, messageId?: number) {
+  const run = session.attempts[preview.attempt_id]
+  if (!run || run.id !== preview.attempt_id || run.session_id !== session.id ||
+      preview.session_id !== session.id || run.input_revision !== preview.input_revision ||
+      run.base_preview_id !== preview.base_preview_id) return
+  if (run.state === 'completed') return run
+  const question = run.source_dialogue?.clarification
+  if (run.state !== 'awaiting_input' || !messageId || run.source_dialogue?.message_id !== messageId ||
+      question?.need !== 'source_question' || question.after_build_preview_id !== preview.id ||
+      session.status.id !== session.id || !preview.model_uid || preview.model_uid !== session.status.model_uid ||
+      preview.binding_status !== 'bound' || !preview.snapshot || !preview.cad_identity) return
+  if (preview.base_preview_id !== null && !session.previews.some(parent =>
+    parent.id === preview.base_preview_id && parent.session_id === session.id &&
+    parent.model_uid === preview.model_uid && parent.input_revision < preview.input_revision &&
+    parent.binding_status === 'bound' && parent.snapshot && parent.cad_identity)) return
+  return run
+}
+
 export class RequestError extends Error {
   constructor(readonly code: string, message: string, readonly status?: number, readonly activeSessionId?: string) {
     super(message)

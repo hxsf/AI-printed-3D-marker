@@ -1,22 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
 import { Download } from 'lucide-react'
-import { archiveContextAvailable, archiveContextMessage, assetUrl, loadVerifiedArtifact, sameIdentity } from './api'
+import { archivedAttempt, archiveContextAvailable, archiveContextMessage, assetUrl, loadVerifiedArtifact, sameIdentity } from './api'
 import type { Preview, SessionReview } from './api'
 import { saveStep } from './messageFiles'
 
 // A finished Worker archive is distinct from an uploaded STEP attachment
 // or a frozen import. Never derive a file from the active tab or from the
 // session's newest version.
-function stepTarget(session: SessionReview | undefined, preview: Preview, managedParent?: Preview | null) {
-  const build = session?.attempts[preview.attempt_id]
+function stepTarget(session: SessionReview | undefined, preview: Preview, managedParent?: Preview | null, messageId?: number) {
+  const build = session && archivedAttempt(session, preview, messageId)
   const identity = preview.cad_identity
   const snapshot = preview.snapshot
   if (!session || !snapshot || !identity || preview.binding_status !== 'bound' ||
       !preview.source_commit_id || preview.session_id !== session.id || !preview.model_uid ||
-      preview.model_uid !== session.status.model_uid ||
-      !build || build.id !== preview.attempt_id || build.session_id !== session.id ||
-      build.state !== 'completed' ||
-      build.input_revision !== preview.input_revision || build.base_preview_id !== preview.base_preview_id) return
+      preview.model_uid !== session.status.model_uid || !build) return
   const parent = preview.base_preview_id === null ? null : session.previews.find(p =>
     p.id === preview.base_preview_id && p.session_id === session.id && p.binding_status === 'bound' &&
     p.cad_identity?.model_uid === identity.model_uid && p.input_revision < preview.input_revision)
@@ -43,8 +40,10 @@ function stepTarget(session: SessionReview | undefined, preview: Preview, manage
   return { identity, step, parentId: parent?.cad_identity?.preview_id ?? null }
 }
 
-export function StepDownload({ session, preview, managedParent }: { session?: SessionReview; preview: Preview; managedParent?: Preview | null }) {
-  const target = stepTarget(session, preview, managedParent)
+export function StepDownload({ session, preview, managedParent, messageId }: {
+  session?: SessionReview; preview: Preview; managedParent?: Preview | null; messageId?: number
+}) {
+  const target = stepTarget(session, preview, managedParent, messageId)
   const active = useRef<AbortController | null>(null)
   const [state, setState] = useState<'ready' | 'checking' | 'saved' | 'error'>('ready')
   useEffect(() => () => { active.current?.abort() }, [preview.id, preview.snapshot?.manifest_sha256])

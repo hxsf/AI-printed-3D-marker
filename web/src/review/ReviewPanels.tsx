@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import { Check, Download, FileText, GitCommitHorizontal, GitCompare, Paperclip, Send, X } from 'lucide-react'
 import type { Annotation, Preview, SessionReview } from './api'
-import { assetUrl, matchesAcceptance, previewSourcePath } from './api'
+import { archivedAttempt, assetUrl, matchesAcceptance, previewSourcePath } from './api'
 import { elementName, previewName } from './names'
 import { IconButton } from '../workbench/controls'
 import { modelingHint, useRuntime } from './runtime'
@@ -156,9 +156,9 @@ function BoxCopy({ session, message, preview }: { session?: SessionReview; messa
   const parent = session?.previews.find(p => p.id === preview.base_preview_id)
   const file = assetUrl(preview, 'model.FCStd')
   if (!session || !parent || !file || dispatch?.status !== 'accepted' || dispatch.decision !== 'fcstd_parameter' ||
-      dispatch.attempt_id !== preview.attempt_id || session.attempts[preview.attempt_id]?.state !== 'completed' ||
+      dispatch.attempt_id !== preview.attempt_id || !archivedAttempt(session, preview, message.id) ||
       source?.base_preview_id !== parent.id || dispatch.base_preview_id !== parent.id ||
-      source.source_commit_id !== null || preview.input_revision !== source.expected_input_revision + 1 ||
+      source.source_commit_id !== null || dispatch.source_commit_id !== null || preview.input_revision !== source.expected_input_revision + 1 ||
       session.id !== message.session_id || [preview, parent].some(p => p.session_id !== session.id ||
         p.cad_identity?.version !== 'fcstd-frozen-v1' || p.binding_status !== 'bound' || p.source_commit_id)) return null
   const changes = Object.entries(preview.parameters?.boxes ?? {}).flatMap(([id, box]) => {
@@ -185,9 +185,9 @@ function ManagedSourceArchive({ session, message, preview, openDiff, correct, th
       dispatch.attempt_id !== preview.attempt_id || preview.base_preview_id !== source.base_preview_id ||
       dispatch.base_preview_id !== source.base_preview_id || dispatch.source_commit_id !== source.source_commit_id ||
       preview.input_revision !== source.expected_input_revision + 1 || preview.binding_status !== 'bound') return null
-  const run = session.attempts[preview.attempt_id]
-  if (run?.state !== 'completed' || run.archived_worker_build === true || run.base_preview_id !== source.base_preview_id ||
-      run.input_revision !== preview.input_revision) return null
+  const run = archivedAttempt(session, preview, message.id)
+  if (!run || run.archived_worker_build === true ||
+      (run.state === 'awaiting_input' && dispatch.decision !== 'provider_source')) return null
   const native = nativeSource(preview)
   const model = assetUrl(preview, 'source/model.py')
   if (dispatch.decision === 'freecad_file') {
@@ -223,7 +223,7 @@ function ManagedSourceArchive({ session, message, preview, openDiff, correct, th
       {editable && parent && <>系统确认 · 修订 {parent.input_revision} → {preview.input_revision}
         {edit?.target_part && <> · {edit.target_part}</>}{edit?.target_pick && <> · 标注 {edit.target_pick}</>}<br/></>}
       {(change || volumes.length > 0) && <><strong>实际变化 · {[change, ...volumes].filter(Boolean).join(' · ')}</strong><br/></>}
-      {editable && parent && correct && (savedPicksMatch(parent, message.attachments)
+      {run.state === 'completed' && editable && parent && correct && (savedPicksMatch(parent, message.attachments)
         ? <button type="button" className="review-action" onClick={() => correct(message, preview, parent)}>纠正这次修改</button>
         : <small>原标注与父版不匹配，请回到父版重新标注。</small>)}
       {parent && openDiff && <button className="review-action" type="button" onClick={() => openDiff(preview, parent)}>
@@ -234,7 +234,7 @@ function ManagedSourceArchive({ session, message, preview, openDiff, correct, th
       <a href={previewSourcePath(preview.id)} target="_blank" rel="noreferrer">查看源码清单</a>
       {model && <> · <a href={model} download="model.py">下载 model.py</a></>}
     </div>
-    <StepDownload session={session} preview={preview} managedParent={parent}/>
+    <StepDownload session={session} preview={preview} managedParent={parent} messageId={message.id}/>
   </>
 }
 
