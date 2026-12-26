@@ -79,6 +79,14 @@ COPY --chmod=644 deploy/project-manager.py deploy/worker_slice.py /app/deploy/
 COPY --chmod=644 slicer/bambu_job.py /app/slicer/
 # COPY can create the parent with file permissions. Check traversal as the actual Worker.
 RUN chmod 0755 /app/slicer
+# FreeCAD resolves the runner's home with getpwuid() even when HOME is set.
+# Give this account a private, ephemeral home on the container's /tmp.
+RUN groupadd --gid 65532 marker-cad \
+    && useradd --uid 65532 --gid 65532 --no-create-home --no-log-init \
+        --home-dir /tmp --shell /usr/sbin/nologin marker-cad
+USER 65532:65532
+RUN --mount=type=tmpfs,target=/tmp \
+    HOME=/tmp /usr/bin/python3 -I -B -c 'import sys; sys.path.insert(0,"/usr/lib/freecad/lib"); import FreeCAD, Part; FreeCAD.newDocument().addObject("Part::Box", "Body")'
 USER 10001:10001
 RUN docker --version && python -I -B -c 'import runpy; runpy.run_path("/app/deploy/project-manager.py")["Manager"]; runpy.run_path("/app/deploy/worker_slice.py")["SliceLane"]; runpy.run_path("/app/slicer/bambu_job.py")["check_runtime"]' \
     && test -w /slice && test -x /slice && test -w /work && test -x /work

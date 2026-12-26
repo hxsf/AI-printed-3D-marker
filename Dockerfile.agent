@@ -25,8 +25,15 @@ RUN --mount=from=agent-files,target=/build \
     && rm -rf /var/lib/apt/lists/* \
     && install -m 0755 /build/cad-agent /usr/local/bin/cad-agent \
     && cp -a /build/cad_samples /app/ \
-    && /usr/bin/python3 -I -B -c 'import sys; sys.path.insert(0,"/usr/lib/freecad/lib"); import FreeCAD, Part' \
     && python -B -c 'import cadquery'
+# FreeCAD resolves the runner's home with getpwuid() even when HOME is set.
+# Give this account a private, ephemeral home on the container's /tmp.
+RUN groupadd --gid 65532 marker-cad \
+    && useradd --uid 65532 --gid 65532 --no-create-home --no-log-init \
+        --home-dir /tmp --shell /usr/sbin/nologin marker-cad
+USER 65532:65532
+RUN --mount=type=tmpfs,target=/tmp \
+    HOME=/tmp /usr/bin/python3 -I -B -c 'import sys; sys.path.insert(0,"/usr/lib/freecad/lib"); import FreeCAD, Part; FreeCAD.newDocument().addObject("Part::Box", "Body")'
 ENTRYPOINT ["/usr/local/bin/cad-agent"]
 
 FROM agent AS release
