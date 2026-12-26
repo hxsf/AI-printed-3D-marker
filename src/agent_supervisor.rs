@@ -1620,7 +1620,7 @@ impl AgentSupervisor {
                 true,
             )?;
             let data = if let Some(edit) = attempt.get("box_edit") {
-                let (parent, _) = crate::fcstd_box::Target::bound(&db, &a)?;
+                let (parent, ..) = crate::fcstd::Target::bound(&db, &a)?;
                 parent.expected_parameters(edit)?;
                 parent.bytes
             } else {

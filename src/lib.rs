@@ -3,7 +3,7 @@ pub mod api;
 mod cad_review;
 pub mod contract;
 mod conversation;
-mod fcstd_box;
+mod fcstd;
 mod feedback;
 mod feedback_actions;
 mod feedback_archive;

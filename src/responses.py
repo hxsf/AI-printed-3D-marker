@@ -152,19 +152,6 @@ def source_root_request(data):
 
 
 def source_request(data, freecad):
-    if "selected_box" in data:
-        mm = dict(type="number", minimum=0.1, maximum=1000)
-        return dict(
-            tools=[ask_tool(), dict(type="function", name="set_box_dimension", strict=True,
-                        description="Change one selected Part::Box dimension in a new copy, in mm.",
-                        parameters=obj(field=strings("Length", "Width", "Height"), expected_mm=mm,
-                                       value_mm=mm))],
-            tool_choice="auto", parallel_tool_calls=False,
-            instructions=("Only this selected box is available. Length=X, Width=Y, Height=Z, fixed minimum corner. "
-                          "For an explicit change, copy the old value and give one absolute target. "
-                          "Answer questions from data. Use ask to clarify. Explain unsupported changes. "
-                          "Never claim an edit has already run."),
-            input=json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")))
     # The host owns the revision, file when unique, and the selection order.
     tools = []
     picks = data.get("picks", [])
@@ -182,10 +169,16 @@ def source_request(data, freecad):
             description += " For search use 1..model_lines. Returns nearby lines, up to 4 KiB."
         tools.append(dict(type="function", name="read_source", strict=True,
                           description=description, parameters=obj(**fields)))
-        if picks:
-            tools.append(dict(type="function", name="inspect_pick", strict=True,
-                              description="Read one pick: bounds, direction and round geometry when known. CAD XYZ in mm.",
-                              parameters=obj(pick=ordinal)))
+    if picks and data["calls_after_this"] > 0:
+        tools.append(dict(type="function", name="inspect_pick", strict=True,
+                          description="Read one pick: bounds, direction and round geometry when known. CAD XYZ in mm.",
+                          parameters=obj(pick=ordinal)))
+    if "selected_box" in data:
+        mm = dict(type="number", minimum=0.1, maximum=1000)
+        tools.append(dict(type="function", name="set_box_dimension", strict=True,
+                          description="Copy this part with one dimension changed. Length=X, Width=Y, Height=Z. "
+                                      "Keep its minimum corner. Supply current and new mm.",
+                          parameters=obj(field=strings("Length", "Width", "Height"), expected_mm=mm, value_mm=mm)))
     if data.get("gap_picks"):
         eligible = data["gap_picks"]
         pick = dict(type="integer", enum=eligible)
@@ -201,7 +194,7 @@ def source_request(data, freecad):
                           description=("Measure common volume (mm³) and minimum gap (mm) on this revision. " +
                                        ("Pick two different parts by number." if choose else "Both parts are bound.")),
                           parameters=obj(first_pick=ordinal, second_pick=ordinal) if choose else obj()))
-    if "read" in data and "edit_blocked" not in data:
+    if "read" in data and not data.get("imported") and "edit_blocked" not in data:
         fields = dict(before=dict(type="string"), after=dict(type="string"))
         if freecad and "build_error" not in data:
             fields["intent"] = dict(type="string", description="Intended change in the user's language, one short sentence. Empty if unclear.")
@@ -220,8 +213,13 @@ def source_request(data, freecad):
                           "No files, network or processes. If unsure, decline without patching."),
             input=json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")))
     tools.insert(0, ask_tool())
-    entry = ("FreeCAD make_model(doc). Keep editable features, links and one solid per part. "
-             if freecad else "CadQuery make_model(variant). Keep one solid. ")
+    if data.get("imported"):
+        entry = ("Archived FCStd. Only selected_box can be resized in a copy. "
+                 if "selected_box" in data else "Archived FCStd. Read-only geometry. ")
+    elif freecad:
+        entry = "FreeCAD make_model(doc). Keep editable features, links and one solid per part. "
+    else:
+        entry = "CadQuery make_model(variant). Keep one solid. "
     if data.get("multipart"):
         entry += "Preserve part names and order. Change only one selected part. "
     if "redo" in data:

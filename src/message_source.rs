@@ -327,14 +327,14 @@ pub(crate) fn accept_managed(
         if admission.blocked || admission.busy {
             return Err(Error::new(409, "agent_busy", "请等待当前任务结束。"));
         }
-        crate::fcstd_box::Target::read(conn, sid, base, &record["attachments"])?;
+        crate::fcstd::Target::read(conn, sid, base, &record["attachments"])?;
         let accepted = store.start_attempt_in(
             conn,
             sid,
             StartAttempt {
                 expected_input_revision: context.expected_input_revision,
                 base_preview_id: Some(base.into()),
-                goal: crate::fcstd_box::GOAL.into(),
+                goal: crate::fcstd::GOAL.into(),
             },
             true,
         )?;

@@ -116,9 +116,18 @@ def measure_circle(snapshot, reference):
 
 def interference(directory, left, right):
     manifest, index, shape = load_snapshot(directory)
-    names = [part["tip"] for part in manifest["native"]["parts"]]
-    if names != index["parts"] or left == right or index["units"] != "mm":
-        raise ValueError("Invalid native part selection")
+    # load_snapshot checks this order against BREP face and edge ownership.
+    # FCStd label maps may be sorted on disk and labels need not be unique.
+    names = index.get("parts", [])
+    if left == right or left not in names or right not in names or index["units"] != "mm":
+        raise ValueError("Invalid FreeCAD part selection")
+    if manifest["identity"]["version"] == "fcstd-frozen-v1":
+        labels = manifest["parameters"]["part_labels"]
+        if (manifest["source"]["kind"] != "frozen_fcstd"
+                or not isinstance(labels, dict) or labels.keys() != set(names)):
+            raise ValueError("FCStd part inventory does not match the archived geometry")
+    elif names != [part["tip"] for part in manifest["native"]["parts"]]:
+        raise ValueError("Native part order does not match the archived geometry")
     solids = dict(zip(names, shape.Solids(), strict=True))
     common = BRepAlgoAPI_Common(solids[left].wrapped, solids[right].wrapped)
     if not common.IsDone() or common.Shape().IsNull():

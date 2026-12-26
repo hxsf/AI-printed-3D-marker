@@ -699,9 +699,10 @@ flowchart LR
     Doc -->|明确只读导入 · 工作台口令 · 空白修订 0| Import["201 · fcstd_import · 绑定消息附件"]
     Import -->|隔离读取缓存实体并核对原件| Baseline["只读修订 1 · 可预览和下载"]
     Import -->|不支持或校验失败| NoModel["保留原附件，不创建预览"]
-    Baseline -->|已识别独立长方体 · 单标注 · 受管设置| Param["201 · fcstd_parameter · 冻结父版与唯一工件"]
+    Baseline -->|同版标注 · 受管设置| Param["201 · fcstd_parameter · 冻结父版与所选几何"]
+    Param -->|按需查标注、间距或干涉| Param
     Param -->|模型答复或无效提案| Done
-    Param -->|旧值与目标通过校验| Copy["隔离执行原生单属性重算"]
+    Param -->|已核实独立长方体 · 唯一目标件 · 旧值与目标通过校验| Copy["隔离执行原生单属性重算"]
     Copy -->|回读一致| Child["新增 FCStd 子版和网格 · 保留父版"]
     Copy -->|校验失败| F
     F["暂存 model.py"] -->|普通发送| Saved["仅保存附件"]

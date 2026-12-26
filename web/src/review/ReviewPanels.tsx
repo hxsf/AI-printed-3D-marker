@@ -266,9 +266,10 @@ function FrozenFcstd({ message, preview }: { message: Message; preview: Preview 
   })
   return <div className="conversation-reply" data-fcstd-preview={preview.id}>
     <strong>FreeCAD 只读基线 · 修订 {preview.input_revision}</strong><br/>
-    {parts.join('、')}<br/>点击上方附件可下载原件。{preview.parameters?.boxes
-      ? '已识别独立长方体。打开预览，勾选一条面或边标注，发送要修改的长、宽或高。副本保留工件名称、尺寸和位置，不复制视图或文档元数据。'
-      : '仅显示文件中已保存的实体，本版不支持修改。'}
+    {parts.join('、')}<br/>点击上方附件可下载原件。打开预览，勾选面、边或零件标注，可向模型询问几何信息。
+    {Object.keys(preview.parameters?.boxes ?? {}).length > 0
+      ? '只选同一件已识别的独立长方体时，还可改长、宽或高。副本保留工件名称、尺寸和位置，不复制视图或文档元数据。'
+      : '本版仅支持只读检查。'}
   </div>
 }
 
@@ -446,18 +447,24 @@ export function Conversation({
   const replyLocked = sourceAsk && !ordinary?.managed
   const answerError = binding && answerProblem(binding, draft)
   const waiting = sourceAsk && (!onOriginal || replyLocked || Boolean(answerError))
-  const boxPick = checked.length === 1 && 'annotation' in checked[0] && ordinary?.managed
-    ? checked[0].annotation.reference : undefined
   const editContext = !draft.pending && !status?.sending && !historyError && !readError && !draft.file?.checked &&
     ordinary && proposalContext()
   const nativeBase = editContext && session?.previews.find(p => p.id === editContext.base_preview_id &&
     p.source_commit_id === editContext.source_commit_id && p.session_id === session.id && nativeSource(p))
-  const boxBase = editContext && session?.previews.find(p => p.id === editContext.base_preview_id &&
-    p.cad_identity?.version === 'fcstd-frozen-v1' && p.parameters?.boxes && p.session_id === session.id)
-  const boxName = boxBase && boxPick?.preview_id === boxBase.id ? boxPick.entity_id.split('/')[0] : undefined
-  const selectedBox = boxBase && boxName && boxBase.parameters?.boxes?.[boxName]
-  const refs = nativeBase ? checkedReferences(nativeBase, checked) : undefined
+  const importedBase = ordinary?.managed && editContext && editContext.source_commit_id === null &&
+    session?.previews.find(p => p.id === editContext.base_preview_id && p.session_id === session.id &&
+      p.binding_status === 'bound' && !p.source_commit_id && p.cad_identity?.version === 'fcstd-frozen-v1')
+  const pickedBase = nativeBase || importedBase
+  const refs = pickedBase ? checkedReferences(pickedBase, checked) : undefined
   const owners = new Set(refs?.map(ref => ref.entity_id.split('/')[0]))
+  if (importedBase && onOriginal && binding?.decision === 'fcstd_parameter') {
+    for (const { source } of binding.original.attachments) {
+      if (source.kind === 'annotation') owners.add(source.annotation.reference.entity_id.split('/')[0])
+    }
+  }
+  const boxes = importedBase ? importedBase.parameters?.boxes : undefined
+  const boxName = owners.size === 1 ? [...owners][0] : undefined
+  const selectedBox = boxes && boxName && Object.hasOwn(boxes, boxName) ? boxes[boxName] : undefined
   const multipart = nativeBase && nativeBase.geometry_refs.filter(ref => ref.kind === 'part').length > 1
   const newest = messages.at(-1)?.id
   const blocked = Boolean(draft.pending || status?.sending || historyError || readError)
@@ -708,7 +715,7 @@ export function Conversation({
           <IconButton type="button" label={`移除文件 ${fileName}`} onClick={() => selectFile()}><X size={13}/></IconButton>
         </div>}
         <textarea ref={composer} rows={2} value={draft.message} aria-label="对话草稿" disabled={!session}
-          placeholder={sourceAsk ? parent && binding?.decision === 'provider_source'
+          placeholder={sourceAsk ? parent
             ? '直接补答或勾选新标注，原标注会保留…' : '直接回答上方追问…'
             : correction ? '补充哪里需要改，可以重新勾选标注…' : localInitial && !activeProvider() && !draft.file?.checked
             ? localInitial.clarification_of ? '补充上方所问尺寸（毫米）…' : '做方垫片，或做一块板，顶面居中开一个矩形盲槽…'
@@ -773,10 +780,11 @@ export function Conversation({
         已退出补答，不沿用原追问和标注。
         <button type="button" onClick={() => changeDraft(value => ({ ...value, separateRequest: undefined }))}>恢复补答</button>
       </small>}
-      {!sourceAsk && boxBase && <small className="compose-status" data-box-base={boxBase.id}>
-        FreeCAD 修订 {boxBase.input_revision} · {selectedBox
-          ? <>{boxName} · 长 × 宽 × 高 {selectedBox.Length} × {selectedBox.Width} × {selectedBox.Height} mm · 单改一项，另存副本</>
-          : '请勾选本版一个长方体的面或边标注，才能修改副本'}
+      {importedBase && <small className="compose-status" data-box-base={importedBase.id}>
+        FreeCAD 修订 {importedBase.input_revision} · {!refs ? '请只勾选本版的面、边或零件标注'
+          : !owners.size ? '未勾选标注，发送仅保存消息。勾选后可询问模型。'
+          : selectedBox ? <>{boxName} · 长 × 宽 × 高 {selectedBox.Length} × {selectedBox.Width} × {selectedBox.Height} mm · 可检查或单改一项，另存副本</>
+          : <>{[...owners].join('、')} · 只读几何检查</>}
       </small>}
       {correction && <small className="compose-status" role="status">
         {redoCandidate && redoParent ? <>纠正修订 {redoCandidate.input_revision} · 从父版 {redoParent.input_revision} 重改，保留原候选。

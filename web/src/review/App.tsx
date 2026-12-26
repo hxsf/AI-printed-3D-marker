@@ -610,7 +610,7 @@ export function App() {
     const preview = view.preview
     if (preview.binding_status !== 'bound') return null
     if (view.kind === 'model' && !view.draftId && preview.cad_identity?.version === 'fcstd-frozen-v1' &&
-        !preview.source_commit_id && preview.parameters?.boxes) {
+        !preview.source_commit_id) {
       return { base_preview_id: preview.id, source_commit_id: null }
     }
     if (!preview.source_commit_id) return null
@@ -661,6 +661,7 @@ export function App() {
     // A comparison/section is only evidence. Redo must start on the visible original model.
     if (conversation.draft.correction && (current?.id !== selected || current?.kind !== 'model' ||
         current.preview.id !== conversation.draft.correction.parent)) return undefined
+    if (!target && current?.preview.cad_identity?.version === 'fcstd-frozen-v1') return undefined
     if (target?.source_commit_id === null &&
         (!activeProvider()?.managed || current?.preview.id !== target.base_preview_id)) return undefined
     // A deliberately opened washer can use the local diameter shortcut even

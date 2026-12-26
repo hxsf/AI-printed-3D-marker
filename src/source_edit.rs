@@ -585,6 +585,18 @@ impl Picks {
                     .to_owned(),
             ]
         };
+        Self::from_geometry(preview, index, manifest, tags, parts)
+    }
+
+    // Source and data-only imports use the same per-element reference checks.
+    // The caller verifies the part inventory against the corresponding archive.
+    pub(crate) fn from_geometry<'a>(
+        preview: &str,
+        index: &Value,
+        manifest: &Value,
+        tags: impl Iterator<Item = &'a Value>,
+        parts: Vec<String>,
+    ) -> Result<Self> {
         let mut owners = Vec::new();
         let mut items = Vec::new();
         for (i, tag) in tags.enumerate() {
@@ -636,6 +648,30 @@ impl Picks {
 
 // Resolve IDs solely inside the archived index. Only typed geometry leaves
 // the host, never the annotation text, view, raw topology or project paths.
+// A part can be selected even without a feature tree. Use the bounds of
+// all its indexed faces, never the overall assembly or an adjacent part.
+fn part_bounds(index: &Value, part: &str) -> Option<Value> {
+    let mut low = [f64::INFINITY; 3];
+    let mut high = [f64::NEG_INFINITY; 3];
+    for face in index["faces"]
+        .as_array()?
+        .iter()
+        .filter(|face| face["reference"]["part_id"] == part)
+    {
+        let bbox = &face["description"]["bbox_mm"];
+        let min = serde_json::from_value::<[f64; 3]>(bbox["min"].clone()).ok()?;
+        let max = serde_json::from_value::<[f64; 3]>(bbox["max"].clone()).ok()?;
+        for axis in 0..3 {
+            if min[axis] > max[axis] {
+                return None;
+            }
+            low[axis] = low[axis].min(min[axis]);
+            high[axis] = high[axis].max(max[axis]);
+        }
+    }
+    low[0].is_finite().then(|| json!({"min":low,"max":high}))
+}
+
 fn resolve_pick(
     n: usize,
     tag: &Value,
@@ -748,6 +784,8 @@ fn resolve_pick(
         {
             detail["lengths_mm"] = json!({(key):r});
         }
+    } else if let Some(bounds) = part_bounds(index, part) {
+        detail["bbox_mm"] = bounds;
     }
     let tip = if parts.len() > 1 {
         &manifest["native"]["parts"][pos]

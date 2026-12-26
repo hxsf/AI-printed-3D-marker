@@ -466,7 +466,9 @@ curl -fsS -X POST "$API/v1/previews/$PREVIEW_B/cad-review" \
 
 **只读导入 FCStd**。本机受管模式沿用附件 PUT、文件摘要、工作台口令及 UTF-8 文件名头。媒体类型为 `application/x-extension-fcstd`，后缀为 `.FCStd`，最多 1 MiB。空白会话按下方相同的空目标与单回执提交 `file_action: "import_fcstd"`，返回 `source_dispatch.decision: "fcstd_import"`。导入不需要配置模型，普通发送只保存附件。成功后，修订 1 的 `cad_identity.version` 为 `fcstd-frozen-v1`，`parameters.part_labels` 以工件 ID 对应显示名。`origin.FCStd` 与消息附件逐字节一致，源码提交为空。失败时保留原附件。
 
-受管导入件仅在归档的 `parameters.boxes` 含所有工件时支持尺寸副本。每件提供 `Length`、`Width`、`Height`、`xyz_mm`，单位均为毫米。普通消息需绑定明确的 `base_preview_id`、空的 `source_commit_id`、当前 `expected_input_revision` 和仅一条同版标注。受理回执为 `fcstd_parameter`。模型可直接答复，或提交单项数值变更。成功子版使用 `model.FCStd`，清单 `box_edit` 记录 CAD 父版、父档摘要、工件、字段和前后值。没有源码提交或补丁执行权限。
+受管对话查看导入件时，普通消息绑定明确的 `base_preview_id`、为空的 `source_commit_id`、当前 `expected_input_revision` 和至少一条同版标注。沿用 `fcstd_parameter` 受理回执。模型可查询标注、测量面边距离、核对两件干涉、直接回答或追问。几何检查使用归档 BREP，不创建新版本。
+
+仅在归档的 `parameters.boxes` 含所有工件且所选标注均指向同一件时，模型可提交单项数值变更。每件提供 `Length`、`Width`、`Height`、`xyz_mm`，单位均为毫米。成功子版使用 `model.FCStd`，清单 `box_edit` 记录 CAD 父版、父档摘要、工件、字段和前后值。没有源码提交或补丁执行权限。
 
 **明确从文件构建首版**。仅本机受管模式可在同一 PUT 上传 `text/x-python`，必须提供单个 `X-File-Name-Base64` 表示精确名称 `model.py`、正文摘要以及 `X-Workbench-Access`。最多 64 KiB（65,536 字节），不接受内容编码。不同类型不可复用同一文件 ID。暂存和普通消息不会执行附件。
 

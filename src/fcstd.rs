@@ -1,14 +1,15 @@
-//! Imported native dimensions are data, never program source. A message picks
-//! one archived owner. The provider can only propose one numeric replacement.
+//! An archived FCStd supplies geometry, never executable source.
+//! Infer edit capability separately from the right to inspect the selected geometry.
 use crate::{
-    snapshot::hash,
+    snapshot::{hash, indexed_parts},
+    source_edit::{Picks, verified_geometry},
     store::{Error, Result, parse},
 };
 use rusqlite::{Connection, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-pub(crate) const GOAL: &str = "修改导入的 FreeCAD 长方体副本";
+pub(crate) const GOAL: &str = "查看或调整导入的 FreeCAD 工件";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,58 +20,45 @@ pub(crate) struct Change {
 }
 
 pub(crate) struct Target {
-    pub part: String,
-    pub params: Value,
+    editable: Option<String>,
+    params: Value,
     pub identity: Value,
     pub bytes: Vec<u8>,
     pub revision: i64,
 }
 
 fn invalid() -> Error {
-    Error::reference("请打开支持改参的导入修订，只勾选该版长方体的一条面或边标注。")
+    Error::reference("请打开导入的 FreeCAD 修订，勾选同一版的面、边或工件。")
 }
 
 impl Target {
-    pub fn read(db: &Connection, sid: &str, base: &str, tags: &Value) -> Result<Self> {
-        let [tag] = tags.as_array().ok_or_else(invalid)?.as_slice() else {
-            return Err(invalid());
-        };
-        let pick = &tag["source"]["annotation"]["reference"];
-        if tag["source"]["kind"] != "annotation"
-            || tag["preview_id"] != base
-            || pick["preview_id"] != base
-            || !matches!(pick["kind"].as_str(), Some("face" | "edge" | "part"))
-        {
-            return Err(invalid());
-        }
-        let entity = pick["entity_id"].as_str().ok_or_else(invalid)?;
-        let owner = entity.split('/').next().ok_or_else(invalid)?;
-        let (identity, rev, parameters, refs): (Value, i64, Value, Value) = db
+    pub fn read(db: &Connection, sid: &str, base: &str, tags: &Value) -> Result<(Self, Picks)> {
+        let tags = tags
+            .as_array()
+            .filter(|a| !a.is_empty())
+            .ok_or_else(invalid)?;
+        let (identity, rev, parameters): (Value, i64, Value) = db
             .query_row(
-                "SELECT b.cad_identity,p.input_revision,p.parameters,p.geometry_refs
-             FROM previews p JOIN preview_snapshots b ON p.id=b.preview_id
-             WHERE p.session_id=?1 AND p.id=?2 AND p.source_python=''
-               AND json_extract(b.cad_identity,'$.version')='fcstd-frozen-v1'",
+                "SELECT b.cad_identity,p.input_revision,p.parameters
+                 FROM previews p JOIN preview_snapshots b ON p.id=b.preview_id
+                 WHERE p.session_id=?1 AND p.id=?2 AND p.source_python=''
+                   AND json_extract(b.cad_identity,'$.version')='fcstd-frozen-v1'",
                 params![sid, base],
-                |r| {
-                    Ok((
-                        parse(r.get(0)?)?,
-                        r.get(1)?,
-                        parse(r.get(2)?)?,
-                        parse(r.get(3)?)?,
-                    ))
-                },
+                |r| Ok((parse(r.get(0)?)?, r.get(1)?, parse(r.get(2)?)?)),
             )
             .map_err(|_| invalid())?;
-        if !parameters["boxes"][owner].is_object()
-            || !refs.as_array().is_some_and(|rs| {
-                rs.iter()
-                    .any(|item| item["kind"] == pick["kind"] && item["entity_id"] == entity)
-            })
-        {
+        let (_, index, manifest) = verified_geometry(db, base, &identity)?;
+        let names = indexed_parts(&index, identity["part_id"].as_str().ok_or_else(invalid)?)?;
+        let labels = parameters["part_labels"].as_object().ok_or_else(invalid)?;
+        if names.len() != labels.len() || names.iter().any(|name| !labels.contains_key(*name)) {
             return Err(invalid());
         }
-        let (_, _, manifest) = crate::source_edit::verified_geometry(db, base, &identity)?;
+        let parts = names.into_iter().map(String::from).collect();
+        let picks = Picks::from_geometry(base, &index, &manifest, tags.iter(), parts)?;
+        let editable = match picks.owners.as_slice() {
+            [part] if parameters["boxes"][part].is_object() => Some(part.clone()),
+            _ => None,
+        };
         let name = if rev == 1 {
             "origin.FCStd"
         } else {
@@ -89,16 +77,19 @@ impl Target {
         {
             return Err(invalid());
         }
-        Ok(Self {
-            part: owner.into(),
-            identity,
-            params: parameters,
-            bytes,
-            revision: rev,
-        })
+        Ok((
+            Self {
+                editable,
+                identity,
+                params: parameters,
+                bytes,
+                revision: rev,
+            },
+            picks,
+        ))
     }
 
-    pub fn bound(db: &Connection, row: &Value) -> Result<(Self, String)> {
+    pub fn bound(db: &Connection, row: &Value) -> Result<(Self, String, Picks)> {
         let sid = row["session_id"].as_str().ok_or_else(invalid)?;
         let base = row["base_preview_id"].as_str().ok_or_else(invalid)?;
         let (tags, text) = db.query_row(
@@ -118,7 +109,13 @@ impl Target {
             ],
             |r| Ok((parse(r.get(0)?)?, r.get(1)?)),
         )?;
-        Ok((Self::read(db, sid, base, &tags)?, text))
+        let (target, picks) = Self::read(db, sid, base, &tags)?;
+        Ok((target, text, picks))
+    }
+
+    pub fn selected_box(&self) -> Option<Value> {
+        let part = self.editable.as_deref()?;
+        Some(json!({"part":part, "mm":self.params["boxes"][part]}))
     }
 
     pub fn expected_parameters(&self, edit: &Value) -> Result<Value> {
@@ -132,18 +129,20 @@ impl Target {
             return Err(invalid());
         }
         let mut expected = self.params.clone();
-        expected["boxes"][&self.part][field] = edit["value_mm"].clone();
+        expected["boxes"][self.editable.as_deref().ok_or_else(invalid)?][field] =
+            edit["value_mm"].clone();
         Ok(expected)
     }
 
     pub fn edit(&self, change: Change) -> Option<Value> {
+        let part = self.editable.as_deref()?;
         let Change {
             field,
             expected_mm,
             value_mm,
         } = change;
         if !matches!(field.as_str(), "Length" | "Width" | "Height")
-            || self.params["boxes"][&self.part][&field].as_f64()? != expected_mm
+            || self.params["boxes"][part][&field].as_f64()? != expected_mm
             || !(0.1..=1000.).contains(&value_mm)
             || (value_mm - expected_mm).abs() < 1e-6
         {
@@ -151,7 +150,7 @@ impl Target {
         }
         Some(
             json!({"base":self.identity["preview_id"], "parent_sha256":hash(&self.bytes),
-            "part":self.part, "field":field,"expected_mm":expected_mm,"value_mm":value_mm}),
+            "part":part, "field":field,"expected_mm":expected_mm,"value_mm":value_mm}),
         )
     }
 }

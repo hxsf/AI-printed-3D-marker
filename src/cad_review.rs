@@ -605,10 +605,12 @@ impl Job {
                 ]);
             }
             PartInterference { parts } => {
-                if archive.identity["version"] != crate::source_project::NATIVE_VERSION
-                    || parts[0] == parts[1]
+                if !matches!(
+                    archive.identity["version"].as_str(),
+                    Some(crate::source_project::NATIVE_VERSION | "fcstd-frozen-v1")
+                ) || parts[0] == parts[1]
                 {
-                    return Err(Error::reference("Two different native parts are required"));
+                    return Err(Error::reference("Two different FreeCAD parts are required"));
                 }
                 args.extend([
                     "interference".into(),

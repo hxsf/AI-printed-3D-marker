@@ -22,7 +22,7 @@ mod measurement;
 mod repair;
 pub(crate) use repair::{DraftError, repair_failed};
 
-const INVALID: &str = "模型没有给出可核对的源码操作";
+const INVALID: &str = "模型没有给出可核对的工具操作";
 const UNSUPPORTED: &str = "请打开有可读 model.py 和已归档几何的受管源码版本";
 const CONFLICT: &str = "没有在刚读取的源码里找到唯一匹配的片段，请重新说明修改";
 const MAX_CALLS: usize = 5;
@@ -474,34 +474,19 @@ async fn request(
     Ok(wire)
 }
 
-async fn propose_box(
-    store: &Store,
-    row: &Value,
-    selected: &Selection,
-    live: &Turn,
-) -> std::result::Result<Outcome, &'static str> {
-    let (target, text) = {
-        let db = store.connection().map_err(|_| RESTART)?;
-        crate::fcstd_box::Target::bound(&db, row).map_err(|_| RESTART)?
-    };
-    let mut input = json!({"text":text,"revision":target.revision,"selected_box": {
-        "part":target.part,"mm":target.params["boxes"][&target.part]
-    }});
-    let turn = dialogue::open(store, row, selected, &mut input)?;
-    match request(store, row, selected, live, &input, true).await? {
-        Wire::Call { tool, arguments } if tool == "ask" => {
-            dialogue::pause(&arguments, turn, &input)
-        }
-        Wire::Reply { reply } if !reply.trim().is_empty() => Ok(Outcome::Reply(reply)),
-        Wire::Call { tool, arguments } if tool == "set_box_dimension" => {
-            let change = serde_json::from_str(&arguments).map_err(|_| INVALID)?;
-            target
-                .edit(change)
-                .map(Outcome::BoxCopy)
-                .ok_or("请核对旧尺寸，单次只改一个长、宽或高，目标为 0.1 至 1000 毫米。")
-        }
-        _ => Err(INVALID),
+// Observation is shared by editable source and frozen data. Never grant a
+// data-only import the source-program authorization used by the runner.
+fn may_observe(db: &Connection, id: &str, row: &Value) -> bool {
+    if row["goal"] == crate::fcstd::GOAL {
+        crate::fcstd::Target::bound(db, row).is_ok()
+    } else {
+        authorized(db, id, row)
     }
+}
+
+enum Access {
+    Source(SourceGoal),
+    Imported(crate::fcstd::Target),
 }
 
 async fn propose(
@@ -511,19 +496,41 @@ async fn propose(
     live: &Turn,
     cad: Option<Arc<CadWorker>>,
 ) -> std::result::Result<Outcome, &'static str> {
-    let mut goal = row["goal"]
-        .as_str()
-        .and_then(SourceGoal::read)
-        .ok_or(RESTART)?;
-    let project = project(store, row, &goal).map_err(|err| match err.code {
-        "source_pick" => "标注和当前版本无法对应，请在同一版重新勾选面、边或零件。",
-        _ => UNSUPPORTED,
-    })?;
+    let (access, project, mut input) = if row["goal"] == crate::fcstd::GOAL {
+        let db = store.connection().map_err(|_| RESTART)?;
+        let (target, text, picks) = crate::fcstd::Target::bound(&db, row).map_err(|_| RESTART)?;
+        let mut input = json!({"text":text, "imported":true});
+        if let Some(selected) = target.selected_box() {
+            input["selected_box"] = selected;
+        }
+        let project = Project {
+            files: BTreeMap::new(),
+            native_parameters: None,
+            picks,
+            correction: None,
+            revision: target.revision,
+            identity: target.identity.clone(),
+        };
+        (Access::Imported(target), project, input)
+    } else {
+        let mut goal = row["goal"]
+            .as_str()
+            .and_then(SourceGoal::read)
+            .ok_or(RESTART)?;
+        let project = project(store, row, &goal).map_err(|err| match err.code {
+            "source_pick" => "标注和当前版本无法对应，请在同一版重新勾选面、边或零件。",
+            _ => UNSUPPORTED,
+        })?;
+        let input = json!({"text":goal.text.take().ok_or(RESTART)?,
+            "files":project.files.keys().collect::<Vec<_>>()});
+        goal.message = None;
+        (Access::Source(goal), project, input)
+    };
     let files = &project.files;
     let freecad = project.native_parameters.is_some();
     let picks = &project.picks;
-    let mut input = json!({"text":goal.text.take().ok_or(RESTART)?,
-        "revision":project.revision,"units":"mm","files":files.keys().collect::<Vec<_>>()});
+    input["revision"] = json!(project.revision);
+    input["units"] = json!("mm");
     if let Some(previous) = &project.correction {
         input["redo"] = previous.clone();
     }
@@ -533,24 +540,23 @@ async fn propose(
     if !picks.items.is_empty() {
         input["picks"] = json!(picks.items.iter().map(|p| &p.summary).collect::<Vec<_>>());
     }
-    if picks.multipart() {
+    if picks.multipart() && matches!(access, Access::Source(_)) {
         input["multipart"] = json!(true);
         if picks.owners.is_empty() {
             input["edit_blocked"] = json!("Select a part, face or edge to edit.");
         }
         if picks.owners.len() > 1 {
             input["choose_target"] = json!(true);
-            if cad.is_some() {
-                input["can_measure"] = json!(true);
-            }
         }
+    }
+    if cad.is_some() && picks.owners.len() > 1 {
+        input["can_measure"] = json!(true);
     }
     let turn = dialogue::open(store, row, selected, &mut input)?;
     let elements = measurement::eligible_elements(picks);
     if cad.is_some() && elements.len() >= 2 && !(elements.len() == 2 && input["gaps"].is_array()) {
         input["gap_picks"] = json!(elements);
     }
-    goal.message = None;
     // Restore the previous read only from the same verified source tree.
     let mut observed = dialogue::restore_read(&project, &mut input)?;
     let id = row["id"].as_str().ok_or(RESTART)?;
@@ -662,7 +668,17 @@ async fn propose(
                 input["geometry"][pick.to_string()] =
                     json!({"tool":tool,"ok":true,"data":item.detail});
             }
-            Wire::Call { tool, arguments } if tool == "read_source" => {
+            Wire::Call { tool, arguments } if tool == "set_box_dimension" => {
+                let Access::Imported(target) = &access else {
+                    return Err(INVALID);
+                };
+                let change = serde_json::from_str(&arguments).map_err(|_| INVALID)?;
+                return target
+                    .edit(change)
+                    .map(Outcome::BoxCopy)
+                    .ok_or("请核对所选工件的旧尺寸和目标值。");
+            }
+            Wire::Call { tool, arguments } if tool == "read_source" && !files.is_empty() => {
                 let Read {
                     path,
                     first_line,
@@ -722,14 +738,7 @@ async fn propose(
                     target_pick,
                     intent,
                 } = serde_json::from_str(&arguments).map_err(|_| INVALID)?;
-                goal.target_pick = target_pick;
-                let intent = intent.trim();
-                goal.model_intent = (freecad
-                    && !intent.is_empty()
-                    && intent.chars().count() <= 160
-                    && !intent.chars().any(char::is_control))
-                .then(|| intent.to_owned());
-                if picks.target(goal.target_pick).is_err() {
+                if picks.target(target_pick).is_err() {
                     input["error"] = json!({"tool":tool,"ok":false,"code":"unknown_target",
                         "retry":"Use a pick on the requested part, or clarify the target."});
                     continue;
@@ -750,6 +759,16 @@ async fn propose(
                     input["error"] = json!({"tool":tool,"ok":false,"code":"patch_conflict","retry":"Quote a unique exact fragment from read.lines."});
                     continue;
                 }
+                let Access::Source(mut goal) = access else {
+                    return Err(INVALID);
+                };
+                goal.target_pick = target_pick;
+                let intent = intent.trim();
+                goal.model_intent = (freecad
+                    && !intent.is_empty()
+                    && intent.chars().count() <= 160
+                    && !intent.chars().any(char::is_control))
+                .then(|| intent.to_owned());
                 goal.edits.push(edit);
                 goal.validate().map_err(|_| INVALID)?;
                 return Ok(Outcome::Build(goal));
@@ -772,11 +791,8 @@ pub(crate) async fn plan(
     let sid = row["session_id"].as_str().ok_or_else(Error::missing)?;
     let rev = row["input_revision"].as_i64().ok_or_else(Error::missing)?;
     let root = row["base_preview_id"].is_null();
-    let box_copy = row["goal"] == crate::fcstd_box::GOAL;
     let live = Turn::begin(&store, id, rev)?;
-    let result = if box_copy {
-        propose_box(&store, row, &selected, &live).await
-    } else if root {
+    let result = if root {
         if !authorized(&*store.connection()?, id, row) || !row["checkpoint"].is_null() {
             return Err(Error::missing());
         }
@@ -787,13 +803,7 @@ pub(crate) async fn plan(
     let mut db = store.connection()?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let frozen = store::fence(&tx, id, rev, true)?;
-    if frozen["goal"] != row["goal"]
-        || if box_copy {
-            crate::fcstd_box::Target::bound(&tx, &frozen).is_err()
-        } else {
-            !authorized(&tx, id, &frozen)
-        }
-    {
+    if frozen["goal"] != row["goal"] || !may_observe(&tx, id, &frozen) {
         return Err(Error::missing());
     }
     let mut state = selected.config.lock().unwrap();

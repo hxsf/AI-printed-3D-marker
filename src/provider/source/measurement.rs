@@ -1,5 +1,5 @@
 //! Exact, read-only queries on the checked selections of a single revision.
-use super::{CadWorker, Picks, Project, RESTART, Store, authorized, store};
+use super::{CadWorker, Picks, Project, RESTART, Store, may_observe, store};
 use crate::contract::{CadReviewInput, EntityKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -156,7 +156,7 @@ fn record(
     let frozen = store::fence(&tx, id, rev, true).map_err(|_| RESTART)?;
     if frozen["goal"] != row["goal"]
         || frozen["base_preview_id"] != base
-        || !authorized(&tx, id, &frozen)
+        || !may_observe(&tx, id, &frozen)
     {
         return Err(RESTART);
     }

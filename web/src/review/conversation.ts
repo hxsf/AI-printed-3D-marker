@@ -154,10 +154,10 @@ function resolveSourceAsk(session: SessionReview | undefined, messages: Message[
         (!retry && (session.previews.length || session.status.current_preview_id !== null))) return unresolved
   } else {
     if (dispatch.decision === 'provider_source' ? !base.source_commit_id || base.source_commit_id !== ctx.source_commit_id
-          : ctx.source_commit_id !== null || base.source_commit_id || !base.parameters?.boxes ||
+          : ctx.source_commit_id !== null || base.source_commit_id || !original.attachments.length ||
             base.cad_identity?.version !== 'fcstd-frozen-v1') return unresolved
     if (original.attachments.some(item => item.preview_id !== base.id || item.source.kind !== 'annotation' ||
-        item.source.annotation.id !== item.id || item.source.annotation.reference.preview_id !== base.id)) return unresolved
+        item.source.annotation.id !== item.id || !boundReference(base, item.source.annotation.reference))) return unresolved
   }
   if (retry && (retry.sessionId !== session.id || retry.decision !== dispatch.decision ||
       frozen?.base_preview_id !== ctx.base_preview_id || frozen.source_commit_id !== ctx.source_commit_id ||
@@ -279,13 +279,17 @@ export function canSend(draft: Draft, problem?: string) {
   return Boolean(draft.message.trim() || draft.attachments.some(item => item.checked))
 }
 
+function boundReference(base: Preview, ref: Annotation['reference']) {
+  return ref.preview_id === base.id && base.geometry_refs.some(r =>
+    r.kind === ref.kind && r.entity_id === ref.entity_id)
+}
+
 export function checkedReferences(base: Preview, checked: DraftAttachment[]) {
   const refs: Annotation['reference'][] = []
   for (const item of checked) {
     if (!('annotation' in item)) return
     const ref = item.annotation.reference
-    if (ref.preview_id !== base.id || !base.geometry_refs.some(r =>
-      r.kind === ref.kind && r.entity_id === ref.entity_id)) return
+    if (!boundReference(base, ref)) return
     refs.push(ref)
   }
   return refs
@@ -303,7 +307,6 @@ export function answerProblem(reply: NonNullable<SourceAsk['binding']>, draft: D
   if (reply.base && !checkedReferences(reply.base, checked)) return '只能追加原版的面、边或零件标注。'
   const added = addedPicks(reply, checked).length
   if (added + reply.original.attachments.length > 16) return '原标注与新增标注合计最多 16 个。'
-  if (added && reply.decision === 'fcstd_parameter') return '导入件请沿用原标注，直接补充文字。'
   if (!draft.message.trim() && !added) return checked.length ? '已沿用原标注，请补充文字或勾选新标注。' : '请回答追问。'
 }
 
@@ -342,6 +345,8 @@ function checkedReceipt(receipt: Message, sessionId: string, pending: Pending) {
         receipt.source_dispatch.decision !== 'provider_source')) ||
       (sourceAnswer && (receipt.source_dispatch?.status !== 'accepted' ||
         receipt.source_dispatch.decision !== sourceAnswer.decision)) ||
+      (expected?.base_preview_id && expected.source_commit_id === null && pending.providerVersion &&
+        (receipt.source_dispatch?.status !== 'accepted' || receipt.source_dispatch.decision !== 'fcstd_parameter')) ||
       (expected && !['accepted', 'disabled', 'no_action'].includes(receipt.source_dispatch?.status ?? '')) ||
       (receipt.source_dispatch?.status === 'accepted' && (!actual || (payload.local_initial
         ? !localDispatch(receipt) || receipt.local_initial !== payload.local_initial
@@ -525,10 +530,10 @@ export function useConversation(session?: SessionReview, projectId?: string, bla
     // name never selects a tool. The server validates native field access.
     if (!draft.pending && grant?.managed && !draft.file?.checked) {
       const base = session?.previews.find(p => p.id === sourceContext?.base_preview_id)
-      const imported = base?.cad_identity?.version === 'fcstd-frozen-v1' && !!base.parameters?.boxes
+      const imported = base?.cad_identity?.version === 'fcstd-frozen-v1' && !base.source_commit_id
       const tagged = payload.attachments.some(item => item.source.kind === 'annotation')
-      if (imported && (!payload.text.trim() || !tagged)) {
-        // No implicit edit of a read-only import or inferred part.
+      if (imported && (!tagged || (!payload.text.trim() && !reply))) {
+        // Store plain chat without a target. A reply may add a pick without text.
         delete pending.providerVersion
         delete payload.source_context
       } else if (tagged && (payload.text.trim() || reply)) {

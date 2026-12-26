@@ -17,7 +17,7 @@ pub struct Store {
 
 enum AttemptOrigin<'a> {
     StagedStep,
-    BoxCopy,
+    FcstdSelection,
     Resume {
         previous: &'a str,
         checkpoint: &'a Value,
@@ -335,13 +335,13 @@ impl Store {
                 crate::parameters::verify_source_goal(self.root(), tx, base, &goal, parameter)?;
             }
         }
-        let origin = if input.goal == crate::fcstd_box::GOAL {
+        let origin = if input.goal == crate::fcstd::GOAL {
             if !from_message || input.base_preview_id.is_none() || current["state"] != "idle" {
                 return Err(Error::invalid(
-                    "A box copy needs a new, bound conversation message",
+                    "An FCStd request needs a new, bound conversation message",
                 ));
             }
-            Some(AttemptOrigin::BoxCopy)
+            Some(AttemptOrigin::FcstdSelection)
         } else {
             None
         };
@@ -628,8 +628,8 @@ impl Store {
         // All starts, including Worker jobs and message-driven builds, pass here
         // inside the same immediate transaction, before allocation or supersession.
         let staged = matches!(origin, Some(AttemptOrigin::StagedStep));
-        let box_copy = matches!(origin, Some(AttemptOrigin::BoxCopy));
-        if box_copy {
+        let fcstd_selection = matches!(origin, Some(AttemptOrigin::FcstdSelection));
+        if fcstd_selection {
             crate::projects::admit_attempt(self, tx, sid, false, true)?;
         } else {
             crate::projects::admit_writer(self, tx, sid, origin.is_some() && !staged)?;
@@ -673,7 +673,7 @@ impl Store {
                 "attempt_corrected",
                 json!({"input_revision": revision, "previous_attempt_id": previous}),
             ),
-            None | Some(AttemptOrigin::StagedStep | AttemptOrigin::BoxCopy) => {
+            None | Some(AttemptOrigin::StagedStep | AttemptOrigin::FcstdSelection) => {
                 ("attempt_started", json!({"input_revision":revision}))
             }
         };
@@ -929,7 +929,7 @@ impl Store {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let row = attempt(&tx, aid)?;
             let rev = row["input_revision"].as_i64().ok_or_else(Error::missing)?;
-            let (parent, _) = crate::fcstd_box::Target::bound(&tx, &row)?;
+            let (parent, ..) = crate::fcstd::Target::bound(&tx, &row)?;
             let snapshot = crate::snapshot::validate_box_copy(input, &parent, edit)?;
             let result = self.archive_validated(&tx, aid, rev, true, false, &snapshot)?;
             tx.commit()?;
@@ -972,8 +972,7 @@ impl Store {
         // Eligibility, CAD/base association and parameter-diff metadata bindings
         // are checked under the same write fence as the archive commit.
         let a = fence(tx, aid, revision, true)?;
-        if a["goal"] == crate::fcstd_box::GOAL
-            && snapshot.manifest["source"]["kind"] != "frozen_fcstd"
+        if a["goal"] == crate::fcstd::GOAL && snapshot.manifest["source"]["kind"] != "frozen_fcstd"
         {
             return Err(Error::invalid(
                 "Box copies require the isolated document runner",

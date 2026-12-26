@@ -239,7 +239,7 @@ enum Frozen<'a> {
 
 pub(crate) fn validate_box_copy(
     input: SnapshotInput,
-    parent: &crate::fcstd_box::Target,
+    parent: &crate::fcstd::Target,
     edit: &Value,
 ) -> Result<ValidatedSnapshot> {
     if !input.source_files.is_empty() {
@@ -529,7 +529,7 @@ struct IndexEntry {
     count: usize,
 }
 
-fn indexed_parts<'a>(index: &'a Value, root: &'a str) -> Result<BTreeSet<&'a str>> {
+pub(crate) fn indexed_parts<'a>(index: &'a Value, root: &'a str) -> Result<BTreeSet<&'a str>> {
     let Some(value) = index.get("parts") else {
         return Ok(BTreeSet::from([root]));
     };
