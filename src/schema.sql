@@ -218,6 +218,19 @@ CREATE TABLE IF NOT EXISTS project_sessions (
 );
 CREATE INDEX IF NOT EXISTS project_session_order ON project_sessions(project_id,sequence);
 
+-- An explicit same-project starting point. No code or active preview is copied
+-- until the separate, authorized file build. The original session never moves.
+CREATE TABLE IF NOT EXISTS session_source_starts (
+    session_id TEXT PRIMARY KEY NOT NULL REFERENCES project_sessions(session_id),
+    preview_id TEXT NOT NULL REFERENCES previews(id),
+    binding TEXT NOT NULL CHECK(json_valid(binding)),
+    file TEXT NOT NULL CHECK(json_valid(file))
+);
+CREATE TRIGGER IF NOT EXISTS freeze_session_source_start BEFORE UPDATE ON session_source_starts
+BEGIN SELECT RAISE(ABORT,'Session source is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS keep_session_source_start BEFORE DELETE ON session_source_starts
+BEGIN SELECT RAISE(ABORT,'Session source is permanent'); END;
+
 -- Single-owner settings. No context rows are created for new or existing projects.
 CREATE TABLE IF NOT EXISTS project_model_context (
     project_id TEXT PRIMARY KEY NOT NULL REFERENCES projects(project_id),

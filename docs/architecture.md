@@ -99,6 +99,8 @@ flowchart LR
     Ask -->|同一配置与连续修订，空目标| Root
     Ask -->|同一配置和原基准，恢复选区与回执| Read
     Ask -->|过期或换版| Halt["保留草稿，回到原版或另发要求"]
+    SourceStart["同项目明确选择受管源码归档"] -->|新会话只登记来源| SourcePin["预览、Git 提交、清单与源码摘要"]
+    SourcePin -->|用户确认构建，事务内复核| Upload
     Upload["空会话明确导入 model.py"] -->|冻结原始源码| Writer
     Root -->|冻结首件源码| Writer["协调器在独立目录准备首件源码"]
     Writer -->|返回准备好的源码| V

@@ -8,7 +8,7 @@
 | --- | --- |
 | `POST /v1/projects` | 在一次事务中创建项目及首个会话，返回项目和 `default_session_id`。 |
 | `GET /v1/projects`、`GET /v1/projects/{pid}` | 读项目页或单个项目，含 `project_id, name, sequence, created_at, default_session_id, start`。 |
-| `POST /v1/projects/{pid}/sessions` | 仅在指定项目里增加一个空会话，返回该成员。旧对话、默认项和当前运行保持原样。 |
+| `POST /v1/projects/{pid}/sessions` | 默认新建空会话。显式传入同项目的 `source_start` 可锁定独立副本的来源。旧对话、默认项和当前运行保持原样。 |
 | `GET /v1/projects/{pid}/sessions` | 页中另有 `project_id, default_session_id, active_session_id`。最后一项表示写入占用者，空闲为 `null`，可指向另一页。 |
 | `GET /v1/projects/{pid}/sessions/{sid}` | 取单条成员信息。项目不存在、跨项目或成员不存在返回 404。 |
 | `GET /v1/unassigned-sessions` | 兼容旧库和原 `POST /v1/sessions` 创建的独立会话。只读列表，不猜项目。 |
@@ -24,7 +24,7 @@
 }
 ```
 
-在打开的项目继续新建会话，只发给该项目的 `/sessions`。
+在打开的项目新建空白会话，只发给该项目的 `/sessions`。
 
 ```json
 {"submission_id": "a6434dc1-3619-46bf-b2f8-9b4afe8c502d", "name": "孔位探索"}
@@ -55,7 +55,14 @@
 
 服务端核对来源归属、绑定、清单与归档字节及本地 Git 源树。未知预览、错归属、摘要或提交不匹配、无 CAD 绑定返回 422 `invalid_reference`。归档资产损坏返回 409 `archive_unavailable`。不回退到最新版本。项目保存冻结引用，通过原预览和资产 URL 回看，来源之后新增版本不会移动它。此操作不复制模型、不改变父记录、不把别人的预览写成当前会话的可编辑基准。归档项目也不会因空消息历史触发空白首件。
 
-现有每个会话仍有独立 `model_uid`，原版本写入须引用本会话预览。新会话能在同一项目继续讨论和回看项目起点，暂未提供跨会话继承可写 CAD、共享 Git 分支头、worktree 或合并。继续编辑现有模型须切回拥有该版本的会话。
+## 以本项目选定的源码版本新建会话
+
+在从空白建立的项目中，打开含受管 FreeCAD 源码的会话，解锁模型设置，在项目名旁新建会话并选择「会话起点」。起点默认空白。选择版本后，创建操作仅登记来源。进入新会话再点「构建独立首版」才会运行源码。原文件、原会话的历史和当前预览都不动。
+
+1. 带工作台口令向 `POST /v1/projects/{pid}/sessions` 增加 `source_start`，值是上面的 `archive` 对象。来源项目必须是 `pid`，预览须有 `managed-freecad-v1` 身份、可核对的原生工程和单文件 `model.py`。API 核对成员、预览、Git 提交、清单及归档字节。该操作不传源码给模型。
+2. 创建回执和成员详情的 `source_copy.binding` 指向同一归档，`source_copy.file` 是新会话专用的文件身份和摘要。尚未暂存或执行源码，刷新可恢复。相同创建请求返回同一份绑定，换来源需新的提交 ID。
+3. 显式构建复用工作台口令和 `POST /v1/sessions/{sid}/messages` 的 `file_action="build_freecad"`。以成员回执的 `source_copy.file` 作为唯一 `files` 项，空标注、空父版、修订 0。无需重复上传。API 在受理事务内复核原归档和冻结摘要，按原字节绑定文件，通过原有的单写准入和隔离构建。重发同一消息只读回执。来源不符或归档损坏时停止，不尝试别的版。
+4. 成功后，独立首版使用新会话的 `model_uid` 和 Git 根提交。来源通过成员绑定和消息附件回查，不共享可写分支头。后续编辑只引用本会话预览。原版若依赖外部输入或有随机性，重新执行同一脚本也可能产生不同形状，应以新预览为准。建模约定按项目继承，旧会话的消息、标注、审批不会迁移。
 
 ## 同项目单写
 

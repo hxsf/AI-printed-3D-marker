@@ -306,6 +306,8 @@ curl -fsS "$API/v1/attempts/$ATTEMPT/previews/$PREVIEW_B/supplements" \
 
 构建时在消息 POST 仅用工作台口令授权，不传模型版本。提交 `file_action: "build_freecad"`、单个完整文件回执、`attachments: []` 和 `source_context: {"base_preview_id":null,"source_commit_id":null,"expected_input_revision":0}`。会话须无模型、无归档起点且没有进行中的任务。文本只用于展示。事务内核对回执和原始字节并冻结 UTF-8 源码。新消息返回 201，`source_dispatch.decision` 为 `freecad_file`，后续按 `attempt_id` 查看构建结果。同提交同载荷重试返回 200，不再次启动构建。
 
+**从本项目归档构建副本**。在[新会话选择来源](project-sessions.md#以本项目选定的源码版本新建会话)后，`source_copy.file` 作为同一 `build_freecad` 操作的唯一文件回执。该身份由 API 保留，不接收附件 PUT 或 DELETE，误用返回 409 `source_file_reserved`。首版必须与所选来源一致，否则返回 409 `source_start_required`。操作成功仍是 `freecad_file`，新会话里的归档和后续改模独立。单纯创建会话、查看来源或刷新页面不会构建。
+
 ## 对话消息与附件
 
 `POST /v1/sessions/{id}/messages` 接收 `{submission_id,text,attachments,files?,file_action?,source_context?}`。客户端在发送时固定 UUID、文字、勾选附件和可选源码执行上下文。文字最多 32 KiB；空白文字需至少一个附件。每条最多 16 个附件，几何附件冻结数据合计最多 1 MiB。文件独立遵循[文件回执](#对话文件回执)限制。几何附件形状为 `{id,preview_id,source}`，ID 在当次提交内唯一，预览必须属于路径中的会话。

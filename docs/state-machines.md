@@ -284,6 +284,9 @@ flowchart LR
     Copy -->|校验失败| F
     File["暂存 model.py"] -->|普通发送| Saved["仅保存附件"]
     File -->|显式构建 · 工作台口令 · 空白修订 0| FileRoot["201 · freecad_file · 绑定文件并冻结原文"]
+    SelectedSource["同项目选版新建会话 · 修订 0"] -->|只保存来源与文件身份| SourceReady["等待明确构建，可恢复"]
+    SourceReady -->|工作台口令和源版本复核通过| FileRoot
+    SourceReady -->|过期或错绑| NoCopy["拒绝执行，保留原版"]
     FileRoot -->|不请求模型| Root
     R["201 · 空白首件 · provider_source"] -->|ask| Q["等待同一配置下的补答"]
     Q -->|明确补答，空目标| R

@@ -209,6 +209,25 @@ fn display_name(req: &Request, media: &str) -> Option<String> {
     Some(name)
 }
 
+// A copy receipt is materialized inside its authorized message transaction.
+// Ordinary draft uploads and cancellations must never claim its reserved ID.
+fn check_upload_id(db: &Connection, sid: &str, fid: &str) -> Result<()> {
+    session_exists(db, sid)?;
+    if db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM session_source_starts
+         WHERE session_id=?1 AND json_extract(file,'$.file_id')=?2)",
+        params![sid, fid],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Err(Error::new(
+            409,
+            "source_file_reserved",
+            "该文件标识已绑定会话起点。",
+        ));
+    }
+    Ok(())
+}
+
 async fn stage(
     State(store): State<Arc<Store>>,
     Path((sid, fid)): Path<(String, String)>,
@@ -273,7 +292,7 @@ async fn stage(
     run(store, move |s| {
         let mut conn = s.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        session_exists(&tx, &sid)?;
+        check_upload_id(&tx, &sid, &fid)?;
         tx.execute(
             "UPDATE conversation_files SET content=NULL WHERE session_id=?1 AND submission_id IS NULL
              AND content IS NOT NULL AND expires_at<=unixepoch()",
@@ -350,7 +369,7 @@ async fn cancel(
     run(store, move |s| {
         let mut conn = s.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        session_exists(&tx, &sid)?;
+        check_upload_id(&tx, &sid, &fid)?;
         // Cancellation can win before the last upload chunk has arrived.
         tx.execute(
             "INSERT INTO conversation_files(session_id,file_id,version) VALUES(?1,?2,?3)
@@ -414,6 +433,30 @@ pub(crate) enum BoundFile {
 }
 
 impl FileReceipt {
+    pub(crate) fn source_copy(sid: &str, data: &[u8]) -> Self {
+        Self {
+            session_id: sid.to_owned(),
+            file_id: Uuid::new_v4().to_string(),
+            version: Uuid::new_v4().to_string(),
+            sha256: hash(data),
+            byte_length: data.len(),
+            media_type: PYTHON.to_owned(),
+            display_name: Some(ENTRYPOINT.to_owned()),
+        }
+    }
+
+    pub(crate) fn stage_copy(&self, db: &Connection, sid: &str, data: &[u8]) -> Result<()> {
+        if self.session_id != sid || self.sha256 != hash(data) || self.byte_length != data.len()
+            || db.execute(
+                "INSERT INTO conversation_files(session_id,file_id,version,sha256,byte_length,content,display_name)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(session_id,file_id) DO NOTHING",
+                params![sid,self.file_id,self.version,self.sha256,data.len(),data,ENTRYPOINT],
+            )? != 1 {
+            return Err(Error::reference("选定来源与待构建的源码不符。"));
+        }
+        Ok(())
+    }
+
     pub(crate) fn resolve(&self, action: &FileAction, data: Vec<u8>) -> Result<BoundFile> {
         match action {
             FileAction::ImportFcstd

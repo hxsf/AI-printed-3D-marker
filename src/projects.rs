@@ -2,8 +2,9 @@
 //! retain their own IDs and ownership. No inferred membership or shared Git head.
 use crate::{
     api::{Body, no_store, run},
+    message_files::FileReceipt,
     snapshot::{hash, verify_file},
-    source_git::verified_source,
+    source_git::{SourceTree, verified_tree},
     store::{Error, Result, Store, insert_session, text},
 };
 use axum::{
@@ -60,6 +61,7 @@ struct CreateProject {
 #[serde(deny_unknown_fields)]
 struct AddSession {
     submission_id: String,
+    source_start: Option<Start>,
     name: Option<String>,
 }
 
@@ -122,7 +124,7 @@ fn unavailable() -> Error {
 
 // A frozen reference grants no new write authority. In particular this never
 // assigns a foreign preview to sessions.current_preview_id or copies an asset.
-fn verify_start(store: &Store, conn: &Connection, start: &Start) -> Result<()> {
+fn verify_start(store: &Store, conn: &Connection, start: &Start) -> Result<Option<SourceTree>> {
     let Start::Archive {
         source_project_id,
         source_session_id,
@@ -131,7 +133,7 @@ fn verify_start(store: &Store, conn: &Connection, start: &Start) -> Result<()> {
         manifest_sha256,
     } = start
     else {
-        return Ok(());
+        return Ok(None);
     };
     let matches: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM previews p
@@ -193,11 +195,88 @@ fn verify_start(store: &Store, conn: &Connection, start: &Start) -> Result<()> {
         return Err(unavailable());
     }
     // Existing verifier checks the local pin, parent, Git tree and source inventory.
-    let source = verified_source(store.root(), conn, preview_id)?.ok_or_else(unavailable)?;
-    if &source.source_commit_id != source_commit_id {
+    let (commit, tree) = verified_tree(store.root(), conn, preview_id)?.ok_or_else(unavailable)?;
+    if &commit != source_commit_id {
         return Err(unavailable());
     }
-    Ok(())
+    Ok(Some(tree))
+}
+
+// Reuse the exact source of one native project. The new session has its own
+// model UID and Git root. Never use a foreign preview as an editable base.
+fn copy_source(store: &Store, db: &Connection, pid: &str, start: &Start) -> Result<Vec<u8>> {
+    let Start::Archive {
+        source_project_id: Some(project),
+        preview_id,
+        ..
+    } = start
+    else {
+        return Err(invalid_start());
+    };
+    if project != pid {
+        return Err(invalid_start());
+    }
+    let native: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM preview_snapshots s JOIN projects p ON p.project_id=?2
+          JOIN snapshot_artifacts f ON f.preview_id=s.preview_id AND f.name='model.FCStd'
+          WHERE s.preview_id=?1 AND json_extract(s.cad_identity,'$.version')=?3
+            AND json_extract(p.start,'$.kind')='blank')",
+        params![preview_id, pid, crate::source_project::NATIVE_VERSION],
+        |r| r.get(0),
+    )?;
+    if !native {
+        return Err(invalid_start());
+    }
+    let mut tree = verify_start(store, db, start)?.ok_or_else(invalid_start)?;
+    let code = tree
+        .files
+        .remove("source/model.py")
+        .ok_or_else(unavailable)?;
+    if tree.files.keys().any(|file| file.ends_with(".py"))
+        || code.is_empty()
+        || code.len() > crate::source_project::ManagedRoot::MAX_FILE_BYTES
+    {
+        return Err(invalid_start());
+    }
+    Ok(code)
+}
+
+// Only an explicitly selected source has this receipt. Resolve it again in
+// the message transaction, before consuming the one-shot file version.
+pub(crate) fn prepare_copy(
+    store: &Store,
+    db: &Connection,
+    sid: &str,
+    requested: Option<&FileReceipt>,
+) -> Result<()> {
+    let pending = db
+        .query_row(
+            "SELECT m.project_id, c.binding, c.file FROM session_source_starts c
+         JOIN project_sessions m USING(session_id) JOIN sessions s ON s.id=c.session_id
+         WHERE c.session_id=?1 AND s.input_revision=0",
+            [sid],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((pid, binding, file)) = pending else {
+        return Ok(());
+    };
+    let receipt: FileReceipt = serde_json::from_str(&file)?;
+    if requested != Some(&receipt) {
+        return Err(Error::new(
+            409,
+            "source_start_required",
+            "请先按选定的源码版本构建独立首版。",
+        ));
+    }
+    let data = copy_source(store, db, &pid, &serde_json::from_str(&binding)?)?;
+    receipt.stage_copy(db, sid, &data)
 }
 
 fn project(conn: &Connection, pid: &str) -> Result<Value> {
@@ -268,6 +347,12 @@ fn member(conn: &Connection, pid: &str, sid: &str) -> Result<Value> {
     }
     if let Some(origin) = frozen_origin(conn, sid)? {
         row["origin"] = origin;
+    }
+    if let Some(source) = conn.query_row(
+        "SELECT binding,file FROM session_source_starts WHERE session_id=?1", [sid],
+        |r| Ok(json!({"binding":crate::store::parse(r.get(0)?)?, "file":crate::store::parse(r.get(1)?)?}))
+    ).optional()? {
+        row["source_copy"] = source;
     }
     Ok(row)
 }
@@ -347,13 +432,25 @@ fn add(store: &Store, pid: &str, input: AddSession) -> Result<(StatusCode, Json<
             return Err(conflict());
         }
         let saved = member(&tx, pid, &sid)?;
-        if saved.get("origin").is_some() || saved.get("step_import").is_some() {
+        if saved.get("origin").is_some()
+            || saved.get("step_import").is_some()
+            || saved["source_copy"]["binding"] != json!(input.source_start)
+        {
             return Err(conflict());
         }
         return Ok((StatusCode::OK, Json(saved)));
     }
     let sid = insert_session(&tx)?;
     link(&tx, pid, &sid, name, &input.submission_id)?;
+    if let Some(start) = input.source_start {
+        let code = copy_source(store, &tx, pid, &start)?;
+        let Start::Archive { preview_id, .. } = &start else {
+            return Err(invalid_start());
+        };
+        let receipt = FileReceipt::source_copy(&sid, &code);
+        tx.execute("INSERT INTO session_source_starts(session_id,preview_id,binding,file) VALUES(?1,?2,?3,?4)",
+            params![sid, preview_id, serde_json::to_string(&start)?, serde_json::to_string(&receipt)?])?;
+    }
     let saved = member(&tx, pid, &sid)?;
     tx.commit()?;
     Ok((StatusCode::CREATED, Json(saved)))
@@ -645,8 +742,13 @@ async fn create_project(
 async fn add_session(
     State(s): State<Arc<Store>>,
     Path(pid): Path<String>,
+    provider: Option<axum::Extension<crate::provider::Provider>>,
+    headers: axum::http::HeaderMap,
     Body(input): Body<AddSession>,
 ) -> Result<impl IntoResponse> {
+    if input.source_start.is_some() {
+        crate::provider::Provider::authorize_workbench(provider.as_ref().map(|p| &p.0), &headers)?;
+    }
     run(s, move |s| add(s, &pid, input)).await
 }
 async fn list_projects(State(s): State<Arc<Store>>, query: PageQuery) -> Result<Json<Value>> {
@@ -699,6 +801,7 @@ mod tests {
             store,
             project["project_id"].as_str().unwrap(),
             AddSession {
+                source_start: None,
                 submission_id: Uuid::new_v4().to_string(),
                 name: None,
             },

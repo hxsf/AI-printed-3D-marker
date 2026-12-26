@@ -859,6 +859,13 @@ pub(crate) fn persist(
     )?;
     let record = json!({"id":tx.last_insert_rowid(), "session_id":sid,
         "submission_id":submission, "role":"user", "text":input.text, "attachments":attachments});
+    if input.source_context.is_some() {
+        let requested = match input.file_action {
+            Some(FileAction::BuildFreecad) => input.files.first(),
+            _ => None,
+        };
+        crate::projects::prepare_copy(store, &tx, &sid, requested)?;
+    }
     if let Some(file) = input.files.first() {
         let data = message_files::bind(&tx, &sid, submission, file)?;
         if let Some(action) = &input.file_action {
