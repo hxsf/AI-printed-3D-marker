@@ -296,7 +296,6 @@ struct AttemptBuilds {
     cancel: watch::Sender<bool>,
     state: Mutex<BuildState>,
     // Single-use, in memory on the API side. Never sent to the coordinator or runner.
-    repair: Mutex<Option<crate::provider::source::RepairGrant>>,
     review: Mutex<Option<crate::provider::source::ReviewGrant>>,
 }
 
@@ -309,7 +308,6 @@ impl AttemptBuilds {
             attempt_id: attempt_id.into(),
             cancel,
             state: Mutex::new(BuildState::default()),
-            repair: Mutex::new(None),
             review: Mutex::new(None),
         }
     }
@@ -1406,8 +1404,10 @@ impl AgentSupervisor {
                 )
                 .await;
                 if snapshot.is_err() && cleanup.is_ok() && !*scope.cancel.borrow() {
-                    let permission = scope.repair.lock().await.take();
-                    if let (Some(fault), Some(grant)) = (observation.draft_error, permission) {
+                    if let (Some(fault), Some(grant)) = (
+                        observation.draft_error,
+                        review.as_mut().filter(|m| m.can_repair()),
+                    ) {
                         retried = true;
                         let patch = tokio::select! {
                             biased;
@@ -1415,7 +1415,7 @@ impl AgentSupervisor {
                             result = fault.repair(&self.store, &id, revision, &job, grant, scope.project.as_ref()) => result,
                         };
                         if let Ok(corrected) = patch {
-                            // The first container has been removed. Keep the same
+                            // The previous container has been removed. Keep the same
                             // cancellation/cleanup owner but record a new run.
                             job.files
                                 .insert(crate::source_project::ENTRYPOINT.into(), corrected);
@@ -1461,9 +1461,6 @@ impl AgentSupervisor {
                     Err(error) => return (Err(error), cleanup),
                 };
                 let completion = if let Some(model) = &mut review {
-                    // A repair grant covers exactly the original proposal. It
-                    // cannot be spent against a subsequent successful draft.
-                    scope.repair.lock().await.take();
                     let decision = tokio::select! {
                         biased;
                         _ = cancelled(&mut cancel)=>return (Err(cancelled_build()),cleanup),
@@ -1828,7 +1825,6 @@ impl AgentSupervisor {
                 };
                 planned = match result {
                     Ok(Some(plan)) => {
-                        *builds.repair.get_mut() = plan.repair;
                         *builds.review.get_mut() = plan.review;
                         Some(plan.job)
                     }

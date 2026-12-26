@@ -60,7 +60,15 @@ def inspect(doc, names):
 def author():
     # Only this interpreter imports generated code. No document is accepted as input.
     sys.path.insert(0, str(Path.cwd()))
-    from cad_project.model import make_model
+    try:
+        from cad_project.model import make_model
+    except SyntaxError as exc:
+        if (len(sys.argv) != 3 or not exc.lineno or
+                exc.filename != str(Path.cwd() / "cad_project/model.py")):
+            raise
+        fault = {"kind": "SyntaxError", "line": exc.lineno}
+        os.write(int(sys.argv[2]), json.dumps(fault).encode("ascii"))
+        raise SystemExit(65) from None
     doc = App.newDocument("Model")
     try:
         try:

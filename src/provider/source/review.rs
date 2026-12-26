@@ -3,8 +3,8 @@
 //! One attempt publishes at most one preview, based on the user's frozen parent.
 use super::{
     CadWorker, Host, INVALID, MAX_REPLACEMENTS, ManagedRoot, NATIVE_VERSION, Outcome, Picks,
-    Project, RESTART, Selection, SourceEdit, SourceEngine, SourceGoal, SourceObservation, Task,
-    Turn, Work, authorized, hash, progress, verified_tree,
+    Project, RESTART, RepairGrant, Selection, SourceEdit, SourceEngine, SourceGoal,
+    SourceObservation, Task, Turn, Work, authorized, hash, progress, verified_tree,
 };
 use crate::{
     project_runtime::Scope,
@@ -19,9 +19,10 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 pub(crate) struct ReviewGrant {
-    selected: Selection,
+    pub(super) selected: Selection,
     binding: Question,
-    context: Value,
+    pub(super) context: Value,
+    pub(super) repair: Option<RepairGrant>,
     round: usize,
 }
 
@@ -121,6 +122,10 @@ impl Candidate {
 const INTERRUPTED: &str = "已保存通过校验的预览。模型未完成复核，可从此版本继续。";
 
 impl ReviewGrant {
+    pub(crate) fn can_repair(&self) -> bool {
+        self.repair.is_some()
+    }
+
     pub(super) fn start(
         selected: Selection,
         binding: Question,
@@ -163,6 +168,7 @@ impl ReviewGrant {
             selected,
             binding,
             context,
+            repair: None,
             round: 0,
         }
     }
@@ -175,6 +181,9 @@ impl ReviewGrant {
         cad: Option<Arc<CadWorker>>,
         scope: Option<&Scope>,
     ) -> Result<Decision> {
+        // A new patch must authorize its own, current bytes. Never carry a
+        // repair window across a successful build or into document edits.
+        self.repair = None;
         self.round += 1;
         let id = &self.binding.attempt_id;
         let rev = self.binding.revision;
@@ -306,7 +315,9 @@ impl ReviewGrant {
                     intent,
                 }),
             ) => {
-                self.refine(store, &row, job, edit, intent)?;
+                self.repair = self
+                    .refine(store, &row, job, edit, intent)?
+                    .filter(|_| native);
             }
             (Subject::Document(edit), Ok(Outcome::BoxCopy(change))) => {
                 let db = store.connection()?;
@@ -341,7 +352,7 @@ impl ReviewGrant {
         job: &mut BuildJob,
         edit: SourceEdit,
         intent: Option<String>,
-    ) -> Result<()> {
+    ) -> Result<Option<RepairGrant>> {
         let id = &self.binding.attempt_id;
         let path = edit.path();
         crate::source_edit::validate_edit(&edit)?;
@@ -368,7 +379,7 @@ impl ReviewGrant {
         {
             return Err(Error::missing());
         }
-        if let Some(base) = row["base_preview_id"].as_str() {
+        let repair = if let Some(base) = row["base_preview_id"].as_str() {
             let mut goal = row["goal"]
                 .as_str()
                 .and_then(SourceGoal::read)
@@ -400,10 +411,12 @@ impl ReviewGrant {
                 goal.model_intent = intent;
             }
             goal.validate()?;
+            let frozen_goal = serde_json::to_string(&goal)?;
             tx.execute(
                 "UPDATE attempts SET goal=?1 WHERE id=?2",
-                params![serde_json::to_string(&goal)?, id],
+                params![frozen_goal, id],
             )?;
+            RepairGrant::edit(base, &frozen_goal, &edit, draft, &next)
         } else {
             if path != "model.py"
                 || row["checkpoint"]["model_py"] != *draft
@@ -417,7 +430,8 @@ impl ReviewGrant {
                 "UPDATE attempts SET checkpoint=?1 WHERE id=?2",
                 params![serde_json::to_string(&root)?, id],
             )?;
-        }
+            Some(RepairGrant::root())
+        };
         progress(
             &tx,
             &row,
@@ -429,7 +443,7 @@ impl ReviewGrant {
         )?;
         tx.commit()?;
         job.files.insert(path.to_owned(), next);
-        Ok(())
+        Ok(repair)
     }
 
     pub(crate) fn archive(
@@ -549,7 +563,7 @@ impl ReviewGrant {
 // This is only the server's local record of already-checked edits. Do not
 // send the intervening source to the provider. Expand to unique line context
 // if a small token also occurs elsewhere in the original file.
-fn compose(path: &str, old: &str, new: &str) -> Result<SourceEdit> {
+pub(super) fn compose(path: &str, old: &str, new: &str) -> Result<SourceEdit> {
     let mut start = old
         .bytes()
         .zip(new.bytes())

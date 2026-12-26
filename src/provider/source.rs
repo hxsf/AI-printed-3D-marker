@@ -25,7 +25,8 @@ use harness::{Host, Request, Worker};
 mod measurement;
 mod repair;
 mod review;
-pub(crate) use repair::{DraftError, RepairGrant, repair_failed};
+use repair::RepairGrant;
+pub(crate) use repair::{DraftError, repair_failed};
 pub(crate) use review::{Decision, ReviewGrant, Subject};
 
 #[derive(Deserialize)]
@@ -875,7 +876,6 @@ pub(crate) struct Planned {
     pub job: Value,
     // This permission stays in the API. No file import, replay or restarted
     // coordinator can recreate it from a saved goal.
-    pub repair: Option<RepairGrant>,
     pub review: Option<ReviewGrant>,
 }
 
@@ -897,7 +897,6 @@ pub(crate) async fn plan(
         return Err(Error::missing());
     }
     let mut binding = None;
-    let mut repair = None;
     let mut may_repair = false;
     let mut review = None;
     let result = match prepare(&store, row, &selected, cad.is_some()) {
@@ -985,7 +984,7 @@ pub(crate) async fn plan(
             project.freeze(&tx, id)?;
             let job = store::attempt(&tx, id)?;
             if may_repair && job["checkpoint"]["engine"] == "freecad" {
-                repair = Some(RepairGrant::root(selected.clone()));
+                review.as_mut().ok_or_else(Error::missing)?.repair = Some(RepairGrant::root());
             }
             Some(job)
         }
@@ -1023,7 +1022,8 @@ pub(crate) async fn plan(
             let patched = edit.apply(Some(before))?;
             let frozen_goal = serde_json::to_string(&goal)?;
             if may_repair {
-                repair = RepairGrant::edit(&selected, base, &frozen_goal, edit, before, &patched);
+                review.as_mut().ok_or_else(Error::missing)?.repair =
+                    RepairGrant::edit(base, &frozen_goal, edit, before, &patched);
             }
             if tx.execute(
                 "UPDATE attempts SET goal=?1 WHERE id=?2 AND goal=?3 AND checkpoint IS NULL",
@@ -1080,9 +1080,5 @@ pub(crate) async fn plan(
         }
     };
     tx.commit()?;
-    Ok(next.map(|job| Planned {
-        job,
-        repair,
-        review,
-    }))
+    Ok(next.map(|job| Planned { job, review }))
 }

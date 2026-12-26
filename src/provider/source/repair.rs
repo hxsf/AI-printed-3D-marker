@@ -1,6 +1,6 @@
-//! One correction of an API-verified FreeCAD draft. The runner sends only a
+//! Repair an API-verified FreeCAD draft after a typed fault. The runner sends only a
 //! typed fault. The API extracts a line from the exact bytes it built.
-use super::{Host, Outcome, Patch, Selection, Task, Turn, Work, authorized, progress};
+use super::{Host, Outcome, Patch, ReviewGrant, Task, Turn, Work, authorized, progress};
 use crate::{
     snapshot::hash,
     source_edit::{
@@ -14,10 +14,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::ops::Range;
 
-/// Only the current model invocation can issue this single-use grant.
+/// Only a live model proposal can open a draft for correction.
 /// A child may correct bytes inside the replacement it just proposed.
-pub(crate) struct RepairGrant {
-    selected: Selection,
+pub(super) struct RepairGrant {
     patch: Option<DraftPatch>,
 }
 
@@ -29,15 +28,11 @@ struct DraftPatch {
 }
 
 impl RepairGrant {
-    pub(super) fn root(selected: Selection) -> Self {
-        Self {
-            selected,
-            patch: None,
-        }
+    pub(super) fn root() -> Self {
+        Self { patch: None }
     }
 
     pub(super) fn edit(
-        selected: &Selection,
         base: &str,
         goal: &str,
         edit: &SourceEdit,
@@ -58,7 +53,6 @@ impl RepairGrant {
             return None;
         }
         Some(Self {
-            selected: selected.clone(),
             patch: Some(DraftPatch {
                 base: base.into(),
                 goal: goal.into(),
@@ -83,26 +77,46 @@ impl DraftPatch {
 
     // The prefix and suffix cover every other change, including those on
     // either side of a partial-line replacement. Keep the frozen parent goal.
-    fn corrected_goal(&self, index: usize, draft: &str, corrected: &str) -> Result<String> {
+    fn corrected(
+        &self,
+        index: usize,
+        draft: &str,
+        corrected: &str,
+        original: &str,
+    ) -> Result<Self> {
         let span = &self.spans[index];
         let replacement = corrected
             .strip_prefix(&draft[..span.start])
             .and_then(|s| s.strip_suffix(&draft[span.end..]))
             .ok_or_else(Error::missing)?;
         let mut goal = SourceGoal::read(&self.goal).ok_or_else(Error::missing)?;
-        let after = match goal.edits.as_mut_slice() {
-            [SourceEdit::Replace { after, .. }] if index == 0 => after,
-            [SourceEdit::ReplaceMany { changes, .. }] => {
-                &mut changes.get_mut(index).ok_or_else(Error::missing)?.after
-            }
-            _ => return Err(Error::missing()),
-        };
-        if draft.get(span.clone()) != Some(after.as_str()) {
+        let edit = goal
+            .edits
+            .iter_mut()
+            .find(|e| e.path() == ENTRYPOINT)
+            .ok_or_else(Error::missing)?;
+        if edit.apply(Some(original))? != draft || corrected == original {
             return Err(Error::missing());
         }
-        *after = replacement.into();
+        *edit = super::review::compose(ENTRYPOINT, original, corrected)?;
         goal.validate()?;
-        Ok(serde_json::to_string(&goal)?)
+        // The archived diff may span many earlier edits. Only the most recent
+        // model changes own a repair window, regardless of how it composes.
+        let mut spans = self.spans.clone();
+        for (n, other) in spans.iter_mut().enumerate() {
+            if n == index {
+                other.end = other.start + replacement.len();
+            } else if other.start >= span.end {
+                other.start = other.start - span.len() + replacement.len();
+                other.end = other.end - span.len() + replacement.len();
+            }
+        }
+        Ok(Self {
+            base: self.base.clone(),
+            goal: serde_json::to_string(&goal)?,
+            digest: hash(corrected.as_bytes()),
+            spans,
+        })
     }
 }
 
@@ -114,6 +128,8 @@ enum Kind {
     Type,
     #[serde(rename = "ValueError")]
     Value,
+    #[serde(rename = "SyntaxError")]
+    Syntax,
     #[serde(rename = "NameError")]
     Name,
 }
@@ -131,6 +147,7 @@ impl DraftError {
             Kind::Attribute => "对象属性不可用",
             Kind::Type => "参数类型不匹配",
             Kind::Value => "参数值无效",
+            Kind::Syntax => "语法错误",
             Kind::Name => "引用了未定义的名称",
         };
         format!("FreeCAD 在 model.py 第 {} 行遇到错误（{why}）", self.line)
@@ -142,12 +159,13 @@ impl DraftError {
         id: &str,
         rev: i64,
         job: &BuildJob,
-        grant: RepairGrant,
+        review: &mut ReviewGrant,
         scope: Option<&crate::project_runtime::Scope>,
     ) -> Result<String> {
         const MAX_LINE: usize = 384;
         let invalid = || Error::invalid("No applicable local FreeCAD correction");
-        let RepairGrant { selected, patch } = grant;
+        let selected = &review.selected;
+        let RepairGrant { patch } = review.repair.as_mut().ok_or_else(invalid)?;
         let source = job.files.get(ENTRYPOINT).ok_or_else(invalid)?;
         let digest = hash(source.as_bytes());
         let line = source
@@ -160,7 +178,7 @@ impl DraftError {
                     && unique_fragment(source, line)
             })
             .ok_or_else(invalid)?;
-        let target_patch = if let Some(edit) = &patch {
+        let target_patch = if let Some(edit) = patch.as_ref() {
             if digest != edit.digest {
                 return Err(invalid());
             }
@@ -172,7 +190,7 @@ impl DraftError {
         };
         let frozen = |db: &rusqlite::Connection| -> Result<Value> {
             let row = store::fence(db, id, rev, true)?;
-            let matches = match &patch {
+            let matches = match patch.as_ref() {
                 Some(edit) => {
                     row["base_preview_id"] == edit.base
                         && row["goal"] == edit.goal
@@ -200,7 +218,7 @@ impl DraftError {
             progress(
                 &db,
                 &row,
-                &format!("{}，正在尝试一次局部修正。", self.description()),
+                &format!("{}，正在将报错行交给模型修正。", self.description()),
                 SourceObservation::ReadSource {
                     path: ENTRYPOINT.into(),
                     first_line: self.line,
@@ -213,7 +231,12 @@ impl DraftError {
         let live = Turn::begin(store, id, rev)?;
         let mut input = json!({"build_error":self,
             "read":{"path":ENTRYPOINT,"first_line":self.line,"lines":line}});
-        if let Some(edit) = &patch
+        for key in ["text", "clarification"] {
+            if let Some(value) = review.context.get(key) {
+                input[key] = value.clone();
+            }
+        }
+        if let Some(edit) = patch.as_ref()
             && let Some(intent) = SourceGoal::read(&edit.goal).and_then(|goal| goal.model_intent)
         {
             input["intent"] = json!(intent);
@@ -226,7 +249,7 @@ impl DraftError {
         let host = Host {
             store,
             row: &row,
-            selected: &selected,
+            selected,
             live: &live,
             cad: None,
             candidate: None,
@@ -266,13 +289,27 @@ impl DraftError {
         if state.as_ref().is_none_or(|c| c.version != selected.version) {
             return Err(invalid());
         }
-        let target = if let Some((edit, index)) = target_patch {
-            let goal = edit.corrected_goal(index, source, &corrected)?;
+        let (target, next_patch) = if let Some((edit, index)) = target_patch {
+            let (commit, tree) =
+                super::verified_tree(store.root(), &tx, &edit.base)?.ok_or_else(invalid)?;
+            if commit
+                != SourceGoal::read(&edit.goal)
+                    .ok_or_else(invalid)?
+                    .source_commit_id
+            {
+                return Err(invalid());
+            }
+            let original = tree
+                .files
+                .get("source/model.py")
+                .and_then(|b| std::str::from_utf8(b).ok())
+                .ok_or_else(invalid)?;
+            let next = edit.corrected(index, source, &corrected, original)?;
             tx.execute(
                 "UPDATE attempts SET goal=?1 WHERE id=?2",
-                rusqlite::params![goal, id],
+                rusqlite::params![next.goal, id],
             )?;
-            "子版"
+            ("子版", Some(next))
         } else {
             if corrected.len() > ManagedRoot::MAX_GENERATED_BYTES {
                 return Err(invalid());
@@ -283,7 +320,7 @@ impl DraftError {
                 "UPDATE attempts SET checkpoint=?1 WHERE id=?2",
                 rusqlite::params![serde_json::to_string(&checkpoint)?, id],
             )?;
-            "首件"
+            ("首件", None)
         };
         progress(
             &tx,
@@ -295,6 +332,7 @@ impl DraftError {
             },
         )?;
         tx.commit()?;
+        *patch = next_patch;
         Ok(corrected)
     }
 }
