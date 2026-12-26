@@ -6,7 +6,7 @@ import { assetUrl, matchesAcceptance, previewSourcePath } from './api'
 import { elementName, previewName } from './names'
 import { IconButton } from '../workbench/controls'
 import { activeProvider, managedFilesEnabled, subscribeAccess } from './providerAccess'
-import { downloadFile, downloadName, fcstdFile, fcstdType, freecadFile } from './messageFiles'
+import { downloadFile, downloadName, fcstdFile, fcstdType, freecadFile, sameFiles } from './messageFiles'
 import type { FileAction, FileReceipt } from './messageFiles'
 import { addedPicks, answerProblem, attachmentLabel, canSend, draftAttachment,
   checkedReferences, recallPicks, savedPicksMatch } from './conversation'
@@ -14,6 +14,7 @@ import type { Attachment, Draft, Message, SourceAsk, SourceContext } from './con
 import { LiveReply, PreviewCard, SessionRun } from './ConversationCards'
 import type { LiveFeed } from './sessionStream'
 import { StepDownload } from './StepDownload'
+import { SourceCopyReview } from './SourceCopyReview'
 import type { Density } from './ConversationCards'
 import { baseFor, diffReport } from './geometricDiff'
 import type { Materials, OpenMaterialSection } from './previewMaterials'
@@ -160,7 +161,8 @@ function BoxCopy({ session, message, preview }: { session?: SessionReview; messa
   </div>
 }
 
-function ManagedSourceArchive({ session, message, preview, openDiff, correct }: {
+function ManagedSourceArchive({ session, message, preview, openDiff, correct, theme }: {
+  theme: string
   session?: SessionReview; message: Message; preview: Preview; openDiff?: OpenDiff
   correct?: (message: Message, candidate: Preview, parent: Preview) => void
 }) {
@@ -200,8 +202,10 @@ function ManagedSourceArchive({ session, message, preview, openDiff, correct }: 
   })
   return <>
     <div className="conversation-reply" data-source-preview={preview.id}>
-      {session.sourceCopy && message.files?.[0]?.file_id === session.sourceCopy.file.file_id && <>
+      {session.sourceCopy && dispatch.decision === 'freecad_file' && preview.input_revision === 1 &&
+        sameFiles(session.id, [session.sourceCopy.file], message.files) && <>
         独立副本 · 来源修订 {session.sourceCopy.binding.preview_id.slice(0, 8)} · 提交 {session.sourceCopy.binding.source_commit_id.slice(0, 10)}<br/>
+        <SourceCopyReview session={session} root={preview} theme={theme}/>
       </>}
       {edit?.model_intent && <>模型意图 · {edit.model_intent}<br/></>}
       {editable && parent && <>系统确认 · 修订 {parent.input_revision} → {preview.input_revision}
@@ -238,10 +242,11 @@ function ArchiveFiles({ preview }: { preview: Preview }) {
 
 
 export function Conversation({
-  modelLive,
+  theme, modelLive,
   sourceAsk,
   session, sessions, switchSession, previewId, density, open, reveal, draft, changeDraft, file, fileError, selectFile, messages, send, status, historyError, retryHistory, namePreview, openDiff, refreshProject, readError, sliceControls, materials, openMaterial, sourceContext,
 }: {
+  theme: string
   session?: SessionReview; sessions: SessionReview[]; switchSession: (id: string) => void
   materials: Materials; openMaterial: OpenMaterialSection
   previewId?: string; density: Density
@@ -452,7 +457,7 @@ export function Conversation({
           {dispatch?.status === 'accepted' && dispatch.decision === 'fcstd_parameter' &&
             sourcePreviews.map(p => <BoxCopy key={p.id} session={session} message={message} preview={p}/>)}
           {dispatch?.status === 'accepted' && (dispatch.decision === 'provider_source' || dispatch.decision === 'freecad_file') &&
-            sourcePreviews.map(preview => <ManagedSourceArchive key={preview.id} session={session}
+            sourcePreviews.map(preview => <ManagedSourceArchive key={preview.id} session={session} theme={theme}
               message={message} preview={preview} openDiff={readError || historyError ? undefined : openDiff}
               correct={blocked || correction || draft.file || !ordinary
                 ? undefined : correct}/>)}

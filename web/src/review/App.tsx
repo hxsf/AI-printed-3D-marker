@@ -1368,7 +1368,7 @@ export function App() {
   const windows: ToolWindow[] = [
     { id: 'chat', railLabel: '对话', title: '对话', icon: MessageSquare, initialSide: 'left', framed: true,
       headerActions: <ConversationDensity density={density} setDensity={setDensity}/>, render: () =>
-      <Conversation session={session} sessions={sessions} materials={materials} openMaterial={openMaterial} switchSession={setSessionId} previewId={active?.preview.id}
+      <Conversation theme={theme} session={session} sessions={sessions} materials={materials} openMaterial={openMaterial} switchSession={setSessionId} previewId={active?.preview.id}
         density={density} open={openUserPreview} reveal={revealAttachment} sourceContext={messageSourceContext}
         openDiff={openDiff}
         refreshProject={data.retry} readError={data.error}

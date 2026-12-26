@@ -1,7 +1,7 @@
 import { managedFileToken } from './providerAccess'
 import { validFile } from './messageFiles'
 import { useCallback, useEffect, useState } from 'react'
-import { errorMessage, json, previewSourcePath, RequestError } from './api'
+import { assetUrl, errorMessage, json, previewSourcePath, RequestError, sameIdentity } from './api'
 import type { Preview, SessionSource } from './api'
 
 export interface FrozenStart {
@@ -78,7 +78,7 @@ export async function readMembers(id: string, count: number, signal: AbortSignal
   return { ...result, items }
 }
 
-async function memberOf(project: Project, sid: string, signal?: AbortSignal) {
+async function memberOf(project: Pick<Project, 'project_id'>, sid: string, signal?: AbortSignal) {
   const row = await json<Member>(`${membersPath(project.project_id)}/${encodeURIComponent(sid)}`, signal)
   if (row.project_id !== project.project_id || row.session_id !== sid) throw new Error('会话归属不符')
   return row
@@ -238,4 +238,36 @@ export async function readFrozen(start: FrozenStart, signal: AbortSignal) {
       preview.snapshot?.manifest_sha256 !== start.manifest_sha256 || version.preview_id !== preview.id ||
       version.source?.source_commit_id !== start.source_commit_id) throw new Error('冻结版本与项目记录不一致')
   return preview
+}
+
+// A copy is an independent root. Look up just these two attachments to the
+// project, never the current preview of the source or its conversation.
+export async function readCopyPair(session: SessionSource, root: Preview, signal: AbortSignal) {
+  const copy = session.sourceCopy
+  const pid = session.projectId
+  const mismatch = () => new Error('无法核对来源版本和独立副本，请从原消息重新打开。')
+  if (!pid || !copy || copy.binding.kind !== 'archive' || copy.binding.source_project_id !== pid ||
+      copy.binding.source_session_id === session.id || copy.binding.preview_id === root.id ||
+      root.session_id !== session.id || root.base_preview_id !== null || !root.source_commit_id ||
+      !root.cad_identity || !root.snapshot?.manifest_sha256 || !validFile(copy.file, session.id)) throw mismatch()
+
+  const member = await memberOf({ project_id: pid }, copy.binding.source_session_id, signal)
+  const [source, rebuilt] = await Promise.all([
+    readFrozen(copy.binding, signal),
+    readFrozen({ kind: 'archive', source_project_id: pid, source_session_id: session.id,
+      preview_id: root.id, source_commit_id: root.source_commit_id, manifest_sha256: root.snapshot.manifest_sha256 }, signal),
+  ])
+  if (rebuilt.base_preview_id !== null || rebuilt.attempt_id !== root.attempt_id ||
+      rebuilt.input_revision !== root.input_revision || !rebuilt.cad_identity ||
+      !sameIdentity(rebuilt.cad_identity, root.cad_identity)) throw mismatch()
+  for (const preview of [source, rebuilt]) {
+    const script = preview.snapshot?.artifacts.find(a => a.name === 'source/model.py')
+    if (preview.cad_identity?.version !== 'managed-freecad-v1' || !assetUrl(preview, 'model.glb') ||
+        !assetUrl(preview, 'model.FCStd') || script?.sha256 !== copy.file.sha256 ||
+        script.byte_length !== copy.file.byte_length) throw mismatch()
+  }
+  return [
+    { role: '来源', name: member.name, preview: source },
+    { role: '独立副本', name: session.name, preview: rebuilt },
+  ]
 }
