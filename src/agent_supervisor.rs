@@ -1194,6 +1194,7 @@ impl AgentSupervisor {
             );
         }
         let recovered = docker.recover_interrupted(&store).await?;
+        Self::fence_interrupted_dialogues(&store)?;
         let socket_dir = store.root().join("agent-sockets");
         fs::create_dir_all(&socket_dir)?;
         fs::set_permissions(&socket_dir, fs::Permissions::from_mode(0o700))?;

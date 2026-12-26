@@ -74,6 +74,34 @@ impl Runtime {
 }
 
 impl AgentSupervisor {
+    // A dialogue can be interrupted before a worker container even exists.
+    // Both runtimes hold their API lock and settle their owned runners first.
+    // Never adopt a remote queue job or repeat a provider call on startup.
+    pub(super) fn fence_interrupted_dialogues(store: &Store) -> Result<()> {
+        let interrupted = {
+            let db = store.connection()?;
+            let mut query=db.prepare("SELECT a.id,a.input_revision FROM attempts a
+             JOIN sessions s ON s.current_attempt_id=a.id
+             WHERE a.state='running' AND s.state='running' AND a.input_revision=s.input_revision AND a.session_id=s.id
+               AND (EXISTS(SELECT 1 FROM conversation_source_inputs i WHERE i.attempt_id=a.id)
+                    OR CASE WHEN json_valid(a.goal) THEN json_type(a.goal,'$.parameter')='object' ELSE 0 END)
+               AND NOT EXISTS(SELECT 1 FROM remote_worker_jobs j WHERE j.attempt_id=a.id)")?;
+            query
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        for (aid, input_revision) in interrupted {
+            store.finish(
+                &aid,
+                FinishAttempt {
+                    input_revision,
+                    outcome: Outcome::Failed,
+                },
+            )?;
+        }
+        Ok(())
+    }
+
     /// A failed manager acknowledgement is not proof of a leaked runner.
     /// Retain the exact writer and recheck only its settlement, never its job.
     pub(super) async fn settle_project(
@@ -126,30 +154,7 @@ impl AgentSupervisor {
     ) -> Result<Arc<Self>> {
         let lock = store.start_single_worker()?;
         let projects = ProjectRuntime::open(socket).await?;
-        // The broker confirmed cleanup under this stack's ownership labels.
-        // Fence only accepted project turns. A STEP claimant independently
-        // reconciles its own journal. No external call is ever replayed here.
-        let interrupted = {
-            let db = store.connection()?;
-            let mut query=db.prepare("SELECT a.id,a.input_revision FROM attempts a
-             JOIN sessions s ON s.current_attempt_id=a.id
-             WHERE a.state='running' AND s.state='running'
-               AND (EXISTS(SELECT 1 FROM conversation_source_inputs i WHERE i.attempt_id=a.id)
-                    OR CASE WHEN json_valid(a.goal) THEN json_type(a.goal,'$.parameter')='object' ELSE 0 END)
-               AND NOT EXISTS(SELECT 1 FROM remote_worker_jobs j WHERE j.attempt_id=a.id)")?;
-            query
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
-                .collect::<std::result::Result<Vec<_>, _>>()?
-        };
-        for (aid, input_revision) in interrupted {
-            store.finish(
-                &aid,
-                FinishAttempt {
-                    input_revision,
-                    outcome: Outcome::Failed,
-                },
-            )?;
-        }
+        Self::fence_interrupted_dialogues(&store)?;
         for receipt in store.unsettled_stops()? {
             store.record_stop_cleanup(
                 receipt["attempt_id"].as_str().ok_or_else(Error::missing)?,
