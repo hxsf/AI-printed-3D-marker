@@ -20,8 +20,11 @@ from uuid import UUID, uuid4
 API_UID = 10001
 IDLE_SECONDS = 600
 MIB = 1024 * 1024
-# Maximum request and response bytes per frame, then execution deadline in seconds.
-BUDGET = {"plan": (6 * MIB, 4 * MIB, 180), "stage": (4 * MIB, 4 * MIB, 30),
+# Plan exchanges have no cumulative deadline. Its two directions share one
+# idle timer; a silent API is normal while the agent streams, and vice versa.
+PLAN_IDLE_SECONDS = 180
+# Maximum request and response bytes per frame, then total deadline in seconds.
+BUDGET = {"plan": (6 * MIB, 4 * MIB, None), "stage": (4 * MIB, 4 * MIB, 30),
           "query": (16 * MIB, 4 * MIB, 60),
           "build": (64 * MIB, 12 * MIB, 90)}
 AGENT = "/app/bin/cad-agent"
@@ -253,8 +256,8 @@ class Manager:
                 raise ConnectionError
             child = await self.spawn(*command, interactive=True)
             await accept()
-            async with asyncio.timeout(BUDGET[op][2]):
-                response = await proxy(op, reader, writer, child)
+            async with asyncio.timeout(BUDGET[op][2]) as deadline:
+                response = await proxy(op, reader, writer, child, deadline)
                 if op == "build":
                     state = await self.docker("inspect", "--format",
                                               "{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}", cid)
@@ -318,10 +321,19 @@ class Manager:
             self.clients.pop(task, None)
 
 
-async def proxy(op, reader, writer, child):
+async def proxy(op, reader, writer, child, deadline):
     """Stream progress and tool calls, but release all final results only after exit."""
     max_input, max_output, _ = BUDGET[op]
     sent = False
+
+    def plan_activity():
+        # Only complete frames count. Partial lines and blocked pipes must
+        # eventually cancel both relay tasks and retire the worker.
+        if not deadline.expired():
+            deadline.reschedule(asyncio.get_running_loop().time() + PLAN_IDLE_SECONDS)
+
+    if op == "plan":
+        plan_activity()
 
     async def feed():
         nonlocal sent
@@ -331,6 +343,7 @@ async def proxy(op, reader, writer, child):
                     raise ValueError
                 child.stdin.write(line)
                 await child.stdin.drain()
+                plan_activity()
                 sent = True
             child.stdin.close()
             return
@@ -358,6 +371,7 @@ async def proxy(op, reader, writer, child):
                 frame = json.loads(line)
                 if not isinstance(frame, dict) or len(frame) != 1:
                     raise ValueError
+                plan_activity()
                 if "done" in frame:
                     # The API treats this frame followed by EOF as a decision.
                     # Hold its original bytes until docker exec has succeeded.
