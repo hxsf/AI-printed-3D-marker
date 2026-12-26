@@ -203,9 +203,10 @@ export function createModelScene({
     data.faces.forEach(face => { face.material = material })
     clearEdges(highlightedEdges)
     clearEdges(hoverEdges)
-    const selected = state.selection?.reference
+    const elements = state.measurement && 'elements' in state.measurement ? state.measurement.elements : undefined
+    const selected = elements ? undefined : state.selection?.reference
     const measured = state.measurement?.phase === 'diameter' ? state.measurement.edge : undefined
-    const entities = new Set([...(state.loopEdges?.length ? state.loopEdges : selected ? [selected.entity_id] : []),
+    const entities = new Set([...(elements ?? (state.loopEdges?.length ? state.loopEdges : selected ? [selected.entity_id] : [])),
       ...(typeof measured === 'string' ? [measured] : [])])
     if (selected?.kind === 'part') {
       data.faces.filter(face => face.visible && face.userData.cad_reference.part_id === selected.entity_id)
@@ -432,7 +433,8 @@ export function createModelScene({
         kind = 'face'
       }
     }
-    return picker.pick(ndc, width, height, kind, Boolean(state.explosion))
+    const element = kind === 'auto' && state.tool.mode === 'measure' && state.tool.method === 'gap'
+    return picker.pick(ndc, width, height, element ? 'element' : kind, Boolean(state.explosion))
   }
 
   function snapAt([x, y]: XY) {

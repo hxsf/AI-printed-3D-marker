@@ -21,7 +21,8 @@ flowchart LR
     ReviewScratch -->|"普通 section，空闲时复用"| Warm["API 私有 Python 子进程 · 逐次验档并重读 BREP"]
     ReviewScratch -->|"并发溢出或其他查询"| Review["单次 cad_samples.review 进程"]
     Warm -->|"一次性回执与原剖面结果"| API
-    Review -->|"剖面、方向、点距、面边最短距离、圆径或边环"| API
+    Review -->|"剖面、方向、点距、圆径或边环"| API
+    Review -->|"最短距离 · 只发同版面或边的两条引用"| API
     State -->|"可选 pcb-inspect · 已保存的同版面选区"| Inspect["只读检查 · 核验 Git 源码和公开夹具"]
     Inspect -->|"复用 pick_direction，不创建尝试"| ReviewScratch
     API -->|"按会话核验视图、冻结几何附件和笔迹"| Messages["事务追加用户消息与附件"]

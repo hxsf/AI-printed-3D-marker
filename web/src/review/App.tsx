@@ -124,6 +124,15 @@ const explosionNotice = '复位后可测量、剖切和标注'
 
 const defaultTool = (kind?: ViewKind) => kind === 'section' ? sectionDefault : modelDefault
 const viewId = (previewId: string, kind: ViewKind) => `${kind}-${previewId}`
+function canMeasureGap(view?: View) {
+  if (!plainModel(view) || view.draftId || view.id !== viewId(view.preview.id, 'model')) return false
+  const { preview } = view
+  // The API UUID and the producer's CAD preview ID are different namespaces.
+  // cadQuery checks both identities and the returned native references.
+  return preview.binding_status === 'bound' && !!preview.cad_identity &&
+    !!assetUrl(preview, 'model.glb') && !!assetUrl(preview, 'geometry-index.json') &&
+    !!preview.snapshot?.artifacts.some(item => item.name === 'model.brep' && item.sha256 === preview.cad_identity?.geometry_sha256)
+}
 const canInk = (view?: View) => Boolean(view && view.preview.binding_status === 'bound' &&
   !view.inkReplay && !view.replay && !view.comparison &&
   (view.kind === 'section' || view.preview.snapshot?.artifacts.some(item => item.name === 'model.glb')))
@@ -510,6 +519,10 @@ export function App() {
   const activeState = stateFor(active)
   const activeExplosion = explosionFor(active)
   const activeTool = viewTool(active, activeState)
+  const gapKey = active && activeTool.mode === 'measure' && activeTool.method === 'gap' ? measurementKey(active) : undefined
+  useLayoutEffect(() => {
+    if (gapKey) return () => measurements.clear(gapKey)
+  }, [gapKey])
   const annotations = useResource(active?.preview.id, signal => readAnnotations(active.preview.id, signal), annotationRevision)
   const toolbarDocked = Object.values(dock.slots).some(list => list.includes('toolbar'))
 
@@ -601,6 +614,7 @@ export function App() {
 
   function viewTool(view: View | undefined, state: ViewState): ModelTool {
     const current = state.tool ?? defaultTool(view?.kind)
+    if (current.mode === 'measure' && current.method === 'gap' && !canMeasureGap(view)) return defaultTool(view?.kind)
     const exploded = explosionFor(view)
     if (!exploded?.amount) return current
     return exploded.tool ?? (inspectionTool(current) ? current : { mode: 'move', motion: 'auto' })
@@ -1242,7 +1256,7 @@ export function App() {
       }
       return
     }
-    const tool = stateFor(view).tool ?? defaultTool(view.kind)
+    const tool = viewTool(view, stateFor(view))
     if (tool.mode === 'ink') return
     const operation = operations[view.id]?.previewId === view.preview.id ? operations[view.id] : undefined
     setMessage('')
@@ -1379,6 +1393,7 @@ export function App() {
     const cut = !exploded && active ? selectedCut(active) : undefined
     return <ReviewToolbar active={active ? { kind: active.kind, tool: activeTool,
       cad: !exploded && active.preview.binding_status === 'bound', writable: !active.replay, ink: !exploded && canInk(active), exploded,
+      gap: !exploded && canMeasureGap(active),
       sectionMark: active.kind === 'section' && !active.replay && !active.supplement && active.preview.binding_status === 'bound',
     } : activeSlice ? { kind: 'slice', tool: { mode: 'move', motion: slice.states[focusedId]?.motion ?? 'auto' },
       cad: false, writable: false, sectionMark: false, ink: false,
@@ -1395,8 +1410,7 @@ export function App() {
           return
         }
         chooseOperation(id)
-        if (tool.mode === 'measure' && (tool.method === 'diameter') !==
-            (activeTool.mode === 'measure' && activeTool.method === 'diameter')) {
+        if (tool.mode === 'measure' && (activeTool.mode !== 'measure' || activeTool.method !== tool.method)) {
           measurements.clear(measurementKey(active))
           setSectionInteractions(current => current[id] ? {
             ...current, [id]: { ...current[id]!, measurement: undefined, measurementPick: undefined },

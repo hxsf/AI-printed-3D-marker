@@ -44,7 +44,8 @@ const toolHelp = (tool: ModelTool) => tool.mode === 'move'
   ? { auto: '左拖平移 · 右拖旋转 · 滚轮缩放', orbit: '拖动旋转 · 滚轮缩放', pan: '拖动平移 · 滚轮缩放', zoom: '拖动或滚轮缩放' }[tool.motion]
   : tool.mode === 'ink' ? ({ lasso: '拖动圈出区域', brush: '拖动画线', text: '点选文字位置', arrow: '拖动确定箭头方向' }[tool.drawing])
   : tool.mode === 'loop' ? '点选 CAD 边以查找闭环'
-  : tool.mode === 'measure' ? (tool.method === 'diameter' ? '点选 CAD 圆边' : '依次点选两个位置')
+  : tool.mode === 'measure' ? (tool.method === 'diameter' ? '点选 CAD 圆边'
+    : tool.method === 'gap' ? '最短距离 · 依次选两个不同的面或边' : '依次点选两个位置')
   : `${tool.mode === 'mark' ? '标注' : '选择'} · ${{ auto: '点／边／面', point: '几何点', face: '表面', edge: '边', part: '零件' }[tool.kind]}`
 
 export function ModelViewport({
