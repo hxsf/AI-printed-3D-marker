@@ -281,7 +281,7 @@ function ArchiveFiles({ preview }: { preview: Preview }) {
 
 export function Conversation({
   theme, modelLive,
-  sourceAsk, waitingForTarget, canChooseViewed, archiveNotice, checkReceipt, abandonRetry,
+  sourceAsk, waitingForTarget, canChooseViewed, archiveNotice, priorTarget, checkReceipt, abandonRetry,
   session, sessions, switchSession, previewId, density, open, reveal, draft, changeDraft, file, fileError, selectFile, messages, send, status, historyError, retryHistory, namePreview, openDiff, refreshProject, readError, sliceControls, materials, openMaterial, sourceContext,
 }: {
   theme: string
@@ -298,6 +298,7 @@ export function Conversation({
   waitingForTarget?: boolean
   canChooseViewed?: boolean
   archiveNotice?: ReactNode
+  priorTarget?: string | null
   modelLive: LiveFeed
   sourceContext: () => SourceContext | undefined
   historyError?: string; retryHistory: () => void
@@ -342,14 +343,19 @@ export function Conversation({
   // restored tab is also only a view until the user explicitly selects it.
   const viewed = session?.previews.find(p => p.id === previewId)
   const target = editContext && session?.previews.find(p => p.id === editContext.base_preview_id)
-  const chooseTarget = ordinary && !session?.readOnlyStep && !sourceAsk && !draft.correction &&
-    !draft.pending && !draft.file?.checked && !status?.sending && !waitingForTarget &&
-    session?.previews.some(canTarget) && (!target || target.id !== viewed?.id)
+  const prior = target || session?.previews.find(p => p.id === priorTarget && canTarget(p))
+  const ordinaryTurn = session && ordinary && !session.readOnlyStep && !archiveNotice && !copy &&
+    !sourceAsk && !draft.correction && !draft.pending && !draft.file?.checked && !status?.sending && !waitingForTarget
+  const hasModel = session && (session.status.current_preview_id !== null || session.previews.length > 0)
+  const hasTarget = session?.previews.some(canTarget)
+  const chooseTarget = ordinaryTurn && hasTarget && (!target || target.id !== viewed?.id)
+  const missingMark = !draft.pending && !waitingForTarget && session && checked.some(mark =>
+    !session.previews.some(p => p.id === draftAttachment(mark).preview_id))
   const stop = useAttemptStop(session, runtime ? runtime.mode === 'projects' || runtime.mode === 'managed' : undefined, refreshProject)
   // Saved-only messages and receipt lookups never compete for the worker.
   const busy = !draft.pending && !status?.sending && session?.status.state === 'running' &&
     !session.readOnlyStep && ordinary && !draft.file?.checked && Boolean(draft.message.trim())
-  const waiting = Boolean(limit) || busy || status?.checking || waitingForTarget || chooseTarget || stop.busy ||
+  const waiting = Boolean(limit) || busy || status?.checking || waitingForTarget || chooseTarget || missingMark || stop.busy ||
     sourceAsk && (!onOriginal || replyLocked || resume?.state !== 'ready' || Boolean(answerError))
   const nativeBase = editContext && session?.previews.find(p => p.id === editContext.base_preview_id &&
     p.source_commit_id === editContext.source_commit_id && p.session_id === session.id && nativeSource(p))
@@ -673,15 +679,28 @@ export function Conversation({
             {draft.message && '导入或构建时保留草稿，不发送文字。'}
           </>}
       </small>}
-      {waitingForTarget && <small className="compose-status" role="status">正在恢复所选版本，草稿已保留。</small>}
+      {waitingForTarget && <small className="compose-status" role="status">
+        {readError ? '未能载入目标，请重试。' : '正在载入所选版本，草稿已保留。'}
+      </small>}
+      {missingMark && <small className="compose-status" role="alert">标注所属版本已失效。请取消勾选或重新标注。</small>}
+      {ordinaryTurn && !missingMark && !hasModel && emptyTarget &&
+        <small className="compose-status">本会话暂无模型，可直接提问或描述要新建的模型。</small>}
+      {ordinaryTurn && hasModel && !hasTarget &&
+        <small className="compose-status">没有可供对话建模的版本，普通文字仅保存为消息。</small>}
       {chooseTarget && <small className="compose-status" role="status">
         {viewed ? '正在查看修订 ' + viewed.input_revision : '未打开建模视图'}
-        {target ? ' · 修改目标为修订 ' + target.input_revision : ' · 尚未选择修改目标'}。请确认后再发送。
-        {canChooseViewed && viewed && canTarget(viewed) && <button type="button"
+        {readError || historyError ? ' · 暂时无法核对目标，请重试。'
+          : prior ? ' · 修改目标为修订 ' + prior.input_revision + '。请确认后再发送。'
+          : priorTarget === undefined ? ' · 尚未选择修改目标。请选定修订后再发送。'
+          : ' · 原修改目标已关闭或失效。请重新选择修订。'}
+        {!readError && !historyError && canChooseViewed && viewed && canTarget(viewed) && <button type="button"
           onClick={() => open(viewed)}>使用当前修订 {viewed.input_revision}</button>}
-        {target ? <button type="button" onClick={() => open(target)}>返回目标修订 {target.input_revision}</button>
-          : (!canChooseViewed || !viewed || !canTarget(viewed)) && '请从对话或版本历史中打开目标模型。'}
+        {!readError && !historyError && (prior && prior.id !== viewed?.id
+          ? <button type="button" onClick={() => open(prior)}>返回目标修订 {prior.input_revision}</button>
+          : (!canChooseViewed || !viewed || !canTarget(viewed)) && '请从对话或版本历史中打开目标模型。')}
       </small>}
+      {ordinaryTurn && !chooseTarget && target && !pickedBase &&
+        <small className="compose-status">本轮目标为修订 {target.input_revision}。</small>}
       {sourceAsk && <small className="compose-status" role="status">
         {binding ? <>
           {failedAnswer && !draft.pending && <>上次补答已受理，但执行失败。

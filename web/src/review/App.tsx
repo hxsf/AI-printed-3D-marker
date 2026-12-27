@@ -441,7 +441,15 @@ export function App() {
   // A saved tab or draft can refer to an older page. Never send it against
   // another visible pane or interpret it as a request to start from scratch.
   const waitingForFocus = Boolean(session?.beforeRevision && editors.focused && !hasView(editors.focused))
+  const selectedTab = session && sourceTargets.current[session.id]
+  const priorView = selectedTab && panes.some(pane => pane.tabs.includes(selectedTab)) ? views[selectedTab] : undefined
+  // Display only. A closed or invalid selection is distinct from a user who
+  // has never chosen a modeling target. Neither authorizes the fallback tab.
+  const priorTarget = selectedTab === undefined ? undefined
+    : priorView && priorView.preview.session_id === session?.id ? resolvedSourceTarget(priorView)?.base_preview_id ?? null : null
   const waitingForTarget = waitingForFocus || Boolean(session?.beforeRevision && (
+    (selectedTab && !views[selectedTab]) ||
+    (session.status.current_preview_id && !session.previews.length) ||
     conversation.draft.attachments.some(item => item.checked &&
       !session.previews.some(p => p.id === draftAttachment(item).preview_id)) ||
     (conversation.draft.correction && [conversation.draft.correction.candidate, conversation.draft.correction.parent]
@@ -1445,7 +1453,7 @@ export function App() {
       headerActions: <ConversationDensity density={density} setDensity={setDensity}/>, render: () =>
       <Conversation theme={theme} session={session} sessions={sessions} materials={materials} openMaterial={openMaterial} switchSession={setSessionId} previewId={active?.preview.id}
         density={density} open={openUserPreview} reveal={revealAttachment} sourceContext={messageSourceContext}
-        openDiff={openDiff} archiveNotice={archiveNotice}
+        openDiff={openDiff} archiveNotice={archiveNotice} priorTarget={priorTarget}
         refreshProject={data.retry} readError={data.error}
         file={conversation.file} fileError={conversation.problem} selectFile={conversation.selectFile}
         draft={conversation.draft} messages={conversation.messages} status={conversation.status}
