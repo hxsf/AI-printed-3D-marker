@@ -46,7 +46,7 @@ def compare_part(old, new, before, after, part_id, output):
     return compare_parts([(part_id, old, new)], before, after, output)
 
 
-def compare_parts(pairs, before, after, output):
+def compare_parts(pairs, before, after, output, *, check_mesh=None):
     """Compare declared parts in order. An explicit None parent means a new solid."""
     pairs = list(pairs)
     if len({part for part, _, _ in pairs}) != len(pairs):
@@ -56,7 +56,7 @@ def compare_parts(pairs, before, after, output):
     for i, (part_id, old, new) in enumerate(pairs, 1):
         change_id = f"solid-difference-{i}"
         prefix = f"{change_id}/" if len(pairs) > 1 else ""
-        regions = compare_regions(old, new, before, after, part_id, output, prefix, change_id)
+        regions = compare_regions(old, new, before, after, part_id, output, prefix, change_id, check_mesh)
         if any(regions.values()):
             changes.append({"change_id": change_id, "type": "added" if old is None else "modified",
                             "part_id": part_id,
@@ -72,7 +72,7 @@ def compare_parts(pairs, before, after, output):
     return result
 
 
-def compare_regions(old, new, before, after, part_id, output, prefix, change_id):
+def compare_regions(old, new, before, after, part_id, output, prefix, change_id, check_mesh=None):
     regions = {"removed": None, "added": None}
     if old is None:
         # A new part is independent, even if it touches or overlaps another
@@ -98,7 +98,7 @@ def compare_regions(old, new, before, after, part_id, output, prefix, change_id)
                     "after_preview_id": after["preview_id"]}
         if prefix:
             identity["change_id"] = change_id
-        export_meshes(geometry, target, identity)
+        export_meshes(geometry, target, identity, check_mesh=check_mesh)
         regions[name] = {"volume_mm3": sum(s.Volume() for s in solids),
                          "bbox_mm": bbox(cq.Shape.importBrep(str(target / "model.brep"))),
                          "solid_count": len(solids), "glb": f"{prefix}{name}/model.glb", "stl": f"{prefix}{name}/model.stl",

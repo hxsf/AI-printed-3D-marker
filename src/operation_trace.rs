@@ -230,6 +230,7 @@ pub(crate) fn project_cad(value: &Value) -> Option<Value> {
             !matches!(
                 code.as_str(),
                 "source_build_failed"
+                    | "snapshot_limit"
                     | "source_build_timeout"
                     | "source_build_cancelled"
                     | "agent_cleanup_pending"

@@ -23,9 +23,7 @@ pub struct ValidatedSnapshot {
     pub artifacts: Vec<Artifact>,
 }
 
-const FILE_LIMIT: usize = 4 * 1024 * 1024;
-const TOTAL_LIMIT: usize = 8 * 1024 * 1024;
-const SOURCE_LIMIT: usize = 512 * 1024;
+pub(crate) mod budget;
 
 fn invalid(message: impl Into<String>) -> Error {
     Error::new(422, "invalid_snapshot", message)
@@ -139,23 +137,10 @@ fn local_id(name: &str) -> Result<()> {
     }
     Ok(())
 }
-fn decode(value: &str, limit: usize, total: &mut usize) -> Result<Vec<u8>> {
-    if value.len() > limit.div_ceil(3) * 4 {
-        return Err(invalid("Snapshot file exceeds its size limit"));
-    }
-    let bytes = STANDARD
+fn decode(value: &str) -> Result<Vec<u8>> {
+    STANDARD
         .decode(value)
-        .map_err(|_| invalid("Invalid snapshot base64"))?;
-    if bytes.len() > limit {
-        return Err(invalid("Snapshot file exceeds its size limit"));
-    }
-    *total = total
-        .checked_add(bytes.len())
-        .ok_or_else(|| invalid("Snapshot size overflow"))?;
-    if *total > TOTAL_LIMIT {
-        return Err(invalid("Decoded snapshot exceeds 8 MiB"));
-    }
-    Ok(bytes)
+        .map_err(|_| invalid("Invalid snapshot base64"))
 }
 pub(crate) fn verify_file(bytes: &[u8], entry: &Value, name: &str) -> Result<()> {
     let digest = string(&entry["sha256"], "inventory sha256")?;
@@ -201,7 +186,7 @@ pub fn validate(input: SnapshotInput) -> Result<ValidatedSnapshot> {
 pub struct StagedStep<'a>(&'a [u8]);
 
 impl<'a> StagedStep<'a> {
-    pub const MAX_BYTES: usize = SOURCE_LIMIT;
+    pub const MAX_BYTES: usize = 512 * 1024;
 
     pub(crate) fn claimed(bytes: &'a [u8], digest: &str) -> Result<Self> {
         if bytes.is_empty() || bytes.len() > Self::MAX_BYTES || hash(bytes) != digest {
@@ -253,18 +238,21 @@ pub(crate) fn validate_box_copy(
 }
 
 pub(crate) fn validate_fcstd(input: SnapshotInput, staged: &[u8]) -> Result<ValidatedSnapshot> {
-    if !input.source_files.is_empty() || staged.is_empty() || staged.len() > 1024 * 1024 {
+    if !input.source_files.is_empty()
+        || staged.is_empty()
+        || staged.len() > budget::LIMITS.frozen_fcstd_bytes
+    {
         return Err(invalid("FCStd requires an immutable data-only origin"));
     }
     validate_inner(input, Some(Frozen::Fcstd(staged)))
 }
 
 fn validate_inner(input: SnapshotInput, frozen: Option<Frozen<'_>>) -> Result<ValidatedSnapshot> {
-    if input.artifacts.len() + input.source_files.len() + 1 > 128 {
-        return Err(invalid("Snapshot has more than 128 files"));
-    }
-    let mut total = 0;
-    let manifest_bytes = decode(&input.manifest_base64, 128 * 1024, &mut total)?;
+    budget::check(
+        &input,
+        matches!(&frozen, Some(Frozen::BoxCopy(_) | Frozen::Fcstd(_))),
+    )?;
+    let manifest_bytes = decode(&input.manifest_base64)?;
     let manifest = json(&manifest_bytes, "manifest")?;
     if manifest["schema"] != "cad-sample-snapshot/v1" {
         return Err(invalid("Unsupported snapshot profile"));
@@ -339,16 +327,10 @@ fn validate_inner(input: SnapshotInput, frozen: Option<Frozen<'_>>) -> Result<Va
     }
     let mut files = BTreeMap::new();
     for (name, encoded) in input.artifacts {
-        safe_name(&name)?;
         if name == "manifest.json" || name.starts_with("source/") {
             return Err(invalid("Artifact collides with reserved archive path"));
         }
-        let limit = if name == "geometry-index.json" {
-            1024 * 1024
-        } else {
-            FILE_LIMIT
-        };
-        let bytes = decode(&encoded, limit, &mut total)?;
+        let bytes = decode(&encoded)?;
         verify_file(&bytes, &inventory[&name], &name)?;
         files.insert(name, bytes);
     }
@@ -357,8 +339,7 @@ fn validate_inner(input: SnapshotInput, frozen: Option<Frozen<'_>>) -> Result<Va
     }
     let mut sources = BTreeMap::new();
     for (name, encoded) in input.source_files {
-        safe_name(&name)?;
-        let bytes = decode(&encoded, SOURCE_LIMIT, &mut total)?;
+        let bytes = decode(&encoded)?;
         sources.insert(name, bytes);
     }
     let source_python = if let Some(Frozen::Step(staged)) = frozen {
@@ -405,7 +386,6 @@ fn validate_inner(input: SnapshotInput, frozen: Option<Frozen<'_>>) -> Result<Va
             "byte_length":bytes.len(), "read_only":true});
         if files.len() != 5
             || bytes.is_empty()
-            || bytes.len() > 1024 * 1024
             || identity["version"] != "fcstd-frozen-v1"
             || identity["preview_id"] != format!("fcstd-{digest}")
             || manifest["source"] != source

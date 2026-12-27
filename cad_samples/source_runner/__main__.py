@@ -21,7 +21,7 @@ import cadquery as cq
 from OCP.BRep import BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 
-from cad_samples.generate import artifacts, compare_part, compare_parts, export_step
+from cad_samples.generate import artifacts, compare_parts, export_step
 from cad_samples.mesh import export_meshes
 from cad_samples.model import bbox, describe
 from cad_samples.part_comparison import verify_unchanged_part
@@ -29,6 +29,7 @@ from cad_samples.snapshot import digest, part_ids_for_shape, write_json
 from cad_samples.source_runner.bores import bind_bores
 
 PARAMETER_DIFF_MODE = "parameter-archive-diff/v1"
+SNAPSHOT_LIMITS = json.loads(Path(__file__).resolve().with_name("snapshot_limits.json").read_bytes())
 
 
 def sha256(data):
@@ -135,9 +136,10 @@ def round_geometry(element, kind, geometry_type):
     return {**facts, "diameter_mm": 2 * support.Radius(), "axis_xyz": support.Axis().Direction().Coord()}
 
 
-def mesh_and_index(shape, directory, identity, mesh_settings, names):
+def mesh_and_index(shape, directory, identity, mesh_settings, names, check_mesh):
     owners = part_ids_for_shape(shape, names) if names else None
-    mesh = export_meshes(shape, directory, identity, *mesh_settings.values(), part_ids=owners)
+    mesh = export_meshes(shape, directory, identity, *mesh_settings.values(), part_ids=owners,
+                         check_mesh=check_mesh)
     shape = cq.Shape.importBrep(str(directory / "model.brep"))
     index = {"schema": "cad-geometry-index/v1", "identity": identity, "units": "mm",
              "coordinate_system": "right-handed CAD XYZ"}
@@ -185,7 +187,7 @@ def import_fcstd(root, job):
                 "version": "fcstd-frozen-v1", "preview_id": "fcstd-" + (sha256(data) if edit else geometry),
                 "geometry_sha256": geometry}
     settings = {"linear_deflection_mm": 0.05, "angular_deflection_radians": 0.12}
-    shape, index = mesh_and_index(shape, directory, identity, settings, names)
+    shape, index = mesh_and_index(shape, directory, identity, settings, names, mesh_budget(directory))
     write_json(directory / "geometry-index.json", index)
     manifest = {"schema": "cad-sample-snapshot/v1", "identity": identity,
                 "base_preview_id": edit["base"] if edit else None, "units": {"CAD": "mm", "STL": "mm", "GLB": "m"},
@@ -200,8 +202,7 @@ def import_fcstd(root, job):
     if edit:
         manifest["box_edit"] = edit
     write_json(directory / "manifest.json", manifest)
-    return {"manifest_base64": encoded(directory / "manifest.json"), "source_files": {},
-            "artifacts": {name: encoded(directory / name) for name in manifest["artifacts"]}}
+    return package(directory, manifest)
 
 
 def build(root, job):
@@ -270,7 +271,8 @@ def build(root, job):
     fingerprint = json.dumps(fingerprint_inputs, sort_keys=True).encode()
     identity = {**identity_seed, "preview_id": "preview-" + sha256(fingerprint), "geometry_sha256": geometry}
     names = [part["tip"] for part in parts] if parts else None
-    shape, index = mesh_and_index(shape, directory, identity, mesh_settings, names)
+    check_mesh = mesh_budget(directory)
+    shape, index = mesh_and_index(shape, directory, identity, mesh_settings, names, check_mesh)
     if native and not parts:
         bind_bores(shape, index, native["cutters"])
     write_json(directory / "geometry-index.json", index)
@@ -288,11 +290,11 @@ def build(root, job):
                         verify_unchanged_part(solid, after[name])
                 pairs = [(name, before[name], after[name]) for name in edit["parts"]]
                 pairs.extend((name, None, after[name]) for name in edit["add"])
-                diff = compare_parts(pairs, base, identity, directory / "diff")
-                if len(diff["changes"]) != len(pairs):
-                    raise ValueError("Every authorized part must have a geometric change")
             else:
-                compare_part(old, shape, base, identity, identity["part_id"], directory / "diff")
+                pairs = [(identity["part_id"], old, shape)]
+            diff = compare_parts(pairs, base, identity, directory / "diff", check_mesh=check_mesh)
+            if target and len(diff["changes"]) != len(pairs):
+                raise ValueError("Every authorized part must have a geometric change")
     manifest = {"schema": "cad-sample-snapshot/v1", "identity": identity,
                 "base_preview_id": None if base is None else base["preview_id"], "units": {"CAD": "mm", "STL": "mm", "GLB": "m"},
                 "parameters": parameters, "source": {"path": "../source", "sha256": source_hash},
@@ -302,15 +304,66 @@ def build(root, job):
         manifest["native"] = native["native"]
     write_json(directory / "manifest.json", manifest)
     write_json(source / "inventory.json", inventory)
-    return package(directory, source, manifest, inventory)
+    return package(directory, manifest, source, inventory)
 
 
-def package(directory, source, manifest, inventory):
+class SnapshotLimit(Exception):
+    pass
+
+
+def check_budget(sizes, frozen):
+    limits = SNAPSHOT_LIMITS
+
+    def cap(name):
+        if name.startswith("source/"):
+            return limits["source_bytes"]
+        if frozen and name in ("origin.FCStd", "model.FCStd"):
+            return limits["frozen_fcstd_bytes"]
+        return limits["file_bytes"].get(name, limits["artifact_bytes"])
+
+    total = sum(sizes.values())
+    name = max(sizes, key=lambda n: (sizes[n] > cap(n), sizes[n]))
+    if (len(sizes) > limits["file_count"] or total > limits["total_bytes"]
+            or sizes[name] > cap(name)):
+        # No logs, geometry or free-form error messages. The API determines
+        # the policy violation and formats the feedback from local constants.
+        raise SnapshotLimit({"snapshot_file": name, "actual_bytes": sizes[name], "total_bytes": total,
+                             "file_count": len(sizes), "frozen_fcstd": frozen})
+
+
+def mesh_budget(directory):
+    # Count each complete mesh and its BREP, including both sides of every
+    # changed part. Reject before writing a mesh that cannot be delivered.
+    sizes = {}
+
+    def check(target, stl, glb):
+        for name, size in (("model.stl", stl), ("model.glb", glb),
+                           ("model.brep", (target / "model.brep").stat().st_size)):
+            sizes[(target / name).relative_to(directory).as_posix()] = size
+        check_budget(sizes, frozen=False)
+
+    return check
+
+
+def package(directory, manifest, source=None, inventory=None):
+    # Measure before encoding. Even with all diff regions, a valid 8 MiB
+    # snapshot plus base64 and bounded names fits the 12 MiB build pipe.
+    frozen = source is None
+    files = {name: directory / name for name in manifest["artifacts"]}
+    sources = {} if frozen else {name: source / name for name in [*inventory, "inventory.json"]}
+    sizes = {"manifest.json": (directory / "manifest.json").stat().st_size,
+             **{name: path.stat().st_size for name, path in files.items()},
+             **{"source/" + name: path.stat().st_size for name, path in sources.items()}}
+    check_budget(sizes, frozen)
     return {"manifest_base64": encoded(directory / "manifest.json"),
-            "artifacts": {name: encoded(directory / name) for name in manifest["artifacts"]},
-            "source_files": {name: encoded(source / name) for name in [*inventory, "inventory.json"]}}
+            "artifacts": {name: encoded(path) for name, path in files.items()},
+            "source_files": {name: encoded(path) for name, path in sources.items()}}
 
 
 if __name__ == "__main__":
     with TemporaryDirectory(dir="/tmp") as scratch:
-        json.dump(build(Path(scratch), json.load(sys.stdin)), sys.stdout, allow_nan=False)
+        try:
+            result = build(Path(scratch), json.load(sys.stdin))
+        except SnapshotLimit as failure:
+            result = failure.args[0]
+        json.dump(result, sys.stdout, allow_nan=False)

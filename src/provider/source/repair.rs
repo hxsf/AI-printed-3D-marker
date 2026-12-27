@@ -25,6 +25,7 @@ pub(super) static NATIVE_SUPPORT: LazyLock<Value> = LazyLock::new(|| {
     ))
     .expect("native FreeCAD runner contract");
     support["limits"]["root_model_py_bytes"] = json!(ManagedRoot::MAX_FILE_BYTES);
+    support["snapshot_limits"] = json!(&*crate::snapshot::budget::LIMITS);
     support
 });
 

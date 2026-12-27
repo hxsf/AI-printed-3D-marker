@@ -1482,7 +1482,8 @@ pub(crate) fn validate_stl(bytes: &[u8]) -> Result<()> {
             "Expected a nonempty STL with finite, nondegenerate triangles",
         )
     };
-    if bytes.is_empty() || bytes.len() > 2 * 1024 * 1024 {
+    // snapshot::budget already bounded the manufacturing STL before decoding.
+    if bytes.is_empty() {
         return Err(invalid());
     }
     // Binary STL has an arbitrary 80-byte header, which may also start with

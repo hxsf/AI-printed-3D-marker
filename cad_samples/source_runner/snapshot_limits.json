@@ -1,0 +1,13 @@
+{
+  "file_count": 128,
+  "total_bytes": 8388608,
+  "artifact_bytes": 4194304,
+  "source_bytes": 524288,
+  "frozen_fcstd_bytes": 1048576,
+  "file_bytes": {
+    "manifest.json": 131072,
+    "geometry-index.json": 1048576,
+    "model.stl": 2097152,
+    "model.glb": 4194304
+  }
+}

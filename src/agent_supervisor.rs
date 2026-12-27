@@ -197,6 +197,11 @@ impl Default for CadRunnerObservation {
 
 impl CadRunnerObservation {
     fn decode(&mut self, bytes: &[u8]) -> Result<SnapshotInput> {
+        // Export limits are not source errors. Replaying the same geometry
+        // cannot fix them, and no automatic change of tolerances is allowed.
+        if let Some(error) = crate::snapshot::budget::runner_error(bytes) {
+            return Err(error);
+        }
         if bytes.len() <= 128
             && let Ok(fault) = serde_json::from_slice(bytes)
         {
@@ -322,6 +327,31 @@ impl AttemptBuilds {
         failure: Error,
         cleanup: Result<()>,
     ) -> (Result<Value>, Result<()>) {
+        if failure.code == "snapshot_limit" && cleanup.is_ok() && !*self.cancel.borrow() {
+            // A failed coordinator RPC is private. Show the bounded diagnostic
+            // on the exact live attempt, including imports without a model.
+            let id = self.attempt_id.clone();
+            let message = failure.message.clone();
+            let _ = crate::api::run(store.clone(), move |s| {
+                let mut db = s.connection()?;
+                let tx = db.transaction()?;
+                let rev = crate::store::attempt(&tx, &id)?["input_revision"]
+                    .as_i64()
+                    .ok_or_else(Error::missing)?;
+                let row = crate::store::fence(&tx, &id, rev, true)?;
+                crate::store::event(
+                    &tx,
+                    row["session_id"].as_str().ok_or_else(Error::missing)?,
+                    &id,
+                    None,
+                    "progress",
+                    json!({"input_revision":rev,"message":message}),
+                )?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await;
+        }
         let Some(model) = review.filter(|r| r.has_draft()) else {
             return (Err(failure), cleanup);
         };
@@ -1472,7 +1502,10 @@ impl AgentSupervisor {
                             Err(_) => {}
                         }
                     }
-                    if retried && !review.as_ref().is_some_and(|m| m.has_draft()) {
+                    if retried
+                        && !review.as_ref().is_some_and(|m| m.has_draft())
+                        && !snapshot.as_ref().is_err_and(|e| e.code == "snapshot_limit")
+                    {
                         let _ = crate::provider::source::repair_failed(
                             &self.store,
                             &id,

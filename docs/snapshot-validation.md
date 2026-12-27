@@ -8,6 +8,12 @@
 
 “可信”是本地部署对 producer 的信任前提。API 不验证生产者签名、来源证明或 CAD 几何语义。SHA-256 能验证上传字节是否与给定 manifest 一致，不能证明 manifest 诚实，也不能证明一段 Python 确实生成了这些几何。若调用方同时重写文件和清单来伪造一致包，仍需可信构建链或 CAD 内核验证来识别；不能把 `binding_status: "bound"` 解读为可制造性认证。
 
+## 归档预算
+
+运行器和 API 共用[字节上限](../cad_samples/source_runner/snapshot_limits.json)。单版解码后至多 128 个文件、合计 8 MiB，包含差异区域和源码。制造网格 `model.stl` 为 2 MiB，显示网格 `model.glb` 为 4 MiB，几何索引为 1 MiB。`inspect_freecad` 可按需读取这些数值。
+
+运行器在写入网格前按三角形及缓冲区长度检查，在编码前统计全部产物。API 仍按请求实算。`snapshot_limit` 说明已知的文件、用途、大小和上限，不会自动降低制造精度或静默丢弃零件。若内核在产出文件之前中断，可能只有构建失败的诊断。
+
 ## 文件与身份检查
 
 受管构建提交原始 `manifest.json` 字节、其 `artifacts` 中的全部文件，以及该来源对应的 `source_files`。API 保留原始字节；不会因 JSON 重排、重新编码模型或拼接源码而改变下载内容。

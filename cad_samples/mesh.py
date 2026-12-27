@@ -37,7 +37,8 @@ def _gltf(point, scale=0.001):
 
 def export_meshes(shape, output_dir: Path, identity: dict,
                   tolerance: float = 0.05,
-                  angular_tolerance: float = 0.12, *, part_ids: dict | None = None) -> dict:
+                  angular_tolerance: float = 0.12, *, part_ids: dict | None = None,
+                  check_mesh=None) -> dict:
     """Export one face per GLB node and the same triangles as an mm STL.
 
     The default GLB scene shows the solid; the second scene also shows sampled
@@ -167,7 +168,11 @@ def export_meshes(shape, output_dir: Path, identity: dict,
     encoded_json = json.dumps(doc, sort_keys=True, separators=(",", ":")).encode("utf-8")
     encoded_json += b" " * (-len(encoded_json) % 4)
     binary.extend(b"\0" * (-len(binary) % 4))
-    glb = struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(encoded_json) + 8 + len(binary))
+    glb_size = 12 + 8 + len(encoded_json) + 8 + len(binary)
+    if check_mesh is not None:
+        # Both lengths are exact before allocation or a sandbox file limit.
+        check_mesh(output_dir, 84 + 50 * len(stl_triangles), glb_size)
+    glb = struct.pack("<4sII", b"glTF", 2, glb_size)
     glb += struct.pack("<I4s", len(encoded_json), b"JSON") + encoded_json
     glb += struct.pack("<I4s", len(binary), b"BIN\0") + binary
     (output_dir / "model.glb").write_bytes(glb)
