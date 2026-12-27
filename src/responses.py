@@ -30,13 +30,21 @@ def ask_tool():
                 parameters=obj(question=dict(type="string")))
 
 
+def native_help(data):
+    if "freecad_support" in data or data.get("imported"):
+        return []
+    return [dict(type="function", name="inspect_freecad", strict=True,
+                 description="List supported FreeCAD feature types, outputs, dependencies and limits.",
+                 parameters=obj())]
+
+
 def source_root_request(data):
     text = dict(type="string")
     return dict(
         tools=[ask_tool(),
                dict(type="function", name="create_and_build", strict=True,
                     description="Submit one complete editable model.py for isolated preview.",
-                    parameters=obj(engine=strings("freecad", "cadquery"), model_py=text))],
+                    parameters=obj(engine=strings("freecad", "cadquery"), model_py=text)), *native_help(data)],
         tool_choice="auto", parallel_tool_calls=False,
         instructions=("Reply in the user's language. Build only when requested. Use ask for missing essentials. "
                       "Use mm. Prefer FreeCAD make_model(doc): editable native Part primitives and linked booleans. "
@@ -125,6 +133,8 @@ def source_request(data, freecad):
                                        "in the unchanged file. Quote from read.lines" +
                                        (" or earlier_read.lines." if "earlier_read" in data else ".")),
                           parameters=obj(**fields)))
+    if freecad:
+        tools.extend(native_help(data))
     tools.insert(0, ask_tool())
     if data.get("imported"):
         entry = ("Archived FCStd. Only selected_box can be resized in a copy. "

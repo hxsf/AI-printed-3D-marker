@@ -1,0 +1,15 @@
+{
+  "entry": "make_model(doc) creates linked editable document features in mm. No expressions, proxies or macros.",
+  "returns": "Return one final doc object or an ordered list/tuple of distinct final objects. Each must be one valid solid. Multi-part Names must be ASCII identifiers other than model.",
+  "dependencies": "Every object must belong to exactly one output tree. Do not share features across parts. Each tree needs a primitive with an editable length.",
+  "primitives": ["Part::Box", "Part::Cylinder", "Part::Cone", "Part::Sphere", "Part::Torus", "Part::Wedge", "Part::Prism", "Part::Ellipsoid"],
+  "booleans": ["Part::Cut", "Part::Fuse", "Part::Common", "Part::MultiFuse", "Part::MultiCommon"],
+  "edge_features": ["Part::Fillet", "Part::Chamfer"],
+  "limits": {
+    "parts": 8,
+    "document_objects": 100,
+    "part_name_chars": 100,
+    "fcstd_entries": 128,
+    "fcstd_uncompressed_bytes": 16777216
+  }
+}

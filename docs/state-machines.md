@@ -300,6 +300,7 @@ flowchart LR
     SourceReady -->|工作台口令和源版本复核通过| FileRoot
     SourceReady -->|过期或错绑| NoCopy["拒绝执行，保留原版"]
     FileRoot -->|不请求模型| Root
+    R -->|按需查原生能力 · 只读| R
     R -->|首件或追问参数错误 · 不启动 CAD| R
     P -->|工具参数错误或导入件旧值不符 · 保留本轮| P
     R["201 · 空白首件 · provider_source"] -->|ask| Q["等待同一配置下的补答"]

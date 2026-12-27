@@ -15,7 +15,24 @@ use crate::{
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, num::NonZeroUsize, ops::Range};
+use std::{collections::BTreeMap, num::NonZeroUsize, ops::Range, sync::LazyLock};
+
+// Compiled from the same immutable file as the isolated native runner.
+// Never trust a runner or a project to provide tool instructions or limits.
+pub(super) static NATIVE_SUPPORT: LazyLock<Value> = LazyLock::new(|| {
+    let mut support: Value = serde_json::from_str(include_str!(
+        "../../../cad_samples/source_runner/native_support.json"
+    ))
+    .expect("native FreeCAD runner contract");
+    support["limits"]["root_model_py_bytes"] = json!(ManagedRoot::MAX_FILE_BYTES);
+    support
+});
+
+fn limit(field: &str) -> usize {
+    NATIVE_SUPPORT["limits"][field]
+        .as_u64()
+        .expect("native runner limit") as usize
+}
 
 pub(crate) enum RepairDecision {
     Rebuild(String),
@@ -129,6 +146,19 @@ enum Kind {
     EmptySolid,
     InvalidSolid,
     ReadbackMismatch,
+    InvalidEntrypoint,
+    InvalidOutput,
+    DuplicateOutput,
+    InvalidPartName,
+    UnsupportedFeature,
+    ExpressionUnsupported,
+    SharedDependency,
+    InvalidDependency,
+    MissingDriver,
+    UnusedFeature,
+    PartLimit,
+    ObjectLimit,
+    DocumentLimit,
 }
 
 /// An isolated runner cannot supply exception strings, labels, paths, source,
@@ -162,6 +192,19 @@ impl DraftError {
             Kind::EmptySolid => "没有生成实体",
             Kind::InvalidSolid => "工件未形成单个有效实体",
             Kind::ReadbackMismatch => "回读的实体与特征树不一致",
+            Kind::InvalidEntrypoint => "缺少 make_model(doc) 建模函数",
+            Kind::InvalidOutput => "需要返回文档中的最终特征对象",
+            Kind::DuplicateOutput => "多件输出中重复返回了同一特征",
+            Kind::InvalidPartName => "内部名称不符合多工件命名要求",
+            Kind::UnsupportedFeature => "不属于当前支持的原生 Part 特征",
+            Kind::ExpressionUnsupported => "使用了不支持的属性表达式",
+            Kind::SharedDependency => "与先前工件共用了特征",
+            Kind::InvalidDependency => "存在文档外的特征依赖",
+            Kind::MissingDriver => "缺少可编辑的基础体长度参数",
+            Kind::UnusedFeature => "未关联到任何输出工件",
+            Kind::PartLimit => "输出工件数量超限",
+            Kind::ObjectLimit => "文档对象数量超限",
+            Kind::DocumentLimit => "原生文件超过回读限制",
         };
         let at = if let Some(line) = self.line {
             format!("model.py 第 {line} 行")
@@ -175,17 +218,45 @@ impl DraftError {
         format!("FreeCAD {at}{why}")
     }
 
+    // A repair gets only the relevant rule. The full type list is opt-in.
+    fn retry(self) -> Option<String> {
+        Some(match self.kind {
+            Kind::InvalidEntrypoint => "Define make_model(doc) in model.py.".into(),
+            Kind::InvalidOutput => NATIVE_SUPPORT["returns"].as_str()?.into(),
+            Kind::DuplicateOutput => "Return each final feature once. Do not return intermediate objects.".into(),
+            Kind::InvalidPartName => format!(
+                "Use distinct ASCII identifier Names up to {} characters, excluding model. Set Name at creation, not Label.",
+                limit("part_name_chars")
+            ),
+            Kind::UnsupportedFeature => "Use native Part primitives and linked operations. No static shapes, Sketch, PartDesign or proxies. Call inspect_freecad for exact types.".into(),
+            Kind::ExpressionUnsupported => "Set numeric properties in make_model(doc) without ExpressionEngine.".into(),
+            Kind::SharedDependency => "An earlier output owns a dependency. Give each part independent features, including its own cutting tools.".into(),
+            Kind::InvalidDependency => "Create every dependency in the supplied doc.".into(),
+            Kind::MissingDriver => "Include a native primitive with an editable length in this part's tree.".into(),
+            Kind::UnusedFeature => "Remove the unused feature or link it to exactly one output tree.".into(),
+            Kind::PartLimit => format!("Return at most {} independent final features.", limit("parts")),
+            Kind::ObjectLimit => format!("Use at most {} document objects including intermediate features.", limit("document_objects")),
+            Kind::DocumentLimit => format!("Simplify the document. FCStd readback allows {} entries and {} uncompressed bytes.", limit("fcstd_entries"), limit("fcstd_uncompressed_bytes")),
+            _ => return None,
+        })
+    }
+
     fn input(self, source: &str, context: &Value, patch: Option<&DraftPatch>) -> Result<Value> {
         let count = source.lines().count();
         if self.line.is_some_and(|n| n.get() > count)
-            || self.object.is_some_and(|n| n.get() > 100)
-            || self.part.is_some_and(|n| n.get() > 8)
+            || self
+                .object
+                .is_some_and(|n| n.get() > limit("document_objects"))
+            || self.part.is_some_and(|n| n.get() > limit("parts"))
         {
             return Err(Error::missing());
         }
         let mut input = context.clone();
         input["build_error"] = json!(self);
         input["build_error"]["ok"] = json!(false);
+        if let Some(hint) = self.retry() {
+            input["build_error"]["retry"] = json!(hint);
+        }
         input["files"] = json!([ENTRYPOINT]);
         input["model_lines"] = json!(count);
         input["units"] = json!("mm");
@@ -534,6 +605,30 @@ mod tests {
             .input(&format!("first\n{line}\n{line}"), &context, None)
             .unwrap();
         assert_eq!(input["read"]["lines"], line);
+    }
+
+    #[test]
+    fn native_diagnostic_is_bounded_and_the_full_contract_is_opt_in() {
+        let frame = json!({"kind":"UnsupportedFeature","object":1,"phase":"author"});
+        let fault: DraftError = serde_json::from_value(frame.clone()).unwrap();
+        let input = fault.input("private source", &json!({}), None).unwrap();
+        let error = &input["build_error"];
+        assert_eq!(error["object"], 1);
+        assert!(error["retry"].as_str().unwrap().contains("inspect_freecad"));
+        assert!(!input.to_string().contains("Part::Box"));
+        assert!(
+            NATIVE_SUPPORT["primitives"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Part::Box"))
+        );
+        let mut bad = frame.clone();
+        bad["name"] = json!("untrusted label");
+        assert!(serde_json::from_value::<DraftError>(bad).is_err());
+        let mut outside = frame;
+        outside["object"] = json!(limit("document_objects") + 1);
+        let invalid: DraftError = serde_json::from_value(outside).unwrap();
+        assert!(invalid.input("", &json!({}), None).is_err());
     }
 
     #[test]

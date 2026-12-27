@@ -14,12 +14,14 @@ import FreeCAD as App
 import Part
 
 # The output is a native feature tree, never a raw Part::Feature with a copied Shape.
-PRIMITIVES = {"Part::Box", "Part::Cylinder", "Part::Cone", "Part::Sphere", "Part::Torus",
-              "Part::Wedge", "Part::Prism", "Part::Ellipsoid"}
-FEATURES = PRIMITIVES | {"Part::Cut", "Part::Fuse", "Part::Common", "Part::MultiFuse",
-                         "Part::MultiCommon", "Part::Fillet", "Part::Chamfer"}
+# The same immutable contract is embedded in the Worker. Never read this
+# from the project's working directory or from the submitted document.
+SUPPORT = json.loads(Path(__file__).resolve().with_name("native_support.json").read_bytes())
+LIMITS = SUPPORT["limits"]
+PRIMITIVES = frozenset(SUPPORT["primitives"])
+BOOLEANS = frozenset(SUPPORT["booleans"])
+FEATURES = PRIMITIVES | BOOLEANS | frozenset(SUPPORT["edge_features"])
 DOCUMENT = Path("model.FCStd")
-BOOLEANS = {"Part::Cut", "Part::Fuse", "Part::Common", "Part::MultiFuse", "Part::MultiCommon"}
 
 
 class DraftFault(Exception):
@@ -42,32 +44,44 @@ def check_geometry(doc):
 
 def inspect(doc, names):
     """Resolve the declared outputs again on disk, independently of Python objects."""
-    if (not isinstance(names, list) or not 1 <= len(names) <= 8 or
-            len(set(names)) != len(names) or not 1 <= len(doc.Objects) <= 100):
-        raise ValueError("Expected distinct final FreeCAD features")
+    if not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names):
+        raise DraftFault("InvalidOutput")
+    if len(names) > LIMITS["parts"]:
+        raise DraftFault("PartLimit")
+    if len(set(names)) != len(names):
+        raise DraftFault("DuplicateOutput")
+    if len(doc.Objects) > LIMITS["document_objects"]:
+        raise DraftFault("ObjectLimit")
+    # Reject unsupported features before recompute, including unused objects.
+    # The indices tell the model where to look without forwarding object data.
+    for ordinal, obj in enumerate(doc.Objects, 1):
+        if obj.TypeId not in FEATURES:
+            raise DraftFault("UnsupportedFeature", object=ordinal)
+        if obj.ExpressionEngine:
+            raise DraftFault("ExpressionUnsupported", object=ordinal)
     check_geometry(doc)
     owned, drivers, tips, parts = set(), {}, [], []
     for number, name in enumerate(names, 1):
         tip = doc.getObject(name)
-        if tip is None or tip.Name != name or (len(names) > 1 and (
-                name == "model" or not name.isascii() or not name.isidentifier() or len(name) > 100)):
-            raise ValueError("Expected a named final feature for each part")
+        if tip is None or tip.Name != name:
+            raise DraftFault("InvalidOutput", part=number)
+        if len(names) > 1 and (name == "model" or not name.isascii() or
+                               not name.isidentifier() or len(name) > LIMITS["part_name_chars"]):
+            raise DraftFault("InvalidPartName", part=number)
         linked = {tip.Name, *(obj.Name for obj in tip.OutListRecursive)}
         if owned.intersection(linked):
-            raise ValueError("Each output must have an independent feature tree")
+            raise DraftFault("SharedDependency", part=number)
         owned.update(linked)
         lengths = {}
         for obj in doc.Objects:
             if obj.Name not in linked:
                 continue
-            if obj.TypeId not in FEATURES or obj.ExpressionEngine:
-                raise ValueError("Expected native Part features")
             if obj.TypeId in PRIMITIVES:
                 for prop in obj.PropertiesList:
                     if obj.getTypeIdOfProperty(prop) == "App::PropertyLength" and not obj.getEditorMode(prop):
                         lengths[f"{obj.Name}.{prop}"] = getattr(obj, prop).Value
         if not lengths:
-            raise ValueError("Each FreeCAD part must be editable")
+            raise DraftFault("MissingDriver", part=number)
         operation = {"operation": tip.TypeId} if tip.TypeId in BOOLEANS else {}
         try:
             shape = tip.Shape
@@ -80,8 +94,11 @@ def inspect(doc, names):
         drivers.update(lengths)
         tips.append(tip)
         parts.append({"tip": name, "driver": next(iter(lengths))})
-    if owned != {obj.Name for obj in doc.Objects}:
-        raise ValueError("Document contains features outside the declared parts")
+    for ordinal, obj in enumerate(doc.Objects, 1):
+        if obj.Name not in owned:
+            raise DraftFault("UnusedFeature", object=ordinal)
+    if len(owned) != len(doc.Objects):
+        raise DraftFault("InvalidDependency")
     return tips, drivers, parts
 
 
@@ -89,12 +106,15 @@ def author():
     # Only this interpreter imports generated code. No document is accepted as input.
     sys.path.insert(0, str(Path.cwd()))
     try:
-        from cad_project.model import make_model
+        from cad_project import model
     except SyntaxError as exc:
         if (len(sys.argv) != 3 or not exc.lineno or
                 exc.filename != str(Path.cwd() / "cad_project/model.py")):
             raise
         raise DraftFault("SyntaxError", line=exc.lineno) from None
+    make_model = getattr(model, "make_model", None)
+    if not callable(make_model):
+        raise DraftFault("InvalidEntrypoint")
     doc = App.newDocument("Model")
     try:
         try:
@@ -108,12 +128,17 @@ def author():
             if (len(sys.argv) != 3 or
                     frame.tb_frame.f_code.co_filename != str(Path.cwd() / "cad_project/model.py")):
                 raise
-            kind = "KernelError" if isinstance(exc, Part.OCCError) else type(exc).__name__
+            kind = next((t.__name__ for t in (AttributeError, TypeError, ValueError, NameError)
+                         if isinstance(exc, t)), "KernelError")
             raise DraftFault(kind, line=frame.tb_lineno) from None
         outputs = output if isinstance(output, (list, tuple)) else [output]
-        if not outputs or any(obj is None for obj in outputs):
-            raise DraftFault("EmptySolid")
-        names = [obj.Name for obj in outputs]
+        if len(outputs) > LIMITS["parts"]:
+            raise DraftFault("PartLimit")
+        names = []
+        for number, obj in enumerate(outputs, 1):
+            if not isinstance(obj, App.DocumentObject) or obj.Document != doc:
+                raise DraftFault("InvalidOutput", part=number)
+            names.append(obj.Name)
         inspect(doc, names)
         for obj in doc.Objects:
             obj.Visibility = obj.Name in names
@@ -149,8 +174,10 @@ def readback():
     pin = sha256(DOCUMENT.read_bytes()).hexdigest()
     with ZipFile(checked(DOCUMENT, pin)) as archive:
         entries = archive.infolist()
-        if (len(entries) > 128 or sum(info.file_size for info in entries) > 16 * 1024**2
-                or len(set(archive.namelist())) != len(entries)
+        if (len(entries) > LIMITS["fcstd_entries"] or
+                sum(info.file_size for info in entries) > LIMITS["fcstd_uncompressed_bytes"]):
+            raise DraftFault("DocumentLimit")
+        if (len(set(archive.namelist())) != len(entries)
                 or any("/" in n or "\\" in n or
                        (n not in ("Document.xml", "StringHasher.Table.txt") and
                         not n.endswith((".brp", ".Map.txt"))) for n in archive.namelist())):

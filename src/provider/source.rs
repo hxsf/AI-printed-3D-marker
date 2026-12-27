@@ -622,12 +622,25 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
     loop {
         let wire = worker.request(&input, root, freecad).await?;
         input.as_object_mut().unwrap().remove("error");
+        // Help belongs to the decision that requested it, never the archive.
+        input.as_object_mut().unwrap().remove("freecad_support");
         let (tool, arguments) = match wire {
             Wire::Reply { reply } if !reply.trim().is_empty() => return Ok(Outcome::Reply(reply)),
             Wire::Reply { .. } => return Err(INVALID),
             Wire::Call { tool, arguments } => (tool, arguments),
         };
         input["last_tool"] = json!(tool);
+        if tool == "inspect_freecad" && (root || freecad) {
+            if serde_json::from_str::<Value>(&arguments).ok() == Some(json!({})) {
+                worker.publish("running", "", Some(&tool))?;
+                input["freecad_support"] =
+                    json!({"tool":tool,"ok":true,"data":&*repair::NATIVE_SUPPORT});
+            } else {
+                input["error"] =
+                    bad_arguments(&tool, "Use {}. No model, file or version is needed.");
+            }
+            continue;
+        }
         if tool == "ask" {
             match dialogue::pause(&arguments, &input) {
                 Err(INVALID) => {
