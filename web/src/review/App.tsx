@@ -345,13 +345,20 @@ export function App() {
   const conversation = useConversation(session, selectedSession?.project?.project_id)
   const visibleChat = useRef(session?.id)
   useLayoutEffect(() => { visibleChat.current = session?.id }, [session?.id])
-  const frozen = origin?.kind === 'archive' && session && !session.previews.length ? origin : undefined
+  const frozen = origin?.kind === 'archive' && session && !session.readOnlyStep && !session.previews.length ? origin : undefined
   const frozenId = frozen && session ? 'archive-start-' + session.id : undefined
   const archive = useResource(frozenId, signal => readFrozen(frozen!, signal))
   // The navigator can follow an archive without adding the source session's
   // model to the current editable tabs, selection or message targets.
   const overview: View | undefined = frozenId && archive.data
     ? { id: frozenId, kind: 'model', preview: archive.data } : undefined
+  const archiveNotice = frozen && <>归档起点只读，发送仅保存消息。
+    {overview ? <>
+      <a href={'?' + new URLSearchParams({ session: frozen.source_session_id,
+        ...(frozen.source_project_id && { project: frozen.source_project_id }) })}
+        target="_blank" rel="noopener noreferrer">打开来源会话</a>，从版本历史选择修订 {overview.preview.input_revision} 后再修改。
+    </> : archive.error ? '无法核对来源，请在模型区重试。' : '正在核对来源版本。'}
+  </>
   const projectName = selectedSession?.project?.name ?? data.data?.project ?? 'AI-printed-3D-marker'
   useLayoutEffect(() => {
     revealRequest.current += 1
@@ -633,7 +640,7 @@ export function App() {
   }
 
   function messageSourceContext(): SourceContext | undefined {
-    if (!session || session.readOnlyStep || !activeProvider()) return undefined
+    if (!session || frozen || session.readOnlyStep || !activeProvider()) return undefined
     const reply = conversation.sourceAsk?.binding
     const previous = reply?.context
     const explicit = Object.hasOwn(sourceTargets.current, session.id)
@@ -1438,7 +1445,7 @@ export function App() {
       headerActions: <ConversationDensity density={density} setDensity={setDensity}/>, render: () =>
       <Conversation theme={theme} session={session} sessions={sessions} materials={materials} openMaterial={openMaterial} switchSession={setSessionId} previewId={active?.preview.id}
         density={density} open={openUserPreview} reveal={revealAttachment} sourceContext={messageSourceContext}
-        openDiff={openDiff}
+        openDiff={openDiff} archiveNotice={archiveNotice}
         refreshProject={data.retry} readError={data.error}
         file={conversation.file} fileError={conversation.problem} selectFile={conversation.selectFile}
         draft={conversation.draft} messages={conversation.messages} status={conversation.status}

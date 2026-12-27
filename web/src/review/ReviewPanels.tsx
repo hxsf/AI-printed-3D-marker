@@ -281,7 +281,7 @@ function ArchiveFiles({ preview }: { preview: Preview }) {
 
 export function Conversation({
   theme, modelLive,
-  sourceAsk, waitingForTarget, canChooseViewed, checkReceipt, abandonRetry,
+  sourceAsk, waitingForTarget, canChooseViewed, archiveNotice, checkReceipt, abandonRetry,
   session, sessions, switchSession, previewId, density, open, reveal, draft, changeDraft, file, fileError, selectFile, messages, send, status, historyError, retryHistory, namePreview, openDiff, refreshProject, readError, sliceControls, materials, openMaterial, sourceContext,
 }: {
   theme: string
@@ -297,6 +297,7 @@ export function Conversation({
   sourceAsk?: SourceAsk
   waitingForTarget?: boolean
   canChooseViewed?: boolean
+  archiveNotice?: ReactNode
   modelLive: LiveFeed
   sourceContext: () => SourceContext | undefined
   historyError?: string; retryHistory: () => void
@@ -329,7 +330,8 @@ export function Conversation({
   const checkOnly = inHistory || (!pendingAnswer && draft.pending?.providerVersion && draft.pending.providerVersion !== ordinary?.version)
   const { status: runtime, refresh: refreshRuntime } = useRuntime()
   const localBuild = !!(copy || frozenFile || sourceFile)
-  const runtimeHint = modelingHint(runtime, localBuild)
+  const runtimeHint = [modelingHint(runtime, localBuild),
+    !ordinary && !localBuild && !sourceAsk && '普通发送仅保存消息。'].filter(Boolean).join(' · ')
   const replyLocked = sourceAsk && !ordinary
   const resume = sourceAsk?.resume
   const limit = messageLimit(draft, binding)
@@ -620,7 +622,8 @@ export function Conversation({
         <textarea ref={composer} onFocus={refreshRuntime} rows={2} value={draft.message} aria-label="对话草稿" disabled={!session || !!copy}
           placeholder={copy ? '构建独立首版后，继续对话修改…' : sourceAsk ? parent
             ? '直接补答或勾选新标注，原标注会保留…' : '直接回答上方追问…'
-            : correction ? '补充哪里需要改，可以重新勾选标注…' : session?.readOnlyStep
+            : correction ? '补充哪里需要改，可以重新勾选标注…' : archiveNotice
+            ? '记录对归档版本的想法…' : session?.readOnlyStep
             ? 'STEP 只读会话，发送仅保存消息与标注…' : !ordinary
             ? '普通发送仅保存消息…' : '描述想建模或修改的内容…'}
           onChange={event => {
@@ -644,9 +647,11 @@ export function Conversation({
           disabled={!session || waiting || status?.sending || !canSend(draft, fileError)}>
           <Send size={18}/></IconButton>
       </form>
-      {session && !session.readOnlyStep && !draft.pending && (!draft.file?.checked || localBuild) && runtimeHint &&
-        <small className="compose-status" role="status">{runtimeHint}
-          {!ordinary && !localBuild && !sourceAsk && '。普通发送仅保存消息。'}</small>}
+      {!draft.pending && (archiveNotice || session?.readOnlyStep) && <small className="compose-status" role="status">
+        {archiveNotice || 'STEP 会话只读，发送仅保存消息与标注。'}
+      </small>}
+      {session && !archiveNotice && !session.readOnlyStep && !draft.pending && (!draft.file?.checked || localBuild) && runtimeHint &&
+        <small className="compose-status" role="status">{runtimeHint}</small>}
       {draft.file?.checked && file && !frozenFile && !sourceFile && !fileError && !draft.pending &&
         <small className="compose-status">普通发送仅保存 STEP 附件，不自动导入或发送给模型。
           {runtime?.step_import && session?.projectId && session.id === session.status.id &&
