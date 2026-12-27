@@ -90,6 +90,10 @@ def exercise(page, output, prepare=None, *, preview_id=None, open_source=None):
         expect(chat.get_by_label("归档模型")).to_have_value(preview_id)
         assert writes == []  # The handoff only prepares the form.
     expect(chat.get_by_role("checkbox", name="启用支撑")).to_be_checked()
+    placement = chat.get_by_label("摆放")
+    expect(placement).to_have_value("one")
+    placement.select_option("two")
+    expect(chat.get_by_text("整份模型共 2 份", exact=False)).to_be_visible()
     with page.expect_response(lambda response: "/model-approvals/" in response.url and response.request.method == "POST") as started:
         chat.get_by_role("button", name="审批模型并切片").click()
     assert started.value.status == 202, started.value.text()

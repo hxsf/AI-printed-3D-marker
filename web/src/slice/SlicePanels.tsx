@@ -38,12 +38,14 @@ interface SlicePreparation {
 // handoff must never reopen the form or override a later user selection.
 export function useSlicePreparation(sessionId?: string) {
   const [forms, setForms] = useState<Record<string, SlicePreparation>>({})
-  const defaults = { twoPlates: true, support: true, busy: false }
+  const defaults = { twoPlates: false, support: true, busy: false }
   function change(patch: Partial<SlicePreparation>) {
     if (sessionId) setForms(all => ({ ...all, [sessionId]: { ...defaults, ...all[sessionId], ...patch } }))
   }
   function prepare(preview?: Preview) {
-    change({ target: { previewId: preview?.id, manifest: preview?.snapshot?.manifest_sha256 }, placement: undefined })
+    // A new handoff must never inherit a second copy or another version's parts.
+    change({ target: { previewId: preview?.id, manifest: preview?.snapshot?.manifest_sha256 },
+      placement: undefined, twoPlates: defaults.twoPlates })
   }
   return { ...defaults, ...(sessionId ? forms[sessionId] : undefined), change, prepare }
 }
@@ -77,16 +79,26 @@ export function SliceConversation({ session, jobs, preparation, created, open, m
     observer.observe(stage, { attributeFilter: ['data-state', 'data-preview-id'], childList: true, subtree: true })
     return () => observer.disconnect()
   }, ready)
-  const multi = preview && partIds(preview).length > 1
-  const parts = useResource(multi ? JSON.stringify([session.id, preview.id, target?.manifest]) : undefined,
+  const partCount = preview ? partIds(preview).length : 0
+  const multi = partCount > 1
+  const parts = useResource(multi && preview ? JSON.stringify([session.id, preview.id, target?.manifest]) : undefined,
     signal => readPrintParts(previewSource(preview!), signal, preview))
   const selected = Array.isArray(placement) ? placement.slice(0, twoPlates ? 2 : 1) : undefined
-  const reviewed = modelReviewed && (multi ? placement === 'whole' ||
-    Boolean(selected?.every(id => parts.data?.parts.some(part => part.part_id === id))) : !selected)
+  const chosen = new Set(selected?.filter(id => parts.data?.parts.some(part => part.part_id === id)))
+  const reviewed = modelReviewed && (multi ? placement === 'whole' || selected?.every(id => chosen.has(id)) : !selected)
   const plates: SlicePlan['plates'] = [{ center_mm: [100, 110], orientation: 'upright' }]
   if (twoPlates) plates.push({ center_mm: [104, 130], orientation: 'flipped_x' })
   if (selected) plates.forEach((plate, i) => { plate.part_id = selected[i] })
   const plan: SlicePlan = { plates, enable_support: support }
+  function partName(id: string) {
+    const name = preview?.parameters?.part_labels?.[id]
+    return name && name !== id ? name + '（' + id + '）' : id
+  }
+  const whole = !multi || placement === 'whole'
+  const contents = whole ? (twoPlates ? '整份模型共 2 份' : '整份模型 1 份')
+    : !selected ? '请选择打印内容'
+    : twoPlates && chosen.size === 1 && selected[0] === selected[1] ? '同一工件共 2 份'
+    : `分件 · 已选 ${chosen.size}/${partCount} 个工件`
   const { status: runtime, refresh } = useRuntime()
   const blocked = runtime === undefined || (runtime?.slicing === 'disabled' && !(preview && pendingSliceFor(preview, plan)))
   useEffect(() => { if (target) refresh() }, [target, refresh])
@@ -137,9 +149,12 @@ export function SliceConversation({ session, jobs, preparation, created, open, m
           </select>
         </label>
         <label>摆放
-          <select value={twoPlates ? 'two' : 'one'} onChange={event => change({ twoPlates: event.target.value === 'two' })} disabled={busy}>
-            <option value="two">双盘 · 正放 / 翻转 X</option>
+          <select value={twoPlates ? 'two' : 'one'} onChange={event => {
+            const two = event.target.value === 'two'
+            change({ twoPlates: two, placement: !two && Array.isArray(placement) ? [placement[0], ''] : placement })
+          }} disabled={busy || !preview}>
             <option value="one">单盘 · 正放</option>
+            <option value="two">{whole && preview ? '双盘 · 整份模型 2 份' : '双盘 · 正放 / 翻转 X'}</option>
           </select>
         </label>
         {multi && <>
@@ -161,14 +176,20 @@ export function SliceConversation({ session, jobs, preparation, created, open, m
               change({ placement: next })
             }}>
               <option value="" disabled>请选择工件</option>
-              {parts.data?.parts.map(({ part_id }) => {
-                const name = preview.parameters?.part_labels?.[part_id]
-                return <option key={part_id} value={part_id}>{name && name !== part_id ? name + '（' + part_id + '）' : part_id}</option>
-              })}
+              {parts.data?.parts.map(({ part_id }) => <option key={part_id} value={part_id}>{partName(part_id)}</option>)}
             </select>
           </label>)}
         </>}
-        <label className="slice-checkbox"><input type="checkbox" checked={support} disabled={busy}
+        {preview && <small role="status" style={{ overflowWrap: 'anywhere' }}>
+          <strong>修订 {preview.input_revision} · {plan.plates.length} 盘 · {contents}</strong>
+          {plan.plates.map(({ part_id, orientation }, i) => <span key={i}>
+            <br/>盘 {i + 1} · {orientation === 'upright' ? '正放' : '绕 X 轴翻转 180°'} · {whole
+              ? multi ? `全部 ${partCount} 个工件` : '整份模型'
+              : part_id && chosen.has(part_id) ? partName(part_id) : '待选择'}
+          </span>)}
+          {multi && <><br/>隐藏和爆炸预览不影响切片内容。</>}
+        </small>}
+        <label className="slice-checkbox"><input type="checkbox" checked={support} disabled={busy || !preview}
           onChange={event => change({ support: event.target.checked })}/> 启用支撑</label>
         <small role="status">{modelReviewed ? 'H2C 0.4 mm · PETG Basic · 0.20 mm Standard' : '请先打开所选版本并等待模型加载完成'}</small>
         {error && <p className="error-text" role="alert">{error}</p>}
