@@ -419,9 +419,24 @@ export function useConversation(session?: SessionReview, projectId?: string) {
   const current = session?.status.current_attempt_id ? session.attempts[session.status.current_attempt_id] : undefined
   const asking = current?.state === 'awaiting_input' && current.source_dialogue?.clarification?.need === 'source_question'
     ? current.id : session?.status.recoverable_question_id
-  // A tool turn accepted in another tab advances the input revision even
-  // when it never asks a question. Only advance from a complete server page,
-  // never from a local POST receipt that may skip another sender's message.
+  // A tab notice is a wake-up, never a receipt. It carries no draft, files or
+  // grant. The review snapshot repairs missed notices and cross-device writes.
+  const channel = useRef<BroadcastChannel>(undefined)
+  const [notice, setNotice] = useState<{ session: string; id: number }>()
+  useEffect(() => {
+    if (!sessionId || typeof BroadcastChannel === 'undefined') return
+    let bus: BroadcastChannel
+    try { bus = new BroadcastChannel('marker-workbench/messages-v1') } catch { return }
+    channel.current = bus
+    bus.onmessage = ({ data }) => {
+      if (data?.session !== sessionId || !Number.isSafeInteger(data.id) || data.id <= 0) return
+      setNotice(old => old?.session === sessionId && old.id >= data.id ? old : { session: sessionId, id: data.id })
+    }
+    return () => { channel.current = undefined; bus.close() }
+  }, [sessionId])
+  const latest = Math.max(session?.messageCursor ?? 0, notice?.session === sessionId ? notice?.id ?? 0 : 0)
+  // Only a complete server page advances the read cursor. A notification or
+  // POST receipt can skip an earlier submission from another sender.
   const cursor = useRef<{ id: string; rows: Message[] }>(undefined)
   const history = useResource(sessionId, async signal => {
     const id = sessionId!
@@ -429,7 +444,7 @@ export function useConversation(session?: SessionReview, projectId?: string) {
     signal.throwIfAborted()
     cursor.current = { id, rows }
     return rows
-  }, `${session?.status.input_revision}:${asking ?? ''}`)
+  }, `${session?.status.input_revision}:${asking ?? ''}:${latest}`)
   // After leaving this session, only a fresh history read can attest a
   // question. An earlier POST must not mask a stale or missing message.
   useEffect(() => () => {
@@ -632,6 +647,9 @@ export function useConversation(session?: SessionReview, projectId?: string) {
       const receipt = known ?? await json<Message>(messagesPath(id), AbortSignal.timeout(10 * 60_000), payload, headers)
       posted = true
       checkedReceipt(receipt, id, pending)
+      if (!known && channel.current) {
+        try { channel.current.postMessage({ session: id, id: receipt.id }) } catch { /* Snapshot catches up. */ }
+      }
       const sent = payload.files?.[0]
       if (sent && local.current.get(id)?.id === sent.file_id) local.current.delete(id)
       const accepted = new Set(receipt.attachments.map(item => item.id))

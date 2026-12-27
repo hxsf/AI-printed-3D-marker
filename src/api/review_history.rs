@@ -146,8 +146,16 @@ fn history(conn: &Connection, sid: &str, page: Page) -> Result<Value> {
             .collect::<rusqlite::Result<Vec<_>>>()?;
     }
     let attempts = attempts(conn, sid, &ids)?;
+    // A saved chat message need not own an attempt or advance the event stream.
+    // This indexed watermark lets existing reconnect/refresh reads repair missed tab notices.
+    let message_cursor: i64 = conn.query_row(
+        "SELECT coalesce(max(id),0) FROM conversation_messages WHERE session_id=?1",
+        [sid],
+        |row| row.get(0),
+    )?;
     Ok(
         json!({"status":status, "attempts":attempts, "previews":previews, "events":events,
+              "message_cursor":message_cursor,
               "before_revision":before, "event_cursor":cursor, "has_more_events":has_more}),
     )
 }

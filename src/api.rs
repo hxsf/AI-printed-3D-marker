@@ -269,7 +269,9 @@ fn router_with_worker(
         .route("/v1/sessions/{id}/events/sse", get(event_stream::sse))
         .route(
             "/v1/sessions/{id}/messages",
-            get(list_messages).post(send_message),
+            get(list_messages)
+                .post(send_message)
+                .layer(middleware::from_fn(no_store)),
         )
         .route(
             "/v1/attempts/{id}",

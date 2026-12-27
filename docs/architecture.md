@@ -174,7 +174,8 @@ sequenceDiagram
     participant DB as SQLite
     Web->>API: GET review-history 首屏
     API->>DB: 按执行修订批量读归档、事件和尝试
-    API-->>Web: 当前状态、历史页和事件游标 N
+    API-->>Web: 当前状态、历史页、事件游标 N 和消息游标 M
+    Note over Web,API: 同源标签只通知会话与消息 ID，按已有消息游标从 API 补读
     par 下行流持续打开
         Web->>API: GET events/stream?after=N
         API-->>Web: NDJSON 首行及空闲心跳

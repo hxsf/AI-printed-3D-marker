@@ -137,6 +137,7 @@ export interface SessionReview extends SessionSource {
   status: SessionState
   beforeRevision?: number
   eventCursor: number
+  messageCursor?: number
 }
 
 export interface ReviewProject { project: string; sessions: SessionReview[] }
@@ -222,6 +223,7 @@ interface ReviewPage {
   events: SessionEvent[]
   before_revision: number | null
   event_cursor: number
+  message_cursor?: number
   has_more_events: boolean
 }
 
@@ -255,8 +257,10 @@ async function loadSession(source: SessionSource, signal: AbortSignal, previous:
     const page = await json<ReviewPage>(path + query, signal)
     const { status, before_revision: before, event_cursor: cursor } = page
     const after = !older && current ? current.eventCursor : 0
+    const messageCursor = page.message_cursor ?? 0
     if (status.id !== source.id || page.previews.some(p => p.session_id !== source.id) ||
         page.attempts.some(a => a.session_id !== source.id) ||
+        !Number.isSafeInteger(messageCursor) || messageCursor < 0 ||
         !Number.isSafeInteger(cursor) || cursor < after || (page.events.at(-1)?.id ?? 0) > cursor ||
         (page.has_more_events && (older || cursor <= after)) ||
         (before !== null && (!Number.isSafeInteger(before) || before < 1 ||
@@ -265,6 +269,7 @@ async function loadSession(source: SessionSource, signal: AbortSignal, previous:
     }
     checkEvents(source.id, page.events, after)
     if (current && !older && !page.events.length && !page.previews.length &&
+        messageCursor === current.messageCursor &&
         status.input_revision === current.status.input_revision && status.state === current.status.state &&
         status.current_attempt_id === current.status.current_attempt_id &&
         status.current_preview_id === current.status.current_preview_id &&
@@ -287,6 +292,7 @@ async function loadSession(source: SessionSource, signal: AbortSignal, previous:
       !p.source_commit_id && p.cad_identity?.version === 'step-frozen-v1')
     current = { ...source, readOnlyStep, previews, attempts, events: mergeEvents(prior?.events ?? [], page.events),
       status: older && prior ? prior.status : status, eventCursor: older && prior ? prior.eventCursor : cursor,
+      messageCursor: Math.max(prior?.messageCursor ?? 0, messageCursor),
       beforeRevision: !prior || older ? before ?? undefined : prior.beforeRevision }
     if (!page.has_more_events) return current
   }
