@@ -40,7 +40,7 @@ FreeCAD 构建失败时，`build_error` 包含 `ok=false`、`kind`、`phase`（`
 - `read_source(first_line, last_line)` 读取首尾都包含的 1–64 行。多个文件才传 `path`。FreeCAD 另传 `find`，空串按行读，非空在 `model.py` 指定范围内查第一个字面匹配（至多 96 字节），返回附近完整行。`model.py` 每次最多 4 KiB，其他源码最多 12 KiB。FreeCAD 同一文件最多保留两个不同窗口，最新片段在 `read`，较早的片段在 `earlier_read`。追问仅持久化位置，补答从原提交重读。`lengths_mm` 至多列出 12 项片段提到的原生长度。
 - `patch_and_build(changes)` 只在读到源码且目标可编辑时出现。一次提交 1–4 组 `{before, after}`。每项 `before` 必须逐字出现在一个可见窗口内，并在原文件中唯一。各项按同一原文匹配、不能重叠，顺序无关。全部匹配才构建一个子版。FreeCAD 续改时用 `intent` 简述打算做的修改，无明确目标填空串。只有用户主动纠偏时，`redo` 才附带原请求、原标注引用和可核实的候选变化。旧标注仅供理解，以当前 `picks` 和父版源码为准。跨工件参考时多传一个 `target_pick` 编号，只有该工件可变。无须抄录 UUID 或 Git 提交。
 - `measure_gap` 仅在复核服务可用且勾选至少两个不同面或边时提供，同件和跨件均可。恰好两个时传 `{}`，更多时从 `gap_picks` 选两个不同的标注编号传 `first_pick` 和 `second_pick`。结果在 `gaps`，含 `revision`、`picks`、`distance_mm` 和依次对应两处的 `points_mm`。点击位置仅用于定位元素。距离为零时需另查实体交集才能判断是否干涉。
-- `check_interference` 是按需的内核计算。复核服务可用且选区覆盖至少两件时提供。仅两件时传 `{}`，三件及以上传 `first_pick`、`second_pick`，指向两个不同工件的标注。宿主使用该版 BREP；同一轮可以继续核对其他工件对。`measurement` 包含 `revision`、`parts`、`volume_mm3`、`overlap` 和 `minimum_gap_mm`。间隙为零可能是接触或重叠，后者以正交集体积为据。距离求解失败时为 `null`。结果只说明本次选定的父版。
+- `check_interference` 是按需的内核计算。复核服务可用且已勾选两件时可直接测量。也可先用 `inspect_model` 取得归档版清单，无需添加标注。恰好两件时传 `{}`。更多工件在读取清单后用 `first_part` 和 `second_part` 指定 `model.parts` 中的两个编号，读取前用 `first_pick` 和 `second_pick` 指向两件的标注。宿主使用该版 BREP，同一轮可以继续核对其他工件对。只读查询不授予修改权限。`measurement` 包含 `revision`、`parts`、`volume_mm3`、`overlap` 和 `minimum_gap_mm`。间隙为零可能是接触或重叠，后者以正交集体积为据。距离求解失败时为 `null`。结果只说明本次选定的父版。
 
 `last_tool` 标出最近的调用。真实回执保存在 `geometry`、`read`、`earlier_read`、`gaps` 和 `measurement`，带 `tool` 和 `ok`。文件名、范围或补丁参数有误、查询忙或超时等可恢复错误在 `error` 中返回 `code` 和 `retry`。未命中的搜索不清除同版已读片段，失败的查询不会计作测量。模型可以依据实测继续读取、答复、调用 `ask` 或按要求修改。工作台单独展示内核回执，模型无需转录数值或内部 ID。
 

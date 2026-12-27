@@ -237,7 +237,7 @@ impl Host<'_> {
             }
             Request::Interference(parts)
                 if parts[0] != parts[1]
-                    && parts.iter().all(|p| project.picks.owners.contains(p)) =>
+                    && parts.iter().all(|p| project.picks.part_names().contains(p)) =>
             {
                 measurement::interference(self.store, self.row, project, cad, parts, scope).await
             }

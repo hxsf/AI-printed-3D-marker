@@ -58,7 +58,8 @@ def source_request(data, freecad):
     if data.get("revision") is not None:
         if "model" not in data:
             tools.append(dict(type="function", name="inspect_model", strict=True,
-                              description="Read this revision's CAD XYZ bounds (mm), part list and edit scope.",
+                              description="Read CAD XYZ bounds (mm), part list and edit scope." +
+                                          (" Enables interference checks by part number." if data.get("can_measure") else ""),
                               parameters=obj()))
         else:
             seen = data.get("parts", {})
@@ -99,14 +100,14 @@ def source_request(data, freecad):
                                        "Zero alone does not prove solid overlap. " +
                                        ("Choose two different gap_picks." if choose else "Both picks are bound.")),
                           parameters=obj(first_pick=pick, second_pick=pick) if choose else obj()))
-    if data.get("can_measure") and "built" in data:
+    if data.get("can_measure") and "model" in data:
         numbers = [p["part"] for p in data["model"]["parts"]]
         part = dict(type="integer", enum=numbers)
         tools.append(dict(type="function", name="check_interference", strict=True,
-                          description="Measure common volume (mm³) and minimum gap (mm) on this draft. " +
+                          description="Measure common volume (mm³) and minimum gap (mm) on this model. " +
                                       ("Choose two distinct model.parts numbers." if len(numbers) > 2 else "Both parts are bound."),
                           parameters=obj(first_part=part, second_part=part) if len(numbers) > 2 else obj()))
-    elif data.get("can_measure"):
+    elif data.get("can_measure") and len({p["part"] for p in picks if "part" in p}) >= 2:
         choose = len({p["part"] for p in picks if "part" in p}) > 2
         tools.append(dict(type="function", name="check_interference", strict=True,
                           description=("Measure common volume (mm³) and minimum gap (mm) on this revision. " +

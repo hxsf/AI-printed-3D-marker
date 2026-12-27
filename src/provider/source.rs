@@ -582,7 +582,7 @@ fn prepare(
             input["choose_target"] = json!(true);
         }
     }
-    if can_query && picks.owners.len() > 1 {
+    if can_query && picks.multipart() {
         input["can_measure"] = json!(true);
     }
     let turn = dialogue::open(store, row, selected, &mut input)?;
@@ -590,6 +590,9 @@ fn prepare(
     // the inventory describes an archived model with its normal edit scope.
     if input.get("model").is_some() {
         input["model"] = picks.inspect_model(project.revision);
+        if can_query && picks.part_names().len() > 2 {
+            input["can_measure"] = json!(true);
+        }
     }
     let elements = measurement::eligible_elements(picks);
     if can_query && elements.len() >= 2 && !(elements.len() == 2 && input["gaps"].is_array()) {
@@ -653,13 +656,16 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
         let elements = measurement::eligible_elements(picks);
         match tool.as_str() {
             "check_interference" if input["can_measure"] == true => {
-                let pair = if reviewing {
+                // Model numbers refer to this archived inventory or this draft.
+                // Before inspect_model, only explicitly marked parts are known.
+                let inventory = input["model"].is_object();
+                let pair = if inventory {
                     review::pair(picks.part_names(), &arguments)
                 } else {
                     measurement::owners(picks, &arguments)
                 };
                 let Some(parts) = pair else {
-                    let retry = if reviewing {
+                    let retry = if inventory {
                         "Use first_part and second_part from model.parts, or {} for two parts."
                     } else if picks.owners.len() == 2 {
                         "Both parts are bound. Use {}."
@@ -687,12 +693,7 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                     input["error"] = receipt;
                     continue;
                 }
-                if (if reviewing {
-                    picks.part_names().len()
-                } else {
-                    picks.owners.len()
-                }) == 2
-                {
+                if picks.part_names().len() == 2 {
                     input.as_object_mut().unwrap().remove("can_measure");
                 }
                 if input["measurement"].is_object() {
