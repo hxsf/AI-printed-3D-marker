@@ -255,7 +255,7 @@ function ArchiveFiles({ preview }: { preview: Preview }) {
 
 export function Conversation({
   theme, modelLive,
-  sourceAsk, waitingForTarget, canChooseViewed,
+  sourceAsk, waitingForTarget, canChooseViewed, checkReceipt, abandonRetry,
   session, sessions, switchSession, previewId, density, open, reveal, draft, changeDraft, file, fileError, selectFile, messages, send, status, historyError, retryHistory, namePreview, openDiff, refreshProject, readError, sliceControls, materials, openMaterial, sourceContext,
 }: {
   theme: string
@@ -266,7 +266,8 @@ export function Conversation({
   draft: Draft; changeDraft: (update: (draft: Draft) => Draft) => void
   file?: File; fileError?: string; selectFile: (file?: File, checked?: boolean) => void
   messages: Message[]; send: (fileAction?: FileAction) => Promise<Message | undefined>
-  status?: { sending?: boolean; error?: string }
+  checkReceipt: () => Promise<Message | undefined>; abandonRetry: () => void
+  status?: { sending?: boolean; checking?: boolean; notice?: string; error?: string }
   sourceAsk?: SourceAsk
   waitingForTarget?: boolean
   canChooseViewed?: boolean
@@ -292,13 +293,14 @@ export function Conversation({
   const binding = sourceAsk?.binding
   const failedAnswer = binding?.failedAnswer
   const pendingAnswer = draft.pending?.sourceAnswer && !status?.sending
-  const answerInHistory = pendingAnswer && messages.some(message =>
+  const inHistory = draft.pending && messages.some(message =>
     message.session_id === session?.id && message.submission_id === draft.pending?.payload.submission_id)
   const parent = binding?.base
   const afterBuild = parent && parent.attempt_id === sourceAsk?.id
   const added = binding && !draft.pending ? addedPicks(binding, checked) : []
   const onOriginal = binding && sourceContext()?.clarification_of === sourceAsk?.id
   const ordinary = useSyncExternalStore(subscribeAccess, activeProvider)
+  const checkOnly = inHistory || (!pendingAnswer && draft.pending?.providerVersion && draft.pending.providerVersion !== ordinary?.version)
   const { status: runtime, refresh: refreshRuntime } = useRuntime()
   const localBuild = !!(copy || frozenFile || sourceFile)
   const runtimeHint = modelingHint(runtime, localBuild)
@@ -315,7 +317,7 @@ export function Conversation({
     !draft.pending && !draft.file?.checked && !status?.sending && !waitingForTarget &&
     session?.previews.some(canTarget) && (!target || target.id !== viewed?.id)
   const stop = useAttemptStop(session, runtime ? runtime.mode === 'projects' || runtime.mode === 'managed' : undefined, refreshProject)
-  const waiting = waitingForTarget || chooseTarget || stop.busy ||
+  const waiting = status?.checking || waitingForTarget || chooseTarget || stop.busy ||
     sourceAsk && (!onOriginal || replyLocked || resume?.state !== 'ready' || Boolean(answerError))
   const nativeBase = editContext && session?.previews.find(p => p.id === editContext.base_preview_id &&
     p.source_commit_id === editContext.source_commit_id && p.session_id === session.id && nativeSource(p))
@@ -575,7 +577,10 @@ export function Conversation({
         </>}
       </small>}
       {/* Keep the textarea's native undo history and the file picker scoped to this session. */}
-      <form key={session?.id} className="compose" onSubmit={event => { event.preventDefault(); if (!waiting) void send() }}>
+      <form key={session?.id} className="compose" onSubmit={event => {
+        event.preventDefault()
+        if (!waiting) void (checkOnly ? checkReceipt() : send())
+      }}>
         {draft.file && <div className="attachment-chip compose-file">
           <input type="checkbox" checked={draft.file.checked} aria-label={`附带文件 ${fileName}`}
             disabled={!file} onChange={event => selectFile(file, event.target.checked)}/>
@@ -605,7 +610,7 @@ export function Conversation({
           disabled={!session || !!copy || !!correction || !!sourceAsk}
           onClick={() => picker.current?.click()}>
           <Paperclip size={17}/></IconButton>
-        <IconButton type="submit" label={answerInHistory ? '核对上次发送' : draft.pending && !status?.sending ? '重试上次发送' : '发送消息'}
+        <IconButton type="submit" label={checkOnly ? '核对上次发送' : draft.pending && !status?.sending ? '重试上次发送' : '发送消息'}
           disabled={!session || waiting || status?.sending || !canSend(draft, fileError)}>
           <Send size={18}/></IconButton>
       </form>
@@ -668,10 +673,10 @@ export function Conversation({
             </>)}
         </> : <>尚未核对原追问或版本已变化，已保留草稿。<button type="button" onClick={retryHistory}>刷新历史</button></>}
         {replyLocked && ' 请先在「模型设置」中解锁原配置。'}
-        {pendingAnswer && <> 上次补答回执尚未核实。另发新要求不会取消已受理的任务。
-          <button type="button" onClick={() => { retryHistory(); refreshProject() }}>查询补答回执</button></>}
-        <button type="button" disabled={status?.sending} onClick={() => {
-          changeDraft(value => ({ ...value, replyingTo: undefined, separateRequest: true, pending: undefined }))
+        {pendingAnswer && ' 上次补答回执尚未核实。另发新要求不会取消已受理的任务。'}
+        <button type="button" disabled={status?.sending || status?.checking} onClick={() => {
+          if (pendingAnswer) abandonRetry()
+          else changeDraft(value => ({ ...value, replyingTo: undefined, separateRequest: true, pending: undefined }))
           composer.current?.focus({ preventScroll: true })
         }}>另发新要求</button>
       </small>}
@@ -709,14 +714,22 @@ export function Conversation({
       </small>}
       {fileError && <small className="compose-status error-text" role="alert">{fileError}</small>}
       {status?.sending && <small className="compose-status" role="status">正在发送…</small>}
+      {status?.checking && <small className="compose-status" role="status">正在核对回执，不会重发…</small>}
+      {status?.notice && <small className="compose-status" role="status">{status.notice}</small>}
       {status?.error && <small className="compose-status error-text" role="alert">
         {draft.pending ? '上次发送尚未核实。' : '发送失败。'}{status.error}
       </small>}
-      {draft.pending && !status?.sending && <small className="compose-status">
-        {answerInHistory ? <>已找到同编号的补答，核对时不会重新发送。
-          <button type="button" disabled={waiting} onClick={() => void send()}>核对补答回执</button></>
-          : pendingAnswer ? '重试只提交原编号和原内容，新编辑仍保留在草稿。'
-            : '可重试上次提交，之后的编辑仍保留在草稿。'}
+      {draft.pending && !status?.sending && !status?.checking && <small className="compose-status">
+        {inHistory ? '已找到同编号消息，核对时不会重发。'
+          : checkOnly ? '模型设置已变化，仅可核对原回执。'
+            : '重试沿用原编号与内容，新编辑保留在草稿。'}
+        <button type="button" onClick={() => void checkReceipt()}>
+          {pendingAnswer ? inHistory ? '核对补答回执' : '查询补答回执' : '只核对上次回执'}
+        </button>
+        {(!pendingAnswer || !sourceAsk) && <>
+          <button type="button" onClick={abandonRetry}>停止重试并保留草稿</button>
+          仅停止本地重试，不会取消服务器已受理的任务。
+        </>}
       </small>}
     </div>
   </div>

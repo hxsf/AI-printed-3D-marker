@@ -353,7 +353,9 @@ function checkedReceipt(receipt: Message, sessionId: string, pending: Pending) {
   const { payload, sourceAnswer } = pending
   const expected = payload.source_context
   const actual = receipt.source_context
-  if (receipt.session_id !== sessionId || receipt.submission_id !== payload.submission_id ||
+  if (!Number.isSafeInteger(receipt.id) || receipt.id <= 0 || receipt.role !== 'user' ||
+      receipt.session_id !== sessionId || receipt.submission_id !== payload.submission_id ||
+      (sourceAnswer && sourceAnswer.sessionId !== sessionId) ||
       !sameFiles(sessionId, payload.files, receipt.files) ||
       (payload.file_action
         ? receipt.source_dispatch?.status !== 'accepted' ||
@@ -410,7 +412,7 @@ export function useConversation(session?: SessionReview, projectId?: string) {
   const [drafts, setDrafts] = usePreference<Record<string, Draft>>('drafts-v1', {})
   const [received, setReceived] = useState<Record<string, Message[]>>({})
   const [activity, setActivity] = useState<Record<string, {
-    sending?: boolean; error?: string
+    sending?: boolean; checking?: boolean; notice?: string; error?: string
   }>>({})
   const status = sessionId ? activity[sessionId] : undefined
   const inFlight = useRef(new Set<string>())
@@ -513,6 +515,81 @@ export function useConversation(session?: SessionReview, projectId?: string) {
     }
   }
 
+  function applyReceipt(id: string, pending: Pending, receipt: Message, checked: boolean) {
+    const { payload, textVersion, versions } = pending
+    checkedReceipt(receipt, id, pending)
+    if (channel.current) {
+      try { channel.current.postMessage({ session: id, id: receipt.id }) } catch { /* Snapshot catches up. */ }
+    }
+    const sent = payload.files?.[0]
+    if (sent && local.current.get(id)?.id === sent.file_id) local.current.delete(id)
+    const accepted = new Set(receipt.attachments.map(item => item.id))
+    setReceived(previous => ({ ...previous, [id]: [...(previous[id] ?? []), receipt] }))
+    // Edits, replacement uploads and new selections made during the request
+    // belong to the next draft. A file build never consumes its accompanying text.
+    updateDraft(id, value => value.pending?.payload.submission_id !== payload.submission_id ? value : ({
+      ...value,
+      file: sent && value.file?.id === sent.file_id ? undefined : value.file,
+      message: !payload.file_action && value.textVersion === textVersion ? '' : value.message,
+      correction: value.correction?.candidate === payload.source_context?.correction_of ? undefined : value.correction,
+      replyingTo: undefined, separateRequest: undefined,
+      attachments: value.attachments.filter(item => {
+        const attachment = draftAttachment(item)
+        return !accepted.has(attachment.id) || versions[attachment.id] !== (item.version ?? null)
+      }),
+      pending: undefined,
+    }))
+    setActivity(previous => ({ ...previous, [id]: checked ? { notice: '已核对原回执，消息已保存，没有重发。' } : {} }))
+    return receipt
+  }
+
+  // Pure lookup, including when the active model changed or a question closed.
+  // No authorization renewal, upload, retry or fallback to POST on a miss.
+  async function checkReceipt() {
+    const id = sessionId
+    const pending = draft.pending
+    if (!id || !pending || inFlight.current.has(id)) return
+    if (session?.projectId !== projectId) {
+      setActivity(previous => ({ ...previous, [id]: { error: '请重新打开原项目核对回执，草稿已保留。' } }))
+      return
+    }
+    inFlight.current.add(id)
+    setActivity(previous => ({ ...previous, [id]: { checking: true } }))
+    try {
+      const submission = pending.payload.submission_id
+      const receipt = messages.find(m => m.session_id === id && m.submission_id === submission) ??
+        await json<Message | null>(messagesPath(id) + '/receipt/' + encodeURIComponent(submission), AbortSignal.timeout(30_000))
+      if (receipt) return applyReceipt(id, pending, receipt, true)
+      setActivity(previous => ({ ...previous, [id]: {
+        notice: '暂未查到回执，原提交仍可能被受理。未重发，草稿已保留。',
+      } }))
+    } catch {
+      setActivity(previous => ({ ...previous, [id]: { error: '无法核对原回执，未重发。请稍后再查。' } }))
+    } finally {
+      inFlight.current.delete(id)
+    }
+  }
+
+  function abandonRetry() {
+    const id = sessionId
+    const pending = draft.pending
+    if (!id || !pending || inFlight.current.has(id)) return
+    // The uploaded ID may already be bound. Keep the local File, not the
+    // ambiguous upload ID, for a future user-initiated new submission.
+    const saved = pending.payload.files?.[0]
+    const reuse = saved && selection?.id === saved.file_id && draft.file?.id === saved.file_id
+      ? { id: crypto.randomUUID(), file: selection.file } : undefined
+    if (reuse) local.current.set(id, reuse)
+    updateDraft(id, value => value.pending?.payload.submission_id !== pending.payload.submission_id ? value : ({
+      ...value, pending: undefined, replyingTo: undefined,
+      separateRequest: pending.sourceAnswer || asking ? true : value.separateRequest,
+      file: reuse && value.file && value.file.id === saved?.file_id ? { ...value.file, id: reuse.id } : value.file,
+    }))
+    setActivity(previous => ({ ...previous, [id]: {
+      notice: '已停止本地重试，草稿已保留。原提交仍可能被受理，再发送将作为新消息。',
+    } }))
+  }
+
   async function send(sourceContext?: SourceContext, fileAction?: Submission['file_action']) {
     const copy = fileAction === 'build_freecad' && !draft.file && session?.status.input_revision === 0
       ? session.sourceCopy : undefined
@@ -523,14 +600,15 @@ export function useConversation(session?: SessionReview, projectId?: string) {
       return undefined
     }
     if (session?.projectId !== projectId) return stop('会话归属已变化。请重新打开项目，草稿已保留。')
-    const submission = draft.pending?.payload.submission_id
-    let known = submission ? messages.find(message =>
-      message.session_id === id && message.submission_id === submission) : undefined
+    const previous = draft.pending
     const grant = activeProvider()
+    if (previous && (messages.some(m => m.session_id === id && m.submission_id === previous.payload.submission_id) ||
+        (!previous.sourceAnswer && previous.providerVersion && previous.providerVersion !== grant?.version)))
+      return checkReceipt()
     const reply = sourceAsk?.binding
     if (draft.separateRequest && !draft.pending && !grant)
       return stop('请先在「模型设置」中解锁工作台，再发送新要求。草稿已保留。')
-    if (!known && (sourceAsk || draft.pending?.sourceAnswer)) {
+    if (sourceAsk || draft.pending?.sourceAnswer) {
       if (!grant) return stop('请在「模型设置」中解锁原配置再补答，草稿已保留。')
       if (!sourceAsk?.resume?.ready()) return stop('请先核对并恢复原追问，或另发新要求。草稿已保留。')
       if (!reply || !sourceContext || sourceContext.clarification_of !== sourceAsk?.id ||
@@ -558,9 +636,9 @@ export function useConversation(session?: SessionReview, projectId?: string) {
     }
     // Only an API-confirmed resume can rebind an outstanding answer to a
     // new provider generation. Its submission ID and frozen payload stay intact.
-    const pending = draft.pending?.sourceAnswer && !known
+    const pending = draft.pending?.sourceAnswer
       ? { ...draft.pending, providerVersion: grant?.version } : draft.pending ?? prepare(draft, sourceContext)
-    const { payload, textVersion, versions } = pending
+    const { payload } = pending
     if (reply && !draft.pending) {
       // Preserve the original pick numbers and camera snapshots. Rechecking
       // one of them must not change its position or replace its saved view.
@@ -628,13 +706,8 @@ export function useConversation(session?: SessionReview, projectId?: string) {
       updateDraft(id, value => ({ ...value, pending }))
       // Never send an unresolved draft to a newly configured endpoint.
       const provider = activeProvider()
-      if (!known && pending.providerVersion && provider?.version !== pending.providerVersion) {
-        // Recover a lost response by ID, without a second POST in another mode.
-        known = (await readHistory(id, AbortSignal.timeout(30_000))).find(m => m.submission_id === payload.submission_id)
-        if (!known) {
-          updateDraft(id, value => ({ ...value, pending: undefined }))
-          return stop('模型设置已变化，未查到上次回执。没有重发，请核对会话和草稿。')
-        }
+      if (pending.providerVersion && provider?.version !== pending.providerVersion) {
+        return stop('模型设置已变化，没有重发。请核对原回执。')
       }
       if (payload.file_action && (!fileAccess || managedFileToken() !== fileAccess)) {
         throw new Error('工作台已锁定，请重新解锁并重试。')
@@ -644,30 +717,9 @@ export function useConversation(session?: SessionReview, projectId?: string) {
         : provider && provider.version === pending.providerVersion ? {
           'x-workbench-access': provider.token, 'x-provider-version': provider.version,
         } : undefined
-      const receipt = known ?? await json<Message>(messagesPath(id), AbortSignal.timeout(10 * 60_000), payload, headers)
+      const receipt = await json<Message>(messagesPath(id), AbortSignal.timeout(10 * 60_000), payload, headers)
       posted = true
-      checkedReceipt(receipt, id, pending)
-      if (!known && channel.current) {
-        try { channel.current.postMessage({ session: id, id: receipt.id }) } catch { /* Snapshot catches up. */ }
-      }
-      const sent = payload.files?.[0]
-      if (sent && local.current.get(id)?.id === sent.file_id) local.current.delete(id)
-      const accepted = new Set(receipt.attachments.map(item => item.id))
-      setReceived(previous => ({ ...previous, [id]: [...(previous[id] ?? []), receipt] }))
-      updateDraft(id, value => ({
-        ...value,
-        file: sent && value.file?.id === sent.file_id ? undefined : value.file,
-        message: value.textVersion === textVersion ? '' : value.message,
-        correction: value.correction?.candidate === payload.source_context?.correction_of ? undefined : value.correction,
-        replyingTo: undefined, separateRequest: undefined,
-        attachments: value.attachments.filter(item => {
-          const attachment = draftAttachment(item)
-          return !accepted.has(attachment.id) || versions[attachment.id] !== (item.version ?? null)
-        }),
-        pending: undefined,
-      }))
-      setActivity(previous => ({ ...previous, [id]: {} }))
-      return receipt
+      return applyReceipt(id, pending, receipt, false)
     } catch (error) {
       if (!draft.pending && draft.file?.checked && !payload.files && local.current.get(id) !== selection) {
         setActivity(previous => ({ ...previous, [id]: {} }))
@@ -701,6 +753,6 @@ export function useConversation(session?: SessionReview, projectId?: string) {
   }
 
   return { draft, file, problem, selectFile, updateDraft, hasDraftAttachment,
-    messages, send, status, sourceAsk,
+    messages, send, checkReceipt, abandonRetry, status, sourceAsk,
     historyError: history.error, retryHistory: history.retry }
 }

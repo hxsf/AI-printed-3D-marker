@@ -286,20 +286,39 @@ fn submission_conflict() -> Error {
     )
 }
 
-fn existing(conn: &Connection, sid: &str, submission: &str, digest: &str) -> Result<Option<Value>> {
-    let existing = conn
+fn read_submission(
+    conn: &Connection,
+    sid: &str,
+    submission: &str,
+) -> Result<Option<(Value, String)>> {
+    Ok(conn
         .query_row(
             "SELECT id,submission_id,text,attachments,request_sha256 FROM conversation_messages
          WHERE session_id=?1 AND submission_id=?2",
             params![sid, submission],
             |row| Ok((message(row, sid)?, row.get::<_, String>(4)?)),
         )
-        .optional()?;
-    match existing {
+        .optional()?)
+}
+
+fn existing(conn: &Connection, sid: &str, submission: &str, digest: &str) -> Result<Option<Value>> {
+    match read_submission(conn, sid, submission)? {
         Some((_, stored)) if stored != digest => Err(submission_conflict()),
         Some((record, _)) => Ok(Some(decorate(conn, record)?)),
         None => Ok(None),
     }
+}
+
+// None means no committed receipt at read time. A racing POST may still commit.
+pub(crate) fn receipt(store: &Store, sid: &str, submission: &str) -> Result<Option<Value>> {
+    if Uuid::parse_str(submission).is_err() {
+        return Err(Error::invalid("Invalid submission ID"));
+    }
+    let conn = store.connection()?;
+    session_exists(&conn, sid)?;
+    read_submission(&conn, sid, submission)?
+        .map(|(record, _)| decorate(&conn, record))
+        .transpose()
 }
 
 pub(crate) fn list(store: &Store, sid: &str, after: i64) -> Result<Vec<Value>> {

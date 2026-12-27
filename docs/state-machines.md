@@ -251,6 +251,9 @@ stateDiagram-v2
     Pending --> Pending: 可继续编辑下一份草稿
     Pending --> Editable: 明确拒绝，保留草稿并允许修正
     Pending --> Retryable: 服务错误或回执不可用
+    Retryable --> Retryable: 只读核对未找到或不可用，保留原提交
+    Retryable --> Editable: 核对到同一消息，保留后续编辑
+    Retryable --> Editable: 放弃本地重试，保留草稿，不取消服务端任务
     Retryable --> Pending: 用原 UUID 和原载荷重试
     Pending --> Editable: 核对持久回执，清除已接收且未再更改的项
 ```

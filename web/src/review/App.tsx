@@ -47,7 +47,7 @@ import { edgeLoops, pickDirection } from './cadReview'
 import type { EdgeLoop } from './cadReview'
 import type { InkCapture, InkInput, InkSource, ShowInk } from './ReviewInk'
 import { draftAttachment, inkLabel, useConversation, validLoop } from './conversation'
-import type { Attachment, AttachmentSource, Draft, ModelAttachmentView, SectionCapture, SourceContext } from './conversation'
+import type { Attachment, AttachmentSource, Draft, Message, ModelAttachmentView, SectionCapture, SourceContext } from './conversation'
 import { comparisonCut, diffFocus, diffSideName } from './geometricDiff'
 import type { DiffHighlight, DiffPair } from './geometricDiff'
 import { DiffPanel } from './DiffPanel'
@@ -671,15 +671,18 @@ export function App() {
     }
   }
 
-  async function sendMessage(fileAction?: FileAction) {
-    if (waitingForTarget) return
-    const receipt = await conversation.send(messageSourceContext(), fileAction)
+  function receivedMessage(receipt?: Message) {
     // useConversation records the receipt on its original draft. Refresh only the chat still on screen.
     if (receipt && receipt.session_id === visibleChat.current) {
       directory.changed()
       if (receipt.source_dispatch?.status === 'accepted') data.retry()
     }
     return receipt
+  }
+
+  async function sendMessage(fileAction?: FileAction) {
+    if (waitingForTarget) return
+    return receivedMessage(await conversation.send(messageSourceContext(), fileAction))
   }
 
   function focus(id: string, selectTarget = false) {
@@ -1440,6 +1443,7 @@ export function App() {
         file={conversation.file} fileError={conversation.problem} selectFile={conversation.selectFile}
         draft={conversation.draft} messages={conversation.messages} status={conversation.status}
         sourceAsk={conversation.sourceAsk} modelLive={data.modelLive}
+        checkReceipt={() => conversation.checkReceipt().then(receivedMessage)} abandonRetry={conversation.abandonRetry}
         send={sendMessage} waitingForTarget={waitingForTarget} canChooseViewed={!active?.draftId || !!resolvedSourceTarget(active)}
         namePreview={id => nameArchivedPreview(id) ?? (session?.beforeRevision ? '正在加载原预览' : '原预览不可用')}
         historyError={conversation.historyError} retryHistory={conversation.retryHistory}

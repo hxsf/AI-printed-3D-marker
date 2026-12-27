@@ -58,6 +58,7 @@
 | `DELETE /v1/sessions/{sid}/message-files/{fid}` | 取消未发送的文件，包括在途上传。 |
 | `GET /v1/sessions/{sid}/messages/{mid}/files/{fid}` | 仅下载该会话该条消息已绑定的原始字节。 |
 | `POST /v1/sessions/{id}/messages` | 原子追加用户文字与选中附件；受管建模按[源码上下文](#普通消息的源码执行上下文)接受尝试。新建返回 `201`，同载荷重放返回 `200`。 |
+| `GET /v1/sessions/{id}/messages/receipt/{submission_id}` | 按原会话和提交 UUID 核对已保存回执。返回原消息或 JSON `null`。后者只表示读取时尚无记录，原提交仍可能在途。只读、禁缓存，不重新受理。 |
 | `GET /v1/sessions/{id}/messages?after=0` | 按消息 ID 递增读取最多 20 条用户消息及其冻结附件。 |
 | `POST /v1/attempts/{id}/events` | `input_revision`、可空 `preview_id`、`message`；`201` 追加文字事件。 |
 | `POST /v1/attempts/{attempt}/previews/{preview}/supplements` | 候选补充材料。首次返回 `201`，符合围栏的同载荷重试返回 `200` 与原事件。 |

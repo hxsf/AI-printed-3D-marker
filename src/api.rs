@@ -274,6 +274,10 @@ fn router_with_worker(
                 .layer(middleware::from_fn(no_store)),
         )
         .route(
+            "/v1/sessions/{id}/messages/receipt/{submission_id}",
+            get(message_receipt).layer(middleware::from_fn(no_store)),
+        )
+        .route(
             "/v1/attempts/{id}",
             get(read_attempt).layer(middleware::from_fn(no_store)),
         )
@@ -1269,6 +1273,17 @@ fn message_response(created: bool, message: Value) -> (StatusCode, Json<Value>) 
         StatusCode::OK
     };
     (status, Json(message))
+}
+
+async fn message_receipt(
+    State(store): State<Arc<Store>>,
+    Path((sid, submission)): Path<(String, String)>,
+) -> Result<Json<Option<Value>>> {
+    run(store, move |store| {
+        conversation::receipt(store, &sid, &submission)
+    })
+    .await
+    .map(Json)
 }
 
 async fn list_messages(
