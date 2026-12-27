@@ -19,6 +19,42 @@ pub(crate) struct Change {
     value_mm: f64,
 }
 
+impl Change {
+    // The worker checks against the geometry already shown to the model.
+    // Target::edit / refine still recheck the actual archived document.
+    pub(crate) fn proposal(
+        arguments: &str,
+        input: &Value,
+    ) -> std::result::Result<Value, &'static str> {
+        let change: Self = serde_json::from_str(arguments)
+            .map_err(|_| "Use field, expected_mm and value_mm. Dimensions are numbers.")?;
+        let selected = &input["selected_box"];
+        if !matches!(change.field.as_str(), "Length" | "Width" | "Height")
+            || selected
+                .get("field")
+                .is_some_and(|lock| lock != &change.field)
+        {
+            return Err("Use a field offered by set_box_dimension on this part.");
+        }
+        if selected["mm"][&change.field].as_f64() != Some(change.expected_mm) {
+            return Err("Use the current selected_box.mm value for expected_mm.");
+        }
+        if !(0.1..=1000.).contains(&change.value_mm)
+            || (change.expected_mm - change.value_mm).abs() < 1e-6
+            || input["built"]["from_parent"]["before_mm"]
+                .as_f64()
+                .is_some_and(|old| (old - change.value_mm).abs() < 1e-6)
+        {
+            return Err(
+                "Choose 0.1 to 1000 mm, different from the current and original values, or ask.",
+            );
+        }
+        Ok(
+            json!({"field":change.field, "expected_mm":change.expected_mm, "value_mm":change.value_mm}),
+        )
+    }
+}
+
 pub(crate) struct Target {
     editable: Option<String>,
     params: Value,

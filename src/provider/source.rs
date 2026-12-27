@@ -454,22 +454,25 @@ struct Create {
     model_py: String,
 }
 
-async fn propose_root(
-    worker: &Worker<'_>,
-    input: &Value,
-) -> std::result::Result<Outcome, &'static str> {
-    match worker.request(input, true, false).await? {
-        Wire::Call { tool, arguments } if tool == "create_and_build" => {
-            let Create { engine, model_py } =
-                serde_json::from_str(&arguments).map_err(|_| INVALID)?;
-            Ok(Outcome::Create(
-                ManagedRoot::new(engine, model_py).ok_or(INVALID)?,
-            ))
-        }
-        Wire::Call { tool, arguments } if tool == "ask" => dialogue::pause(&arguments, input),
-        Wire::Reply { reply } if !reply.trim().is_empty() => Ok(Outcome::Reply(reply)),
-        _ => Err(INVALID),
-    }
+// An invalid typed call describes no side effect. Feed the current contract
+// back to the model without changing turns, grants or the selected version.
+fn bad_arguments(tool: &str, retry: &str) -> Value {
+    json!({"tool":tool,"ok":false,"code":"invalid_arguments","retry":retry})
+}
+
+fn create_project(arguments: &str) -> std::result::Result<ManagedRoot, Value> {
+    let Create { engine, model_py } = serde_json::from_str(arguments).map_err(|_| {
+        bad_arguments(
+            "create_and_build",
+            "Use engine freecad or cadquery and model_py as a string.",
+        )
+    })?;
+    ManagedRoot::new(engine, model_py).ok_or_else(|| {
+        bad_arguments(
+            "create_and_build",
+            "Supply one complete, nonempty model_py without NUL, up to 64 KiB UTF-8.",
+        )
+    })
 }
 
 // Observation is shared by editable source and frozen data. Never grant a
@@ -603,33 +606,53 @@ fn prepare(
 }
 
 async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcome, &'static str> {
-    if matches!(work.task, Task::Create) {
-        return propose_root(worker, &work.input).await;
-    }
     let mut input = work.input.clone();
-    let project = work.project.as_ref().ok_or(INVALID)?;
-    let files = &project.files;
-    let freecad = project.native_parameters.is_some();
-    let picks = &project.picks;
-    let elements = measurement::eligible_elements(picks);
-    dialogue::restore_reads(project, &mut input)?;
+    let root = matches!(work.task, Task::Create);
+    let source = work.project.as_ref();
+    let freecad = source.is_some_and(|p| p.native_parameters.is_some());
+    if let Some(project) = source {
+        dialogue::restore_reads(project, &mut input)?;
+    }
     let reviewing = matches!(work.task, Task::Review | Task::Repair { .. });
-    // The model can reply, ask or propose a build. The supervisor may cancel
-    // at any await. A measurement or a conflict always returns to the model.
+    // All phases share the same dialogue. Only a completed call of an
+    // offered tool gets feedback. Transport and authority checks still fail closed.
     loop {
-        let wire = worker.request(&input, false, freecad).await?;
+        let wire = worker.request(&input, root, freecad).await?;
         input.as_object_mut().unwrap().remove("error");
-        if let Wire::Call { tool, .. } = &wire {
-            input["last_tool"] = json!(tool);
-        }
-        match wire {
-            Wire::Call { tool, arguments } if tool == "ask" => {
-                return dialogue::pause(&arguments, &input);
-            }
+        let (tool, arguments) = match wire {
             Wire::Reply { reply } if !reply.trim().is_empty() => return Ok(Outcome::Reply(reply)),
-            Wire::Call { tool, arguments }
-                if tool == "check_interference" && input["can_measure"] == true =>
-            {
+            Wire::Reply { .. } => return Err(INVALID),
+            Wire::Call { tool, arguments } => (tool, arguments),
+        };
+        input["last_tool"] = json!(tool);
+        if tool == "ask" {
+            match dialogue::pause(&arguments, &input) {
+                Err(INVALID) => {
+                    input["error"] =
+                        bad_arguments(&tool, "Provide a nonempty question string up to 32 KiB.");
+                    continue;
+                }
+                result => return result,
+            }
+        }
+        if root {
+            if tool != "create_and_build" {
+                return Err(INVALID);
+            }
+            match create_project(&arguments) {
+                Ok(project) => return Ok(Outcome::Create(project)),
+                Err(issue) => {
+                    input["error"] = issue;
+                    continue;
+                }
+            }
+        }
+        let project = source.ok_or(INVALID)?;
+        let files = &project.files;
+        let picks = &project.picks;
+        let elements = measurement::eligible_elements(picks);
+        match tool.as_str() {
+            "check_interference" if input["can_measure"] == true => {
                 let pair = if reviewing {
                     review::pair(picks.part_names(), &arguments)
                 } else {
@@ -688,9 +711,7 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                 }
                 input["measurement"] = receipt;
             }
-            Wire::Call { tool, arguments }
-                if tool == "measure_gap" && input.get("gap_picks").is_some() =>
-            {
+            "measure_gap" if input.get("gap_picks").is_some() => {
                 let Some(pair) = measurement::pair(&elements, &arguments) else {
                     let retry = if elements.len() == 2 {
                         "Both elements are bound. Use {}."
@@ -730,9 +751,7 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                     gaps.remove(0);
                 }
             }
-            Wire::Call { tool, arguments }
-                if tool == "inspect_model" && input.get("revision").is_some() =>
-            {
+            "inspect_model" if input.get("revision").is_some() => {
                 if serde_json::from_str::<Value>(&arguments).ok() != Some(json!({})) {
                     input["error"] = json!({"tool":tool,"ok":false,"code":"invalid_arguments",
                         "retry":"The revision is bound. Use {}."});
@@ -741,9 +760,7 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                 worker.publish("running", "", Some(&tool))?;
                 input["model"] = worker.call(Request::InspectModel).await?;
             }
-            Wire::Call { tool, arguments }
-                if tool == "inspect_part" && input["model"].is_object() =>
-            {
+            "inspect_part" if input["model"].is_object() => {
                 let Some(InspectPart { part }) = serde_json::from_str::<InspectPart>(&arguments)
                     .ok()
                     .filter(|arg| (1..=picks.part_names().len()).contains(&arg.part))
@@ -755,7 +772,7 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                 worker.publish("running", "", Some(&tool))?;
                 input["parts"][part.to_string()] = worker.call(Request::InspectPart(part)).await?;
             }
-            Wire::Call { tool, arguments } if tool == "inspect_pick" && !picks.items.is_empty() => {
+            "inspect_pick" if !picks.items.is_empty() => {
                 let Ok(Inspect { pick }) = serde_json::from_str::<Inspect>(&arguments) else {
                     input["error"] = json!({"tool":tool,"ok":false,"code":"invalid_pick","retry":"Pass one integer pick number."});
                     continue;
@@ -767,17 +784,21 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                 worker.publish("running", "", Some(&tool))?;
                 input["geometry"][pick.to_string()] = worker.call(Request::Inspect(pick)).await?;
             }
-            Wire::Call { tool, arguments } if tool == "set_box_dimension" => {
+            "set_box_dimension" => {
                 if !matches!(work.task, Task::Imported | Task::Review)
                     || !input["selected_box"].is_object()
                 {
                     return Err(INVALID);
                 }
-                return Ok(Outcome::BoxCopy(
-                    serde_json::from_str(&arguments).map_err(|_| INVALID)?,
-                ));
+                match crate::fcstd::Change::proposal(&arguments, &input) {
+                    Ok(change) => return Ok(Outcome::BoxCopy(change)),
+                    Err(reason) => {
+                        input["error"] = bad_arguments(&tool, reason);
+                        continue;
+                    }
+                }
             }
-            Wire::Call { tool, arguments } if tool == "read_source" && !files.is_empty() => {
+            "read_source" if !files.is_empty() => {
                 let Ok(Read {
                     path,
                     first_line,
@@ -824,7 +845,7 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                     .await?;
                 dialogue::remember_read(project, &mut input, path, first_line, end, &lines);
             }
-            Wire::Call { tool, arguments } if tool == "patch_and_build" => {
+            "patch_and_build" => {
                 let Ok(EditPatch {
                     changes,
                     target_pick,

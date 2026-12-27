@@ -6,6 +6,8 @@
 
 空白会话可用 `create_and_build(engine, model_py)` 创建首件。源码最长 64 KiB（UTF-8），上传已有 `model.py` 时沿用独立的[文件回执限制](api-contract.md#对话文件回执)。FreeCAD 的 `make_model(doc)` 可以返回单个最终对象，或按文档坐标放置的 2–8 个最终对象列表。每项须有独立特征树、可编辑长度属性和一个有效实体。多件按各自的 FreeCAD `Name` 标识，使用互不重复的 ASCII 标识符，保留根 ID `model`。名称也是零件树和几何引用中的 ID。多件工程沿用同一组读取和补丁工具。
 
+`ask`、`create_and_build`、`set_box_dimension` 与读取、补丁共用错误反馈机制，调用参数不符合工具契约时返回 `error={tool,ok:false,code,retry}`。首件源码为空、追问为空、导入件旧值不符或复核时试图切换参数，均不会开始 CAD。模型可在当前轮纠正、追问或解释。传输失败、未完成的调用和授权失效仍会中止，不自动重发。
+
 FreeCAD 构建失败时，`build_error` 包含 `ok=false`、`kind`、`phase`（`author` 或 `readback`）。只在能定位时附上 `line`、`object`、`part` 或 `operation`。没有出错行也可用 `read_source` 查看草稿。`changed_lines` 提示续改中上一补丁的范围。`patch_and_build` 只改已读到的精确内容，可跨行，续改只允许改动上一补丁引入的字节。越界返回 `outside_edit`。模型可以继续阅读、修改、`ask` 或说明问题。失败稿没有可测的几何，不能把失败稿的窗口用在保留稿上。
 
 选定已导入的 FCStd 后，无标注也可以查整体与零件。按选区提供 `inspect_pick`、`measure_gap` 和 `check_interference`，可用 `ask` 续问，不提供源码工具。仅当全档可核对为独立内置长方体，且全部标注指向同一件，才额外提供 `set_box_dimension(field, expected_mm, value_mm)`。模型可直接答复或追问。字段只接受 `Length`、`Width`、`Height`，值必须为数值。工件和父档由 API 绑定，工具不接收路径、对象选择器、表达式或源码。执行结果为独立副本。
