@@ -263,6 +263,16 @@ export function canSend(draft: Draft, problem?: string) {
   return Boolean(draft.message.trim() || draft.attachments.some(item => item.checked))
 }
 
+// A reply, cancellation or failed build advances the revision without
+// necessarily creating a model. A reserved copy still owns its exact start.
+export function canStartFile(session: SessionReview) {
+  const status = session.status
+  return status.id === session.id && status.state === 'idle' && !session.readOnlyStep && !session.archiveStart &&
+    status.current_preview_id === null && !session.previews.length &&
+    Number.isSafeInteger(status.input_revision) && status.input_revision >= 0 &&
+    (!session.sourceCopy || status.input_revision === 0)
+}
+
 function boundReference(base: Preview, ref: Annotation['reference']) {
   return ref.preview_id === base.id && base.geometry_refs.some(r =>
     r.kind === ref.kind && r.entity_id === ref.entity_id)
@@ -619,7 +629,7 @@ export function useConversation(session?: SessionReview, projectId?: string) {
     const reply = sourceAsk?.binding
     const limit = !fileAction && messageLimit(draft, reply)
     if (limit) return stop(limit)
-    if (draft.separateRequest && !draft.pending && !grant)
+    if (draft.separateRequest && !draft.pending && !fileAction && !grant)
       return stop('请先在「模型设置」中解锁工作台，再发送新要求。草稿已保留。')
     if (sourceAsk || draft.pending?.sourceAnswer) {
       if (!grant) return stop('请在「模型设置」中解锁原配置再补答，草稿已保留。')
@@ -664,16 +674,20 @@ export function useConversation(session?: SessionReview, projectId?: string) {
     if (fileAction) {
       const fcstd = fileAction === 'import_fcstd'
       if (draft.pending || (!copy && (!draft.file?.checked || !(fcstd ? fcstdFile(file) : freecadFile(file)))) || !session ||
-          session.id !== id || session.readOnlyStep || session.status.state !== 'idle' || session.status.input_revision !== 0 ||
-          session.previews.length || payload.attachments.length || payload.text.trim() ||
-          sourceContext?.base_preview_id || sourceContext?.source_commit_id || sourceContext?.clarification_of) {
-        return stop(fcstd ? '请在空白会话单独选择 FCStd，再点只读导入。' : '请在空白会话单独选择 model.py，再点构建。')
+          session.id !== id || !canStartFile(session) || (session.sourceCopy && !copy) ||
+          payload.attachments.length || payload.text.trim() ||
+          (sourceContext && (sourceContext.expected_input_revision !== session.status.input_revision ||
+            sourceContext.base_preview_id || sourceContext.source_commit_id || sourceContext.clarification_of ||
+            sourceContext.correction_of))) {
+        return stop('请确认会话尚无模型，未指定其他起点，也未勾选标注。')
       }
       payload.file_action = fileAction
       delete pending.providerVersion
       if (copy) payload.files = [copy.file]
       payload.text = copy ? '从源码版本 ' + copy.binding.source_commit_id.slice(0, 10) + ' 构建独立 FreeCAD 首版' : fcstd ? '导入 FreeCAD 只读基线' : '从 model.py 构建 FreeCAD 首版'
-      payload.source_context = { base_preview_id: null, source_commit_id: null, expected_input_revision: 0 }
+      payload.source_context = {
+        base_preview_id: null, source_commit_id: null, expected_input_revision: session.status.input_revision,
+      }
     }
     const fileAccess = managedFileToken()
     if ((payload.file_action || (!draft.pending && draft.file?.checked && (freecadFile(file) || fcstdFile(file)))) && !fileAccess) {

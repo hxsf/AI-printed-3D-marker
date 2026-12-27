@@ -70,14 +70,14 @@ fn invalid() -> Error {
 impl Target {
     pub fn read(db: &Connection, sid: &str, base: &str, tags: &Value) -> Result<(Self, Picks)> {
         let tags = tags.as_array().ok_or_else(invalid)?;
-        let (identity, rev, parameters): (Value, i64, Value) = db
+        let (identity, rev, parameters, root): (Value, i64, Value, bool) = db
             .query_row(
-                "SELECT b.cad_identity,p.input_revision,p.parameters
+                "SELECT b.cad_identity,p.input_revision,p.parameters,p.base_preview_id IS NULL
                  FROM previews p JOIN preview_snapshots b ON p.id=b.preview_id
                  WHERE p.session_id=?1 AND p.id=?2 AND p.source_python=''
                    AND json_extract(b.cad_identity,'$.version')='fcstd-frozen-v1'",
                 params![sid, base],
-                |r| Ok((parse(r.get(0)?)?, r.get(1)?, parse(r.get(2)?)?)),
+                |r| Ok((parse(r.get(0)?)?, r.get(1)?, parse(r.get(2)?)?, r.get(3)?)),
             )
             .map_err(|_| invalid())?;
         let (_, index, manifest) = verified_geometry(db, base, &identity)?;
@@ -92,11 +92,7 @@ impl Target {
             [part] if parameters["boxes"][part].is_object() => Some(part.clone()),
             _ => None,
         };
-        let name = if rev == 1 {
-            "origin.FCStd"
-        } else {
-            "model.FCStd"
-        };
+        let name = if root { "origin.FCStd" } else { "model.FCStd" };
         let bytes: Vec<u8> = db.query_row(
             "SELECT content FROM snapshot_artifacts WHERE preview_id=?1 AND name=?2 AND sha256=?3",
             params![base, name, manifest["source"]["sha256"].as_str()],

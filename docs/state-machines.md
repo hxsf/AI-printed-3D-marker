@@ -283,8 +283,8 @@ stateDiagram-v2
 ```mermaid
 flowchart LR
     Doc["暂存 FCStd"] -->|普通发送| Saved
-    Doc -->|明确只读导入 · 工作台口令 · 空白修订 0| Import["201 · fcstd_import · 绑定消息附件"]
-    Import -->|隔离读取缓存实体并核对原件| Baseline["只读修订 1 · 可预览和下载"]
+    Doc -->|明确只读导入 · 工作台口令 · 无模型且当前修订吻合| Import["201 · fcstd_import · 绑定消息附件"]
+    Import -->|隔离读取缓存实体并核对原件| Baseline["只读根版 · 可预览和下载"]
     Import -->|不支持或校验失败| NoModel["保留原附件，不创建预览"]
     Baseline -->|同版标注 · 受管设置| Param["201 · fcstd_parameter · 冻结父版与所选几何"]
     Param -->|按需查标注、间距或干涉| Param
@@ -295,7 +295,7 @@ flowchart LR
     Copy -->|回读一致| Child["新增 FCStd 子版和网格 · 保留父版"]
     Copy -->|校验失败| F
     File["暂存 model.py"] -->|普通发送| Saved["仅保存附件"]
-    File -->|显式构建 · 工作台口令 · 空白修订 0| FileRoot["201 · freecad_file · 绑定文件并冻结原文"]
+    File -->|显式构建 · 工作台口令 · 无模型且当前修订吻合| FileRoot["201 · freecad_file · 绑定文件并冻结原文"]
     SelectedSource["同项目选版新建会话 · 修订 0"] -->|只保存来源与文件身份| SourceReady["等待明确构建，可恢复"]
     SourceReady -->|工作台口令和源版本复核通过| FileRoot
     SourceReady -->|过期或错绑| NoCopy["拒绝执行，保留原版"]

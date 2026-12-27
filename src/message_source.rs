@@ -180,7 +180,7 @@ pub(crate) fn after_build_target(
             "SELECT EXISTS(
                SELECT 1 FROM previews p JOIN preview_snapshots b ON b.preview_id=p.id
                JOIN snapshot_artifacts original ON original.preview_id=p.id
-                 AND original.name=CASE WHEN p.input_revision=1 THEN 'origin.FCStd' ELSE 'model.FCStd' END
+                 AND original.name=CASE WHEN p.base_preview_id IS NULL THEN 'origin.FCStd' ELSE 'model.FCStd' END
                JOIN preview_snapshots s ON s.preview_id=?3
                JOIN snapshot_artifacts m ON m.preview_id=s.preview_id AND m.name='manifest.json'
                  AND m.sha256=s.manifest_sha256
@@ -456,7 +456,7 @@ pub(crate) fn pause_for_answer(
     crate::store::finish_attempt_as(conn, id, sid, "completed", "awaiting_input")
 }
 
-// Both root paths require a genuinely empty session, without a target or
+// Both root paths require a session without an archived model, a target or
 // annotations. A file build is a separate action, never a planner input.
 fn empty_initial_target(
     conn: &Connection,
@@ -511,8 +511,26 @@ pub(crate) fn accept_file(
     if admission.blocked || admission.busy {
         return Err(Error::new(409, "agent_busy", "请等待当前任务结束。"));
     }
-    let stale = || Error::new(409, "revision_conflict", "请在未建模的空白会话中构建首版。");
-    if session(conn, sid)?["input_revision"] != 0
+    let stale = || {
+        Error::new(
+            409,
+            "revision_conflict",
+            "请刷新并确认当前会话尚无模型或指定起点。",
+        )
+    };
+    let current = session(conn, sid)?;
+    let revision = context.expected_input_revision;
+    // A conversation can have many attempts before the first archive. Never
+    // supersede one, or replace a reserved source-copy start with a file.
+    // At revision zero prepare_copy has already verified its exact receipt.
+    if current["input_revision"].as_i64() != Some(revision)
+        || current["state"] != "idle"
+        || (revision > 0
+            && conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM session_source_starts WHERE session_id=?1)",
+                [sid],
+                |row| row.get::<_, bool>(0),
+            )?)
         || !empty_initial_target(conn, sid, record, context)?
     {
         return Err(stale());
@@ -531,7 +549,7 @@ pub(crate) fn accept_file(
                 conn,
                 sid,
                 StartAttempt {
-                    expected_input_revision: 0,
+                    expected_input_revision: revision,
                     base_preview_id: None,
                     goal: "导入只读 FreeCAD 几何".into(),
                 },

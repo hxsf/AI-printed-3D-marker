@@ -10,7 +10,7 @@ import { useAttemptStop } from './useAttemptStop'
 import { activeProvider, managedFilesEnabled, subscribeAccess } from './providerAccess'
 import { downloadFile, downloadName, fcstdFile, fcstdType, freecadFile, sameFiles } from './messageFiles'
 import type { FileAction, FileReceipt } from './messageFiles'
-import { addedPicks, answerProblem, attachmentLabel, canSend, draftAttachment,
+import { addedPicks, answerProblem, attachmentLabel, canSend, canStartFile, draftAttachment,
   checkedReferences, messageLimit, recallPicks, savedPicksMatch } from './conversation'
 import type { Attachment, Draft, Message, SourceAsk, SourceContext } from './conversation'
 import { LiveReply, PreviewCard, SessionRun } from './ConversationCards'
@@ -130,10 +130,12 @@ function FrozenFcstd({ message, preview }: { message: Message; preview: Preview 
   const file = message.files?.[0]
   const saved = preview.snapshot?.artifacts.find(asset => asset.name === 'origin.FCStd')
   const dispatch = message.source_dispatch
+  const context = message.source_context
   if (dispatch?.status !== 'accepted' || dispatch.decision !== 'fcstd_import' ||
       dispatch.attempt_id !== preview.attempt_id || preview.session_id !== message.session_id ||
       preview.cad_identity?.version !== 'fcstd-frozen-v1' || preview.binding_status !== 'bound' ||
-      preview.source_commit_id || preview.base_preview_id !== null || preview.input_revision !== 1 ||
+      !context || context.base_preview_id !== null || context.source_commit_id !== null ||
+      preview.source_commit_id || preview.base_preview_id !== null || preview.input_revision !== context.expected_input_revision + 1 ||
       file?.media_type !== fcstdType || !saved || saved.sha256 !== file.sha256 ||
       saved.byte_length !== file.byte_length) return null
   const parts = preview.geometry_refs.filter(ref => ref.kind === 'part').map(ref => {
@@ -284,7 +286,7 @@ export function Conversation({
   const managedFiles = useSyncExternalStore(subscribeAccess, managedFilesEnabled)
   const frozenFile = draft.file?.checked && fcstdFile(file)
   const sourceFile = draft.file?.checked && freecadFile(file)
-  const emptyTarget = !session?.readOnlyStep && session?.status.state === 'idle' && session.status.input_revision === 0 && !session.previews.length
+  const emptyTarget = session && canStartFile(session)
   const copy = emptyTarget ? session?.sourceCopy : undefined
   const fileName = file?.name ?? '附件'
   const [jumped, setJumped] = useState<{ session?: string; id: number }>()
@@ -625,7 +627,9 @@ export function Conversation({
         <small className="compose-status">STEP 随消息保存为附件，不自动导入或发送给模型。</small>}
       {(frozenFile || sourceFile) && !draft.pending && !fileError && <small className="compose-status">
         {!managedFiles ? '请在模型设置解锁受管工作台，无需模型 Key。' :
-          !emptyTarget ? '要导入或构建首版，请新建空白会话。' : <>
+          session?.status.state === 'running' || stop.busy ? '请等当前任务结束后再导入。' :
+          sourceAsk ? '导入文件请先点「另发新要求」。' :
+          !emptyTarget || copy ? '会话已有模型或指定起点，请新建空白会话。' : <>
             <button type="button" className="review-action"
               disabled={Boolean(status?.sending || stop.busy || historyError || readError || checked.length || draft.message.trim())}
               onClick={() => void send(frozenFile ? 'import_fcstd' : 'build_freecad')}>

@@ -80,6 +80,7 @@ export interface Annotation {
 
 export interface SessionSource {
   id: string; name: string; projectId?: string; readOnlyStep?: boolean
+  archiveStart?: boolean
   sourceCopy?: { binding: import('./projectDirectory').FrozenStart; file: import('./messageFiles').FileReceipt }
 }
 export interface SessionEvent {

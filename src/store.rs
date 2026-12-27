@@ -706,15 +706,18 @@ BEGIN SELECT RAISE(ABORT,'Parameter confirmations are immutable'); END;")?;
     ) -> Result<Value> {
         let mut conn = self.connection()?;
         let data = crate::message_files::frozen_fcstd(&conn, aid)?;
+        let revision = attempt(&conn, aid)?["input_revision"]
+            .as_i64()
+            .ok_or_else(Error::missing)?;
         let snapshot = crate::snapshot::validate_fcstd(input, &data)?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let a = fence(&tx, aid, 1, true)?;
+        let a = fence(&tx, aid, revision, true)?;
         if a["model_uid"] != snapshot.identity["model_uid"] || !a["base_preview_id"].is_null() {
             return Err(Error::reference(
                 "The FCStd does not belong to this empty session",
             ));
         }
-        let result = self.archive_validated(&tx, aid, 1, true, false, &snapshot)?;
+        let result = self.archive_validated(&tx, aid, revision, true, false, &snapshot)?;
         tx.commit()?;
         Ok(result)
     }

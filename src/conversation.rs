@@ -421,11 +421,12 @@ fn validate_input(input: &MessageInput) -> Result<()> {
                 c.base_preview_id.is_some()
                     || c.source_commit_id.is_some()
                     || c.clarification_of.is_some()
-                    || c.expected_input_revision != 0
+                    || c.correction_of.is_some()
+                    || c.expected_input_revision < 0
             })
         {
             return Err(Error::invalid(
-                "请在空白会话单独导入 FCStd 或构建 model.py，不能指定父版或选区。",
+                "请在尚无模型的会话单独导入文件，不能同时指定父版、选区或补答。",
             ));
         }
     } else if !input.files.is_empty() && input.source_context.is_some() {

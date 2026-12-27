@@ -306,7 +306,7 @@ fn frozen_origin(conn: &Connection, sid: &str) -> Result<Option<Value>> {
              FROM previews p
              JOIN preview_snapshots b ON b.preview_id=p.id
              JOIN snapshot_artifacts a ON a.preview_id=p.id AND a.name IN ('origin.step','origin.FCStd')
-             WHERE p.session_id=?1 AND p.input_revision=1 AND p.source_python=''",
+             WHERE p.session_id=?1 AND p.base_preview_id IS NULL AND p.source_python=''",
             [sid],
             |r| {
                 Ok(json!({

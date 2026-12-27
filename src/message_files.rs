@@ -492,7 +492,11 @@ pub(crate) fn frozen_fcstd(conn: &Connection, aid: &str) -> Result<Vec<u8>> {
          FROM conversation_source_inputs i JOIN conversation_messages m ON i.message_id=m.id
          JOIN conversation_files f ON m.session_id=f.session_id AND m.submission_id=f.submission_id
          JOIN attempts a ON a.id=i.attempt_id AND a.session_id=f.session_id
-         WHERE a.id=?1 AND a.input_revision=1 AND a.base_preview_id IS NULL
+         WHERE a.id=?1 AND a.base_preview_id IS NULL
+           AND json_extract(i.context,'$.expected_input_revision')+1=a.input_revision
+           AND json_type(i.context,'$.base_preview_id')='null'
+           AND json_type(i.context,'$.source_commit_id')='null'
+           AND json_extract(i.outcome,'$.status')='accepted'
            AND json_extract(i.outcome,'$.decision')='fcstd_import'
            AND json_extract(i.outcome,'$.attempt_id')=a.id",
         [aid],

@@ -91,6 +91,7 @@ function selection(member: Member, project?: Project): Selection {
       copy.binding.source_session_id === member.session_id || copy.file.media_type !== 'text/x-python' ||
       !validFile(copy.file, member.session_id))) throw new Error('无法核对新会话的源码起点')
   return { project, member, source: { id: member.session_id, name: member.name, sourceCopy: copy,
+    archiveStart: project?.start.kind === 'archive',
     projectId: project?.project_id, readOnlyStep: member.origin?.kind === 'frozen_step' || member.step_import?.read_only === true } }
 }
 
