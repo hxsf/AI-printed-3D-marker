@@ -27,7 +27,7 @@
 
 [项目与会话目录](project-sessions.md)说明 `/v1/projects`、项目内会话、未归属会话、UTC 活动时间、精确归档起点、分页和 `409 project_busy`。旧的 `POST /v1/sessions` 继续创建独立会话，项目内新增必须提供项目路径。
 
-对话上传使用[当前会话的文件回执](#对话文件回执)。既有[单实体 STEP 会话导入](project-sessions.md#从单实体-step-开始只读会话)仅在 `--single-worker` 下通过 `PUT /v1/projects/{pid}/step-sessions/{submission_id}` 接收原始 `model/step` 字节。上限 512 KiB，15 秒接收超时。返回 202 或幂等重读的 200。同一路径 GET 查看、DELETE 取消。成员的 `step_import` 记录状态，成功后另有 `origin`。普通会话和预览写接口仍不接受调用方自报的 `frozen_step` 快照，普通源码快照可附带 STEP 产物。
+对话上传使用[当前会话的文件回执](#对话文件回执)。既有[单实体 STEP 会话导入](project-sessions.md#从单实体-step-开始只读会话)仅在 `--single-worker` 下通过 `PUT /v1/projects/{pid}/step-sessions/{submission_id}` 接收原始 `model/step` 字节。上限 512 KiB，15 秒接收超时。返回 202 或幂等重读的 200。同一路径 GET 查看、DELETE 取消。成员的 `step_import` 记录状态，成功后另有 `origin`。已启用 `step_import` 时，浏览器在回形针处提供单独的导入操作，须核对项目、提交 ID、文件摘要和长度后再给出新只读会话链接。普通发送仍只保存附件。普通会话和预览写接口仍不接受调用方自报的 `frozen_step` 快照，普通源码快照可附带 STEP 产物。
 
 业务路径带 `/v1` 前缀，`GET /health` 返回 `{"status":"ok"}`。JSON 请求使用 `Content-Type: application/json`；请求结构见 [`src/contract.rs`](../src/contract.rs)，未知字段会被拒绝。
 

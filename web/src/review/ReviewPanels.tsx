@@ -2,13 +2,13 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import { Check, Download, FileText, GitCommitHorizontal, GitCompare, Paperclip, Send, X } from 'lucide-react'
 import type { Annotation, Preview, SessionReview } from './api'
-import { archivedAttempt, assetUrl, matchesAcceptance, previewSourcePath } from './api'
+import { archivedAttempt, assetUrl, matchesAcceptance, previewSourcePath, writeError } from './api'
 import { elementName, previewName } from './names'
 import { IconButton } from '../workbench/controls'
 import { modelingHint, useRuntime } from './runtime'
 import { useAttemptStop } from './useAttemptStop'
 import { activeProvider, managedFilesEnabled, subscribeAccess } from './providerAccess'
-import { downloadFile, downloadName, fcstdFile, fcstdType, freecadFile, sameFiles } from './messageFiles'
+import { downloadFile, downloadName, fcstdFile, fcstdType, freecadFile, importStep, sameFiles, stepImportLimit } from './messageFiles'
 import type { FileAction, FileReceipt } from './messageFiles'
 import { addedPicks, answerProblem, attachmentLabel, canSend, canStartFile, draftAttachment,
   checkedReferences, messageLimit, recallPicks, savedPicksMatch } from './conversation'
@@ -89,6 +89,29 @@ function SentFile({ message, file }: { message: Message; file: FileReceipt }) {
       }}><FileText size={14}/><span>{name}</span><Download size={14}/></button>
     {error && <small role="alert" className="compose-status error-text">{error}</small>}
   </div>
+}
+
+function StepImport({ project, id, file, disabled }: {
+  project: string; id: string; file: File; disabled: boolean
+}) {
+  const [sending, setSending] = useState(false)
+  const [error, setError] = useState('')
+  const [receipt, setReceipt] = useState<Awaited<ReturnType<typeof importStep>>>()
+  if (file.size > stepImportLimit) return <>只读导入上限为 512 KiB。</>
+  if (receipt) return <>
+    {receipt.state === 'failed' ? '导入失败。' : receipt.state === 'cancelled' ? '导入已取消。' : '已提交导入。'}
+    <a href={`?project=${project}&session=${receipt.session}`} target="_blank" rel="noopener noreferrer">打开 STEP 只读会话</a>
+  </>
+  return <>
+    <button type="button" className="review-action" disabled={disabled || sending} onClick={async () => {
+      setSending(true)
+      setError('')
+      try { setReceipt(await importStep(project, id, file)) }
+      catch (e) { setError(await writeError(e, project)) }
+      finally { setSending(false) }
+    }}>{sending ? '正在提交…' : '导入为新的 STEP 只读会话'}</button>
+    {error && <span role="alert">{error}</span>}
+  </>
 }
 
 function messageCaption(message: Message) {
@@ -624,7 +647,11 @@ export function Conversation({
         <small className="compose-status" role="status">{runtimeHint}
           {!ordinary && !localBuild && !sourceAsk && '。普通发送仅保存消息。'}</small>}
       {draft.file?.checked && file && !frozenFile && !sourceFile && !fileError && !draft.pending &&
-        <small className="compose-status">STEP 随消息保存为附件，不自动导入或发送给模型。</small>}
+        <small className="compose-status">普通发送仅保存 STEP 附件，不自动导入或发送给模型。
+          {runtime?.step_import && session?.projectId && session.id === session.status.id &&
+            <StepImport key={draft.file.id} project={session.projectId} id={draft.file.id} file={file}
+              disabled={Boolean(status?.sending || stop.busy || historyError || readError || sourceAsk || correction)}/>}
+        </small>}
       {(frozenFile || sourceFile) && !draft.pending && !fileError && <small className="compose-status">
         {!managedFiles ? '请在模型设置解锁受管工作台，无需模型 Key。' :
           session?.status.state === 'running' || stop.busy ? '请等当前任务结束后再导入。' :

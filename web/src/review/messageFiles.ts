@@ -83,6 +83,34 @@ export function discardUpload(session: string, id: string) {
   void fetch(path(session, id), { method: 'DELETE', signal: AbortSignal.timeout(10000) }).catch(() => {})
 }
 
+// A STEP import creates a separate read-only session. Reuse the selection's
+// UUID on a lost response, without posting a message in the current chat.
+export const stepImportLimit = 512 * 1024
+export async function importStep(project: string, submission: string, file: File) {
+  if (!uuid.test(project) || !uuid.test(submission) || !/\.(step|stp)$/i.test(file.name) ||
+      !file.size || file.size > stepImportLimit) throw new Error('请在项目中选择不超过 512 KiB 的 STEP 文件。')
+  const bytes = await file.arrayBuffer()
+  const sha = await archiveSha256(bytes)
+  const response = await fetch(`/v1/projects/${project}/step-sessions/${submission}`, {
+    method: 'PUT', headers: { 'Content-Type': 'model/step' }, body: bytes,
+    signal: AbortSignal.timeout(30000), redirect: 'error',
+  })
+  const result = await response.json().catch(() => null)
+  if (!response.ok) {
+    const error = result?.error
+    const detail = error?.code === 'invalid_step' ? '请选择未压缩的 ASCII STEP 文件。'
+      : error?.message ?? 'STEP 导入未受理，请重试。'
+    throw new RequestError(error?.code ?? 'step_import', detail, response.status, error?.active_session_id)
+  }
+  if (result?.project_id !== project || result.submission_id !== submission ||
+      !uuid.test(result.session_id) || !uuid.test(result.attempt_id) || result.input_revision !== 1 ||
+      result.read_only !== true || result.sha256 !== sha || result.byte_length !== file.size ||
+      !['queued', 'claimed', 'ready', 'failed', 'cancelled'].includes(result.state)) {
+    throw new Error('无法核对 STEP 导入回执，请用同一文件重试。')
+  }
+  return { session: result.session_id as string, state: result.state as string }
+}
+
 export const downloadName = (file: FileReceipt) => file.display_name ?? `STEP-${file.sha256.slice(0, 10)}.step`
 
 export async function downloadFile(session: string, message: number, file: FileReceipt) {
