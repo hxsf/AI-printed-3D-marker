@@ -14,7 +14,7 @@ import { addedPicks, answerProblem, attachmentLabel, canSend, canStartFile, draf
   checkedReferences, messageLimit, recallPicks, savedPicksMatch, validScope } from './conversation'
 import type { Attachment, Draft, Message, SourceAsk, SourceContext } from './conversation'
 import type { SavedChat } from './chatDrafts'
-import { LiveReply, PreviewCard, SessionRun } from './ConversationCards'
+import { HistoryQuote, LiveReply, PreviewCard, SessionRun } from './ConversationCards'
 import type { LiveFeed } from './sessionStream'
 import { StepDownload } from './StepDownload'
 import { SourceCopyReview } from './SourceCopyReview'
@@ -476,6 +476,8 @@ export function Conversation({
     composer.current?.focus({ preventScroll: true })
   }
 
+  const quote = copy || draft.pending || status?.sending ? undefined : insertText
+
   function recallAnswer() {
     if (!binding || !sourceAsk || !failedAnswer || !resume?.ready() || !onOriginal || blocked) return
     // The question owns its original numbered picks. Only reload the answer's
@@ -544,7 +546,7 @@ export function Conversation({
           const previews = session?.previews.filter(preview => preview.attempt_id === id) ?? []
           return <article className="turn" key={id}>
             {attempt.archived_worker_build !== true && <div className="conversation-user">{attempt.goal}</div>}
-            <SessionRun events={events} density={density}/>
+            <SessionRun events={events} density={density} insert={quote}/>
             {events.map(event => {
               const preview = event.kind === 'preview' && previews.find(preview => preview.id === event.preview_id)
               return preview && <PreviewCard key={preview.id} session={session} preview={preview}
@@ -574,7 +576,9 @@ export function Conversation({
             : !sourceIds.size && !session?.beforeRevision && !readError && !historyError
           return <article className="turn sent-message" key={message.id} id={anchorId(message.id)} tabIndex={-1}
             aria-label="已发送消息">
-          {message.text.trim() && <div className="conversation-user">{message.text}</div>}
+          {message.text.trim() && <div className="conversation-user">{message.text}
+            {!savedOnly && <HistoryQuote author="我的消息" text={message.text} insert={quote}/>}
+          </div>}
           {permission && <small>{permission}</small>}
           {corrected && <small>纠正修订 {corrected.input_revision}</small>}
           {defaults && <small>本轮上下文 · {[defaults.project_note && '项目约定', defaults.preferences && '通用偏好']
@@ -588,7 +592,7 @@ export function Conversation({
             {message.text.trim() && !copy && <button type="button" disabled={Boolean(status?.sending || draft.pending)}
               onClick={() => insertText(message.text)}>取回原文到草稿</button>}
           </small>}
-          <SessionRun events={sourceEvents} density={density}/>
+          <SessionRun events={sourceEvents} density={density} insert={quote}/>
           {message === liveMessage && progress}
           {sourcePreviews.map(preview => <PreviewCard key={preview.id} session={session} messageId={message.id} preview={preview}
             caption={nativeSource(preview) && activeProvider() ? `打开修订 ${preview.input_revision} 并选为修改起点` : undefined}

@@ -1,4 +1,5 @@
-import { Box, ChevronDown, Download, Layers2, Play } from 'lucide-react'
+import { Box, ChevronDown, Download, Layers2, Play, Quote } from 'lucide-react'
+import { IconButton } from '../workbench/controls'
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Preview, SessionAttempt, SessionEvent, SessionReview } from './api'
 import { archivedAttempt, archiveContextAvailable, archiveContextMessage, assetUrl, loadVerifiedArtifact } from './api'
@@ -23,13 +24,28 @@ function isReply(event: SessionEvent) {
     (event.kind === 'progress' && !event.payload.stage && Boolean(event.payload.message))
 }
 
-export function AgentReplies({ events }: { events: SessionEvent[] }) {
-  return <>{events.filter(isReply).map(event =>
-    <div className="conversation-reply" key={event.id}>{event.payload.message}</div>)}</>
+type QuoteTarget = { insert?: (text: string) => void }
+
+// A quotation is editable text, not a source version, picks or a scope approval.
+export function HistoryQuote({ author, text, insert }: QuoteTarget & {
+  author: '我的消息' | '模型回复'; text?: string
+}) {
+  if (!insert || !text?.trim()) return null
+  return <IconButton label={`引用${author}到草稿，仅含文字`}
+    onClick={() => insert(`引用之前的${author}（仅供参考）\n${text.replace(/^/gm, '> ')}\n`)}>
+    <Quote size={13}/>
+  </IconButton>
+}
+
+export function AgentReplies({ events, insert }: QuoteTarget & { events: SessionEvent[] }) {
+  return <>{events.filter(isReply).map(({ id, payload }) =>
+    <div className="conversation-reply" key={id}>{payload.message}
+      {payload.stage === 'model_reply' && <HistoryQuote author="模型回复" text={payload.message} insert={insert}/>}
+    </div>)}</>
 }
 
 const toolLabels = new Map([
-  ['inspect_model', '查看模型'], ['inspect_part', '查看零件'],
+  ['inspect_freecad', '查看 FreeCAD 能力'], ['inspect_model', '查看模型'], ['inspect_part', '查看零件'],
   ['ask', '补充提问'], ['read_source', '读取源码'], ['inspect_pick', '查看选区几何'],
   ['measure_gap', '测量最短距离'], ['check_interference', '检查干涉'], ['create_and_build', '创建并构建模型'],
   ['patch_and_build', '修改源码并构建'], ['set_box_dimension', '调整长方体尺寸'],
@@ -60,11 +76,11 @@ export function LiveReply({ feed, attempt }: { feed: LiveFeed; attempt: SessionA
   </div>
 }
 
-export function SessionRun({ events, density }: { events: SessionEvent[]; density: Density }) {
+export function SessionRun({ events, density, insert }: QuoteTarget & { events: SessionEvent[]; density: Density }) {
   const stopped = stopStatus(events)
   const outcome = events.filter(event => event.kind === 'attempt_finished').at(-1)?.payload.outcome
   return <>
-    <AgentReplies events={events}/>
+    <AgentReplies events={events} insert={insert}/>
     {stopped && <small role="status" className="compose-status">{stopped === 'cleaned' ? '本轮已停止，清理完成。'
       : stopped === 'blocked' ? '本轮已停止，清理受阻。' : '已接受停止，正在清理本轮任务。'}</small>}
     <OperationLog events={events} density={density} stopped={!!stopped}
