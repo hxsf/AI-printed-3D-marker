@@ -326,13 +326,24 @@ export function addedPicks(reply: NonNullable<SourceAsk['binding']>, checked: Dr
   return checked.map(draftAttachment).filter(item => !original.has(item.id))
 }
 
+// Count the actual UTF-8 wire text and the union sent in a clarification.
+// A pending submission is frozen; edits to the next draft do not block its receipt.
+export function messageLimit(draft: Draft, reply?: NonNullable<SourceAsk['binding']>) {
+  if (draft.pending) return
+  const bytes = new TextEncoder().encode(draft.message).byteLength
+  if (bytes > 32 * 1024) return `文字最多 32 KiB，当前为 ${bytes} 字节，请缩短后发送。`
+  const checked = draft.attachments.filter(item => item.checked)
+  const marks = reply ? reply.picks.length + addedPicks(reply, checked).length : checked.length
+  const count = marks + (draft.file?.checked ? 1 : 0)
+  if (count > 16) return `标注和文件合计最多 16 个，当前已选 ${count} 个${reply ? '（含沿用标注）' : ''}。`
+}
+
 export function answerProblem(reply: NonNullable<SourceAsk['binding']>, draft: Draft) {
   if (draft.pending) return
   const checked = draft.attachments.filter(item => item.checked)
   if (draft.file?.checked || (!reply.base && checked.length)) return '请移除附件后补答。'
   if (reply.base && !checkedReferences(reply.base, checked)) return '只能追加同一修订上的有效标注。'
   const added = addedPicks(reply, checked).length
-  if (added + reply.picks.length > 16) return '原标注与新增标注合计最多 16 个。'
   if (!draft.message.trim() && !added) return checked.length ? '已沿用原标注，请补充文字或勾选新标注。' : '请回答追问。'
 }
 
@@ -606,6 +617,8 @@ export function useConversation(session?: SessionReview, projectId?: string) {
         (!previous.sourceAnswer && previous.providerVersion && previous.providerVersion !== grant?.version)))
       return checkReceipt()
     const reply = sourceAsk?.binding
+    const limit = !fileAction && messageLimit(draft, reply)
+    if (limit) return stop(limit)
     if (draft.separateRequest && !draft.pending && !grant)
       return stop('请先在「模型设置」中解锁工作台，再发送新要求。草稿已保留。')
     if (sourceAsk || draft.pending?.sourceAnswer) {

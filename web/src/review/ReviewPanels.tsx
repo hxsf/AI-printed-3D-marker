@@ -11,7 +11,7 @@ import { activeProvider, managedFilesEnabled, subscribeAccess } from './provider
 import { downloadFile, downloadName, fcstdFile, fcstdType, freecadFile, sameFiles } from './messageFiles'
 import type { FileAction, FileReceipt } from './messageFiles'
 import { addedPicks, answerProblem, attachmentLabel, canSend, draftAttachment,
-  checkedReferences, recallPicks, savedPicksMatch } from './conversation'
+  checkedReferences, messageLimit, recallPicks, savedPicksMatch } from './conversation'
 import type { Attachment, Draft, Message, SourceAsk, SourceContext } from './conversation'
 import { LiveReply, PreviewCard, SessionRun } from './ConversationCards'
 import type { LiveFeed } from './sessionStream'
@@ -306,6 +306,7 @@ export function Conversation({
   const runtimeHint = modelingHint(runtime, localBuild)
   const replyLocked = sourceAsk && !ordinary
   const resume = sourceAsk?.resume
+  const limit = messageLimit(draft, binding)
   const answerError = binding && answerProblem(binding, draft)
   const editContext = !draft.pending && !status?.sending && !historyError && !readError && !draft.file?.checked &&
     ordinary && sourceContext()
@@ -317,7 +318,10 @@ export function Conversation({
     !draft.pending && !draft.file?.checked && !status?.sending && !waitingForTarget &&
     session?.previews.some(canTarget) && (!target || target.id !== viewed?.id)
   const stop = useAttemptStop(session, runtime ? runtime.mode === 'projects' || runtime.mode === 'managed' : undefined, refreshProject)
-  const waiting = status?.checking || waitingForTarget || chooseTarget || stop.busy ||
+  // Saved-only messages and receipt lookups never compete for the worker.
+  const busy = !draft.pending && !status?.sending && session?.status.state === 'running' &&
+    !session.readOnlyStep && ordinary && !draft.file?.checked && Boolean(draft.message.trim())
+  const waiting = Boolean(limit) || busy || status?.checking || waitingForTarget || chooseTarget || stop.busy ||
     sourceAsk && (!onOriginal || replyLocked || resume?.state !== 'ready' || Boolean(answerError))
   const nativeBase = editContext && session?.previews.find(p => p.id === editContext.base_preview_id &&
     p.source_commit_id === editContext.source_commit_id && p.session_id === session.id && nativeSource(p))
@@ -712,6 +716,8 @@ export function Conversation({
                 : owners.size > 1 ? ' · 请说明要改哪一件，其余作为参考' : ' · 修改后另存子版'}
               {owners.size >= 2 && '，也可指定两件检查干涉'}</>}
       </small>}
+      {busy && <small className="compose-status" role="status">本轮正在执行，请等待完成或先停止本轮。可继续编辑草稿。</small>}
+      {limit && <small className="compose-status error-text" role="alert">{limit}</small>}
       {fileError && <small className="compose-status error-text" role="alert">{fileError}</small>}
       {status?.sending && <small className="compose-status" role="status">正在发送…</small>}
       {status?.checking && <small className="compose-status" role="status">正在核对回执，不会重发…</small>}
