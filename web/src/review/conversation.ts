@@ -675,7 +675,7 @@ export function useConversation(session?: SessionReview, projectId?: string) {
       const fcstd = fileAction === 'import_fcstd'
       if (draft.pending || (!copy && (!draft.file?.checked || !(fcstd ? fcstdFile(file) : freecadFile(file)))) || !session ||
           session.id !== id || !canStartFile(session) || (session.sourceCopy && !copy) ||
-          payload.attachments.length || payload.text.trim() ||
+          payload.attachments.length ||
           (sourceContext && (sourceContext.expected_input_revision !== session.status.input_revision ||
             sourceContext.base_preview_id || sourceContext.source_commit_id || sourceContext.clarification_of ||
             sourceContext.correction_of))) {
@@ -684,6 +684,7 @@ export function useConversation(session?: SessionReview, projectId?: string) {
       payload.file_action = fileAction
       delete pending.providerVersion
       if (copy) payload.files = [copy.file]
+      // The file action sends only its own caption, never the unsent draft.
       payload.text = copy ? '从源码版本 ' + copy.binding.source_commit_id.slice(0, 10) + ' 构建独立 FreeCAD 首版' : fcstd ? '导入 FreeCAD 只读基线' : '从 model.py 构建 FreeCAD 首版'
       payload.source_context = {
         base_preview_id: null, source_commit_id: null, expected_input_revision: session.status.input_revision,

@@ -631,12 +631,13 @@ export function Conversation({
           sourceAsk ? '导入文件请先点「另发新要求」。' :
           !emptyTarget || copy ? '会话已有模型或指定起点，请新建空白会话。' : <>
             <button type="button" className="review-action"
-              disabled={Boolean(status?.sending || stop.busy || historyError || readError || checked.length || draft.message.trim())}
+              disabled={Boolean(status?.sending || stop.busy || historyError || readError || checked.length)}
               onClick={() => void send(frozenFile ? 'import_fcstd' : 'build_freecad')}>
               {frozenFile ? '只读导入 FCStd' : '构建 FreeCAD 首版'}</button>
-            {checked.length || draft.message.trim() ? '请先移除文字和标注。'
+            {checked.length ? '请先取消勾选标注。'
               : frozenFile ? '仅读取已保存的实体，不运行宏。普通发送仅保存附件。'
               : '隔离执行原文件，不发给模型。普通发送仅保存附件。'}
+            {draft.message && '导入或构建时保留草稿，不发送文字。'}
           </>}
       </small>}
       {waitingForTarget && <small className="compose-status" role="status">正在恢复所选版本，草稿已保留。</small>}

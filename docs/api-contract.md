@@ -320,7 +320,7 @@ curl -fsS "$API/v1/attempts/$ATTEMPT/previews/$PREVIEW_B/supplements" \
 
 **明确从文件构建首版**。仅本机受管模式可在同一 PUT 上传 `text/x-python`，必须提供单个 `X-File-Name-Base64` 表示精确名称 `model.py`、正文摘要以及 `X-Workbench-Access`。最多 64 KiB（65,536 字节），不接受内容编码。不同类型不可复用同一文件 ID。暂存和普通消息不会执行附件。
 
-构建时在消息 POST 仅用工作台口令授权，不传模型版本。提交 `file_action: "build_freecad"`、单个完整文件回执、`attachments: []` 和 `source_context: {"base_preview_id":null,"source_commit_id":null,"expected_input_revision":0}`。示例中的 0 表示初始修订。纯对话、失败或取消后仍可从文件开始，填实际的当前输入修订。会话须无模型、无其他保留起点且没有进行中的任务。文本只用于展示。事务内核对回执和原始字节并冻结 UTF-8 源码。新消息返回 201，`source_dispatch.decision` 为 `freecad_file`，后续按 `attempt_id` 查看构建结果。同提交同载荷重试返回 200，不再次启动构建。
+构建时在消息 POST 仅用工作台口令授权，不传模型版本。提交 `file_action: "build_freecad"`、单个完整文件回执、`attachments: []` 和 `source_context: {"base_preview_id":null,"source_commit_id":null,"expected_input_revision":0}`。示例中的 0 表示初始修订。纯对话、失败或取消后仍可从文件开始，填实际的当前输入修订。会话须无模型、无其他保留起点且没有进行中的任务。文件动作的消息只含操作说明。输入框原有文字留在本地，待用户确认后再发送。事务内核对回执和原始字节并冻结 UTF-8 源码。新消息返回 201，`source_dispatch.decision` 为 `freecad_file`，后续按 `attempt_id` 查看构建结果。同提交同载荷重试返回 200，不再次启动构建。
 
 **从本项目归档构建副本**。在[新会话选择来源](project-sessions.md#以本项目选定的源码版本新建会话)后，`source_copy.file` 作为同一 `build_freecad` 操作的唯一文件回执。该身份由 API 保留，不接收附件 PUT 或 DELETE，误用返回 409 `source_file_reserved`。首版必须与所选来源一致，否则返回 409 `source_start_required`。操作成功仍是 `freecad_file`，新会话里的归档和后续改模独立。单纯创建会话、查看来源或刷新页面不会构建。
 
