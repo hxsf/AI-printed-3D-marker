@@ -95,6 +95,7 @@ class Manager:
         self.scope = "project-v1." + self.stack
         self.workers = {}
         self.active = {}
+        self.builds = {}  # run token -> immutable runner ID, or None during docker create
         self.pending = {}
         self.resetting = False
         self.clients = {}
@@ -140,7 +141,7 @@ class Manager:
                 "--label", "io.marker.project=" + project,
                 "--label", f"io.marker.run={self.scope}.{token}"]
 
-    async def sweep(self, token=None, *, idle_only=False):
+    async def sweep(self, token=None, *, reconcile=False):
         # Use one exact scope filter, then remove by immutable ID, never by
         # project name. Even a per-call cleanup is scoped to this stack.
         label = f"io.marker.run={self.scope}.{token}" if token else "io.marker.manager=" + self.scope
@@ -152,14 +153,20 @@ class Manager:
             (("ps", "-aq"), ("rm", "-f"), "cid"),
             (("network", "ls", "-q"), ("network", "rm"), "network"),
         ):
-            if idle_only and (self.active or self.resetting):
+            if reconcile and self.resetting:
                 return
             ids = await self.docker(*listing, "--no-trunc", *filters)
             stale = set(map(resource_id, ids.splitlines()))
-            if idle_only:
-                # A request could have started or finished during the listing.
-                if self.active or self.resetting:
+            if reconcile:
+                # Re-read the live set *after* the await. A create that has
+                # not returned an ID may already be in this listing. Defer
+                # that pass, but don't let a long planning turn block cleanup.
+                if self.resetting or any(w.users and not w.cid for w in self.workers.values()):
                     return
+                if field_name == "cid":
+                    if None in self.builds.values():
+                        continue
+                    stale.difference_update(self.builds.values())
                 stale.difference_update(getattr(w, field_name) for w in self.workers.values())
             if stale:
                 await self.docker(*remove, *sorted(stale))
@@ -230,10 +237,10 @@ class Manager:
                 with contextlib.suppress(Exception):
                     await self.sweep(token)
                     self.pending.pop(token, None)
-            if not self.active and time.monotonic() >= reconcile_at:
+            if time.monotonic() >= reconcile_at:
                 reconcile_at = time.monotonic() + 60
                 with contextlib.suppress(Exception):
-                    await self.sweep(idle_only=True)
+                    await self.sweep(reconcile=True)
 
     async def control(self, key):
         if self.resetting:
@@ -265,10 +272,12 @@ class Manager:
         try:
             if op == "build":
                 project, attempt = key
+                self.builds[token] = None
                 cid = resource_id(await self.docker(
                     "create", *self.labels_for(project, token), "--label", "io.marker.attempt=" + attempt,
                     *SANDBOX, "--interactive", "--network", "none", "--entrypoint", "/usr/bin/env",
                     self.image, *CAD))
+                self.builds[token] = cid
                 command = ("start", "--attach", "--interactive", cid)
             else:
                 worker = await self.acquire(key)
@@ -294,6 +303,8 @@ class Manager:
                 elif worker is not None and not success:
                     await self.retire(worker, key, cid)
             finally:
+                if op == "build":
+                    self.builds.pop(token, None)
                 if worker is not None:
                     worker.users -= 1
                     worker.last_used = time.monotonic()
