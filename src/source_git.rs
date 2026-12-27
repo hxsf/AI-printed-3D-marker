@@ -10,11 +10,14 @@ use std::{
     collections::BTreeMap,
     env,
     fs::{self, File},
-    io::Write,
+    io,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command, Output, Stdio},
+    sync::mpsc,
+    time::{Duration, Instant},
 };
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
 
 pub(crate) fn source_commit(conn: &Connection, preview: &str) -> Result<Option<String>> {
@@ -116,24 +119,101 @@ fn valid_oid(value: &str) -> bool {
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
-struct Repository(PathBuf);
+// One budget for all the plumbing commands in an archive or verification, not per file.
+const GIT_BUDGET: Duration = Duration::from_secs(10);
+
+struct Repository {
+    path: PathBuf,
+    deadline: Instant,
+}
+
+// Store callers are synchronous and can already be on a Tokio worker. Keep the pipe
+// pump and its clock independent of that worker, including while SQLite is locked.
+fn bounded_output(command: Command, input: Option<&[u8]>, deadline: Instant) -> io::Result<Output> {
+    let input = input.map(<[u8]>::to_vec);
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("source-git".into())
+        .spawn(move || {
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .and_then(|rt| rt.block_on(pump_git(command, input, deadline)));
+            let _ = tx.send(result);
+        })?;
+    // Even an uninterruptible kernel wait must not keep the caller in the
+    // transaction. The pump retains the child until it can reap it.
+    let cutoff = deadline + Duration::from_millis(250);
+    rx.recv_timeout(cutoff.saturating_duration_since(Instant::now()))
+        .map_err(|err| match err {
+            mpsc::RecvTimeoutError::Timeout => io::ErrorKind::TimedOut.into(),
+            mpsc::RecvTimeoutError::Disconnected => io::Error::other("Git worker stopped"),
+        })?
+}
+
+async fn pump_git(
+    command: Command,
+    input: Option<Vec<u8>>,
+    deadline: Instant,
+) -> io::Result<Output> {
+    if Instant::now() >= deadline {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    let mut child = tokio::process::Command::from(command)
+        .kill_on_drop(true)
+        .spawn()?;
+    let stdin = child.stdin.take();
+    let mut stdout = child.stdout.take().unwrap();
+    let mut stderr = child.stderr.take().unwrap();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let transfer = async {
+        tokio::try_join!(
+            async move {
+                if let Some(mut pipe) = stdin {
+                    pipe.write_all(input.as_deref().unwrap_or_default()).await?;
+                }
+                Ok::<_, io::Error>(())
+            },
+            stdout.read_to_end(&mut out),
+            stderr.read_to_end(&mut err),
+            child.wait(),
+        )
+    };
+    let error = match tokio::time::timeout_at(deadline.into(), transfer).await {
+        Ok(Ok((_, _, _, status))) if Instant::now() < deadline => {
+            return Ok(Output {
+                status,
+                stdout: out,
+                stderr: err,
+            });
+        }
+        Ok(Err(error)) => error,
+        _ => io::ErrorKind::TimedOut.into(),
+    };
+    let _ = child.start_kill();
+    child.wait().await?;
+    Err(error)
+}
 
 impl Repository {
     fn at(root: &Path, uid: &str) -> Result<Self> {
         if !Uuid::parse_str(uid).is_ok_and(|id| id.to_string() == uid) {
             return Err(git_error("Invalid local model UID"));
         }
-        Ok(Self(root.join("model-sources").join(format!("{uid}.git"))))
+        Ok(Self {
+            path: root.join("model-sources").join(format!("{uid}.git")),
+            deadline: Instant::now() + GIT_BUDGET,
+        })
     }
 
     fn init(&self) -> Result<()> {
-        let parent = self.0.parent().unwrap();
+        let parent = self.path.parent().unwrap();
         fs::DirBuilder::new()
             .mode(0o700)
             .recursive(true)
             .create(parent)
             .map_err(git_error)?;
-        match fs::symlink_metadata(&self.0) {
+        match fs::symlink_metadata(&self.path) {
             Ok(metadata) if metadata.is_dir() => return Ok(()),
             Ok(_) => return Err(git_error("Model repository path is not a directory")),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
@@ -143,7 +223,11 @@ impl Repository {
             .prefix(".init-")
             .tempdir_in(parent)
             .map_err(git_error)?;
-        Self(staged.path().to_owned()).run(
+        Self {
+            path: staged.path().to_owned(),
+            deadline: self.deadline,
+        }
+        .run(
             &[
                 "init",
                 "--bare",
@@ -154,7 +238,7 @@ impl Repository {
             None,
             None,
         )?;
-        fs::rename(staged.path(), &self.0).map_err(git_error)?;
+        fs::rename(staged.path(), &self.path).map_err(git_error)?;
         File::open(parent)
             .and_then(|dir| dir.sync_all())
             .map_err(git_error)?;
@@ -196,7 +280,7 @@ impl Repository {
                 "maintenance.auto=false",
             ])
             .arg("--git-dir")
-            .arg(&self.0)
+            .arg(&self.path)
             .args(args)
             .stdin(if input.is_some() {
                 Stdio::piped()
@@ -208,18 +292,14 @@ impl Repository {
         if let Some(path) = index {
             command.env("GIT_INDEX_FILE", path);
         }
-        let mut child = command.spawn().map_err(git_error)?;
-        let written = input.map(|bytes| child.stdin.take().unwrap().write_all(bytes));
-        let output = child.wait_with_output().map_err(git_error)?;
+        let output = bounded_output(command, input, self.deadline)
+            .map_err(|error| git_error(format!("git {}: {error}", args[0])))?;
         if !output.status.success() {
             return Err(git_error(format!(
                 "git {}: {}",
                 args[0],
                 String::from_utf8_lossy(&output.stderr)
             )));
-        }
-        if let Some(result) = written {
-            result.map_err(git_error)?;
         }
         Ok(output.stdout)
     }
@@ -238,7 +318,7 @@ impl Repository {
     }
 
     fn write_commit(&self, preview: &str, source: &SourceTree) -> Result<String> {
-        let index_dir = tempfile::tempdir_in(&self.0).map_err(git_error)?;
+        let index_dir = tempfile::tempdir_in(&self.path).map_err(git_error)?;
         let index = index_dir.path().join("index");
         let mut records = Vec::new();
         for (name, bytes) in &source.files {
