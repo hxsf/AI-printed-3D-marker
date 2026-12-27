@@ -2,7 +2,7 @@
 //! The host persists the minimum receipts and restores them only after checking
 //! the current grant. Never persist a source window's contents.
 use super::{INVALID, Outcome, RESTART, Selection, Store};
-use crate::provider::Question;
+use crate::{provider::Question, source_edit::Picks};
 use rusqlite::params;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -80,6 +80,26 @@ pub(super) fn open(
                 input[key] = v.clone();
             }
         }
+        if let Some(proposed) = saved.get("edit_scope") {
+            // The checkbox is the grant. Never infer consent from prose, or
+            // carry it through a later question or onto a different revision.
+            if input["_scope"] != true {
+                return Err(RESTART);
+            }
+            if context["approved_scope"] == *proposed {
+                input["approved_scope"] = proposed.clone();
+                input.as_object_mut().unwrap().remove("edit_blocked");
+            } else if context["approved_scope"].is_null() {
+                input["unapproved_scope"] = proposed.clone();
+                input["edit_blocked"] =
+                    json!("Scope not approved. Clarify or propose a revised scope. Do not edit.");
+            } else {
+                return Err(RESTART);
+            }
+            input.as_object_mut().unwrap().remove("choose_target");
+        } else if context.get("approved_scope").is_some() {
+            return Err(RESTART);
+        }
         // A user can answer just by adding a face. Preserve the old numbering
         // and distinguish newly indicated geometry from earlier references.
         let old = saved["pick_count"].as_u64().ok_or(RESTART)? as usize;
@@ -112,10 +132,21 @@ pub(super) fn open(
 #[serde(deny_unknown_fields)]
 struct Ask {
     question: String,
+    edit_scope: Option<ScopeRequest>,
 }
 
-pub(super) fn pause(arguments: &str, input: &Value) -> Plan<Outcome> {
-    let Ask { question } = serde_json::from_str(arguments).map_err(|_| INVALID)?;
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScopeRequest {
+    parts: Vec<usize>,
+    add: Vec<String>,
+}
+
+pub(super) fn pause(arguments: &str, input: &Value, picks: Option<&Picks>) -> Plan<Outcome> {
+    let Ask {
+        question,
+        edit_scope,
+    } = serde_json::from_str(arguments).map_err(|_| INVALID)?;
     if question.trim().is_empty() || question.len() > crate::conversation::MAX_TEXT_BYTES {
         return Err(INVALID);
     }
@@ -165,6 +196,17 @@ pub(super) fn pause(arguments: &str, input: &Value) -> Plan<Outcome> {
         if let Some(v) = input.get(k) {
             resume[k] = v.clone();
         }
+    }
+    if let Some(scope) = edit_scope {
+        if input["_scope"] != true || !input["model"]["parts"].is_array() {
+            return Err(INVALID);
+        }
+        resume["edit_scope"] = json!(
+            picks
+                .ok_or(INVALID)?
+                .proposed_scope(scope.parts, scope.add)
+                .map_err(|_| INVALID)?
+        );
     }
     // The API appends only positions from its own live read receipts.
     Ok(Outcome::Ask(question, resume))

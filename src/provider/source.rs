@@ -177,6 +177,7 @@ pub(crate) fn correction(
     if edit["base_preview_id"] == base {
         for key in [
             "target_part",
+            "part_changes",
             "target_pick",
             "model_intent",
             "added_mm3",
@@ -500,11 +501,15 @@ fn prepare(
     }
     if matches!(access, Task::Source) {
         input["_change_limit"] = json!(MAX_REPLACEMENTS);
+        if freecad && picks.allows_proposal() {
+            input["_scope"] = json!(true);
+        }
         if picks.multipart() {
             input["multipart"] = json!(true);
         }
         if picks.owners.is_empty() && picks.multipart() {
-            input["edit_blocked"] = json!("Select a part, face, edge or loop to edit.");
+            input["edit_blocked"] =
+                json!("Use a checked part or inspect_model and propose edit_scope via ask.");
         }
         if picks.owners.len() > 1 {
             input["choose_target"] = json!(true);
@@ -519,6 +524,9 @@ fn prepare(
     // the inventory describes an archived model with its normal edit scope.
     if input.get("model").is_some() {
         input["model"] = picks.inspect_model(project.revision);
+        if input.get("approved_scope").is_some() {
+            input["model"]["edit_scope"] = json!("approved_scope only");
+        }
         if can_query && picks.part_names().len() > 2 {
             input["can_measure"] = json!(true);
         }
@@ -568,10 +576,16 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
             continue;
         }
         if tool == "ask" {
-            match dialogue::pause(&arguments, &input) {
+            match dialogue::pause(&arguments, &input, source.map(|p| &p.picks)) {
                 Err(INVALID) => {
-                    input["error"] =
-                        bad_arguments(&tool, "Provide a nonempty question string up to 32 KiB.");
+                    input["error"] = bad_arguments(
+                        &tool,
+                        if input["_scope"] == true {
+                            "Ask a concise question. For a scope first inspect_model, list distinct existing part numbers and/or new Names, up to 8 total. Single solid: add only."
+                        } else {
+                            "Provide a nonempty question string up to 32 KiB."
+                        },
+                    );
                     continue;
                 }
                 result => return result,
@@ -765,8 +779,10 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                 };
                 // A draft has no live parent picks. Its authorized scope stays
                 // on the server, including the exact target of a part edit.
-                if (reviewing && target_pick.is_some())
-                    || (!reviewing && picks.target(target_pick).is_err())
+                let bound = reviewing || input.get("approved_scope").is_some();
+                if input.get("edit_blocked").is_some()
+                    || (bound && target_pick.is_some())
+                    || (!bound && picks.target(target_pick).is_err())
                 {
                     input["error"] = json!({"tool":tool,"ok":false,"code":"unknown_target",
                         "retry":"Use a pick on the requested part, or clarify the target."});
@@ -900,11 +916,14 @@ pub(crate) async fn plan(
         }
         Ok(Outcome::Ask(question, resume)) => {
             let binding = binding.ok_or_else(Error::missing)?;
-            let checkpoint = json!({
+            let mut checkpoint = json!({
                 "schema":crate::contract::CLARIFICATION_SCHEMA, "question":question,
                 "message_id":binding.message_id, "provider_tool":"ask",
                 "need":crate::contract::ClarificationNeed::SourceQuestion,
             });
+            if let Some(edit) = resume.get("edit_scope") {
+                checkpoint["edit_scope"] = edit.clone();
+            }
             crate::message_source::pause_for_answer(&tx, &frozen, checkpoint)?;
             state
                 .as_ref()

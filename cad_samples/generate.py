@@ -47,7 +47,7 @@ def compare_part(old, new, before, after, part_id, output):
 
 
 def compare_parts(pairs, before, after, output):
-    """Archive differences for explicitly paired parts with unique stable IDs."""
+    """Compare declared parts in order. An explicit None parent means a new solid."""
     pairs = list(pairs)
     if len({part for part, _, _ in pairs}) != len(pairs):
         raise ValueError("Duplicate part identity")
@@ -58,20 +58,32 @@ def compare_parts(pairs, before, after, output):
         prefix = f"{change_id}/" if len(pairs) > 1 else ""
         regions = compare_regions(old, new, before, after, part_id, output, prefix, change_id)
         if any(regions.values()):
-            changes.append({"change_id": change_id, "type": "modified", "part_id": part_id,
+            changes.append({"change_id": change_id, "type": "added" if old is None else "modified",
+                            "part_id": part_id,
                             "location_status": "confirmed-by-kernel", "regions": regions})
     result = {"schema": "cad-geometric-diff/v1", "units": "mm", "before": before, "after": after,
               "method": "OpenCascade exact BREP boolean subtraction in both directions",
               "volume_tolerance_mm3": 1e-7, "changes": changes,
               "scope": "Explicitly matched aligned parts", "artifacts": artifacts(output)}
+    if any(old is None for _, old, _ in pairs):
+        result["method"] = "OpenCascade BREP differences for existing parts and full solids for additions"
+        result["scope"] = "Explicitly matched parts followed by declared additions"
     write_json(output / "diff.json", result)
     return result
 
 
 def compare_regions(old, new, before, after, part_id, output, prefix, change_id):
-    regions = {}
-    for name, delta in (("removed", old.cut(new)), ("added", new.cut(old))):
-        solids = [s for s in delta.Solids() if s.Volume() > 1e-7]
+    regions = {"removed": None, "added": None}
+    if old is None:
+        # A new part is independent, even if it touches or overlaps another
+        # solid. Never subtract the assembly from its material.
+        if not new.isValid() or len(new.Solids()) != 1 or new.Volume() <= 0:
+            raise ValueError("An added part must be one positive-volume solid")
+        deltas = (("added", new),)
+    else:
+        deltas = (("removed", old.cut(new)), ("added", new.cut(old)))
+    for name, delta in deltas:
+        solids = delta.Solids() if old is None else [s for s in delta.Solids() if s.Volume() > 1e-7]
         if not solids:
             regions[name] = None
             continue

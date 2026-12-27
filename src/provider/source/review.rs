@@ -160,6 +160,7 @@ impl ReviewGrant {
             "clarification",
             "design_defaults",
             "previous_turn",
+            "approved_scope",
             "redo",
         ] {
             if let Some(v) = input.get(key) {
@@ -307,7 +308,9 @@ impl ReviewGrant {
             input["can_measure"] = json!(true);
         }
         input["model"] = picks.inspect_model(rev);
-        if !document && self.context.get("parent").is_none() && picks.multipart() {
+        if input.get("approved_scope").is_some() {
+            input["model"]["edit_scope"] = json!("refine within approved_scope on the same parent");
+        } else if !document && self.context.get("parent").is_none() && picks.multipart() {
             input["model"]["edit_scope"] = json!("refine this unarchived first design");
         }
         let work = Work {

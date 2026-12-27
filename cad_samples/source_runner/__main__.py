@@ -21,7 +21,7 @@ import cadquery as cq
 from OCP.BRep import BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 
-from cad_samples.generate import artifacts, compare_part, export_step
+from cad_samples.generate import artifacts, compare_part, compare_parts, export_step
 from cad_samples.mesh import export_meshes
 from cad_samples.model import bbox, describe
 from cad_samples.part_comparison import verify_unchanged_part
@@ -37,6 +37,26 @@ def sha256(data):
 
 def encoded(path):
     return base64.b64encode(path.read_bytes()).decode("ascii")
+
+
+def check_part_scope(target):
+    """Match the API's frozen ordered names. No pairing by label or geometry."""
+    if not isinstance(target, dict) or set(target) != {"inventory", "edit"}:
+        raise ValueError("Missing native part inventory and edit scope")
+    inventory, edit = target["inventory"], target["edit"]
+    if not isinstance(edit, dict) or set(edit) != {"parts", "add"}:
+        raise ValueError("Invalid native part edit")
+    changed, added = edit["parts"], edit["add"]
+    for names in (inventory, changed, added):
+        if (not isinstance(names, list) or len(names) > 8
+                or not all(isinstance(n, str) and n.isascii() and n.isidentifier()
+                           and len(n) <= 100 and n != "model" for n in names)
+                or len(set(names)) != len(names)):
+            raise ValueError("Expected unique native feature names")
+    if (not inventory or not (changed or added) or not 2 <= len(inventory) + len(added) <= 8
+            or not set(changed).issubset(inventory) or set(added).intersection(inventory)
+            or (len(inventory) == 1 and changed)):
+        raise ValueError("Native edits must preserve the parent inventory and append new parts")
 
 
 def parameter_diff_base(root, job, base):
@@ -58,10 +78,10 @@ def parameter_diff_base(root, job, base):
         raise ValueError("Invalid frozen parent")
     if "selected_part" in declared:
         target = declared["selected_part"]
-        if (base["version"] != "managed-freecad-v1" or
-                not 2 <= len(target["parts"]) <= 8 or target["part_id"] not in target["parts"]):
-            raise ValueError("Expected one selected native part")
-        part_ids_for_shape(shape, target["parts"])
+        if base["version"] != "managed-freecad-v1":
+            raise ValueError("Only managed FreeCAD supports native part scopes")
+        check_part_scope(target)
+        part_ids_for_shape(shape, target["inventory"])
     elif len(shape.Solids()) != 1:
         raise ValueError("Parameter difference requires one valid frozen parent solid")
     return shape, declared["brep_sha256"]
@@ -223,8 +243,9 @@ def build(root, job):
         raise ValueError("Native and preview kernels disagree")
     target = job.get("parameter_diff_base", {}).get("selected_part")
     if base is not None and (parts or target):
-        if not parts or not target or target["parts"] != [part["tip"] for part in parts]:
-            raise ValueError("A native edit must preserve the ordered names of all parts")
+        if (not parts or not target
+                or target["inventory"] + target["edit"]["add"] != [part["tip"] for part in parts]):
+            raise ValueError("Native output must match the parent plus the ordered additions")
     if parts:
         for part, solid in zip(parts, shape.Solids(), strict=True):
             if (abs(part["volume_mm3"] - solid.Volume()) > 1e-4 or
@@ -243,6 +264,9 @@ def build(root, job):
         # The same source/geometry may already exist without comparison assets.
         # A new archive mode must not reuse that immutable producer preview ID.
         fingerprint_inputs.append({"mode": PARAMETER_DIFF_MODE, "base_brep_sha256": compared_base[1]})
+        if target:
+            # The same shape may have a different authorized comparison order.
+            fingerprint_inputs.append(target)
     fingerprint = json.dumps(fingerprint_inputs, sort_keys=True).encode()
     identity = {**identity_seed, "preview_id": "preview-" + sha256(fingerprint), "geometry_sha256": geometry}
     names = [part["tip"] for part in parts] if parts else None
@@ -251,21 +275,24 @@ def build(root, job):
         bind_bores(shape, index, native["cutters"])
     write_json(directory / "geometry-index.json", index)
     if compared_base is not None:
-        # Compare the selected pair in world coordinates. The root identities
-        # stay on the report, the changed part owns the material regions.
-        old, new, part_id = compared_base[0], shape, identity["part_id"]
+        # Always compare in document coordinates. The report binds the two
+        # root identities; each material region belongs to one named part.
+        old = compared_base[0]
         with redirect_stdout(sys.stderr):
             if target:
-                part_id = target["part_id"]
-                before = dict(zip(target["parts"], old.Solids(), strict=True))
-                after = dict(zip(index["parts"], new.Solids(), strict=True))
-                for name in before:
-                    if name != part_id:
-                        verify_unchanged_part(before[name], after[name])
-                old, new = before[part_id], after[part_id]
-            diff = compare_part(old, new, base, identity, part_id, directory / "diff")
-            if target and not diff["changes"]:
-                raise ValueError("The selected part did not change")
+                edit = target["edit"]
+                before = dict(zip(target["inventory"], old.Solids(), strict=True))
+                after = dict(zip(index["parts"], shape.Solids(), strict=True))
+                for name, solid in before.items():
+                    if name not in edit["parts"]:
+                        verify_unchanged_part(solid, after[name])
+                pairs = [(name, before[name], after[name]) for name in edit["parts"]]
+                pairs.extend((name, None, after[name]) for name in edit["add"])
+                diff = compare_parts(pairs, base, identity, directory / "diff")
+                if len(diff["changes"]) != len(pairs):
+                    raise ValueError("Every authorized part must have a geometric change")
+            else:
+                compare_part(old, shape, base, identity, identity["part_id"], directory / "diff")
     manifest = {"schema": "cad-sample-snapshot/v1", "identity": identity,
                 "base_preview_id": None if base is None else base["preview_id"], "units": {"CAD": "mm", "STL": "mm", "GLB": "m"},
                 "parameters": parameters, "source": {"path": "../source", "sha256": source_hash},

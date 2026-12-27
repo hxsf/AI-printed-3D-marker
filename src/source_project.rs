@@ -103,7 +103,7 @@ impl ManagedRoot {
 // the native producer's reopened document and that exact preview BREP.
 pub(crate) fn verify_native(
     snapshot: &crate::snapshot::ValidatedSnapshot,
-    target: Option<&crate::source_edit::SelectedPart>,
+    target: Option<&crate::source_edit::PartScope>,
 ) -> Result<()> {
     let invalid = || Error::invalid("Missing native FreeCAD feature tree or mismatched readback");
     let file = snapshot
@@ -135,11 +135,10 @@ pub(crate) fn verify_native(
         let tips = readback["parts"].as_array().ok_or_else(invalid)?;
         if !snapshot.manifest["base_preview_id"].is_null() {
             let expected = target.ok_or_else(invalid)?;
-            if parts.len() != expected.parts.len()
-                || parts
-                    .iter()
-                    .zip(&expected.parts)
-                    .any(|(part, id)| part != id)
+            if !parts
+                .iter()
+                .map(Value::as_str)
+                .eq(expected.output().map(|id| Some(id.as_str())))
             {
                 return Err(invalid());
             }

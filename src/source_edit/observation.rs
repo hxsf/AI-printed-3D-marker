@@ -65,7 +65,7 @@ impl Inventory {
             };
             if let Some(tip) = native["tip"]
                 .as_str()
-                .filter(|s| *s != name.as_str() && s.len() <= 96)
+                .filter(|s| *s != name.as_str() && s.len() <= 100)
             {
                 summary["final_object"] = json!(tip);
             }

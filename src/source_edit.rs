@@ -1,6 +1,9 @@
 //! Bounded source mutations shared by the trusted Agent and the API.
 mod observation;
 mod picks;
+mod scope;
+
+pub(crate) use scope::{EditScope, PartScope};
 
 use crate::{
     contract::{GeometryReference, ParameterEdit},
@@ -506,12 +509,10 @@ pub(crate) enum BuildIdentity {
     Initial { root_identity: Value },
 }
 
-// Only the runner needs the ordered inventory. The model sees just the
-// checked part and its local reference, never a caller-supplied part list.
-#[derive(Serialize)]
-pub(crate) struct SelectedPart {
-    pub parts: Vec<String>,
-    pub part_id: String,
+struct FrozenSelection<'a> {
+    tags: &'a [Value],
+    target: Option<usize>,
+    approved: Option<EditScope>,
 }
 
 #[derive(Serialize)]
@@ -520,7 +521,7 @@ pub(crate) struct ParameterDiffBase {
     pub brep_base64: String,
     pub brep_sha256: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub selected_part: Option<SelectedPart>,
+    pub selected_part: Option<PartScope>,
 }
 
 impl ParameterDiffBase {
@@ -540,28 +541,53 @@ impl ParameterDiffBase {
         preview: &str,
         identity: &Value,
     ) -> Result<Self> {
-        let (tags, target): (Value, Option<usize>) = conn.query_row(
-            "SELECT m.attachments,json_extract(a.goal,'$.target_pick') FROM conversation_source_inputs i
+        let (tags, target, context, proposal): (Value, Option<usize>, Value, Value) = conn.query_row(
+            "SELECT m.attachments,json_extract(a.goal,'$.target_pick'),i.context,
+                    coalesce(json_extract(q.checkpoint,'$.edit_scope'),'null')
+             FROM conversation_source_inputs i
              JOIN conversation_messages m ON m.id=i.message_id
              JOIN attempts a ON a.id=i.attempt_id AND a.session_id=m.session_id
+             LEFT JOIN attempts q ON q.id=json_extract(i.context,'$.clarification_of')
+                    AND q.session_id=a.session_id AND q.base_preview_id=a.base_preview_id
+                    AND q.state='completed' AND json_extract(q.checkpoint,'$.provider_tool')='ask'
              WHERE i.attempt_id=?1 AND json_extract(i.context,'$.base_preview_id')=?2
                AND json_extract(i.context,'$.source_commit_id')=json_extract(a.goal,'$.source_commit_id')",
             rusqlite::params![attempt, preview],
-            |row| Ok((crate::store::parse(row.get(0)?)?,row.get(1)?)),
+            |row| Ok((crate::store::parse(row.get(0)?)?,row.get(1)?,
+                crate::store::parse(row.get(2)?)?,crate::store::parse(row.get(3)?)?)),
         )?;
+        // A provider cannot add authority to the patch or substitute another pick.
+        // The proposal and the matching user answer are independent records.
+        if context["approved_scope"] != proposal || (!proposal.is_null() && target.is_some()) {
+            return Err(unresolved_pick());
+        }
+        let approved = serde_json::from_value(proposal).map_err(|_| unresolved_pick())?;
         let tags = tags.as_array().ok_or_else(unresolved_pick)?;
-        Self::verified(conn, preview, identity, Some((tags, target)))
+        Self::verified(
+            conn,
+            preview,
+            identity,
+            Some(FrozenSelection {
+                tags,
+                target,
+                approved,
+            }),
+        )
     }
 
     fn verified(
         conn: &rusqlite::Connection,
         preview: &str,
         identity: &Value,
-        selection: Option<(&[Value], Option<usize>)>,
+        selection: Option<FrozenSelection<'_>>,
     ) -> Result<Self> {
         let (brep, index, manifest) = verified_geometry(conn, preview, identity)?;
-        let selected_part = if let Some((tags, target)) = selection {
-            Picks::resolve(preview, &index, &manifest, tags.iter())?.target(target)?
+        let selected_part = if let Some(frozen) = selection {
+            let picks = Picks::resolve(preview, &index, &manifest, frozen.tags.iter())?;
+            match frozen.approved {
+                Some(edit) => Some(picks.approve(edit)?),
+                None => picks.target(frozen.target)?,
+            }
         } else if index.get("parts").is_some() {
             return Err(invalid_geometry());
         } else {
@@ -759,15 +785,15 @@ impl Picks {
     }
 
     // Re-resolve at build AND archive. References on other parts never widen write scope.
-    pub(crate) fn target(&self, number: Option<usize>) -> Result<Option<SelectedPart>> {
+    pub(crate) fn target(&self, number: Option<usize>) -> Result<Option<PartScope>> {
         if self.owners.len() > 1 {
             let item = number
                 .and_then(|n| self.get(n))
                 .ok_or_else(unresolved_pick)?;
-            return Ok(Some(SelectedPart {
-                parts: self.parts.clone(),
-                part_id: item.part.clone().ok_or_else(unresolved_pick)?,
-            }));
+            return Ok(Some(PartScope::picked(
+                &self.parts,
+                item.part.clone().ok_or_else(unresolved_pick)?,
+            )));
         }
         // Screen hints neither grant an assembly target nor revoke the
         // ordinary single-solid edit that already has a frozen source.
@@ -778,10 +804,7 @@ impl Picks {
             return Ok(None);
         }
         let part_id = self.owners.first().ok_or_else(unresolved_pick)?.clone();
-        Ok(Some(SelectedPart {
-            parts: self.parts.clone(),
-            part_id,
-        }))
+        Ok(Some(PartScope::picked(&self.parts, part_id)))
     }
 }
 

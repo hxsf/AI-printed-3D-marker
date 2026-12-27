@@ -790,19 +790,45 @@ BEGIN SELECT RAISE(ABORT,'Parameter confirmations are immutable'); END;")?;
             let report = crate::parameter_diff::validate_target(
                 snapshot,
                 &before,
-                part.as_ref().map(|p| p.part_id.as_str()),
+                part.as_ref().map(|p| &p.edit),
             )?;
             if before["version"] == native {
-                let change = &report["changes"][0];
-                let regions = &change["regions"];
-                source_edit = Some(json!({
+                let changes = report["changes"].as_array().ok_or_else(Error::missing)?;
+                let target = match &part {
+                    None => before["part_id"].as_str(),
+                    Some(p) if p.edit.add.is_empty() && p.edit.parts.len() == 1 => {
+                        Some(p.edit.parts[0].as_str())
+                    }
+                    _ => None,
+                };
+                let total = |side: &str| {
+                    changes
+                        .iter()
+                        .filter_map(|c| c["regions"][side]["volume_mm3"].as_f64())
+                        .reduce(|a, b| a + b)
+                };
+                let mut summary = json!({
                     "base_preview_id":base,
-                    "target_part":part.as_ref().map(|p| p.part_id.as_str()).or(before["part_id"].as_str()),
+                    "target_part":target,
                     "target_pick":goal.target_pick,
                     "model_intent":goal.model_intent,
-                    "added_mm3":regions["added"]["volume_mm3"],
-                    "removed_mm3":regions["removed"]["volume_mm3"],
-                }));
+                    "added_mm3":total("added"),"removed_mm3":total("removed"),
+                });
+                if target.is_none() {
+                    summary["part_changes"] = Value::Array(
+                        changes
+                            .iter()
+                            .map(|c| {
+                                json!({
+                                    "part_id":c["part_id"],"type":c["type"],
+                                    "added_mm3":c["regions"]["added"]["volume_mm3"],
+                                    "removed_mm3":c["regions"]["removed"]["volume_mm3"],
+                                })
+                            })
+                            .collect(),
+                    );
+                }
+                source_edit = Some(summary);
             }
         }
         if source_build && snapshot.identity["version"] == native {

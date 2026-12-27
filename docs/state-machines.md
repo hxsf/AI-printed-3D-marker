@@ -29,8 +29,8 @@ stateDiagram-v2
     idle --> running: 新尝试，修订号加一
     running --> running: 当前尝试追加预览或检查点
     running --> running: 手调纠偏替换旧尝试，修订号加一
-    running --> idle: 模型 ask，保留问题与上下文
-    idle --> running: 补答占用原问题，创建独立尝试
+    running --> idle: 模型 ask，保留问题、上下文和可选的工件提案
+    idle --> running: 补答占用原问题，显式勾选的范围只授权本次尝试
     running --> idle: 补答失败且未产生预览，原问题可显式恢复
     running --> running: 接替已停 Agent，新尝试继承检查点并递增修订
     running --> idle: 当前尝试 completed 或 failed

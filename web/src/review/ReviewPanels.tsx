@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import { Check, Download, FileText, GitCommitHorizontal, GitCompare, Paperclip, Send, X } from 'lucide-react'
-import type { Annotation, Preview, SessionReview } from './api'
+import type { Annotation, EditScope, Preview, SessionReview } from './api'
 import { archivedAttempt, assetUrl, matchesAcceptance, previewSourcePath, writeError } from './api'
 import { elementName, previewName } from './names'
 import { IconButton } from '../workbench/controls'
@@ -11,7 +11,7 @@ import { activeProvider, managedFilesEnabled, subscribeAccess } from './provider
 import { downloadFile, downloadName, fcstdFile, fcstdType, freecadFile, importStep, sameFiles, stepImportLimit } from './messageFiles'
 import type { FileAction, FileReceipt } from './messageFiles'
 import { addedPicks, answerProblem, attachmentLabel, canSend, canStartFile, draftAttachment,
-  checkedReferences, messageLimit, recallPicks, savedPicksMatch } from './conversation'
+  checkedReferences, messageLimit, recallPicks, savedPicksMatch, validScope } from './conversation'
 import type { Attachment, Draft, Message, SourceAsk, SourceContext } from './conversation'
 import type { SavedChat } from './chatDrafts'
 import { LiveReply, PreviewCard, SessionRun } from './ConversationCards'
@@ -199,6 +199,32 @@ function BoxCopy({ session, message, preview }: { session?: SessionReview; messa
   </div>
 }
 
+function scopeLabel(scope: EditScope) {
+  return `修改 · ${scope.parts.join('、') || '无'}　新增 · ${scope.add.join('、') || '无'}`
+}
+
+// History describes the accepted answer, independent of the latest question,
+// the current checkbox and the model's own description of its plan.
+function approvedLabel(message: Message, session?: SessionReview) {
+  const source = message.source_context
+  const dispatch = message.source_dispatch
+  if (!session || session.id !== message.session_id || !source?.approved_scope || !source.clarification_of ||
+      dispatch?.status !== 'accepted' || dispatch.decision !== 'provider_source' ||
+      dispatch.base_preview_id !== source.base_preview_id || dispatch.source_commit_id !== source.source_commit_id) return
+  const parent = session.previews.find(p => p.session_id === session.id && p.id === source.base_preview_id &&
+    p.source_commit_id === source.source_commit_id)
+  if (parent && validScope(parent, source.approved_scope))
+    return `本次已授权 · 修订 ${parent.input_revision} · ${scopeLabel(source.approved_scope)}`
+}
+
+function volumeChanges(edit?: { added_mm3?: number | null; removed_mm3?: number | null }) {
+  return (['added_mm3', 'removed_mm3'] as const).flatMap(key => {
+    const volume = edit?.[key]
+    return typeof volume === 'number' && Number.isFinite(volume) && volume > 0
+      ? [(key === 'added_mm3' ? '增料 ' : '去料 ') + Number(volume.toPrecision(6)) + ' mm³'] : []
+  })
+}
+
 function ManagedSourceArchive({ session, message, preview, openDiff, correct, theme }: {
   theme: string
   session?: SessionReview; message: Message; preview: Preview; openDiff?: OpenDiff
@@ -233,11 +259,11 @@ function ManagedSourceArchive({ session, message, preview, openDiff, correct, th
   const proof = editable ? session.events.find(e => e.session_id === session.id && e.kind === 'preview' &&
     e.preview_id === preview.id && e.attempt_id === preview.attempt_id)?.payload.source_edit : undefined
   const edit = proof && proof.base_preview_id === parent?.id ? proof : undefined
-  const volumes = (['added_mm3', 'removed_mm3'] as const).flatMap(key => {
-    const volume = edit?.[key]
-    return typeof volume === 'number' && Number.isFinite(volume) && volume > 0
-      ? [(key === 'added_mm3' ? '增料 ' : '去料 ') + Number(volume.toPrecision(6)) + ' mm³'] : []
-  })
+  const volumes = volumeChanges(edit)
+  const changes = parent && Array.isArray(edit?.part_changes) ? edit.part_changes.filter(row =>
+    (row.type === 'added' || row.type === 'modified') &&
+    preview.geometry_refs.some(ref => ref.kind === 'part' && ref.entity_id === row.part_id) &&
+    parent.geometry_refs.some(ref => ref.kind === 'part' && ref.entity_id === row.part_id) === (row.type === 'modified')) : []
   return <>
     <div className="conversation-reply" data-source-preview={preview.id}>
       {session.sourceCopy && dispatch.decision === 'freecad_file' && preview.input_revision === 1 &&
@@ -249,6 +275,10 @@ function ManagedSourceArchive({ session, message, preview, openDiff, correct, th
       {editable && parent && <>系统确认 · 修订 {parent.input_revision} → {preview.input_revision}
         {edit?.target_part && <> · {edit.target_part}</>}{edit?.target_pick && <> · 标注 {edit.target_pick}</>}<br/></>}
       {(change || volumes.length > 0) && <><strong>实际变化 · {[change, ...volumes].filter(Boolean).join(' · ')}</strong><br/></>}
+      {changes.length > 0 && !change && !volumes.length && <strong>实际变化</strong>}
+      {changes.map(row => <div key={row.part_id}>
+        {row.type === 'added' ? '新增' : '修改'} · {[row.part_id, ...volumeChanges(row)].join(' · ')}
+      </div>)}
       {run.state === 'completed' && editable && parent && correct && (savedPicksMatch(parent, message.attachments)
         ? <button type="button" className="review-action" onClick={() => correct(message, preview, parent)}>纠正这次修改</button>
         : <small>原标注与父版不匹配，请回到父版重新标注。</small>)}
@@ -291,7 +321,7 @@ export function Conversation({
   open: (preview: Preview) => void; reveal: (item: Attachment) => void
   draft: Draft; changeDraft: (update: (draft: Draft) => Draft) => void
   file?: File; fileError?: string; selectFile: (file?: File, checked?: boolean) => void
-  messages: Message[]; send: (fileAction?: FileAction) => Promise<Message | undefined>
+  messages: Message[]; send: (fileAction?: FileAction, approval?: EditScope) => Promise<Message | undefined>
   checkReceipt: () => Promise<Message | undefined>; abandonRetry: () => void
   status?: { sending?: boolean; checking?: boolean; notice?: string; error?: string; recoveries?: SavedChat[] }
   sourceAsk?: SourceAsk
@@ -376,6 +406,15 @@ export function Conversation({
   const multipart = pickedBase && pickedBase.geometry_refs.filter(ref => ref.kind === 'part').length > 1
   const newest = messages.at(-1)?.id
   const blocked = Boolean(draft.pending || status?.sending || historyError || readError)
+  const scope = binding?.editScope
+  const canApprove = Boolean(scope && onOriginal && parent && parent.id === previewId &&
+    !blocked && !waitingForTarget && !stop.busy && resume?.state === 'ready')
+  // Consent lives only for this visit to this exact proposal. Reopening the
+  // parent or recovering an earlier answer never restores a checked control.
+  const consent = useMemo(() => Symbol(), [session?.id, sourceAsk?.id, parent?.id, parent?.source_commit_id,
+    binding?.context.expected_input_revision, failedAnswer?.id, binding?.question, JSON.stringify(scope), ordinary, canApprove])
+  const [checkedConsent, setCheckedConsent] = useState<symbol>()
+  const approved = canApprove && consent === checkedConsent
   const anchorId = (id: number) => `user-message-${session?.id}-${id}`
   const selected = jumped?.session === session?.id ? jumped?.id : newest
 
@@ -526,6 +565,7 @@ export function Conversation({
           const sourceEvents = session?.events.filter(event => sourceIds.has(event.attempt_id)) ?? []
           const dispatch = message.source_dispatch
           const defaults = dispatch?.status === 'accepted' && dispatch.context_sources
+          const permission = approvedLabel(message, session)
           const sourcePreviews = session?.previews.filter(preview => sourceIds.has(preview.attempt_id)) ?? []
           const corrected = message.source_context?.correction_of && session?.previews.find(p =>
             p.id === message.source_context?.correction_of && p.base_preview_id === message.source_context.base_preview_id)
@@ -535,6 +575,7 @@ export function Conversation({
           return <article className="turn sent-message" key={message.id} id={anchorId(message.id)} tabIndex={-1}
             aria-label="已发送消息">
           {message.text.trim() && <div className="conversation-user">{message.text}</div>}
+          {permission && <small>{permission}</small>}
           {corrected && <small>纠正修订 {corrected.input_revision}</small>}
           {defaults && <small>本轮上下文 · {[defaults.project_note && '项目约定', defaults.preferences && '通用偏好']
             .filter(Boolean).join('、')}</small>}
@@ -634,7 +675,9 @@ export function Conversation({
       {/* Keep the textarea's native undo history and the file picker scoped to this session. */}
       <form key={session?.id} className="compose" onSubmit={event => {
         event.preventDefault()
-        if (!waiting) void (checkOnly ? checkReceipt() : send())
+        if (waiting) return
+        setCheckedConsent(undefined)
+        void (checkOnly ? checkReceipt() : send(undefined, approved ? scope : undefined))
       }}>
         {draft.file && <div className="attachment-chip compose-file">
           <input type="checkbox" checked={draft.file.checked} aria-label={`附带文件 ${fileName}`}
@@ -725,6 +768,14 @@ export function Conversation({
           {parent ? '补答修订 ' + parent.input_revision : '补答新建模型'}
           {' · '}{binding.question}
           <button type="button" onClick={() => jump(binding.original)}>查看原消息</button>
+          {scope && parent && !draft.pending && <>
+            <br/>提议范围 · 修订 {parent.input_revision} · {scopeLabel(scope)}<br/>
+            <label><input type="checkbox" checked={approved} disabled={!canApprove}
+              onChange={event => setCheckedConsent(event.target.checked ? consent : undefined)}/>
+              仅本次允许上述范围</label>
+            {approved ? !draft.message.trim() && !added.length ? ' 请填写补答后发送。' : ' 发送补答后生效。'
+              : ' 未勾选时，补答不会授权此范围。'}
+          </>}
           {afterBuild && <> · 针对本轮新预览补答，未沿用旧版标注。</>}
           {binding.picks.length > 0 && <> · 沿用原标注 {binding.picks.map((item, i) =>
             (i + 1) + ' ' + pickName(item, multipart)).join('、')}</>}
@@ -786,10 +837,10 @@ export function Conversation({
         FreeCAD 修订 {nativeBase.input_revision} · {!refs
           ? '请重新勾选本版的有效标注'
           : !refs.length
-            ? multipart ? '要修改哪个零件？请在该件上勾选标注' : '修改后另存子版'
+            ? multipart ? '可勾选工件标注，联动修改或新增工件需另行确认' : '修改后另存子版'
             : <>{refs.map((item, n) => (n + 1) + ' · ' + pickName(item, multipart)).join('，')}
               {!owners.size ? ' · 要指定工件，请勾选该件的几何标注'
-                : owners.size > 1 ? ' · 请说明要改哪一件，其余作为参考' : ' · 修改后另存子版'}
+                : owners.size > 1 ? ' · 请说明哪些件要改、哪些仅作参考。联动修改需另行确认' : ' · 修改后另存子版'}
               {owners.size >= 2 && '，也可指定两件检查干涉'}</>}
       </small>}
       {busy && <small className="compose-status" role="status">本轮正在执行，请等待完成或先停止本轮。可继续编辑草稿。</small>}
@@ -805,6 +856,8 @@ export function Conversation({
         {draft.pending ? '上次发送尚未核实。' : '发送失败。'}{status.error}
       </small>}
       {draft.pending && !status?.sending && !status?.checking && <small className="compose-status">
+        {pendingAnswer && draft.pending.payload.source_context?.approved_scope &&
+          <>原提交包含一次性授权 · {scopeLabel(draft.pending.payload.source_context.approved_scope)}。<br/></>}
         {inHistory ? '已找到同编号消息，核对时不会重发。'
           : checkOnly ? '模型设置已变化，仅可核对原回执。'
             : '重试沿用原编号与内容，新编辑保留在草稿。'}

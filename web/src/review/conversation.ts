@@ -2,7 +2,7 @@ import { activeProvider, managedFileToken, revokeProvider } from './providerAcce
 import { useEffect, useRef, useState } from 'react'
 import { useChatDrafts } from './chatDrafts'
 import { writeError, json, matchesCadReference, RequestError, sameIdentity } from './api'
-import type { Annotation, Point, Preview, SessionReview } from './api'
+import type { Annotation, EditScope, Point, Preview, SessionReview } from './api'
 import type { EdgeLoop, ExactSection } from './cadReview'
 import type { PlaneBasis } from './cutPlanes'
 import type { CameraPose } from './modelData'
@@ -49,6 +49,7 @@ export interface SourceContext {
   source_commit_id: string | null
   expected_input_revision: number
   clarification_of?: string
+  approved_scope?: EditScope
   correction_of?: string
 }
 
@@ -119,8 +120,27 @@ export interface SourceAsk {
   binding?: {
     base: Preview | null; original: Message; picks: Attachment[]; context: SourceContext; question: string
     failedAnswer?: Message
+    editScope?: EditScope
     decision: NonNullable<Pending['sourceAnswer']>['decision']
   }
+}
+
+// A question can offer a scope on its exact managed parent. It grants nothing
+// until the user checks it for a new answer. Names stay in the server's order.
+export function validScope(base: Preview, scope: EditScope) {
+  if (base.binding_status !== 'bound' || !base.source_commit_id ||
+      base.cad_identity?.version !== 'managed-freecad-v1' ||
+      !Array.isArray(scope.parts) || !Array.isArray(scope.add)) return false
+  const parts = new Set(base.geometry_refs.filter(ref => ref.kind === 'part').map(ref => ref.entity_id))
+  const names = [...scope.parts, ...scope.add]
+  return names.length > 0 && names.every(name => typeof name === 'string' && !!name.trim()) && names.length === new Set(names).size &&
+    scope.parts.every(name => parts.has(name)) && scope.add.every(name => !parts.has(name))
+}
+
+function sameScope(a?: EditScope, b?: EditScope) {
+  if (!a || !b) return !a && !b
+  return (['parts', 'add'] as const).every(k => Array.isArray(a[k]) && Array.isArray(b[k]) &&
+    a[k].length === b[k].length && a[k].every((name, i) => name === b[k][i]))
 }
 
 // A typed answer stays with its question even if another tab advances the
@@ -179,9 +199,13 @@ function resolveSourceAsk(session: SessionReview | undefined, messages: Message[
     if (!savedPicksMatch(base, original.attachments)) return unresolved
   }
   const commit = base?.source_commit_id ?? null
+  const scope = attempt.source_dialogue.clarification.edit_scope
+  const editScope = base && scope && dispatch.decision === 'provider_source' && validScope(base, scope)
+    ? scope : undefined
   if (retry && (retry.sessionId !== session.id || retry.decision !== dispatch.decision ||
       frozen?.base_preview_id !== target || frozen.source_commit_id !== commit ||
-      frozen.expected_input_revision !== revision || frozen.clarification_of !== id || frozen.correction_of))
+      frozen.expected_input_revision !== revision || frozen.clarification_of !== id || frozen.correction_of ||
+      (frozen.approved_scope && !sameScope(frozen.approved_scope, editScope))))
     return unresolved
   const picks = after === undefined ? original.attachments : []
   // Recover the original question only when the API links it to this failed
@@ -204,7 +228,7 @@ function resolveSourceAsk(session: SessionReview | undefined, messages: Message[
         (base ? !savedPicksMatch(base, failedAnswer.attachments) : failedAnswer.attachments.length > 0) ||
         picks.some((item, i) => item.id !== failedAnswer?.attachments[i]?.id)) return unresolved
   }
-  return { id, binding: { base, original, picks, failedAnswer, question: attempt.source_dialogue.clarification.message, decision: dispatch.decision, context: {
+  return { id, binding: { base, original, picks, failedAnswer, editScope, question: attempt.source_dialogue.clarification.message, decision: dispatch.decision, context: {
     base_preview_id: target, source_commit_id: commit,
     expected_input_revision: revision, clarification_of: id,
   } } }
@@ -394,7 +418,7 @@ function checkedReceipt(receipt: Message, sessionId: string, pending: Pending) {
       Boolean(expected) !== Boolean(actual) || (expected && actual &&
         (actual.base_preview_id !== expected.base_preview_id || actual.source_commit_id !== expected.source_commit_id ||
           actual.expected_input_revision !== expected.expected_input_revision || actual.clarification_of !== expected.clarification_of ||
-          actual.correction_of !== expected.correction_of)) ||
+          actual.correction_of !== expected.correction_of || !sameScope(actual.approved_scope, expected.approved_scope))) ||
       (expected?.correction_of && (receipt.source_dispatch?.status !== 'accepted' ||
         receipt.source_dispatch.decision !== 'provider_source')) ||
       (sourceAnswer && (receipt.source_dispatch?.status !== 'accepted' ||
@@ -613,7 +637,7 @@ export function useConversation(session?: SessionReview, projectId?: string) {
     } }))
   }
 
-  async function send(sourceContext?: SourceContext, fileAction?: Submission['file_action']) {
+  async function send(sourceContext?: SourceContext, fileAction?: Submission['file_action'], approval?: EditScope) {
     const copy = fileAction === 'build_freecad' && !draft.file && session?.status.input_revision === 0
       ? session.sourceCopy : undefined
     if (!sessionId || inFlight.current.has(sessionId) || (!copy && !canSend(draft, problem))) return
@@ -633,6 +657,10 @@ export function useConversation(session?: SessionReview, projectId?: string) {
     if (limit) return stop(limit)
     if (draft.separateRequest && !draft.pending && !fileAction && !grant)
       return stop('请先在「模型设置」中解锁工作台，再发送新要求。草稿已保留。')
+    // Only the explicit control for the current question can grant a fresh
+    // scope. A retry uses its existing payload, never a checkbox or user text.
+    if (sourceContext?.approved_scope || (approval && (previous || approval !== reply?.editScope)))
+      return stop('本次修改范围已变化，请重新核对追问。草稿已保留。')
     if (sourceAsk || draft.pending?.sourceAnswer) {
       if (!grant) return stop('请在「模型设置」中解锁原配置再补答，草稿已保留。')
       if (!sourceAsk?.resume?.ready()) return stop('请先核对并恢复原追问，或另发新要求。草稿已保留。')
@@ -643,6 +671,9 @@ export function useConversation(session?: SessionReview, projectId?: string) {
         return stop('请核对原会话的追问，或另发新要求。草稿已保留。')
       const issue = answerProblem(reply, draft)
       if (issue) return stop(issue + '草稿已保留。')
+      if (approval) {
+        sourceContext = { ...reply.context, approved_scope: { parts: [...approval.parts], add: [...approval.add] } }
+      }
     }
     const pin = draft.correction
     if (pin && !draft.pending) {

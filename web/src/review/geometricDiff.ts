@@ -87,8 +87,12 @@ export async function readDiff(pair: DiffPair, signal: AbortSignal): Promise<Dif
   const ids = new Set<string>()
   for (const change of diff.changes) {
     if (typeof change.change_id !== 'string' || ids.has(change.change_id) ||
-        (!containsPart(base, change.part_id) || !containsPart(candidate, change.part_id)) ||
-        !['modified', 'added', 'removed'].includes(change.type) || !change.regions) throw invalid()
+        !containsPart(candidate, change.part_id) || !change.regions ||
+        !['modified', 'added', 'removed'].includes(change.type)) throw invalid()
+    const existed = containsPart(base, change.part_id)
+    if (change.type === 'added'
+      ? existed || change.regions.removed !== null || !change.regions.added
+      : !existed) throw invalid()
     ids.add(change.change_id)
     if (change.location_status !== 'confirmed-by-kernel') return null
     for (const side of diffSides) {

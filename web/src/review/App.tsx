@@ -695,9 +695,9 @@ export function App() {
     return receipt
   }
 
-  async function sendMessage(fileAction?: FileAction) {
+  async function sendMessage(fileAction?: FileAction, approval?: SourceContext['approved_scope']) {
     if (waitingForTarget) return
-    return receivedMessage(await conversation.send(messageSourceContext(), fileAction))
+    return receivedMessage(await conversation.send(messageSourceContext(), fileAction, approval))
   }
 
   function focus(id: string, selectTarget = false) {

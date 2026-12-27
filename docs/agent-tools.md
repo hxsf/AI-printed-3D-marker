@@ -39,6 +39,7 @@ FreeCAD 构建失败时，`build_error` 包含 `ok=false`、`kind`、`phase`（`
   - `section_contour` 返回剖面局部边号和修订，端点附 `point_mm`。按需读取剖切平面的原点、法向、曲线起止点和长度。宿主复核原模型、剖切平面与剖面 BREP 摘要。此编号不能当原模型边测距。多件剖面不能单独指定修改对象，需另选目标工件。
   - `view_ink` 标为 `hint_only`。按需返回以左上角为原点的屏幕百分比方位、视向提示和已核实的吸附引用，不自动发送笔迹文字或完整轨迹。它不能提供 CAD 尺寸、归属工件或编辑权限。
 - `inspect_model()` 读取宿主绑定版本的 CAD 全局 XYZ 包络、体积（若有）、工件编号和名称。随后 `inspect_part(part)` 读取该编号的包络、几何统计。工件编号只用于观察，不能替代用户选定的编辑范围。
+- 对受管 FreeCAD 源码，`inspect_model` 后可用 `ask(question, edit_scope)` 提议修改多件或追加独立件。普通问题填 `null`。`parts` 填要修改的已有工件编号，`add` 按追加顺序填新的 FreeCAD 对象名。界面把编号还原成父版名称。只有用户勾选确认并补答后才会出现 `approved_scope`，这时不传 `target_pick`。各件须有实际变化，其余工件原位保留。单实体可保留原生对象名并只追加新件。合计最多 8 件，新增名须为唯一 ASCII 标识符且不能用 `model`。
 - `read_source(first_line, last_line)` 读取首尾都包含的 1–64 行。多个文件才传 `path`。FreeCAD 另传 `find`，空串按行读，非空在 `model.py` 指定范围内查第一个字面匹配（至多 96 字节），返回附近完整行。`model.py` 每次最多 4 KiB，其他源码最多 12 KiB。FreeCAD 同一文件最多保留两个不同窗口，最新片段在 `read`，较早的片段在 `earlier_read`。追问仅持久化位置，补答从原提交重读。`lengths_mm` 至多列出 12 项片段提到的原生长度。
 - `patch_and_build(changes)` 只在读到源码且目标可编辑时出现。一次提交 1–4 组 `{before, after}`。每项 `before` 必须逐字出现在一个可见窗口内，并在原文件中唯一。各项按同一原文匹配、不能重叠，顺序无关。全部匹配才构建一个子版。FreeCAD 续改时用 `intent` 简述打算做的修改，无明确目标填空串。只有用户主动纠偏时，`redo` 才附带原请求、原标注引用和可核实的候选变化。旧标注仅供理解，以当前 `picks` 和父版源码为准。跨工件参考时多传一个 `target_pick` 编号，只有该工件可变。无须抄录 UUID 或 Git 提交。
 - `measure_gap` 仅在复核服务可用且勾选至少两个不同面或边时提供，同件和跨件均可。恰好两个时传 `{}`，更多时从 `gap_picks` 选两个不同的标注编号传 `first_pick` 和 `second_pick`。结果在 `gaps`，含 `revision`、`picks`、`distance_mm` 和依次对应两处的 `points_mm`。点击位置仅用于定位元素。距离为零时需另查实体交集才能判断是否干涉。

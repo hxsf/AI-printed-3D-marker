@@ -414,6 +414,15 @@ fn validate_input(input: &MessageInput) -> Result<()> {
             "Supply a submission UUID, up to 32 KiB of text, and up to 16 attachments including at most one file",
         ));
     }
+    if input.source_context.as_ref().is_some_and(|c| {
+        c.approved_scope.is_some()
+            && (c.clarification_of.is_none()
+                || c.base_preview_id.is_none()
+                || c.source_commit_id.is_none()
+                || c.correction_of.is_some())
+    }) {
+        return Err(Error::invalid("只能在原版追问下明确补答并确认工件范围。"));
+    }
     if input.file_action.is_some() {
         if input.files.len() != 1
             || !input.attachments.is_empty()

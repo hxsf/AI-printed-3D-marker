@@ -83,6 +83,14 @@ export interface SessionSource {
   archiveStart?: boolean
   sourceCopy?: { binding: import('./projectDirectory').FrozenStart; file: import('./messageFiles').FileReceipt }
 }
+export interface EditScope { parts: string[]; add: string[] }
+export interface PartChange {
+  part_id: string
+  type: 'added' | 'modified'
+  added_mm3: number | null
+  removed_mm3: number | null
+}
+
 export interface SessionEvent {
   id: number
   session_id: string
@@ -90,7 +98,7 @@ export interface SessionEvent {
   preview_id: string | null
   kind: string
   payload: { reason?: string; status?: string; input_revision?: number; submission_id?: string; request_sha256?: string; message_id?: number; message?: string; outcome?: string; stage?: string; previous_attempt_id?: string; material?: PreviewMaterial
-    source_edit?: { base_preview_id: string; target_part: string; target_pick?: number | null
+    source_edit?: { base_preview_id: string; target_part: string | null; target_pick?: number | null; part_changes?: PartChange[]
       model_intent?: string | null; added_mm3?: number | null; removed_mm3?: number | null }
   }
 }
@@ -110,7 +118,7 @@ export interface SessionAttempt {
   source_dialogue?: {
     message_id?: number
     clarification_of?: string
-    clarification?: { need: 'source_question'; message: string; after_build_preview_id?: string }
+    clarification?: { need: 'source_question'; message: string; after_build_preview_id?: string; edit_scope?: EditScope }
   }
 }
 

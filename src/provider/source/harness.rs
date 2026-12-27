@@ -259,8 +259,27 @@ impl Host<'_> {
         let mut outcome = self.execute_plan(scope).await?;
         let reads = self.reads.lock().unwrap();
         match &mut outcome {
-            Outcome::Ask(_, resume) => windows::save(&reads, resume)?,
-            Outcome::Build { edit, .. } => {
+            Outcome::Ask(_, resume) => {
+                if let Some(proposed) = resume.get("edit_scope") {
+                    let project = self.work.project.as_ref().ok_or(INVALID)?;
+                    if self.work.input["_scope"] != true || project.native_parameters.is_none() {
+                        return Err(INVALID.into());
+                    }
+                    project
+                        .picks
+                        .approve(serde_json::from_value(proposed.clone()).map_err(|_| INVALID)?)
+                        .map_err(|_| INVALID)?;
+                }
+                windows::save(&reads, resume)?;
+            }
+            Outcome::Build {
+                edit, target_pick, ..
+            } => {
+                if self.work.input.get("edit_blocked").is_some()
+                    || (self.work.input.get("approved_scope").is_some() && target_pick.is_some())
+                {
+                    return Err(INVALID.into());
+                }
                 let project = self.work.project.as_ref().ok_or(INVALID)?;
                 if !windows::permits(&reads, project, edit) {
                     return Err(INVALID.into());

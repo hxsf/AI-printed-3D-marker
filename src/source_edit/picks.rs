@@ -457,8 +457,23 @@ mod tests {
         let ring = picks.get(1).unwrap();
         assert_eq!(ring.detail["perimeter_mm"], 25.);
         assert!(ring.reference.is_none());
-        assert_eq!(picks.target(Some(1)).unwrap().unwrap().part_id, "left");
-        assert_eq!(picks.target(Some(2)).unwrap().unwrap().part_id, "right");
+        assert_eq!(picks.target(Some(1)).unwrap().unwrap().edit.parts, ["left"]);
+        assert_eq!(
+            picks.target(Some(2)).unwrap().unwrap().edit.parts,
+            ["right"]
+        );
+        let request = picks
+            .proposed_scope(vec![2, 1], vec!["Clip".into()])
+            .unwrap();
+        assert_eq!(request.parts, ["right", "left"]);
+        let scope = picks.approve(request).unwrap();
+        assert_eq!(
+            scope.output().map(String::as_str).collect::<Vec<_>>(),
+            ["left", "right", "Clip"]
+        );
+        assert!(picks.proposed_scope(vec![1, 1], vec![]).is_err());
+        assert!(picks.proposed_scope(vec![1], vec!["right".into()]).is_err());
+        assert!(picks.proposed_scope(vec![3], vec![]).is_err());
         tags[0]["source"]["ring"]["edge_references"][1]["part_id"] = json!("right");
         assert!(resolve(&tags).is_err());
     }

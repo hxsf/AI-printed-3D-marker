@@ -1,6 +1,7 @@
-//! Binding checks for one affected part from the trusted CAD runner.
+//! Binding checks for authorized modified and added parts from the trusted CAD runner.
 //! The snapshot validator establishes file integrity; this does not prove CAD geometry.
 use crate::snapshot::{Artifact, ValidatedSnapshot};
+use crate::source_edit::EditScope;
 use crate::store::{Error, Result};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,19 +15,18 @@ fn validate_result(snapshot: &ValidatedSnapshot, before: &Value) -> Result<()> {
     validate_target(snapshot, before, None).map(drop)
 }
 
-// For managed multipart edits the authorised part is resolved by the API,
-// independently of what the runner put in its report and region assets.
+// The API resolves the authorized order independently of the runner report.
 pub(crate) fn validate_target(
     snapshot: &ValidatedSnapshot,
     before: &Value,
-    part: Option<&str>,
+    scope: Option<&EditScope>,
 ) -> Result<Value> {
     validate_diff(
         &snapshot.manifest,
         &snapshot.identity,
         &snapshot.artifacts,
         before,
-        part,
+        scope,
         false,
     )
 }
@@ -42,12 +42,59 @@ pub(crate) fn validate_legacy_archive(
     validate_diff(manifest, after, artifacts, before, None, true)
 }
 
+// For an addition the entire child solid must be accounted for by an
+// added-only region. For an edit we require a before/after material delta.
+// The parent inventory itself is verified separately against the frozen base.
+fn scoped_changes<'a>(
+    manifest: &Value,
+    scope: &'a EditScope,
+) -> Result<Vec<(&'a str, Option<f64>)>> {
+    let invalid = || mismatch("Native part inventory does not match the authorized changes");
+    let parts = manifest["native"]["parts"]
+        .as_array()
+        .filter(|parts| (2..=8).contains(&parts.len()))
+        .ok_or_else(invalid)?;
+    let old_count = parts
+        .len()
+        .checked_sub(scope.add.len())
+        .ok_or_else(invalid)?;
+    if old_count == 0
+        || (old_count == 1 && !scope.parts.is_empty())
+        || (scope.parts.is_empty() && scope.add.is_empty())
+    {
+        return Err(invalid());
+    }
+    let (existing, additions) = parts.split_at(old_count);
+    let mut expected = Vec::new();
+    let mut seen = BTreeSet::new();
+    for id in &scope.parts {
+        if !seen.insert(id) || !existing.iter().any(|p| p["tip"] == id.as_str()) {
+            return Err(invalid());
+        }
+        expected.push((id.as_str(), None));
+    }
+    for (id, part) in scope.add.iter().zip(additions) {
+        if !seen.insert(id)
+            || part["tip"] != id.as_str()
+            || existing.iter().any(|p| p["tip"] == id.as_str())
+        {
+            return Err(invalid());
+        }
+        let volume = part["volume_mm3"]
+            .as_f64()
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .ok_or_else(invalid)?;
+        expected.push((id.as_str(), Some(volume)));
+    }
+    Ok(expected)
+}
+
 fn validate_diff(
     manifest: &Value,
     after: &Value,
     artifacts: &[Artifact],
     before: &Value,
-    part: Option<&str>,
+    scope: Option<&EditScope>,
     allow_legacy_missing_part: bool,
 ) -> Result<Value> {
     for field in ["preview_id", "model_uid", "part_id"] {
@@ -95,20 +142,43 @@ fn validate_diff(
     }
     let changes = report["changes"]
         .as_array()
-        .filter(|changes| changes.len() <= 1)
-        .ok_or_else(|| mismatch("Parameter differences require at most one changed part"))?;
-    if part.is_some() && changes.len() != 1 {
-        return Err(mismatch("The selected part must have a geometric change"));
+        .ok_or_else(|| mismatch("Missing parameter difference changes"))?;
+    let authorized = if let Some(scope) = scope {
+        if before["version"] != crate::source_project::NATIVE_VERSION
+            || after["version"] != before["version"]
+        {
+            return Err(mismatch("Only native FreeCAD supports named part edits"));
+        }
+        scoped_changes(manifest, scope)?
+    } else if changes.is_empty() {
+        vec![]
+    } else {
+        vec![(before["part_id"].as_str().unwrap(), None)]
+    };
+    if authorized.len() != changes.len() {
+        return Err(mismatch(
+            "Each authorized part must have one geometric change",
+        ));
     }
-    let part_id = part.unwrap_or_else(|| before["part_id"].as_str().unwrap());
     let inventory = report["artifacts"]
         .as_object()
         .ok_or_else(|| mismatch("Missing parameter difference artifact inventory"))?;
     let mut described = BTreeSet::new();
     let mut expected = BTreeSet::from(["diff/diff.json".to_owned()]);
-    if let Some(change) = changes.first() {
-        if change["change_id"] != "solid-difference-1"
-            || change["type"] != "modified"
+    for (i, (change, (part_id, addition))) in changes.iter().zip(authorized).enumerate() {
+        let change_id = format!("solid-difference-{}", i + 1);
+        let prefix = if changes.len() > 1 {
+            format!("{change_id}/")
+        } else {
+            String::new()
+        };
+        let kind = if addition.is_some() {
+            "added"
+        } else {
+            "modified"
+        };
+        if change["change_id"] != change_id
+            || change["type"] != kind
             || change["part_id"] != part_id
             || change["location_status"] != "confirmed-by-kernel"
         {
@@ -124,6 +194,15 @@ fn validate_diff(
             return Err(mismatch(
                 "A changed part requires added or removed material",
             ));
+        }
+        if let Some(volume) = addition
+            && (!regions["removed"].is_null()
+                || regions["added"]["solid_count"].as_u64() != Some(1)
+                || regions["added"]["volume_mm3"]
+                    .as_f64()
+                    .is_none_or(|actual| (actual - volume).abs() > 1e-4))
+        {
+            return Err(mismatch("An addition must cover its entire single solid"));
         }
         for side in ["removed", "added"] {
             let region = &regions[side];
@@ -141,7 +220,7 @@ fn validate_diff(
                 return Err(mismatch("Invalid parameter difference region measurements"));
             }
             for format in ["brep", "glb", "stl"] {
-                let path = format!("{side}/model.{format}");
+                let path = format!("{prefix}{side}/model.{format}");
                 if region[format].as_str() != Some(path.as_str()) {
                     return Err(mismatch("Parameter difference region path mismatch"));
                 }
@@ -169,6 +248,7 @@ fn validate_diff(
                         before,
                         after,
                         part_id,
+                        (changes.len() > 1).then_some(change_id.as_str()),
                         allow_legacy_missing_part,
                     )?;
                 }
@@ -225,6 +305,7 @@ fn validate_region_glb(
     before: &Value,
     after: &Value,
     part_id: &str,
+    change_id: Option<&str>,
     allow_legacy_missing_part: bool,
 ) -> Result<()> {
     if bytes.get(..4) != Some(b"glTF")
@@ -265,6 +346,11 @@ fn validate_region_glb(
     let identity = &extras["identity"];
     if identity["kind"] != "difference-region"
         || identity["region_id"] != side
+        || change_id.is_some_and(|id| identity["change_id"] != id)
+        || (change_id.is_none()
+            && identity
+                .get("change_id")
+                .is_some_and(|id| id != "solid-difference-1"))
         || !(identity["part_id"] == part_id
             || (allow_legacy_missing_part
                 && identity.get("part_id").is_none()

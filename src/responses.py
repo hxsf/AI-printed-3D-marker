@@ -23,11 +23,19 @@ def strings(*values):
     return dict(type="string", enum=list(values))
 
 
-def ask_tool():
+def ask_tool(parts=None):
+    fields = dict(question=dict(type="string"))
+    if parts:
+        numbers = dict(type="integer", minimum=1, maximum=len(parts))
+        change = dict(type="array", items=numbers, maxItems=len(parts) if len(parts) > 1 else 0,
+                      description="Existing part numbers to modify. Empty for additions only.")
+        add = dict(type="array", items=dict(type="string"), maxItems=8 - len(parts),
+                   description="New unique FreeCAD Names to append in order. ASCII identifiers except model.")
+        fields["edit_scope"] = dict(anyOf=[dict(type="null"), obj(parts=change, add=add)],
+                                    description="Request one-time approval for exactly these changes. Null for ordinary questions.")
     return dict(type="function", name="ask", strict=True,
-                description="Pause for missing information. Ask one concise question in the user's language. "
-                            "The next answer resumes this task with its context.",
-                parameters=obj(question=dict(type="string")))
+                description="Pause and ask a concise question in the user's language. The answer resumes this task.",
+                parameters=obj(**fields))
 
 
 def native_help(data):
@@ -61,6 +69,7 @@ def source_request(data, freecad):
     picks = data.get("picks", [])
     inspect_fields = data.pop("_inspect_fields", None)
     change_limit = data.pop("_change_limit", 1)
+    can_propose = data.pop("_scope", False)
     part_pick = dict(type="integer", enum=[p["pick"] for p in picks if "part" in p])
     # A failed draft has source but no verified geometry.
     if data.get("revision") is not None:
@@ -141,7 +150,7 @@ def source_request(data, freecad):
                           parameters=obj(**fields)))
     if freecad:
         tools.extend(native_help(data))
-    tools.insert(0, ask_tool())
+    tools.insert(0, ask_tool(data.get("model", {}).get("parts") if can_propose else None))
     if data.get("imported"):
         entry = ("Archived FCStd. Only selected_box can be resized in a copy. "
                  if "selected_box" in data else "Archived FCStd. Read-only geometry. ")
@@ -149,8 +158,14 @@ def source_request(data, freecad):
         entry = "FreeCAD make_model(doc). Keep editable features, links and one solid per part. "
     else:
         entry = "CadQuery make_model(variant). Keep one solid. "
-    if data.get("multipart"):
-        entry += "Preserve part names and order. Change only one selected part. "
+    if "approved_scope" in data:
+        entry += ("Change exactly approved_scope.parts, append approved_scope.add in order. "
+                  "Keep all original Names, order and other solids unchanged. ")
+    elif can_propose:
+        entry += ("To change more than the selected part or append parts, inspect_model then ask with edit_scope. "
+                  "Only approved_scope permits that work. ")
+        if data.get("multipart"):
+            entry += "Otherwise change one picked part only. Keep all Names and order. "
     if any(p["kind"] == "view_ink" for p in picks):
         entry += "Ink anchors identify references only. Screen hints are not CAD points or edit targets. "
     if any(p["kind"] == "section_contour" for p in picks):
@@ -168,7 +183,7 @@ def source_request(data, freecad):
             entry += "The original target part stays locked. Leave all others unchanged. "
     elif "redo" in data:
         entry += ("Redo from the pinned parent. redo describes the previous candidate, not the base. "
-                  "Apply the user's correction to the original request. Only current picks are editable. ")
+                  "Apply the user's correction to the original request. Old picks grant no edit rights. ")
     if "gaps" in data:
         entry += "gaps are parent measurements. points_mm is one closest pair in pick order. "
     if "measurement" in data:

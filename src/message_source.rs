@@ -18,6 +18,8 @@ pub(crate) struct SourceContext {
     pub expected_input_revision: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clarification_of: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_scope: Option<crate::source_edit::EditScope>,
     // Explicitly redo this child on its original parent. Never infer a tip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub correction_of: Option<String>,
@@ -240,6 +242,9 @@ pub(crate) fn bind_answer(
             && current["recoverable_question_id"] != question)
         || current["input_revision"] != context.expected_input_revision
         || built.unwrap_or(&prior["base_preview_id"]).as_str() != context.base_preview_id.as_deref()
+        || context.approved_scope.as_ref().is_some_and(|scope| {
+            built.is_some() || prior["checkpoint"]["edit_scope"] != json!(scope)
+        })
         || context.correction_of.is_some()
     {
         return Err(stale());
