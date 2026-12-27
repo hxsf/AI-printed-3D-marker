@@ -356,6 +356,39 @@ fn anchor_fact(anchor: &Value, source: &Value, preview: &str, index: &Value) -> 
     }
 }
 
+// Keep the most visible bends, not the samples taken while the pen slowed
+// down. Bound the result even for a long, noisy stroke. Work in screen axes.
+fn screen_path(points: &[[f64; 2]], aspect: f64) -> Vec<[u8; 2]> {
+    let mut keep = vec![0, points.len() - 1];
+    while keep.len() < 8 {
+        let mut best = None;
+        let mut error = 0.005 * aspect.min(1.);
+        for (span, pair) in keep.windows(2).enumerate() {
+            let [x, y] = points[pair[0]];
+            let relative = |[u, v]: [f64; 2]| ((u - x) * aspect, v - y);
+            let (dx, dy) = relative(points[pair[1]]);
+            let length2 = (dx * dx + dy * dy).max(f64::EPSILON);
+            for (i, &point) in points.iter().enumerate().take(pair[1]).skip(pair[0] + 1) {
+                let (px, py) = relative(point);
+                let t = ((px * dx + py * dy) / length2).clamp(0., 1.);
+                let deviation = (px - t * dx).hypot(py - t * dy);
+                if deviation > error {
+                    error = deviation;
+                    best = Some((span + 1, i));
+                }
+            }
+        }
+        let Some((slot, i)) = best else { break };
+        keep.insert(slot, i);
+    }
+    let mut path: Vec<_> = keep
+        .into_iter()
+        .map(|i| points[i].map(|v| (v * 100.).round() as u8))
+        .collect();
+    path.dedup();
+    path
+}
+
 // Viewport hints and verified anchor facts stay separate. Neither promotes
 // ink to a picked entity, even when one endpoint was snapped.
 pub(super) fn ink(
@@ -398,7 +431,20 @@ pub(super) fn ink(
             screen["to"] = json!(percent(tip));
         }
         ("text", [point]) => screen["at"] = json!(percent(point)),
-        ("brush" | "lasso", [_, _, ..]) => screen["box"] = json!([percent(&low), percent(&high)]),
+        ("brush" | "lasso", [_, _, ..]) => {
+            screen["box"] = json!([percent(&low), percent(&high)]);
+            if let Some(aspect) = source["aspect"]
+                .as_f64()
+                .filter(|a| (0.05..=20.).contains(a))
+            {
+                let path = screen_path(&points, aspect);
+                if path.len() > 1 {
+                    screen["approx_path"] = json!(path);
+                    screen["closed"] = json!(drawing == "lasso");
+                    screen["width_over_height"] = json!((aspect * 100.).round() / 100.);
+                }
+            }
+        }
         _ => return Err(unresolved_pick()),
     }
     detail["screen_hint"] = screen;
