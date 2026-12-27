@@ -80,6 +80,7 @@ class Worker:
     last_used: float = field(default_factory=time.monotonic)
     token: str = ""
     cid: str = ""
+    network: str = ""
 
 
 class Manager:
@@ -139,17 +140,29 @@ class Manager:
                 "--label", "io.marker.project=" + project,
                 "--label", f"io.marker.run={self.scope}.{token}"]
 
-    async def sweep(self, token=None):
+    async def sweep(self, token=None, *, idle_only=False):
         # Use one exact scope filter, then remove by immutable ID, never by
         # project name. Even a per-call cleanup is scoped to this stack.
         label = f"io.marker.run={self.scope}.{token}" if token else "io.marker.manager=" + self.scope
         filters = ("--filter", "label=" + label)
-        containers = await self.docker("ps", "-aq", "--no-trunc", *filters)
-        if containers:
-            await self.docker("rm", "-f", *map(resource_id, containers.splitlines()))
-        networks = await self.docker("network", "ls", "-q", "--no-trunc", *filters)
-        if networks:
-            await self.docker("network", "rm", *map(resource_id, networks.splitlines()))
+        # A timed-out create may become visible after an empty token sweep.
+        # Reconcile by immutable IDs, including resources from a previous
+        # manager. Never reclaim an in-flight create or a reusable worker.
+        for listing, remove, field_name in (
+            (("ps", "-aq"), ("rm", "-f"), "cid"),
+            (("network", "ls", "-q"), ("network", "rm"), "network"),
+        ):
+            if idle_only and (self.active or self.resetting):
+                return
+            ids = await self.docker(*listing, "--no-trunc", *filters)
+            stale = set(map(resource_id, ids.splitlines()))
+            if idle_only:
+                # A request could have started or finished during the listing.
+                if self.active or self.resetting:
+                    return
+                stale.difference_update(getattr(w, field_name) for w in self.workers.values())
+            if stale:
+                await self.docker(*remove, *sorted(stale))
 
     async def discard(self, token, key, *, build_id=None):
         # Track uncertain creates/removals until a scoped sweep succeeds. A
@@ -188,6 +201,7 @@ class Manager:
                     await self.discard(worker.token, key)
                     raise
                 worker.cid = cid
+                worker.network = network
                 return worker
         except BaseException:
             worker.users -= 1
@@ -197,9 +211,11 @@ class Manager:
         async with worker.lock:
             if cid and cid == worker.cid:
                 worker.cid = ""
+                worker.network = ""
                 await self.discard(worker.token, key)
 
     async def reap(self):
+        reconcile_at = time.monotonic() + 60
         while True:
             await asyncio.sleep(15)
             if self.resetting:
@@ -214,6 +230,10 @@ class Manager:
                 with contextlib.suppress(Exception):
                     await self.sweep(token)
                     self.pending.pop(token, None)
+            if not self.active and time.monotonic() >= reconcile_at:
+                reconcile_at = time.monotonic() + 60
+                with contextlib.suppress(Exception):
+                    await self.sweep(idle_only=True)
 
     async def control(self, key):
         if self.resetting:
