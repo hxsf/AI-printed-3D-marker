@@ -100,7 +100,10 @@ export interface Draft {
   message: string
   replyingTo?: string
   separateRequest?: boolean
-  correction?: { candidate: string; parent: string; commit: string; providerVersion: string; restored: string }
+  correction?: {
+    candidate: string; parent: string; commit: string; providerVersion: string; restored: string
+    displaced?: DraftAttachment[]
+  }
   attachments: DraftAttachment[]
   textVersion?: string
   // Opaque selection marker only. Never persist the File, bytes, path or local name.

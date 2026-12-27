@@ -380,6 +380,7 @@ export function Conversation({
   const selected = jumped?.session === session?.id ? jumped?.id : newest
 
   const correction = draft.correction
+  const restoredCount = correction ? checked.filter(mark => mark.version === correction.restored).length : 0
   const redoParent = correction && session?.previews.find(p => p.id === correction.parent &&
     p.source_commit_id === correction.commit && nativeSource(p))
   const redoCandidate = correction && session?.previews.find(p => p.id === correction.candidate &&
@@ -396,11 +397,27 @@ export function Conversation({
     open(parent)
     changeDraft(value => {
       if (value.attachments.some(item => item.checked)) return { ...value, correction: pin }
-      const existing = new Set(value.attachments.map(item => draftAttachment(item).id))
-      const recalled = original.filter(mark => !existing.has(draftAttachment(mark).id))
-      return { ...value, correction: pin, attachments: [...recalled, ...value.attachments] }
+      // Restore the original view and numbering, even when an unchecked chip
+      // shares its ID. Keep that draft chip for cancellation, never post both.
+      const ids = new Set(original.map(mark => draftAttachment(mark).id))
+      const displaced = value.attachments.filter(mark => ids.has(draftAttachment(mark).id))
+      const others = value.attachments.filter(mark => !ids.has(draftAttachment(mark).id))
+      return { ...value, correction: { ...pin, displaced }, attachments: [...original, ...others] }
     })
     composer.current?.focus({ preventScroll: true })
+  }
+
+  function cancelCorrection() {
+    changeDraft(value => {
+      const pin = value.correction
+      if (!pin || pin.restored !== correction?.restored || value.pending) return value
+      const previous = new Map(pin.displaced?.map(mark => [draftAttachment(mark).id, mark]))
+      return { ...value, correction: undefined, attachments: value.attachments.flatMap(mark => {
+        if (mark.version !== pin.restored) return [mark]
+        const before = previous.get(draftAttachment(mark).id)
+        return before ? [before] : []
+      }) }
+    })
   }
 
   function jump(message: Message) {
@@ -756,12 +773,14 @@ export function Conversation({
       </small>}
       {correction && <small className="compose-status" role="status">
         {redoCandidate && redoParent ? <>纠正修订 {redoCandidate.input_revision} · 从父版 {redoParent.input_revision} 重改，保留原候选。
-          随附原请求、标注引用和改动摘要。
+          原要求和改动摘要供参考。
+          {!draft.pending && (checked.length ? <>
+            {restoredCount > 0 && <>本次从原要求恢复 {restoredCount} 个标注。</>}
+            {checked.length > restoredCount && <>本次另行勾选 {checked.length - restoredCount} 个标注。</>}
+          </> : '本次未勾选标注。')}
           {!draft.pending && (!nativeBase || nativeBase.id !== redoParent.id) &&
             <button type="button" onClick={() => open(redoParent)}>回到父版</button>}</> : '无法核对纠偏版本。'}
-        {!draft.pending && <button type="button" onClick={() => changeDraft(value => ({ ...value,
-          correction: undefined, attachments: value.attachments.filter(mark => mark.version !== correction.restored)
-        }))}>取消纠偏</button>}
+        {!draft.pending && <button type="button" onClick={cancelCorrection}>取消纠偏</button>}
       </small>}
       {!chooseTarget && !sourceAsk && nativeBase && (!correction || nativeBase.id === correction.parent) && <small className="compose-status" data-native-base={nativeBase.id}>
         FreeCAD 修订 {nativeBase.input_revision} · {!refs
