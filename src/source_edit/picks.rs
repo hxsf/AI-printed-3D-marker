@@ -231,8 +231,8 @@ pub(super) fn contour(n: usize, source: &Value, index: &Value, parts: &[String])
     })
 }
 
-// Emit only directions in CAD axes. A camera pose, its target, a click or
-// a label must never leave the workbench as part of an observation.
+// Only derived directions and a verified, rounded mesh hit are available
+// through inspect_pick. Never copy the camera, raw click or annotation text.
 pub(super) fn view_hint(source: &Value) -> Result<Option<Value>> {
     let frame = match source["kind"].as_str() {
         Some("view_ink") => &source["frame"],
@@ -256,9 +256,20 @@ pub(super) fn view_hint(source: &Value) -> Result<Option<Value>> {
             "screen_up_xyz":xyz(&plane["vertical_axis"])?
         })));
     }
+    let mut hint = json!({});
+    if source["kind"] == "annotation"
+        && source["annotation"]["reference"]["kind"] == "face"
+        && let Some(hit) = source.get("display_hit")
+    {
+        hint["approx_mesh_hit"] = json!({
+            "point_mm":xyz(&hit["point_mm"])?.map(|v| (v * 100.).round() / 100.),
+            "triangle_normal_xyz":xyz(&hit["normal_xyz"])?.map(|v| (v * 10000.).round() / 10000.),
+            "hint_only":true
+        });
+    }
     let pose = &frame["pose"];
     if pose.is_null() {
-        return Ok(None);
+        return Ok(hint.get("approx_mesh_hit").is_some().then_some(hint));
     }
     // Orthographic OrbitControls uses world +Y up, which is CAD +Z.
     let [x, y, z] = xyz(&pose["position"])?;
@@ -266,10 +277,10 @@ pub(super) fn view_hint(source: &Value) -> Result<Option<Value>> {
     let dir = [a - x, z - c, b - y];
     let length = dir[0].hypot(dir[1]).hypot(dir[2]);
     if !length.is_finite() || length == 0. {
-        return Ok(None);
+        return Ok(hint.get("approx_mesh_hit").is_some().then_some(hint));
     }
     let [dx, dy, dz] = dir.map(|v| v / length);
-    let mut hint = json!({"view_direction_xyz":[dx,dy,dz]});
+    hint["view_direction_xyz"] = json!([dx, dy, dz]);
     let horizontal = dx.hypot(dy);
     if horizontal > 1e-10 {
         hint["screen_right_xyz"] = json!([dy / horizontal, -dx / horizontal, 0.]);

@@ -141,6 +141,15 @@ type Point = [f64; 3];
 struct ModelView {
     pose: Option<ModelCamera>,
     point: Option<Point>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mesh_hit: Option<MeshHit>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct MeshHit {
+    triangle: u32,
+    weights: Point,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -519,6 +528,70 @@ fn annotation(store: &Store, pid: &str, annotation_id: &str) -> Result<Value> {
     ).optional()?.ok_or_else(|| Error::reference("Annotation does not belong to the attachment preview"))
 }
 
+// cad_samples.mesh emits exactly the same triangles to GLB and STL. Resolve
+// the local index against the frozen face and read only that one STL record.
+// This recovers a display hint in CAD axes, never a BREP projection.
+fn display_hit(
+    store: &Store,
+    pid: &str,
+    reference: &Value,
+    hit: MeshHit,
+    point: Option<Point>,
+) -> Result<Value> {
+    let invalid = || Error::reference("Display hit does not match the selected preview face");
+    let point = point.ok_or_else(invalid)?;
+    if reference["kind"] != "face"
+        || !hit.weights.iter().all(|w| (-1e-7..=1.0000001).contains(w))
+        || (hit.weights.iter().sum::<f64>() - 1.).abs() > 1e-7
+    {
+        return Err(invalid());
+    }
+    let resolved = store.resolve_reference(pid, serde_json::from_value(reference.clone())?)?;
+    let row = &resolved["locator"];
+    let local = u64::from(hit.triangle);
+    if local >= row["triangle_count"].as_u64().ok_or_else(invalid)? {
+        return Err(invalid());
+    }
+    let start = row["stl_triangle_start"].as_u64().ok_or_else(invalid)?;
+    let offset = start
+        .checked_add(local)
+        .and_then(|n| n.checked_mul(50))
+        .and_then(|n| n.checked_add(85)) // SQLite substr is one-based, STL header is 84 bytes.
+        .ok_or_else(invalid)?;
+    let data: Vec<u8> = store.connection()?.query_row(
+        "SELECT substr(stl, ?2, 48) FROM previews WHERE id=?1",
+        params![pid, offset],
+        |r| r.get(0),
+    )?;
+    if data.len() != 48 {
+        return Err(invalid());
+    }
+    let mut values = [0.; 12];
+    for (v, bytes) in values.iter_mut().zip(data.chunks_exact(4)) {
+        *v = f32::from_le_bytes(bytes.try_into().map_err(|_| invalid())?) as f64;
+        if !v.is_finite() {
+            return Err(invalid());
+        }
+    }
+    let normal = [values[0], values[1], values[2]];
+    if (dot(normal, normal) - 1.).abs() > 1e-5 {
+        return Err(invalid());
+    }
+    let weights = hit.weights.map(|w| w.max(0.));
+    let sum = weights.iter().sum::<f64>();
+    let mut mm = [0.; 3];
+    for i in 0..3 {
+        let vertices = [values[3 + i], values[6 + i], values[9 + i]];
+        mm[i] = dot(weights, vertices) / sum;
+        // Allow float32 rounding between GLB metres and STL millimetres.
+        let scale = vertices.map(f64::abs).into_iter().fold(1., f64::max);
+        if (mm[i] - point[i]).abs() > 0.001 + 3e-7 * scale {
+            return Err(invalid());
+        }
+    }
+    Ok(json!({"point_mm":mm, "normal_xyz":normal}))
+}
+
 fn worker(worker: &Option<Arc<CadWorker>>) -> Result<&CadWorker> {
     worker
         .as_deref()
@@ -611,11 +684,25 @@ async fn freeze(
             annotation_id,
             view,
         } => {
-            let stored = {
-                let (pid, id) = (pid.clone(), annotation_id.clone());
-                run(store, move |store| annotation(store, &pid, &id)).await?
-            };
-            json!({"kind":"annotation", "annotation":stored, "view":view})
+            let (pid, id, hit, point) = (
+                pid.clone(),
+                annotation_id.clone(),
+                view.mesh_hit,
+                view.point,
+            );
+            let (stored, display) = run(store, move |store| {
+                let stored = annotation(store, &pid, &id)?;
+                let display = hit
+                    .map(|h| display_hit(store, &pid, &stored["reference"], h, point))
+                    .transpose()?;
+                Ok((stored, display))
+            })
+            .await?;
+            let mut source = json!({"kind":"annotation", "annotation":stored, "view":view});
+            if let Some(display) = display {
+                source["display_hit"] = display;
+            }
+            source
         }
         Source::EdgeLoop {
             loop_id,

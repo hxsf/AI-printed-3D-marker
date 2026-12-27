@@ -104,8 +104,14 @@ export function createModelPicker(data: ModelData, camera: OrthographicCamera) {
       }
     }
 
-    return { face, selection: face && kind && kind !== 'edge' && kind !== 'point'
-      ? makeSelection(face.object.userData.cad_reference, face.point, kind === 'part' ? 'part' : 'face') : null }
+    const selection = face && kind && kind !== 'edge' && kind !== 'point'
+      ? makeSelection(face.object.userData.cad_reference, face.point, kind === 'part' ? 'part' : 'face') : null
+    if (selection?.snap === 'face' && face.faceIndex != null && face.barycoord) {
+      const weights = face.barycoord.toArray()
+      if (weights.every(w => w >= -1e-7 && w <= 1 + 1e-7) && Math.abs(weights.reduce((a, b) => a + b) - 1) < 1e-7)
+        selection.mesh_hit = { triangle: face.faceIndex, weights }
+    }
+    return { face, selection }
   }
 
   return { pick, ray }

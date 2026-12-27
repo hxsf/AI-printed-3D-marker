@@ -9,6 +9,7 @@ import { packSectionMesh } from './meshSection'
 export interface Selection {
   reference: Reference
   point?: Point // CAD millimetres, Z-up
+  mesh_hit?: { triangle: number; weights: Point } // face-local triangle and barycentric weights
   snap?: SnapKind
 }
 

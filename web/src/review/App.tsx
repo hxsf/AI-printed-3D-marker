@@ -1120,7 +1120,9 @@ export function App() {
         annotation.reference.kind !== reference.kind || annotation.reference.entity_id !== reference.entity_id) {
       throw new Error('标注与所选几何不匹配。')
     }
-    const saved = existing ? annotationViews[existing.id] : { pose: stateFor(view).pose, point: selection.point }
+    const saved = existing ? annotationViews[existing.id] : {
+      pose: stateFor(view).pose, point: selection.point, mesh_hit: selection.mesh_hit,
+    }
     if (!existing && saved) {
       setAnnotationViews(state => ({ ...state, [annotation.id]: saved }))
       setAnnotationRevision(value => value + 1)
@@ -1280,7 +1282,7 @@ export function App() {
       resetExplosion(id)
       const saved = original ?? annotationViews[annotation.id]
       chooseOperation(id)
-      updateView(id, { loop: undefined, selection: { reference: annotation.reference, point: saved?.point },
+      updateView(id, { loop: undefined, selection: { reference: annotation.reference, point: saved?.point, mesh_hit: saved?.mesh_hit },
         annotationId: annotation.id, ...visibilityForReference(preview, id, [partOf(annotation.reference)]),
         ...(saved?.pose ? { pose: saved.pose } : {}) })
       void recordViewerAction(available, preview, { kind: 'annotation_selected', annotation_id: annotation.id })

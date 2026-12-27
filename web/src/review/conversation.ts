@@ -5,7 +5,7 @@ import { writeError, json, matchesCadReference, RequestError, sameIdentity } fro
 import type { Annotation, EditScope, Point, Preview, SessionReview } from './api'
 import type { EdgeLoop, ExactSection } from './cadReview'
 import type { PlaneBasis } from './cutPlanes'
-import type { CameraPose } from './modelData'
+import type { CameraPose, Selection } from './modelData'
 import type { SectionViewState } from './sectionDrawing'
 import { discardUpload, fcstdFile, fcstdType, fileProblem, freecadFile, sameFiles, uploadFile, validFile } from './messageFiles'
 import type { FileAction, FileReceipt } from './messageFiles'
@@ -13,7 +13,7 @@ import { useResource } from './useResource'
 import { useQuestionResume } from './useQuestionResume'
 import type { InkCapture, InkSource } from './ReviewInk'
 
-export interface ModelAttachmentView { pose?: CameraPose; point?: Point }
+export interface ModelAttachmentView { pose?: CameraPose; point?: Point; mesh_hit?: Selection['mesh_hit'] }
 
 export interface SectionFrameCapture {
   section_id: string
