@@ -1,6 +1,6 @@
 import { activeProvider, managedFileToken, revokeProvider } from './providerAccess'
 import { useEffect, useRef, useState } from 'react'
-import { usePreference } from '../workbench/preferences'
+import { useChatDrafts } from './chatDrafts'
 import { writeError, json, matchesCadReference, RequestError, sameIdentity } from './api'
 import type { Annotation, Point, Preview, SessionReview } from './api'
 import type { EdgeLoop, ExactSection } from './cadReview'
@@ -429,8 +429,7 @@ async function readHistory(sessionId: string, signal: AbortSignal, previous: Mes
 
 export function useConversation(session?: SessionReview, projectId?: string) {
   const sessionId = session?.id
-  // Retain browser drafts created before message submission was implemented.
-  const [drafts, setDrafts] = usePreference<Record<string, Draft>>('drafts-v1', {})
+  const { drafts, update: setDrafts, recoveries } = useChatDrafts(sessionId)
   const [received, setReceived] = useState<Record<string, Message[]>>({})
   const [activity, setActivity] = useState<Record<string, {
     sending?: boolean; checking?: boolean; notice?: string; error?: string
@@ -781,6 +780,6 @@ export function useConversation(session?: SessionReview, projectId?: string) {
   }
 
   return { draft, file, problem, selectFile, updateDraft, hasDraftAttachment,
-    messages, send, checkReceipt, abandonRetry, status, sourceAsk,
+    messages, send, checkReceipt, abandonRetry, status: { ...status, recoveries }, sourceAsk,
     historyError: history.error, retryHistory: history.retry }
 }

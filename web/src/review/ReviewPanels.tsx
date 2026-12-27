@@ -13,6 +13,7 @@ import type { FileAction, FileReceipt } from './messageFiles'
 import { addedPicks, answerProblem, attachmentLabel, canSend, canStartFile, draftAttachment,
   checkedReferences, messageLimit, recallPicks, savedPicksMatch } from './conversation'
 import type { Attachment, Draft, Message, SourceAsk, SourceContext } from './conversation'
+import type { SavedChat } from './chatDrafts'
 import { LiveReply, PreviewCard, SessionRun } from './ConversationCards'
 import type { LiveFeed } from './sessionStream'
 import { StepDownload } from './StepDownload'
@@ -292,7 +293,7 @@ export function Conversation({
   file?: File; fileError?: string; selectFile: (file?: File, checked?: boolean) => void
   messages: Message[]; send: (fileAction?: FileAction) => Promise<Message | undefined>
   checkReceipt: () => Promise<Message | undefined>; abandonRetry: () => void
-  status?: { sending?: boolean; checking?: boolean; notice?: string; error?: string }
+  status?: { sending?: boolean; checking?: boolean; notice?: string; error?: string; recoveries?: SavedChat[] }
   sourceAsk?: SourceAsk
   waitingForTarget?: boolean
   canChooseViewed?: boolean
@@ -752,6 +753,9 @@ export function Conversation({
       {limit && <small className="compose-status error-text" role="alert">{limit}</small>}
       {fileError && <small className="compose-status error-text" role="alert">{fileError}</small>}
       {status?.sending && <small className="compose-status" role="status">正在发送…</small>}
+      {!status?.sending && status?.recoveries?.map(item => <small key={item.key} className="compose-status">
+        <button type="button" onClick={item.restore}>取回本机草稿</button> {item.label}
+      </small>)}
       {status?.checking && <small className="compose-status" role="status">正在核对回执，不会重发…</small>}
       {status?.notice && <small className="compose-status" role="status">{status.notice}</small>}
       {status?.error && <small className="compose-status error-text" role="alert">
