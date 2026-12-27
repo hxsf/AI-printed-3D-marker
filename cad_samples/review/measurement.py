@@ -9,10 +9,15 @@ from OCP.BRepAdaptor import BRepAdaptor_Curve
 from OCP.BRepExtrema import BRepExtrema_DistShapeShape, BRepExtrema_IsInFace
 from OCP.GeomAbs import GeomAbs_Circle
 from OCP.Precision import Precision
+from OCP.Standard import Standard_Failure
 
 from ..snapshot import load_snapshot
 from .direction import PickUnresolved, closest_point
 from .references import lookup_element
+
+
+class MeasurementUnavailable(ValueError):
+    """The selected geometry is bound, but the solver gave no usable result."""
 
 
 def snap_anchor(element, reference, point):
@@ -70,14 +75,17 @@ def measure_gap_on_shape(manifest, index, shape, references):
         raise ValueError("Expected a millimetre snapshot")
     identity = manifest["identity"]
     left, right = (lookup_element(ref, identity, index, shape) for ref in references)
-    closest = BRepExtrema_DistShapeShape(left.wrapped, right.wrapped)
-    if not closest.IsDone() or closest.NbSolution() < 1:
-        raise ValueError("No closest pair on the selected CAD elements")
-    distance = closest.Value()
-    points = [cq.Vector(closest.PointOnShape1(1)).toTuple(), cq.Vector(closest.PointOnShape2(1)).toTuple()]
-    if (not math.isfinite(distance) or distance < 0
-            or not math.isclose(math.dist(*points), distance, abs_tol=Precision.Confusion_s(), rel_tol=1e-12)):
-        raise ValueError("Invalid CAD distance or closest pair")
+    try:
+        closest = BRepExtrema_DistShapeShape(left.wrapped, right.wrapped)
+        if not closest.IsDone() or closest.NbSolution() < 1:
+            raise MeasurementUnavailable("No closest pair on the selected CAD elements")
+        distance = closest.Value()
+        points = [cq.Vector(closest.PointOnShape1(1)).toTuple(), cq.Vector(closest.PointOnShape2(1)).toTuple()]
+        if (not math.isfinite(distance) or distance < 0
+                or not math.isclose(math.dist(*points), distance, abs_tol=Precision.Confusion_s(), rel_tol=1e-12)):
+            raise MeasurementUnavailable("Invalid CAD distance or closest pair")
+    except (Standard_Failure, RuntimeError) as error:
+        raise MeasurementUnavailable("Could not compute a closest pair") from error
     return {
         "schema": "cad-element-gap/v1",
         "status": "measured",
@@ -135,28 +143,31 @@ def interference_on_shape(manifest, index, shape, left, right):
     elif names != [part["tip"] for part in manifest["native"]["parts"]]:
         raise ValueError("Native part order does not match the archived geometry")
     solids = dict(zip(names, shape.Solids(), strict=True))
-    common = BRepAlgoAPI_Common(solids[left].wrapped, solids[right].wrapped)
-    if not common.IsDone() or common.Shape().IsNull():
-        raise ValueError("Could not intersect selected solids")
-    result = cq.Shape.cast(common.Shape())
-    if not result.isValid():
-        raise ValueError("Invalid intersection")
-    # Faces/edges at a shared boundary are not volumetric interference.
-    volumes = [solid.Volume() for solid in result.Solids()]
-    if any(not math.isfinite(v) or v <= 0 for v in volumes):
-        raise ValueError("Invalid common solid volume")
+    try:
+        common = BRepAlgoAPI_Common(solids[left].wrapped, solids[right].wrapped)
+        if not common.IsDone() or common.Shape().IsNull():
+            raise MeasurementUnavailable("Could not intersect selected solids")
+        result = cq.Shape.cast(common.Shape())
+        if not result.isValid():
+            raise MeasurementUnavailable("Invalid intersection")
+        # Faces/edges at a shared boundary are not volumetric interference.
+        volumes = [solid.Volume() for solid in result.Solids()]
+        if any(not math.isfinite(v) or v <= 0 for v in volumes):
+            raise MeasurementUnavailable("Invalid common solid volume")
+    except (Standard_Failure, RuntimeError) as error:
+        raise MeasurementUnavailable("Could not compute a common shape") from error
     # Contained solids overlap even if their boundary surfaces are far apart.
     gap = 0.0
     if not volumes:
         gap = None
+        # A missing optional closest pair does not invalidate an exact intersection.
         try:
             closest = BRepExtrema_DistShapeShape(solids[left].wrapped, solids[right].wrapped)
             if closest.IsDone() and closest.NbSolution() > 0:
                 distance = closest.Value()
                 if math.isfinite(distance) and distance >= 0:
                     gap = 0.0 if distance <= Precision.Confusion_s() else distance
-        except Exception:
-            # A failed OCCT distance query does not invalidate the exact intersection.
+        except (Standard_Failure, RuntimeError):
             gap = None
     return {
         "schema": "cad-part-interference/v1", "status": "measured",

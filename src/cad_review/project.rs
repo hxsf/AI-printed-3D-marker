@@ -17,6 +17,22 @@ use tokio::{
 
 const INPUT_LIMIT: usize = 16 * 1024 * 1024;
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoMeasurement {
+    status: String,
+    request_sha256: String,
+}
+
+// A query and its plan share the project Worker. A broken connection or
+// unverifiable result must stop the plan, unlike a bound solver refusal.
+fn project_fault(mut error: Error) -> Error {
+    if matches!(error.code, "cad_query_failed" | "cad_timeout") {
+        error.code = "project_query_interrupted";
+    }
+    error
+}
+
 impl CadWorker {
     pub(crate) async fn model_query(
         &self,
@@ -42,7 +58,8 @@ impl CadWorker {
             Ok::<_, Error>((job, line))
         })
         .await
-        .map_err(|_| worker_error())??;
+        .map_err(|_| project_fault(worker_error()))?
+        .map_err(project_fault)?;
 
         job.run_project(scope, line).await
     }
@@ -68,11 +85,13 @@ impl CadWorker {
             Ok::<_, Error>((job, line))
         })
         .await
-        .map_err(|_| worker_error())??;
+        .map_err(|_| worker_error())
+        .and_then(|result| result)
+        .map_err(|e| if in_project { project_fault(e) } else { e })?;
         match (scope, line) {
             (Some(scope), Some(line)) => job.run_project(scope, line).await,
             (None, None) => job.once(&self.python).await,
-            _ => Err(worker_error()),
+            _ => Err(project_fault(worker_error())),
         }
     }
 }
@@ -92,16 +111,25 @@ impl Job {
                 .await
         })
         .await
-        .map_err(|_| query_timeout())?
-        .map_err(|_| worker_error())?;
+        .map_err(|_| project_fault(query_timeout()))?
+        .map_err(|_| project_fault(worker_error()))?;
         if output.is_empty() || output.len() > OUTPUT_LIMIT {
+            return Err(project_fault(worker_error()));
+        }
+        if output.len() <= 160
+            && let Ok(reply) = serde_json::from_slice::<NoMeasurement>(&output)
+            && reply.status == "no_measurement"
+            && reply.request_sha256 == hash(&line)
+        {
+            // measurement::unavailable turns this into ok:false. There is
+            // no measurement to persist, publish, or use as geometry.
             return Err(worker_error());
         }
         let path = self.scratch.path().join("stdout.json");
         tokio::task::spawn_blocking(move || fs::write(path, output))
             .await
-            .map_err(|_| worker_error())??;
-        self.complete(true).await
+            .map_err(|_| project_fault(worker_error()))??;
+        self.complete(true).await.map_err(project_fault)
     }
 
     fn project_request(&self, manifest_sha256: &str) -> Result<Vec<u8>> {

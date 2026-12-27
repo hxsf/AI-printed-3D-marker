@@ -11,7 +11,7 @@ import cadquery as cq
 
 # python -I excludes the working directory. Import only the packaged CAD code.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from cad_samples.review.measurement import interference_on_shape, measure_gap_on_shape
+from cad_samples.review.measurement import MeasurementUnavailable, interference_on_shape, measure_gap_on_shape
 from cad_samples.snapshot import part_ids_for_shape
 
 
@@ -45,7 +45,13 @@ if __name__ == "__main__":
     line = sys.stdin.buffer.readline(16 * 1024 * 1024 + 1)
     if not line.endswith(b"\n") or len(line) > 16 * 1024 * 1024:
         raise SystemExit(1)
-    result = json.dumps(query(json.loads(line)), allow_nan=False, separators=(",", ":")).encode()
+    try:
+        reply = query(json.loads(line))
+    except MeasurementUnavailable:
+        # Only an explicit solver miss may keep this project's plan alive.
+        # Bind it to the exact frozen request without echoing geometry or logs.
+        reply = {"status": "no_measurement", "request_sha256": hashlib.sha256(line).hexdigest()}
+    result = json.dumps(reply, allow_nan=False, separators=(",", ":")).encode()
     if len(result) > 4 * 1024 * 1024:
         raise SystemExit(1)
     sys.stdout.buffer.write(result)
