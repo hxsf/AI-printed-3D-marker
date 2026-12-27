@@ -335,6 +335,7 @@ impl ReviewGrant {
             candidate: Some(&candidate),
             live: &live,
             work: &work,
+            reads: Default::default(),
             inspections: Default::default(),
             measurements: Default::default(),
             permitted: Default::default(),

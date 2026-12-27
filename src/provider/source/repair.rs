@@ -2,7 +2,7 @@
 //! and edits. Failed geometry and stale read permissions never enter an archive.
 use super::{
     Host, MAX_REPLACEMENTS, Outcome, Picks, Project, ReviewGrant, Task, Turn, Work, authorized,
-    native_window, progress, review::Completion,
+    progress, review::Completion, windows::native_window,
 };
 use crate::{
     snapshot::hash,
@@ -264,12 +264,13 @@ impl DraftError {
         // A failed boolean/recompute often has no Python frame. Don't guess a
         // line. Even a real frame is a location hint, not the repair scope.
         if let Some(line) = self.line.map(NonZeroUsize::get)
-            && let Ok(Some((_, _, text))) = native_window(source, line, line, "")
+            && let Ok(Some(mut read)) = native_window(source, line, line, "", 0)
+            && let Some(text) = read["lines"].as_str()
             && !text.trim().is_empty()
             && text.trim() != source.trim()
         {
-            input["read"] =
-                json!({"path":ENTRYPOINT,"first_line":line,"last_line":line,"lines":text});
+            read["path"] = json!(ENTRYPOINT);
+            input["read"] = read;
         }
         if let Some(edit) = patch {
             if let Some(intent) = SourceGoal::read(&edit.goal).and_then(|g| g.model_intent) {
@@ -393,6 +394,7 @@ impl DraftError {
             cad: None,
             candidate: None,
             work: &work,
+            reads: Default::default(),
             inspections: Default::default(),
             measurements: Default::default(),
             permitted: Default::default(),

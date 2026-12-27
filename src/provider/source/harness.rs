@@ -4,6 +4,7 @@
 use super::{
     CadWorker, INVALID, Outcome, RECENT_MEASUREMENTS, RESTART, Selection, SourceObservation, Store,
     Turn, Wire, Work, hash, measurement, progress, propose, store, transport, transport_message,
+    windows,
 };
 use crate::project_runtime::{Operation, Scope};
 use serde::{Deserialize, Serialize};
@@ -31,11 +32,7 @@ pub(super) enum Request {
     InspectModel,
     InspectPart(usize),
     Inspect(usize),
-    Read {
-        path: String,
-        first_line: usize,
-        last_line: usize,
-    },
+    Read(windows::Read),
     Gap([usize; 2]),
     Interference([String; 2]),
 }
@@ -61,6 +58,7 @@ pub(super) struct Host<'a> {
     pub work: &'a Work,
     pub candidate: Option<&'a super::review::Candidate>,
     // Keep the exact receipts returned by this host, not model paraphrases.
+    pub reads: std::sync::Mutex<Value>,
     pub inspections: std::sync::Mutex<Value>,
     pub measurements: std::sync::Mutex<Vec<Value>>,
     // A project worker cannot submit a decision without authorization.
@@ -179,18 +177,16 @@ impl Host<'_> {
                         receipt.clone();
                     return Ok(receipt);
                 }
-                Request::Read {
-                    path,
-                    first_line,
-                    last_line,
-                } => {
-                    let file = project()?.files.get(path).ok_or(INVALID)?;
-                    if *first_line == 0
-                        || last_line < first_line
-                        || *last_line > file.lines().count()
-                    {
-                        return Err(INVALID);
+                Request::Read(request) => {
+                    let project = project()?;
+                    let read = request.select(project);
+                    if read["ok"] == false {
+                        return Ok(read);
                     }
+                    let path = read["path"].as_str().ok_or(INVALID)?;
+                    let file = project.files.get(path).ok_or(INVALID)?;
+                    let first_line = read["first_line"].as_u64().ok_or(INVALID)? as usize;
+                    let last_line = read["last_line"].as_u64().ok_or(INVALID)? as usize;
                     progress(
                         &db,
                         self.row,
@@ -205,14 +201,15 @@ impl Host<'_> {
                             }
                         ),
                         SourceObservation::ReadSource {
-                            path: path.clone(),
-                            first_line: *first_line,
-                            last_line: *last_line,
+                            path: path.into(),
+                            first_line,
+                            last_line,
                             sha256: hash(file.as_bytes()),
                         },
                     )
                     .map_err(|_| RESTART)?;
-                    return Ok(Value::Null);
+                    windows::remember(&mut self.reads.lock().unwrap(), read.clone());
+                    return Ok(read);
                 }
                 _ => {}
             }
@@ -258,6 +255,23 @@ impl Host<'_> {
         &self,
         scope: Option<&Scope>,
     ) -> std::result::Result<Outcome, String> {
+        *self.reads.lock().unwrap() = windows::seed(&self.work.input);
+        let mut outcome = self.execute_plan(scope).await?;
+        let reads = self.reads.lock().unwrap();
+        match &mut outcome {
+            Outcome::Ask(_, resume) => windows::save(&reads, resume)?,
+            Outcome::Build { edit, .. } => {
+                let project = self.work.project.as_ref().ok_or(INVALID)?;
+                if !windows::permits(&reads, project, edit) {
+                    return Err(INVALID.into());
+                }
+            }
+            _ => {}
+        }
+        Ok(outcome)
+    }
+
+    async fn execute_plan(&self, scope: Option<&Scope>) -> std::result::Result<Outcome, String> {
         let Some(scope) = scope else {
             return propose(&Worker::Local(self), self.work)
                 .await

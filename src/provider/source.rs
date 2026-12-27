@@ -25,6 +25,7 @@ use harness::{Host, Request, Worker};
 mod measurement;
 mod repair;
 mod review;
+mod windows;
 use repair::RepairGrant;
 pub(crate) use repair::{DraftError, RepairDecision, repair_failed};
 pub(crate) use review::{Decision, ReviewGrant, Subject};
@@ -302,65 +303,6 @@ fn project(store: &Store, row: &Value, goal: &SourceGoal) -> Result<Project> {
     })
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Read {
-    path: Option<String>,
-    first_line: usize,
-    last_line: usize,
-    #[serde(default)]
-    find: String,
-}
-
-// A long native file still costs at most one small window per read. Locate
-// literals locally on the already verified Git bytes. Never interpret a regex,
-// send an index of the project or expose a partial UTF-8 line for patching.
-fn native_window(
-    file: &str,
-    first: usize,
-    last: usize,
-    find: &str,
-) -> std::result::Result<Option<(usize, usize, String)>, &'static str> {
-    if first == 0
-        || last < first
-        || find.len() > 96
-        || find.contains(['\r', '\n'])
-        || (find.is_empty() && last - first >= 64)
-    {
-        return Err(INVALID);
-    }
-    // Retain CRLF verbatim inside a multi-line replacement.
-    let rows: Vec<_> = file.split_terminator('\n').collect();
-    let end = last.min(rows.len());
-    let start = first - 1;
-    if start >= end {
-        return Ok(None);
-    }
-    let Some(offset) = rows[start..end].iter().position(|line| line.contains(find)) else {
-        return Ok(None);
-    };
-    let hit = start + offset;
-    let mut from = hit;
-    let mut to = hit + 1;
-    let mut remaining = 4096usize.checked_sub(rows[hit].len()).ok_or(INVALID)?;
-    if !find.is_empty() {
-        while from > start && hit - from < 4 && rows[from - 1].len() < remaining {
-            from -= 1;
-            remaining -= rows[from].len() + 1;
-        }
-    }
-    let stop = if find.is_empty() {
-        end
-    } else {
-        end.min(hit + 9)
-    };
-    while to < stop && rows[to].len() < remaining {
-        remaining -= rows[to].len() + 1;
-        to += 1;
-    }
-    Ok(Some((from + 1, to, rows[from..to].join("\n"))))
-}
-
 // Serialize the tool fields from the same type that decodes the call.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -387,22 +329,10 @@ struct EditPatch {
 // Never concatenate disjoint excerpts into a fictitious source fragment.
 fn checked_patch(
     input: &Value,
-    files: &BTreeMap<String, String>,
+    project: &Project,
     mut changes: Vec<Replacement>,
 ) -> Option<SourceEdit> {
     let path = input["read"]["path"].as_str()?;
-    if !(1..=MAX_REPLACEMENTS).contains(&changes.len())
-        || changes.iter().any(|change| {
-            !["read", "earlier_read"].iter().any(|&key| {
-                input[key]["path"] == path
-                    && input[key]["lines"]
-                        .as_str()
-                        .is_some_and(|lines| lines.contains(&change.before))
-            })
-        })
-    {
-        return None;
-    }
     let edit = if changes.len() == 1 {
         let Replacement { before, after } = changes.pop()?;
         SourceEdit::Replace {
@@ -416,9 +346,7 @@ fn checked_patch(
             changes,
         }
     };
-    crate::source_edit::validate_edit(&edit).ok()?;
-    edit.apply(Some(files.get(path)?)).ok()?;
-    Some(edit)
+    windows::permits(input, project, &edit).then_some(edit)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -586,6 +514,7 @@ fn prepare(
         input["can_measure"] = json!(true);
     }
     let turn = dialogue::open(store, row, selected, &mut input)?;
+    windows::restore(&project, &mut input)?;
     // A question can have been asked on a transient first draft. Once saved,
     // the inventory describes an archived model with its normal edit scope.
     if input.get("model").is_some() {
@@ -613,9 +542,6 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
     let root = matches!(work.task, Task::Create);
     let source = work.project.as_ref();
     let freecad = source.is_some_and(|p| p.native_parameters.is_some());
-    if let Some(project) = source {
-        dialogue::restore_reads(project, &mut input)?;
-    }
     let reviewing = matches!(work.task, Task::Review | Task::Repair { .. });
     // All phases share the same dialogue. Only a completed call of an
     // offered tool gets feedback. Transport and authority checks still fail closed.
@@ -813,51 +739,18 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                 }
             }
             "read_source" if !files.is_empty() => {
-                let Ok(Read {
-                    path,
-                    first_line,
-                    last_line,
-                    find,
-                }) = serde_json::from_str::<Read>(&arguments)
-                else {
+                let Ok(request) = serde_json::from_str::<windows::Read>(&arguments) else {
                     input["error"] = json!({"tool":tool,"ok":false,"code":"invalid_arguments",
-                        "retry":"Use integer first_line and last_line, and only fields in the tool definition."});
-                    continue;
-                };
-                let path = path.or_else(|| (files.len() == 1).then(|| "model.py".into()));
-                let Some((path, file)) = path.and_then(|path| files.get_key_value(&path)) else {
-                    input["error"] = json!({"tool":tool,"ok":false,"code":"unknown_file",
-                        "retry":"Read a path from files. Omit path if there is just one file."});
+                        "retry":"Use integer line numbers and only the listed fields."});
                     continue;
                 };
                 worker.publish("running", "", Some(&tool))?;
-                let window = if freecad && path == "model.py" {
-                    native_window(file, first_line, last_line, &find)
-                } else if find.is_empty() {
-                    read_excerpt(file, first_line, last_line)
-                        .map(|(lines, end)| Some((first_line, end, lines)))
-                        .map_err(|_| INVALID)
+                let read = worker.call(Request::Read(request)).await?;
+                if read["ok"] == false {
+                    input["error"] = read;
                 } else {
-                    Err(INVALID)
-                };
-                let Ok(Some((first_line, end, lines))) = window else {
-                    // A miss supplies no new bytes. Previously verified windows
-                    // remain valid on this exact draft until it changes.
-                    input["error"] = if window.is_err() {
-                        json!({"tool":tool,"ok":false,"code":"invalid_range","retry":"Use a shorter range of 1–64 lines or a shorter search."})
-                    } else {
-                        json!({"tool":tool,"ok":false,"code":"not_found","retry":"Change the literal or line range."})
-                    };
-                    continue;
-                };
-                worker
-                    .call(Request::Read {
-                        path: path.clone(),
-                        first_line,
-                        last_line: end,
-                    })
-                    .await?;
-                dialogue::remember_read(project, &mut input, path, first_line, end, &lines);
+                    windows::remember(&mut input, read);
+                }
             }
             "patch_and_build" => {
                 let Ok(EditPatch {
@@ -879,9 +772,9 @@ async fn propose(worker: &Worker<'_>, work: &Work) -> std::result::Result<Outcom
                         "retry":"Use a pick on the requested part, or clarify the target."});
                     continue;
                 }
-                let Some(edit) = checked_patch(&input, files, changes) else {
+                let Some(edit) = checked_patch(&input, project, changes) else {
                     input["error"] = json!({"tool":tool,"ok":false,"code":"patch_conflict",
-                        "retry":"Quote unique non-overlapping fragments from the visible reads. All changes use the original file."});
+                        "retry":"Use unique, disjoint quotes, each inside one visible read. Check the UTF-8 size limits."});
                     continue;
                 };
                 if let Task::Repair {
@@ -950,6 +843,7 @@ pub(crate) async fn plan(
                 cad: cad.as_deref(),
                 candidate: None,
                 work: &work,
+                reads: Default::default(),
                 inspections: Default::default(),
                 measurements: Default::default(),
                 permitted: Default::default(),

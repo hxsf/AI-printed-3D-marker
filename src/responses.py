@@ -84,7 +84,11 @@ def source_request(data, freecad):
         description = "Read source on this revision. Lines start at 1, inclusive, up to 64."
         if freecad:
             fields["find"] = dict(type="string", description="Empty for lines. In model.py, search a literal up to 96 bytes.")
-            description += " For search use 1..model_lines. Returns nearby lines, up to 4 KiB."
+            description += (" For search use 1..model_lines. Up to 4 KiB per read. "
+                            "Byte offsets are absolute UTF-8, zero-based, end exclusive.")
+            if "next_byte" in data.get("read", {}):
+                fields["start_byte"] = dict(type="integer", minimum=0,
+                    description="0 to start. Same arguments with read.next_byte for next match or next chunk.")
         tools.append(dict(type="function", name="read_source", strict=True,
                           description=description, parameters=obj(**fields)))
     if picks:
@@ -131,7 +135,9 @@ def source_request(data, freecad):
         tools.append(dict(type="function", name="patch_and_build", strict=True,
                           description=("Build a draft and return its geometry. Each before must be unique, exact and non-overlapping "
                                        "in the unchanged file. Quote from read.lines" +
-                                       (" or earlier_read.lines." if "earlier_read" in data else ".")),
+                                       (" or one earlier_reads[].lines." if "earlier_reads" in data else ".") +
+                                       " Combined before+after up to 64 KiB UTF-8." +
+                                       (" Keep model.py within 64 KiB." if freecad else "")),
                           parameters=obj(**fields)))
     if freecad:
         tools.extend(native_help(data))

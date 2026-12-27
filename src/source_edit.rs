@@ -18,7 +18,9 @@ use std::{
 };
 
 pub(crate) const MAX_SOURCE_BYTES: usize = 512 * 1024;
-pub const MAX_REPLACEMENTS: usize = 4;
+// Each quote requires a uniqueness scan of the same frozen file. At the
+// project cap, 64 quotes bound one pass to 32 MiB of source searches.
+pub const MAX_REPLACEMENTS: usize = 64;
 pub const COMMAND: &str = "edit_cad_source";
 pub const WORKFLOW: &str = "cad-source-edit/v1";
 
@@ -86,7 +88,7 @@ impl SourceEdit {
         }
     }
 
-    fn fragments(&self) -> Result<Vec<(&str, &str)>> {
+    pub(crate) fn fragments(&self) -> Result<Vec<(&str, &str)>> {
         let parts = match self {
             Self::Replace { before, after, .. } => vec![(before.as_str(), after.as_str())],
             Self::ReplaceMany { changes, .. }
@@ -98,9 +100,9 @@ impl SourceEdit {
                     .collect()
             }
             _ => {
-                return Err(Error::invalid(
-                    "Use one replacement or a group of 2–4 replacements",
-                ));
+                return Err(Error::invalid(format!(
+                    "Use one replacement or a group of 2–{MAX_REPLACEMENTS} replacements"
+                )));
             }
         };
         if parts
