@@ -1,5 +1,5 @@
 //! Single-use conversation files. Staging or sending bytes never starts CAD.
-//! Only an explicit authorized action may build model.py or inspect a saved FCStd.
+//! Only an explicit authorized action may build a FreeCAD .py or inspect a saved FCStd.
 use crate::{
     api::{no_store, run},
     conversation::{FileAction, session_exists},
@@ -165,7 +165,7 @@ fn receipt(row: &Row<'_>) -> rusqlite::Result<FileReceipt> {
         sha256: row.get(3)?,
         byte_length: row.get(4)?,
         media_type: match display_name.as_deref() {
-            Some(ENTRYPOINT) => PYTHON,
+            Some(name) if name.to_ascii_lowercase().ends_with(".py") => PYTHON,
             Some(name) if name.to_ascii_lowercase().ends_with(".fcstd") => FCSTD,
             _ => "model/step",
         }
@@ -190,12 +190,10 @@ fn display_name(req: &Request, media: &str) -> Option<String> {
         return None;
     }
     let name = String::from_utf8(STANDARD.decode(encoded).ok()?).ok()?;
-    if media == PYTHON {
-        return (name == ENTRYPOINT).then_some(name);
-    }
     let (stem, ext) = name.rsplit_once('.')?;
     if stem.trim_matches([' ', '.']).is_empty()
         || !match media {
+            PYTHON => ext.eq_ignore_ascii_case("py"),
             FCSTD => ext.eq_ignore_ascii_case("fcstd"),
             _ => ext.eq_ignore_ascii_case("step") || ext.eq_ignore_ascii_case("stp"),
         }
@@ -252,7 +250,7 @@ async fn stage(
             || req.headers().get_all(header::CONTENT_TYPE).iter().count() != 1
         {
             return Err(Error::invalid(
-                "请选择未编码的单个 model.py 或 FCStd 文件。",
+                "请选择文件名有效的单个 .py 或 FCStd 原文件。",
             ));
         }
     }
@@ -277,7 +275,7 @@ async fn stage(
             if media == FCSTD {
                 Error::new(413, "file_too_large", "FCStd 文件不能超过 1 MiB。")
             } else {
-                Error::new(413, "source_too_large", "model.py 不能超过 64 KiB。")
+                Error::new(413, "source_too_large", "FreeCAD 源文件不能超过 64 KiB。")
             }
         })?
     } else {
@@ -317,11 +315,12 @@ async fn stage(
                 tx.commit()?;
                 return Err(Error::new(410, "file_gone", "Use a new upload ID"));
             };
-            if saved.sha256 != digest || saved.byte_length != data.len() || saved.media_type != media {
+            if saved.sha256 != digest || saved.byte_length != data.len() || saved.media_type != media
+                || (media == PYTHON && saved.display_name != name) {
                 return Err(Error::new(
                     409,
                     "submission_conflict",
-                    "File ID already used with different bytes",
+                    "File ID already used with different content or metadata",
                 ));
             }
             tx.commit()?;
@@ -464,12 +463,11 @@ impl FileReceipt {
             {
                 Ok(BoundFile::FrozenFcstd)
             }
-            FileAction::BuildFreecad
-                if self.media_type == PYTHON
-                    && self.display_name.as_deref() == Some(ENTRYPOINT) =>
-            {
+            // bind() checked this exact receipt against the stored .py. Its
+            // display name never becomes a filesystem path or a runner command.
+            FileAction::BuildFreecad if self.media_type == PYTHON => {
                 let invalid =
-                    || Error::invalid("请选择 UTF-8 格式的 FreeCAD model.py（最多 64 KiB）。");
+                    || Error::invalid("请选择 UTF-8 格式的 FreeCAD .py 源文件（最多 64 KiB）。");
                 ManagedRoot::new(
                     SourceEngine::Freecad,
                     String::from_utf8(data).map_err(|_| invalid())?,
@@ -478,7 +476,7 @@ impl FileReceipt {
                 .ok_or_else(invalid)
             }
             _ => Err(Error::invalid(
-                "文件类型与操作不符，请选择原生 FCStd 工程或 model.py 源文件。",
+                "文件类型与操作不符，请选择原生 FCStd 工程或 .py 源文件。",
             )),
         }
     }

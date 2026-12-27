@@ -13,7 +13,8 @@ export interface FileReceipt {
 export const fcstdType = 'application/x-extension-fcstd'
 export const fcstdFile = (file?: File) => !!file && /\.fcstd$/i.test(file.name)
 export type FileAction = 'build_freecad' | 'import_fcstd'
-export const freecadFile = (file?: File) => file?.name === 'model.py'
+const pythonName = (name = '') => /\.py$/i.test(name) && /[^. ]/.test(name.slice(0, -3))
+export const freecadFile = (file?: File) => pythonName(file?.name)
 const sourceLimit = 64 * 1024
 const limit = 1024 * 1024
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
@@ -23,16 +24,16 @@ const path = (session: string, id: string) =>
 export function fileProblem(file?: File) {
   if (!file) return '文件未保留，请重新选择或移除。'
   if (!file.size) return '文件为空，请重新选择。'
-  if (freecadFile(file)) return file.size > sourceLimit ? 'FreeCAD model.py 不能超过 64 KiB。' : undefined
-  if (!fcstdFile(file) && !/\.(step|stp)$/i.test(file.name)) return '请选择 STEP、FCStd 或受管 FreeCAD 的 model.py。'
+  if (freecadFile(file)) return file.size > sourceLimit ? 'FreeCAD 源文件不能超过 64 KiB。' : undefined
+  if (!fcstdFile(file) && !/\.(step|stp)$/i.test(file.name)) return '请选择 STEP、FCStd 或 FreeCAD 的 .py 源文件。'
   if (file.size > limit) return `文件超过 ${limit / 1024 / 1024} MiB，请重新选择。`
 }
 
 export function validFile(file: FileReceipt, session: string) {
   return file.session_id === session && uuid.test(file.file_id) && uuid.test(file.version) &&
     (file.media_type === fcstdType ? !!file.display_name && /\.fcstd$/i.test(file.display_name)
-      : file.media_type === 'model/step' ? file.display_name !== 'model.py' && !/\.fcstd$/i.test(file.display_name ?? '')
-      : file.media_type === 'text/x-python' && file.display_name === 'model.py' && file.byte_length <= sourceLimit) &&
+      : file.media_type === 'model/step' ? !/\.(?:py|fcstd)$/i.test(file.display_name ?? '')
+      : file.media_type === 'text/x-python' && pythonName(file.display_name) && file.byte_length <= sourceLimit) &&
     Number.isInteger(file.byte_length) && file.byte_length > 0 &&
     file.byte_length <= limit && /^[a-f0-9]{64}$/.test(file.sha256)
 }
@@ -72,6 +73,7 @@ export async function uploadFile(session: string, id: string, file: File, access
   }
   const saved: FileReceipt = await response.json()
   if (!validFile(saved, session) || saved.media_type !== type || saved.file_id !== id || saved.sha256 !== sha ||
+      (type === 'text/x-python' && saved.display_name !== file.name) ||
       saved.byte_length !== file.size || bytes.byteLength !== file.size) throw new Error('文件回执与本次选择不符。')
   return saved
 }

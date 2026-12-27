@@ -110,7 +110,7 @@ flowchart LR
     Ask -->|过期或换版| Halt["保留草稿，回到原版或另发要求"]
     SourceStart["同项目明确选择受管源码归档"] -->|新会话只登记来源| SourcePin["预览、Git 提交、清单与源码摘要"]
     SourcePin -->|用户确认构建，事务内复核| Upload
-    Upload["无模型的空闲会话明确导入 model.py"] -->|冻结原始源码| Writer
+    Upload["无模型的空闲会话明确导入 .py · 固定入口 model.py"] -->|冻结原始源码| Writer
     Root -->|冻结首件源码| Writer["协调器在独立目录准备首件源码"]
     Writer -->|返回准备好的源码| V
     U["用户选择归档父版和标注"] --> A["API 冻结基准、commit 和输入修订"]

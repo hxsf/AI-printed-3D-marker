@@ -606,7 +606,7 @@ export function Conversation({
               replyingTo: message.trim() && !draft.pending ? sourceAsk?.id : undefined }))
           }}/>
         <input hidden ref={picker} type="file" accept={managedFiles ? '.step,.stp,.py,.FCStd' : '.step,.stp'}
-          aria-label={managedFiles ? '选择 STEP、FCStd 或 FreeCAD model.py' : '选择 STEP 文件'}
+          aria-label={managedFiles ? '选择 STEP、FCStd 或 FreeCAD .py 源文件' : '选择 STEP 文件'}
           onChange={event => {
             const picked = event.currentTarget.files?.[0]
             event.currentTarget.value = ''
@@ -636,7 +636,7 @@ export function Conversation({
               {frozenFile ? '只读导入 FCStd' : '构建 FreeCAD 首版'}</button>
             {checked.length ? '请先取消勾选标注。'
               : frozenFile ? '仅读取已保存的实体，不运行宏。普通发送仅保存附件。'
-              : '隔离执行原文件，不发给模型。普通发送仅保存附件。'}
+              : '将所选文件作为 model.py 隔离执行，保留附件原名。普通发送不执行源码。'}
             {draft.message && '导入或构建时保留草稿，不发送文字。'}
           </>}
       </small>}

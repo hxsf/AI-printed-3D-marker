@@ -318,7 +318,7 @@ curl -fsS "$API/v1/attempts/$ATTEMPT/previews/$PREVIEW_B/supplements" \
 
 仅在归档的 `parameters.boxes` 含所有工件且所选标注均指向同一件时，模型可提交单项数值变更。每件提供 `Length`、`Width`、`Height`、`xyz_mm`，单位均为毫米。成功子版使用 `model.FCStd`，清单 `box_edit` 记录 CAD 父版、父档摘要、工件、字段和前后值。没有源码提交或补丁执行权限。
 
-**明确从文件构建首版**。仅本机受管模式可在同一 PUT 上传 `text/x-python`，必须提供单个 `X-File-Name-Base64` 表示精确名称 `model.py`、正文摘要以及 `X-Workbench-Access`。最多 64 KiB（65,536 字节），不接受内容编码。不同类型不可复用同一文件 ID。暂存和普通消息不会执行附件。
+**明确从文件构建首版**。仅本机受管模式可在同一 PUT 上传 `text/x-python`，必须提供单个 `X-File-Name-Base64` 表示合法的单个 `.py` 文件名、正文摘要以及 `X-Workbench-Access`。附件保留原名，运行入口固定为 `model.py`，原名不作执行路径。最多 64 KiB（65,536 字节），不接受内容编码。不同类型不可复用同一文件 ID。暂存和普通消息不会执行附件。
 
 构建时在消息 POST 仅用工作台口令授权，不传模型版本。提交 `file_action: "build_freecad"`、单个完整文件回执、`attachments: []` 和 `source_context: {"base_preview_id":null,"source_commit_id":null,"expected_input_revision":0}`。示例中的 0 表示初始修订。纯对话、失败或取消后仍可从文件开始，填实际的当前输入修订。会话须无模型、无其他保留起点且没有进行中的任务。文件动作的消息只含操作说明。输入框原有文字留在本地，待用户确认后再发送。事务内核对回执和原始字节并冻结 UTF-8 源码。新消息返回 201，`source_dispatch.decision` 为 `freecad_file`，后续按 `attempt_id` 查看构建结果。同提交同载荷重试返回 200，不再次启动构建。
 

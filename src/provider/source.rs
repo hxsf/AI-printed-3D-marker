@@ -55,7 +55,7 @@ pub(crate) fn authorized(db: &Connection, id: &str, row: &Value) -> bool {
                     (json_extract(i.outcome,'$.decision')='freecad_file' AND ?5='freecad'
                      AND EXISTS(SELECT 1 FROM conversation_files f
                        WHERE f.session_id=m.session_id AND f.submission_id=m.submission_id
-                         AND f.display_name='model.py' AND f.content=CAST(?6 AS BLOB))))
+                         AND lower(substr(f.display_name,-3))='.py' AND f.content=CAST(?6 AS BLOB))))
                AND json_extract(i.outcome,'$.attempt_id')=?1
                AND json_type(i.context,'$.base_preview_id')='null'
                AND json_type(i.context,'$.source_commit_id')='null'
