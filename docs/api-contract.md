@@ -330,7 +330,7 @@ curl -fsS "$API/v1/attempts/$ATTEMPT/previews/$PREVIEW_B/supplements" \
 
 | `source.kind` | 输入与冻结记录 |
 | --- | --- |
-| `annotation` | 提交 `annotation_id` 和可选 `view`（原模型相机 `pose` 与拾取点 `point`）。API 在该版标注中查找，回执含原标注文字和几何引用。 |
+| `annotation` | 提交 `annotation_id` 和可选 `view`（原模型相机 `pose` 与拾取点 `point`）。面标注可附 `view.mesh_hit`，其中 `triangle` 为面内三角形编号，`weights` 为三个重心权重。API 在该版查找标注并按归档网格复算命中，回执含原标注文字和几何引用。有效命中另附 `display_hit`，只供定位。 |
 | `edge_loop` | 提交 `loop_id`、该环的一条 API `edge_id`（`part_id/element_id`）和可选模型 `view`。API 重新解析 CAD 环候选，冻结匹配候选的完整引用。 |
 | `section_contour` | 提交 `section_id`、`revision`、`name`、`plane`、`view`、`brep_sha256`、`edge_ordinal`。平面由模型坐标原点、单位法向和显示 U/V 轴组成，`view` 保存平移、缩放与翻向。API 按冻结平面重新验证截线 BREP 摘要和曲线序号，保存原截线显示数据供历史回放。可选的 `endpoint: "start" \| "end"` 引用同一条非闭合截线的内核端点，省略时继续引用整段截线。 |
 | `view_ink` | `drawing` 为 `lasso` 或 `brush`。 `points` 为原画幅左上到右下的归一化 XY 点列，最多 1024 点。 `aspect` 为捕获时的宽高比。 `frame.kind = "model"` 提交 `pose` 和同版 `glb_sha256`。捕获时有隐藏零件可提交 `hidden_parts`，每个 ID 需来自该预览已校验的零件清单。历史回放沿用捕获时的显隐。 `frame.kind = "section"` 提交 `section_id`、`revision`、`name`、`plane`、`view` 和 `brep_sha256`。API 核对冻结 GLB 或重新验证同切面摘要，并随消息保存剖面显示数据。文字与箭头字段见下文。 |
@@ -391,13 +391,13 @@ API 冻结 `managed-source-root/v1` 检查点，协调 Agent 在本次尝试目�
 
 原生 FreeCAD 隔离进程的诊断只接受不超过 128 字节的结构化回执。模型输入 `build_error` 含类别、阶段及可核对的位置。模型沿用 `read_source`、`patch_and_build`、`ask` 与普通回复，失败草稿禁用几何工具。只有有效构建可产生预览。补丁按已读片段定位，续改时还核对上一补丁的写入范围。[工具与诊断](agent-tools.md)
 
-受管源码的 `patch_and_build` 接受 1–4 处同一文件的精确替换。构建后，项目 Worker 可继续观察已校验草稿并提出下一次修改。期间采用同一尝试、输入修订和原始父版。仅最终结果写入 `previews` 和源码提交。模型正文在 `progress` 的 `stage=model_reply`、`build_review=reply`，复核调用中断时标记 `build_review=incomplete`。`GET /v1/attempts/{id}` 与 `review-history` 都将绑定到同会话、同尝试、同修订及归档预览的复核结果投影到 `attempt.build_review`。字段缺失时不可推断模型已确认。`state=completed` 只表示执行已结束，模型复核中断时 `attempt_finished.outcome=review_incomplete`。如果后续修改未能通过，`build_review=draft` 标出本轮保留的最近有效稿，`draft` 为该稿序号。其源码、几何和测量均来自这一稿。完成回执为 `draft`，若模型同时追问则保持 `awaiting_input` 和追问绑定。一次尝试最多形成一个对话预览。
+受管源码的 `patch_and_build` 接受同一文件的 1–64 处精确替换，替换前后文本合计最多 64 KiB，每处原文须在一个可见片段内唯一定位，且在该文件中唯一。构建后，项目 Worker 可继续观察已校验草稿并提出下一次修改。期间采用同一尝试、输入修订和原始父版。仅最终结果写入 `previews` 和源码提交。模型正文在 `progress` 的 `stage=model_reply`、`build_review=reply`，复核调用中断时标记 `build_review=incomplete`。`GET /v1/attempts/{id}` 与 `review-history` 都将绑定到同会话、同尝试、同修订及归档预览的复核结果投影到 `attempt.build_review`。字段缺失时不可推断模型已确认。`state=completed` 只表示执行已结束，模型复核中断时 `attempt_finished.outcome=review_incomplete`。如果后续修改未能通过，`build_review=draft` 标出本轮保留的最近有效稿，`draft` 为该稿序号。其源码、几何和测量均来自这一稿。完成回执为 `draft`，若模型同时追问则保持 `awaiting_input` 和追问绑定。一次尝试最多形成一个对话预览。
 
 普通追问继续沿用原目标。若 `source_dialogue.clarification.after_build_preview_id` 存在，回答的 `base_preview_id` 必须等于该 ID，`source_commit_id` 必须是同会话、同尝试、同修订的对应源码提交。数据型 FCStd 副本保持 `fcstd_parameter` 和空提交，另核对父子归档、文件摘要及原始参数目标。起始选区为空，只接受这个预览的新标注。继续使用原 `clarification_of` 和问题授权。
 
 多件修改提案保存在 `source_dialogue.clarification.edit_scope`。`parts` 和 `add` 分别是原版修改件与追加件的有序名称数组。补答时仅在用户明确勾选后原样提交为 `source_context.approved_scope`，并带原 `clarification_of`、预览、源码提交和输入修订。缺少勾选的补答只能澄清或重新提议，文字同意不授予权限。换版、名单不一致或没有对应提案时拒绝授权。一次授权只覆盖同一补答及其内部修订，重试沿用冻结请求。多件或新增件的预览事件 `source_edit.part_changes` 按顺序记录 `part_id`、`type`（`modified` 或 `added`）和 `added_mm3`、`removed_mm3`。新增件计整件体积。
 
-受管原生续改可在同一 `source_context` 下勾选 `annotation`、`edge_loop`、`section_contour` 或 `view_ink`。整圈只占一个编号，补答追加新标注不会重排。轮廓与端点只提供所选剖面的局部几何，笔迹只作画面位置提示，两者不能单独授权选择多件中的改动对象，也不会撤销单件源码版本原有的编辑权限。API 核对消息、提交与几何索引。模型按冻结顺序看到从 1 开始的 `picks`，通过 `inspect_pick` 查询局部几何。只有跨工件修改才需在模型补丁中传 `target_pick`，由服务端校验并冻结，客户端不能直接写入。目标唯一时宿主自动绑定。选区跨版或无法解析时不请求模型、不发补丁。涉及至少两件时可从勾选的工件或 `inspect_model` 已核验的同版清单指定一对计算交集和最小间隙。查清单不改变可编辑范围。`measurement.volume_mm3` 为实体交集体积，`minimum_gap_mm` 为非负距离，未求出距离时为 null。API 的 `progress` 事件保留 `measured_preview_id` 和 `measurement`。后续模型请求只接收后者，模型可继续读取、追问或提交修改。见[工具契约](agent-tools.md#受管对话的工具粒度)。
+受管原生续改可在同一 `source_context` 下勾选 `annotation`、`edge_loop`、`section_contour` 或 `view_ink`。整圈只占一个编号，补答追加新标注不会重排。轮廓与端点只提供所选剖面的局部几何，笔迹只作画面位置提示，两者不能单独授权选择多件中的改动对象，也不会撤销单件源码版本原有的编辑权限。API 核对消息、提交与几何索引。模型按冻结顺序看到从 1 开始的 `picks`，通过 `inspect_pick` 查询局部几何。无显式多件授权且参考多件时，模型须传 `target_pick` 指明唯一改动件，由服务端校验并冻结，客户端不能直接写入。目标唯一时宿主自动绑定。明确确认 `approved_scope` 的补答按该范围执行，不再传 `target_pick`。选区跨版或无法解析时不请求模型、不发补丁。涉及至少两件时可从勾选的工件或 `inspect_model` 已核验的同版清单指定一对计算交集和最小间隙。查清单不改变可编辑范围。`measurement.volume_mm3` 为实体交集体积，`minimum_gap_mm` 为非负距离，未求出距离时为 null。API 的 `progress` 事件保留 `measured_preview_id` 和 `measurement`。后续模型请求只接收后者，模型可继续读取、追问或提交修改。见[工具契约](agent-tools.md#受管对话的工具粒度)。
 
 受管对话可按需对同版两个不同面或边调用 `measure_gap`。宿主把标注编号还原为已核验的原生引用，调用与浏览器相同的 `cad-review`。每次实测写入 `progress` 事件的 `payload.measured_preview_id` 和 `payload.measurement`，后者含 `tool`、`ok`、`revision`、`picks`、`distance_mm`、`points_mm`。模型通过 `gaps` 读取最近五条实测回执，补答沿用原编号。重复请求同一对时复用已知值，不再计算。单独测量不产生子版。
 
