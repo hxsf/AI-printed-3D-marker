@@ -377,7 +377,9 @@ curl -fsS "$API/v1/attempts/$ATTEMPT/previews/$PREVIEW_B/supplements" \
 
 **受管对话的补答**　空白和选版正文均以 UTF-8 的 32 KiB 为限，内部引用按已冻结的标注与视图摘要绑定，不重复占用正文空间。问句同限，待答链文字总计最多 128 KiB，序列化后最多 1 MiB，超出时明确提示合并需求。`ask` 不构建。尝试查询返回 `state=awaiting_input` 与 `source_dialogue.{message_id,clarification}`，其中 `clarification` 含 `need=source_question` 和模型的原问句 `message`。下一条 `messages` 使用新 `submission_id`，沿用原来的 `base_preview_id` 与 `source_commit_id`（空白新建均为 null），`source_context.clarification_of` 填提问尝试 ID，`expected_input_revision` 填该次输入修订。不同时提交 `correction_of`。勾选的同版新标注追加到原顺序末尾。仅文字补答可传空 `attachments`，由宿主沿用原标注。另发新要求省略 `clarification_of`。
 
-普通消息在受理事务中绑定同会话紧邻的上一轮。仅限同一模型设置代次且选版一致时的最终回复，或用户本次明确选定的上一轮建模结果。`previous_turn` 按需包含上一轮输入修订、来源版本、用户文字和回复或结果修订，文字各限 2048 个 UTF-8 字节，截断时给出 `truncated`。不传旧附件、源码、流式草稿、失败记录，不为纠偏另找版本。补答保留原问题绑定的引用，其他历史不自动搜索。
+普通消息在受理事务中绑定同会话紧邻的上一轮。仅限同一模型设置代次且选版一致时的最终回复，或用户本次明确选定的上一轮建模结果。`previous_turn` 按需包含上一轮输入修订、来源版本、用户文字和回复或结果修订，文字各限 2048 个 UTF-8 字节，截断时给出 `truncated`。不传旧附件、源码、流式草稿、失败记录，不为纠偏另找版本。补答保留原问题绑定的引用。
+
+紧邻轮是同版纯文字问答时，`previous_turn.earlier_requests` 可再带按时间排序的至多 3 条 `{turn,user}`。仅沿受理时绑定的连续完成轮，限定同一会话、模型设置代次、预览与源码提交。更早的内容只取用户原文，不取回复、工具结果、标注或授权。数组序列化后最多 1024 个 UTF-8 字节，从近到远取整条，遇到超限、附件、补答、纠偏、构建或中间插入的仅保存消息即停止。没有符合条件的要求时省略字段。历史只帮助理解，不用于确定当前目标或授予修改权限。
 
 服务端先查幂等回执，再核对当前提问和设置代次。SQLite 每个会话只保留当前问题、原选区对应的观察、必要测量和最后源码窗口的位置。凭据只在内存，重启后先配置原服务和模型。恢复资格使用规范化 Base URL 和模型 ID 的联合摘要，不记录 Key 或 Key 摘要。
 

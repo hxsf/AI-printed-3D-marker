@@ -1,5 +1,5 @@
-//! A turn may refer to the immediately preceding completed exchange. This is
-//! conversational context only. Never use history to choose the edit target.
+//! Follow-ups keep the preceding exchange and a bounded run of short requests.
+//! This context never chooses an edit target, grants permission or restores picks.
 use super::Selection;
 use crate::{
     message_source::SourceContext,
@@ -107,6 +107,7 @@ impl Selection {
     }
 
     pub(super) fn previous_turn(&self, db: &Connection, id: &str) -> Result<Option<Value>> {
+        let generation = self.generation();
         let prior = db.query_row(
             "SELECT a.input_revision, m.text, json_extract(e.payload,'$.message'),
                     p.input_revision, result.input_revision, a.id, current.base_preview_id,
@@ -129,7 +130,7 @@ impl Selection {
                 AND ((a.base_preview_id IS current.base_preview_id AND (e.id IS NOT NULL OR a.checkpoint IS NULL)
                       AND NOT EXISTS (SELECT 1 FROM previews b WHERE b.session_id=a.session_id AND b.attempt_id=a.id))
                   OR result.id IS NOT NULL)",
-            params![id,self.generation()],
+            params![id, generation],
             |r| {
                 let mut v = json!({"turn":r.get::<_,i64>(0)?,
                     "base_revision":r.get::<_,Option<i64>>(3)?});
@@ -160,6 +161,12 @@ impl Selection {
         // Its event and receipt must both name the result. Never mix in picks
         // or measurements of the parent from earlier in that same attempt.
         let result = turn["result_revision"].as_i64();
+        if result.is_none() && tags.is_none() && turn.get("reply").is_some() {
+            let earlier = earlier_requests(db, &attempt, &generation)?;
+            if !earlier.is_empty() {
+                turn["earlier_requests"] = Value::Array(earlier);
+            }
+        }
         if let (Some(base), Some(identity)) = (base, identity)
             && (result.is_some() || tags.is_some())
         {
@@ -212,6 +219,53 @@ impl Selection {
             || turn.get("measurements").is_some())
         .then_some(turn))
     }
+}
+
+// Walk the accepted links, not the chat log. The starting exchange was
+// already bound at admission (including the original link of a resumed ask).
+// Stop at any non-plain exchange; never jump over it to find older text.
+fn earlier_requests(db: &Connection, start: &str, generation: &str) -> Result<Vec<Value>> {
+    const MAX_REQUESTS: usize = 3;
+    const BYTE_BUDGET: usize = 1024;
+    let mut stmt = db.prepare(
+        "WITH RECURSIVE thread(id,depth,turn,body) AS (
+           VALUES (?1,0,NULL,NULL)
+           UNION ALL
+           SELECT a.id,h.depth+1,a.input_revision,m.text
+             FROM thread h
+             JOIN model_turns t ON t.attempt_id=h.id AND t.generation=?2
+             JOIN attempts cur ON cur.id=t.attempt_id
+             JOIN conversation_source_inputs current ON current.attempt_id=cur.id
+             JOIN model_turns prior ON prior.attempt_id=t.previous AND prior.generation=t.generation
+             JOIN attempts a ON a.id=prior.attempt_id AND a.session_id=cur.session_id
+                  AND a.input_revision+1=cur.input_revision AND a.base_preview_id IS cur.base_preview_id
+             JOIN conversation_source_inputs i ON i.attempt_id=a.id
+             JOIN conversation_messages m ON m.id=i.message_id AND m.session_id=a.session_id
+             JOIN events e ON e.id=prior.reply_event_id AND e.session_id=a.session_id AND e.attempt_id=a.id
+                  AND e.preview_id IS NULL AND e.kind='progress' AND json_extract(e.payload,'$.stage')='model_reply'
+                  AND json_extract(e.payload,'$.input_revision')=a.input_revision
+            WHERE h.depth<?3 AND a.state='completed' AND json_array_length(m.attachments)=0
+              AND json_extract(current.context,'$.clarification_of') IS NULL
+              AND json_extract(i.context,'$.clarification_of') IS NULL
+              AND json_extract(i.context,'$.correction_of') IS NULL
+              AND json_extract(i.context,'$.source_commit_id') IS json_extract(current.context,'$.source_commit_id')
+              AND m.id=(SELECT max(id) FROM conversation_messages WHERE session_id=a.session_id AND id<current.message_id)
+              AND NOT EXISTS (SELECT 1 FROM previews WHERE session_id=a.session_id AND attempt_id=a.id)
+         ) SELECT turn,body FROM thread WHERE depth>0 ORDER BY depth",
+    )?;
+    let mut rows = stmt.query(params![start, generation, MAX_REQUESTS])?;
+    let mut requests = Vec::new();
+    let mut used = 2; // brackets; budget the escaped UTF-8 actually sent
+    while let Some(row) = rows.next()? {
+        let item = json!({"turn":row.get::<_,i64>(0)?, "user":row.get::<_,String>(1)?});
+        used += item.to_string().len() + usize::from(!requests.is_empty());
+        if used > BYTE_BUDGET {
+            break; // Never split a dimension, negation or instruction.
+        }
+        requests.push(item);
+    }
+    requests.reverse();
+    Ok(requests)
 }
 
 enum Scope {
