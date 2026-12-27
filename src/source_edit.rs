@@ -767,7 +767,9 @@ impl Picks {
                 part_id: item.part.clone().ok_or_else(unresolved_pick)?,
             }));
         }
-        if number.is_some() || (!self.items.is_empty() && self.owners.is_empty()) {
+        // Screen hints neither grant an assembly target nor revoke the
+        // ordinary single-solid edit that already has a frozen source.
+        if number.is_some() {
             return Err(unresolved_pick());
         }
         if !self.multipart() {

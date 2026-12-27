@@ -575,7 +575,7 @@ fn prepare(
         if picks.multipart() {
             input["multipart"] = json!(true);
         }
-        if picks.owners.is_empty() && (picks.multipart() || !picks.items.is_empty()) {
+        if picks.owners.is_empty() && picks.multipart() {
             input["edit_blocked"] = json!("Select a part, face, edge or loop to edit.");
         }
         if picks.owners.len() > 1 {

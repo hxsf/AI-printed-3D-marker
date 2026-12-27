@@ -492,6 +492,16 @@ mod tests {
         );
         assert!(!picks.get(2).unwrap().detail.to_string().contains("private"));
         assert!(picks.owners.is_empty() && picks.target(None).is_err());
+        let single = Picks::from_geometry(
+            "api",
+            &json!({"identity":identity}),
+            &json!({"artifacts":{"model.glb":{"sha256":"b".repeat(64)}}}),
+            marks.as_array().unwrap().iter().skip(1),
+            vec!["model".into()],
+        )
+        .unwrap();
+        assert!(single.target(None).unwrap().is_none());
+        assert!(single.target(Some(1)).is_err());
         marks[0]["source"]["brep_sha256"] = json!("c".repeat(64));
         assert!(resolve(&marks).is_err());
     }

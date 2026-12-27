@@ -392,7 +392,7 @@ API 冻结 `managed-source-root/v1` 检查点，协调 Agent 在本次尝试目�
 
 普通追问继续沿用原目标。若 `source_dialogue.clarification.after_build_preview_id` 存在，回答的 `base_preview_id` 必须等于该 ID，`source_commit_id` 必须是同会话、同尝试、同修订的对应源码提交。数据型 FCStd 副本保持 `fcstd_parameter` 和空提交，另核对父子归档、文件摘要及原始参数目标。起始选区为空，只接受这个预览的新标注。继续使用原 `clarification_of` 和问题授权。
 
-受管原生续改可在同一 `source_context` 下勾选 `annotation`、`edge_loop`、`section_contour` 或 `view_ink`。整圈只占一个编号，补答追加新标注不会重排。轮廓与端点只提供所选剖面的局部几何，笔迹只作画面位置提示，两者不能单独授权选择多件中的改动对象。API 核对消息、提交与几何索引。模型按冻结顺序看到从 1 开始的 `picks`，通过 `inspect_pick` 查询局部几何。只有跨工件修改才需在模型补丁中传 `target_pick`，由服务端校验并冻结，客户端不能直接写入。目标唯一时宿主自动绑定。选区跨版或无法解析时不请求模型、不发补丁。涉及至少两件时可按需指定一对计算交集和最小间隙。`measurement.volume_mm3` 为实体交集体积，`minimum_gap_mm` 为非负距离，未求出距离时为 null。API 的 `progress` 事件保留 `measured_preview_id` 和 `measurement`。后续模型请求只接收后者，模型可继续读取、追问或提交修改。见[工具契约](agent-tools.md#受管对话的工具粒度)。
+受管原生续改可在同一 `source_context` 下勾选 `annotation`、`edge_loop`、`section_contour` 或 `view_ink`。整圈只占一个编号，补答追加新标注不会重排。轮廓与端点只提供所选剖面的局部几何，笔迹只作画面位置提示，两者不能单独授权选择多件中的改动对象，也不会撤销单件源码版本原有的编辑权限。API 核对消息、提交与几何索引。模型按冻结顺序看到从 1 开始的 `picks`，通过 `inspect_pick` 查询局部几何。只有跨工件修改才需在模型补丁中传 `target_pick`，由服务端校验并冻结，客户端不能直接写入。目标唯一时宿主自动绑定。选区跨版或无法解析时不请求模型、不发补丁。涉及至少两件时可按需指定一对计算交集和最小间隙。`measurement.volume_mm3` 为实体交集体积，`minimum_gap_mm` 为非负距离，未求出距离时为 null。API 的 `progress` 事件保留 `measured_preview_id` 和 `measurement`。后续模型请求只接收后者，模型可继续读取、追问或提交修改。见[工具契约](agent-tools.md#受管对话的工具粒度)。
 
 受管对话可按需对同版两个不同面或边调用 `measure_gap`。宿主把标注编号还原为已核验的原生引用，调用与浏览器相同的 `cad-review`。每次实测写入 `progress` 事件的 `payload.measured_preview_id` 和 `payload.measurement`，后者含 `tool`、`ok`、`revision`、`picks`、`distance_mm`、`points_mm`。模型通过 `gaps` 读取最近五条实测回执，补答沿用原编号。重复请求同一对时复用已知值，不再计算。单独测量不产生子版。
 
